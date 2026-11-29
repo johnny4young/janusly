@@ -517,15 +517,16 @@ viewer may decide. Each carries a `title` from the workflow's own data (an
 approval's title, the step label, the tool or the workflow name), the
 `workflowName`, a `requester` (`person`, `agent` or `system`, named only when
 the viewer holds `members.read` or `agents.read`), `since`, `expiresAt` and
-`onTimeout`; items with a deadline come first, soonest on top, then the
-oldest. `decidedToday` counts decisions taken since `dayStart` (the caller's
+`onTimeout`; a run a service token started names the token as `system`.
+Items with a deadline come first, soonest on top, then the oldest. `decidedToday` counts decisions taken since `dayStart` (the caller's
 start of day, at most 48 hours back; midnight UTC by default) on tool
-approvals, publish requests, agent gates, recovery approvals and person steps
-a member resumed, split between the viewer and others.
+approvals, publish requests, agent gates, recovery approvals (once per case
+revision) and approval or form steps a member resumed (the resume route's
+audit entries), split between the viewer and others.
 `GET /needs-you/tool-approvals/{approvalId}` (`runs.read`) returns one tool
 approval as an approver reviews it: the parameters masked when the request
-was raised and their digest, `canDecide`, the eligible `approvers` (null in
-an organization without member rows), the `excluded` people with a reason
+was raised and their digest, `canDecide`, the eligible `approvers` (null
+without `members.read` or in an organization without member rows), the `excluded` people with a reason
 (`started_run`, `saved_version`, `owns_agent`, `acted_in_run`), `ifDenied`
 (`error_path` when the step has an on-error edge, else `run_fails`; a denial
 is never retried), the latest 20 steps the run finished before the request

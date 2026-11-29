@@ -7,11 +7,11 @@ import { isDecisionActor } from "./DecisionActor"
 
 export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
   return anyOf(shape({
-    expiresAt: nullable(isString),
+    expiresAt: isString,
     id: isString,
     kind: literal("tool_approval"),
     nodeId: isString,
-    onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
+    onTimeout: literal("auto_reject"),
     requester: isDecisionActor,
     runId: isString,
     since: isString,
@@ -31,10 +31,10 @@ export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
     workflowId: isString,
     workflowName: nullable(isString),
   }), shape({
-    expiresAt: nullable(isString),
+    expiresAt: isString,
     id: isString,
     kind: literal("publish_request"),
-    onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
+    onTimeout: literal("expire"),
     reasons: arrayOf(isString),
     requestedBy: isString,
     requester: isDecisionActor,
@@ -44,10 +44,10 @@ export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
     workflowName: nullable(isString),
   }), shape({
     agentClientName: isString,
-    expiresAt: nullable(isString),
+    expiresAt: isString,
     id: isString,
     kind: literal("agent_gate"),
-    onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
+    onTimeout: literal("expire"),
     requester: isDecisionActor,
     sessionId: isString,
     since: isString,

@@ -25,6 +25,9 @@ import (
 // started less than 48 hours ago.
 const maxDayStartAge = 48 * time.Hour
 
+// maxDayStartSkew tolerates a caller whose clock runs ahead, right after midnight.
+const maxDayStartSkew = 5 * time.Minute
+
 // grant is the viewer's live permissions, resolved the way the route gate
 // resolves them, and whether they may decide at all: a person with at least
 // editor rank, as every decision route requires.
@@ -159,8 +162,11 @@ func (s *service) dayStart(r *http.Request) (time.Time, bool) {
 		return now.Truncate(24 * time.Hour), true
 	}
 	at, err := time.Parse(time.RFC3339, raw)
-	if err != nil || at.After(now) || now.Sub(at) > maxDayStartAge {
+	if err != nil || at.Sub(now) > maxDayStartSkew || now.Sub(at) > maxDayStartAge {
 		return time.Time{}, false
+	}
+	if at.After(now) {
+		return now, true
 	}
 	return at.UTC(), true
 }
@@ -180,8 +186,8 @@ func (s *service) runDecisions(r *http.Request, rc httpkit.Request, scope inboxS
 		entries = append(entries, inboxEntry{
 			fields: map[string]any{"kind": "tool_approval", "id": row.ID, "runId": row.RunID, "nodeId": row.NodeID,
 				"workflowId": row.WorkflowID, "tool": row.Tool},
-			title: cmp.Or(row.StepLabel, row.Tool), workflowName: row.WorkflowName, requester: row.StartedBy,
-			since: &row.CreatedAt, expiresAt: &row.ExpiresAt, onTimeout: "auto_reject",
+			title: cmp.Or(row.StepLabel, row.Tool), workflowName: row.WorkflowName, requester: cmp.Or(row.ServicePrincipal, row.StartedBy),
+			since: &row.CreatedAt, expiresAt: &row.ExpiresAt, onTimeout: domain.ToolApprovalOnTimeout,
 		})
 	}
 	steps, err := q.ListWaitingPersonStepsForOrg(ctx, rc.OrgID)
@@ -192,7 +198,7 @@ func (s *service) runDecisions(r *http.Request, rc httpkit.Request, scope inboxS
 		entry := inboxEntry{
 			fields: map[string]any{"kind": row.Kind, "runId": row.RunID, "nodeId": row.NodeID, "workflowId": row.WorkflowID},
 			title:  cmp.Or(row.WaitingTitle, row.StepLabel, row.NodeID), workflowName: row.WorkflowName,
-			requester: row.StartedBy, since: row.StartedAt,
+			requester: cmp.Or(row.ServicePrincipal, row.StartedBy), since: row.StartedAt,
 		}
 		if deadline := domain.ParseAbsoluteInstant(row.DeadlineAt); deadline != nil {
 			entry.expiresAt, entry.onTimeout = deadline, stepTimeout(row.Kind, row.OnTimeout)
@@ -421,8 +427,12 @@ func (s *service) secondPersonRequired(r *http.Request, rc httpkit.Request) (boo
 	if err != nil {
 		return false, err
 	}
+	// An unreadable value requires a second person, as the decide routes do.
 	var required bool
-	return json.Unmarshal(raw, &required) == nil && required, nil
+	if err := json.Unmarshal(raw, &required); err != nil {
+		return true, err
+	}
+	return required, nil
 }
 
 // accountableFor fails closed: a drafting agent whose creator is unknown

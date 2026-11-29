@@ -69,13 +69,36 @@ func TestDecisionInboxReadModel(t *testing.T) {
 
 	// An approval step without a deadline, waiting four hours.
 	stepRun := "run-inbox-step-" + s
+	stepSnapshot, _ := json.Marshal(map[string]any{"workflow": map[string]any{"id": workflowID, "name": "Customer refunds", "nodes": []any{
+		map[string]any{"id": "form", "type": "human_form", "config": map[string]any{}},
+		map[string]any{"id": "hook", "type": "webhook", "config": map[string]any{}},
+		map[string]any{"id": "sign", "type": "approval", "config": map[string]any{}},
+	}, "edges": []any{}}, "input": map[string]any{}})
 	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, input_json, created_by) VALUES ($1, $2, $3, $4, 'running', $5, $6)`,
-		stepRun, h.org, versionID, workflowID, snapshot, starter)
+		stepRun, h.org, versionID, workflowID, stepSnapshot, starter)
 	exec(`INSERT INTO run_nodes (id, run_id, org_id, node_id, status, started_at, state_json) VALUES
 		($1 || '-s', $1, $2, 'sign', 'waiting', now() - interval '4 hours', '{"waiting":{"kind":"approval","title":"Approve a 25% discount"}}')`,
 		stepRun, h.org)
-	exec(`INSERT INTO run_actors (run_id, node_id, role, actor) VALUES ($1, 'form', 'resume', $2), ($1, 'hook', 'resume', 'service-token:abcd')`,
-		stepRun, decider)
+	// The resume route's audit rows: a form the decider submitted counts; a
+	// webhook resumed with a payload and a non-member's resume do not.
+	exec(`INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata, created_at) VALUES
+		($1 || '-a1', $2, $3, 'run.resumed', 'run', $1, '{"nodeId":"form"}', now()),
+		($1 || '-a2', $2, $3, 'run.resumed', 'run', $1, '{"nodeId":"hook"}', now()),
+		($1 || '-a3', $2, 'service', 'run.resumed', 'run', $1, '{"nodeId":"form"}', now())`,
+		stepRun, h.org, decider)
+
+	// A run a service token started names the token, not its free-form user id.
+	serviceRun, serviceApproval := "run-inbox-service-"+s, "ta-inbox-service-"+s
+	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, input_json, created_by) VALUES ($1, $2, $3, $4, 'running', $5, 'service')`,
+		serviceRun, h.org, versionID, workflowID, snapshot)
+	exec(`INSERT INTO run_actors (run_id, node_id, role, actor) VALUES ($1, '', 'service', 'service-token:abcd')`, serviceRun)
+	exec(`INSERT INTO run_nodes (id, run_id, org_id, node_id, status, started_at, state_json) VALUES
+		($1 || '-c', $1, $2, 'refund', 'waiting', now() - interval '1 minute', jsonb_build_object('waiting', jsonb_build_object('kind', 'tool_approval', 'approvalId', $3::text)))`,
+		serviceRun, h.org, serviceApproval)
+	exec(`INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, expires_at, created_at)
+		VALUES ($1, $2, $3, 'refund', 'http.request', '{"values":{},"masked":[]}', 'digest-2', ARRAY['service', 'service-token:abcd'],
+		        now() + interval '50 minutes', now() - interval '1 minute')`,
+		serviceApproval, h.org, serviceRun)
 
 	// Recovery patches: one prepared by the owner's agent, one already approved.
 	sha := strings.Repeat("a", 64)
@@ -89,6 +112,11 @@ func TestDecisionInboxReadModel(t *testing.T) {
 			($1 || '-val', $2, $1, 'validation', jsonb_build_object('candidateArtifactId', $1 || '-cand'), $3, 'system', NULL)`,
 			id, h.org, sha, "agent:"+client)
 	}
+	// Approving the same revision twice is one decision.
+	exec(`INSERT INTO recovery_approval_grants (id, org_id, case_id, candidate_artifact_id, validation_artifact_id, case_revision,
+		    granted_by, expires_at, created_at, revoked_at)
+		VALUES ($1 || '-old', $2, $3, $3 || '-cand', $3 || '-val', 1, $4, now() - interval '5 minutes' + interval '30 minutes', now() - interval '5 minutes', now())`,
+		"grant-"+s, h.org, "case-granted-"+s, owner)
 	exec(`INSERT INTO recovery_approval_grants (id, org_id, case_id, candidate_artifact_id, validation_artifact_id, case_revision,
 		    granted_by, expires_at, created_at)
 		VALUES ($1, $2, $3, $3 || '-cand', $3 || '-val', 1, $4, now() + interval '30 minutes', now())`,
@@ -103,6 +131,7 @@ func TestDecisionInboxReadModel(t *testing.T) {
 	data := inbox.body["data"].(map[string]any)
 	ids := []string{}
 	byKind := map[string]map[string]any{}
+	byID := map[string]map[string]any{}
 	for _, raw := range data["items"].([]any) {
 		item := raw.(map[string]any)
 		key, _ := item["id"].(string)
@@ -111,11 +140,15 @@ func TestDecisionInboxReadModel(t *testing.T) {
 		}
 		ids = append(ids, key)
 		byKind[item["kind"].(string)] = item
+		byID[key] = item
 	}
-	if want := []string{approvalID, stepRun + "/sign", "case-open-" + s}; !reflect.DeepEqual(ids, want) {
+	if want := []string{approvalID, serviceApproval, stepRun + "/sign", "case-open-" + s}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("inbox order = %v, want %v", ids, want)
 	}
-	tool := byKind["tool_approval"]
+	if requester := byID[serviceApproval]["requester"]; !reflect.DeepEqual(requester, map[string]any{"kind": "system", "id": nil, "name": nil}) {
+		t.Fatalf("service token run requester: %v", requester)
+	}
+	tool := byID[approvalID]
 	if tool["title"] != "Refund $49.00" || tool["workflowName"] != "Customer refunds" || tool["onTimeout"] != "auto_reject" ||
 		!reflect.DeepEqual(tool["requester"], map[string]any{"kind": "agent", "id": "agent:" + client, "name": "triage-agent"}) {
 		t.Fatalf("tool approval row: %v", tool)
@@ -141,8 +174,8 @@ func TestDecisionInboxReadModel(t *testing.T) {
 	// The owner's agent prepared the patch and caused the call: neither is offered.
 	ownerInbox := h.callWithHeaders("GET", "/v1/needs-you", nil, "", as(owner)).body["data"].(map[string]any)
 	for _, raw := range ownerInbox["items"].([]any) {
-		if kind := raw.(map[string]any)["kind"]; kind == "recovery_patch" || kind == "tool_approval" {
-			t.Fatalf("the agent's owner was offered %s: %v", kind, raw)
+		if item := raw.(map[string]any); item["kind"] == "recovery_patch" || item["id"] == approvalID {
+			t.Fatalf("the agent's owner was offered %s: %v", item["kind"], raw)
 		}
 	}
 
@@ -192,6 +225,15 @@ func TestDecisionInboxReadModel(t *testing.T) {
 	if res := h.callWithHeaders("GET", "/v1/needs-you/tool-approvals/"+approvalID, nil, "", as(owner)); res.status != 200 ||
 		res.body["data"].(map[string]any)["canDecide"] != false {
 		t.Fatalf("a requester could decide: %d %v", res.status, res.body)
+	}
+	// Without members.read the roster of who may decide stays hidden.
+	reader := "reader-" + s
+	exec(`INSERT INTO org_roles (id, org_id, name, inherits_from, granted_permissions) VALUES ($1, $2, 'run-reader', 'viewer', '["runs.read"]')`,
+		"role-reader-"+s, h.org)
+	exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'run-reader')`, "m-"+reader, h.org, reader)
+	if res := h.callWithHeaders("GET", "/v1/needs-you/tool-approvals/"+approvalID, nil, "", as(reader)); res.status != 200 ||
+		res.body["data"].(map[string]any)["approvers"] != nil {
+		t.Fatalf("approvers shown without members.read: %d %v", res.status, res.body)
 	}
 	if res := h.callWithHeaders("GET", "/v1/needs-you/tool-approvals/"+approvalID, nil, "", as(viewer)); res.status != 200 ||
 		res.body["data"].(map[string]any)["canDecide"] != false {

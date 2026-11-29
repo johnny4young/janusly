@@ -24,6 +24,9 @@ func ActorKindOf(id string) string {
 	return ActorPerson
 }
 
+// ToolApprovalOnTimeout is what a tool approval nobody decides in time does.
+const ToolApprovalOnTimeout = "auto_reject"
+
 // What happens when nobody decides in time: an approval step's own policy,
 // auto_reject for tool approvals, and expire when the request only lapses.
 var DecisionTimeouts = []string{"fail", "auto_reject", "escalate", "expire"}

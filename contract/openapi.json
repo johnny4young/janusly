@@ -2040,10 +2040,7 @@
             "additionalProperties": false,
             "properties": {
               "expiresAt": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "id": {
                 "type": "string"
@@ -2056,16 +2053,9 @@
               },
               "onTimeout": {
                 "enum": [
-                  "fail",
-                  "auto_reject",
-                  "escalate",
-                  "expire",
-                  null
+                  "auto_reject"
                 ],
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "requester": {
                 "$ref": "#/components/schemas/DecisionActor"
@@ -2183,10 +2173,7 @@
             "additionalProperties": false,
             "properties": {
               "expiresAt": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "id": {
                 "type": "string"
@@ -2196,16 +2183,9 @@
               },
               "onTimeout": {
                 "enum": [
-                  "fail",
-                  "auto_reject",
-                  "escalate",
-                  "expire",
-                  null
+                  "expire"
                 ],
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "reasons": {
                 "items": {
@@ -2257,10 +2237,7 @@
                 "type": "string"
               },
               "expiresAt": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "id": {
                 "type": "string"
@@ -2270,16 +2247,9 @@
               },
               "onTimeout": {
                 "enum": [
-                  "fail",
-                  "auto_reject",
-                  "escalate",
-                  "expire",
-                  null
+                  "expire"
                 ],
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               },
               "requester": {
                 "$ref": "#/components/schemas/DecisionActor"

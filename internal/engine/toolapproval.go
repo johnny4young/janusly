@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/orgconfig"
@@ -191,7 +192,7 @@ func toolApprovalWaiting(row store.ToolApprovalRequest) executors.Waiting {
 		"kind": "tool_approval", "approvalId": row.ID, "tool": row.Tool,
 		"params": params.Values, "maskedPaths": params.Masked, "paramsDigest": row.ParamsDigest, "requiredApprovals": 1,
 		"requesterIds": row.RequesterIds, "deadlineAt": deadline.Format("2006-01-02T15:04:05.000Z"),
-		"onTimeout": "auto_reject",
+		"onTimeout": domain.ToolApprovalOnTimeout,
 	}
 	if row.EligibleApprovers.Valid {
 		metadata["eligibleApprovers"] = row.EligibleApprovers.Int32

@@ -47,6 +47,7 @@ ORDER BY seq;
 -- name: ListPendingToolApprovalsForOrg :many
 SELECT t.id, t.run_id, t.node_id, t.tool, t.requester_ids, t.expires_at, t.created_at,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label
 FROM tool_approval_requests t
@@ -63,6 +64,7 @@ LIMIT 50;
 -- name: ListWaitingPersonStepsForOrg :many
 SELECT rn.run_id, rn.node_id, rn.started_at, coalesce(rn.state_json->'waiting'->>'kind', '')::text AS kind,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(rn.state_json->'waiting'->>'title', '')::text AS waiting_title,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', rn.node_id)) #>> '{}', '')::text AS step_label,
@@ -77,7 +79,10 @@ WHERE rn.org_id = $1 AND rn.status = 'waiting' AND r.status = 'running' AND r.re
   AND (rn.state_json->'waiting'->>'kind' = 'approval'
        OR (rn.state_json->'waiting'->>'kind' = 'human_form'
            AND (rn.state_json->'waiting'->>'resumeTokenExpiresAt')::timestamptz > now()))
-ORDER BY rn.started_at NULLS LAST
+ORDER BY nullif(CASE WHEN rn.state_json->'waiting'->>'kind' = 'human_form' THEN rn.state_json->'waiting'->>'resumeTokenExpiresAt'
+                     WHEN rn.state_json->'waiting'->'timeoutState' IS NULL OR rn.state_json->'waiting'->'timeoutState' = 'null'::jsonb
+                     THEN rn.state_json->'waiting'->>'deadlineAt' END, '') NULLS LAST,
+         rn.started_at NULLS LAST
 LIMIT 50;
 
 -- name: ListPendingToolApprovalRequesters :many
@@ -112,7 +117,8 @@ ORDER BY c.updated_at, c.id
 LIMIT 50;
 
 -- Decisions people took since a moment: tool approvals, publish requests,
--- agent gates, recovery approvals and person steps resumed by a member.
+-- agent gates, recovery approvals (a repeated approval of one revision counts
+-- once) and approval or form steps a member resumed.
 -- name: CountDecisionsSince :one
 WITH decided AS (
   SELECT t.decided_by AS actor FROM tool_approval_requests t
@@ -124,12 +130,18 @@ WITH decided AS (
   SELECT g.decided_by FROM agent_session_gates g
   WHERE g.org_id = sqlc.arg(org_id) AND g.decided_at >= sqlc.arg(since)::timestamptz AND g.decided_by IS NOT NULL
   UNION ALL
-  SELECT ra.granted_by FROM recovery_approval_grants ra
-  WHERE ra.org_id = sqlc.arg(org_id) AND ra.created_at >= sqlc.arg(since)::timestamptz
+  SELECT rg.granted_by FROM (
+    SELECT DISTINCT ra.case_id, ra.case_revision, ra.granted_by FROM recovery_approval_grants ra
+    WHERE ra.org_id = sqlc.arg(org_id) AND ra.created_at >= sqlc.arg(since)::timestamptz
+  ) rg
   UNION ALL
-  SELECT a.actor FROM run_actors a JOIN runs r ON r.id = a.run_id
-  WHERE r.org_id = sqlc.arg(org_id) AND a.role = 'resume' AND a.acted_at >= sqlc.arg(since)::timestamptz
-    AND a.actor NOT LIKE 'agent:%' AND a.actor NOT LIKE 'system:%' AND a.actor NOT LIKE 'service-token:%'
+  SELECT a.user_id FROM audit_logs a JOIN runs r ON r.org_id = a.org_id AND r.id = a.target_id
+  WHERE a.org_id = sqlc.arg(org_id) AND a.action = 'run.resumed' AND a.created_at >= sqlc.arg(since)::timestamptz
+    AND a.user_id IS NOT NULL
+    AND (a.user_id = sqlc.arg(viewer)::text
+         OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = a.org_id AND m.user_id = a.user_id))
+    AND jsonb_path_exists(r.input_json, '$.workflow.nodes[*] ? (@.id == $node && (@.type == "approval" || @.type == "human_form"))',
+                          jsonb_build_object('node', a.metadata->>'nodeId'))
 )
 SELECT count(*) FILTER (WHERE d.actor = sqlc.arg(viewer)::text)::int AS by_you,
        count(*) FILTER (WHERE d.actor <> sqlc.arg(viewer)::text)::int AS by_others
@@ -140,6 +152,7 @@ SELECT t.id, t.run_id, t.node_id, t.tool, t.params_json, t.params_digest, t.requ
        t.decided_by, t.decided_at, t.consumed_at, t.expires_at, t.created_at,
        r.status AS run_status, (r.replay_mode IS NOT NULL)::bool AS replay,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(v.created_by, '')::text AS version_saved_by,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label,

@@ -445,11 +445,11 @@ export type NeedsYou = {
 }
 
 export type NeedsYouItem = {
-  "expiresAt": string | null
+  "expiresAt": string
   "id": string
   "kind": "tool_approval"
   "nodeId": string
-  "onTimeout": "fail" | "auto_reject" | "escalate" | "expire" | null
+  "onTimeout": "auto_reject"
   "requester": DecisionActor
   "runId": string
   "since": string
@@ -479,10 +479,10 @@ export type NeedsYouItem = {
   "agentClientName"?: never
   "sessionId"?: never
 } | {
-  "expiresAt": string | null
+  "expiresAt": string
   "id": string
   "kind": "publish_request"
-  "onTimeout": "fail" | "auto_reject" | "escalate" | "expire" | null
+  "onTimeout": "expire"
   "reasons": string[]
   "requestedBy": string
   "requester": DecisionActor
@@ -497,10 +497,10 @@ export type NeedsYouItem = {
   "sessionId"?: never
 } | {
   "agentClientName": string
-  "expiresAt": string | null
+  "expiresAt": string
   "id": string
   "kind": "agent_gate"
-  "onTimeout": "fail" | "auto_reject" | "escalate" | "expire" | null
+  "onTimeout": "expire"
   "requester": DecisionActor
   "sessionId": string
   "since": string

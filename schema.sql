@@ -3490,7 +3490,7 @@ CREATE INDEX recovery_approval_grants_binding_idx ON public.recovery_approval_gr
 -- Name: recovery_approval_grants_org_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants USING btree (org_id, created_at) INCLUDE (granted_by);
+CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants USING btree (org_id, created_at) INCLUDE (case_id, case_revision, granted_by);
 
 
 --
@@ -3743,13 +3743,6 @@ CREATE INDEX replay_campaigns_org_created_id_idx ON public.replay_campaigns USIN
 --
 
 CREATE UNIQUE INDEX routing_stats_org_node_idx ON public.routing_stats USING btree (org_id, node_id);
-
-
---
--- Name: run_actors_resume_acted_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX run_actors_resume_acted_idx ON public.run_actors USING btree (acted_at) WHERE (role = 'resume'::text);
 
 
 --

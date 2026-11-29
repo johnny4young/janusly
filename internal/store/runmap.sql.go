@@ -24,12 +24,18 @@ WITH decided AS (
   SELECT g.decided_by FROM agent_session_gates g
   WHERE g.org_id = $2 AND g.decided_at >= $3::timestamptz AND g.decided_by IS NOT NULL
   UNION ALL
-  SELECT ra.granted_by FROM recovery_approval_grants ra
-  WHERE ra.org_id = $2 AND ra.created_at >= $3::timestamptz
+  SELECT rg.granted_by FROM (
+    SELECT DISTINCT ra.case_id, ra.case_revision, ra.granted_by FROM recovery_approval_grants ra
+    WHERE ra.org_id = $2 AND ra.created_at >= $3::timestamptz
+  ) rg
   UNION ALL
-  SELECT a.actor FROM run_actors a JOIN runs r ON r.id = a.run_id
-  WHERE r.org_id = $2 AND a.role = 'resume' AND a.acted_at >= $3::timestamptz
-    AND a.actor NOT LIKE 'agent:%' AND a.actor NOT LIKE 'system:%' AND a.actor NOT LIKE 'service-token:%'
+  SELECT a.user_id FROM audit_logs a JOIN runs r ON r.org_id = a.org_id AND r.id = a.target_id
+  WHERE a.org_id = $2 AND a.action = 'run.resumed' AND a.created_at >= $3::timestamptz
+    AND a.user_id IS NOT NULL
+    AND (a.user_id = $1::text
+         OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = a.org_id AND m.user_id = a.user_id))
+    AND jsonb_path_exists(r.input_json, '$.workflow.nodes[*] ? (@.id == $node && (@.type == "approval" || @.type == "human_form"))',
+                          jsonb_build_object('node', a.metadata->>'nodeId'))
 )
 SELECT count(*) FILTER (WHERE d.actor = $1::text)::int AS by_you,
        count(*) FILTER (WHERE d.actor <> $1::text)::int AS by_others
@@ -48,7 +54,8 @@ type CountDecisionsSinceRow struct {
 }
 
 // Decisions people took since a moment: tool approvals, publish requests,
-// agent gates, recovery approvals and person steps resumed by a member.
+// agent gates, recovery approvals (a repeated approval of one revision counts
+// once) and approval or form steps a member resumed.
 func (q *Queries) CountDecisionsSince(ctx context.Context, arg CountDecisionsSinceParams) (CountDecisionsSinceRow, error) {
 	row := q.db.QueryRow(ctx, countDecisionsSince, arg.Viewer, arg.OrgID, arg.Since)
 	var i CountDecisionsSinceRow
@@ -100,6 +107,7 @@ SELECT t.id, t.run_id, t.node_id, t.tool, t.params_json, t.params_digest, t.requ
        t.decided_by, t.decided_at, t.consumed_at, t.expires_at, t.created_at,
        r.status AS run_status, (r.replay_mode IS NOT NULL)::bool AS replay,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(v.created_by, '')::text AS version_saved_by,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label,
@@ -119,28 +127,29 @@ type GetToolApprovalDecisionParams struct {
 }
 
 type GetToolApprovalDecisionRow struct {
-	ID             string
-	RunID          string
-	NodeID         string
-	Tool           string
-	ParamsJson     json.RawMessage
-	ParamsDigest   string
-	RequesterIds   []string
-	Status         string
-	DecidedBy      pgtype.Text
-	DecidedAt      *time.Time
-	ConsumedAt     *time.Time
-	ExpiresAt      time.Time
-	CreatedAt      time.Time
-	RunStatus      string
-	Replay         bool
-	WorkflowID     string
-	StartedBy      string
-	VersionSavedBy string
-	WorkflowName   string
-	StepLabel      string
-	Workflow       json.RawMessage
-	Waiting        bool
+	ID               string
+	RunID            string
+	NodeID           string
+	Tool             string
+	ParamsJson       json.RawMessage
+	ParamsDigest     string
+	RequesterIds     []string
+	Status           string
+	DecidedBy        pgtype.Text
+	DecidedAt        *time.Time
+	ConsumedAt       *time.Time
+	ExpiresAt        time.Time
+	CreatedAt        time.Time
+	RunStatus        string
+	Replay           bool
+	WorkflowID       string
+	StartedBy        string
+	ServicePrincipal string
+	VersionSavedBy   string
+	WorkflowName     string
+	StepLabel        string
+	Workflow         json.RawMessage
+	Waiting          bool
 }
 
 func (q *Queries) GetToolApprovalDecision(ctx context.Context, arg GetToolApprovalDecisionParams) (GetToolApprovalDecisionRow, error) {
@@ -164,6 +173,7 @@ func (q *Queries) GetToolApprovalDecision(ctx context.Context, arg GetToolApprov
 		&i.Replay,
 		&i.WorkflowID,
 		&i.StartedBy,
+		&i.ServicePrincipal,
 		&i.VersionSavedBy,
 		&i.WorkflowName,
 		&i.StepLabel,
@@ -246,6 +256,7 @@ func (q *Queries) ListPendingToolApprovalRequesters(ctx context.Context, arg Lis
 const listPendingToolApprovalsForOrg = `-- name: ListPendingToolApprovalsForOrg :many
 SELECT t.id, t.run_id, t.node_id, t.tool, t.requester_ids, t.expires_at, t.created_at,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label
 FROM tool_approval_requests t
@@ -266,17 +277,18 @@ type ListPendingToolApprovalsForOrgParams struct {
 }
 
 type ListPendingToolApprovalsForOrgRow struct {
-	ID           string
-	RunID        string
-	NodeID       string
-	Tool         string
-	RequesterIds []string
-	ExpiresAt    time.Time
-	CreatedAt    time.Time
-	WorkflowID   string
-	StartedBy    string
-	WorkflowName string
-	StepLabel    string
+	ID               string
+	RunID            string
+	NodeID           string
+	Tool             string
+	RequesterIds     []string
+	ExpiresAt        time.Time
+	CreatedAt        time.Time
+	WorkflowID       string
+	StartedBy        string
+	ServicePrincipal string
+	WorkflowName     string
+	StepLabel        string
 }
 
 func (q *Queries) ListPendingToolApprovalsForOrg(ctx context.Context, arg ListPendingToolApprovalsForOrgParams) ([]ListPendingToolApprovalsForOrgRow, error) {
@@ -298,6 +310,7 @@ func (q *Queries) ListPendingToolApprovalsForOrg(ctx context.Context, arg ListPe
 			&i.CreatedAt,
 			&i.WorkflowID,
 			&i.StartedBy,
+			&i.ServicePrincipal,
 			&i.WorkflowName,
 			&i.StepLabel,
 		); err != nil {
@@ -680,6 +693,7 @@ func (q *Queries) ListRunStepsFinishedBefore(ctx context.Context, arg ListRunSte
 const listWaitingPersonStepsForOrg = `-- name: ListWaitingPersonStepsForOrg :many
 SELECT rn.run_id, rn.node_id, rn.started_at, coalesce(rn.state_json->'waiting'->>'kind', '')::text AS kind,
        coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce((SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1), '')::text AS service_principal,
        coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
        coalesce(rn.state_json->'waiting'->>'title', '')::text AS waiting_title,
        coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', rn.node_id)) #>> '{}', '')::text AS step_label,
@@ -694,22 +708,26 @@ WHERE rn.org_id = $1 AND rn.status = 'waiting' AND r.status = 'running' AND r.re
   AND (rn.state_json->'waiting'->>'kind' = 'approval'
        OR (rn.state_json->'waiting'->>'kind' = 'human_form'
            AND (rn.state_json->'waiting'->>'resumeTokenExpiresAt')::timestamptz > now()))
-ORDER BY rn.started_at NULLS LAST
+ORDER BY nullif(CASE WHEN rn.state_json->'waiting'->>'kind' = 'human_form' THEN rn.state_json->'waiting'->>'resumeTokenExpiresAt'
+                     WHEN rn.state_json->'waiting'->'timeoutState' IS NULL OR rn.state_json->'waiting'->'timeoutState' = 'null'::jsonb
+                     THEN rn.state_json->'waiting'->>'deadlineAt' END, '') NULLS LAST,
+         rn.started_at NULLS LAST
 LIMIT 50
 `
 
 type ListWaitingPersonStepsForOrgRow struct {
-	RunID        string
-	NodeID       string
-	StartedAt    *time.Time
-	Kind         string
-	WorkflowID   string
-	StartedBy    string
-	WorkflowName string
-	WaitingTitle string
-	StepLabel    string
-	DeadlineAt   string
-	OnTimeout    string
+	RunID            string
+	NodeID           string
+	StartedAt        *time.Time
+	Kind             string
+	WorkflowID       string
+	StartedBy        string
+	ServicePrincipal string
+	WorkflowName     string
+	WaitingTitle     string
+	StepLabel        string
+	DeadlineAt       string
+	OnTimeout        string
 }
 
 func (q *Queries) ListWaitingPersonStepsForOrg(ctx context.Context, orgID string) ([]ListWaitingPersonStepsForOrgRow, error) {
@@ -728,6 +746,7 @@ func (q *Queries) ListWaitingPersonStepsForOrg(ctx context.Context, orgID string
 			&i.Kind,
 			&i.WorkflowID,
 			&i.StartedBy,
+			&i.ServicePrincipal,
 			&i.WorkflowName,
 			&i.WaitingTitle,
 			&i.StepLabel,

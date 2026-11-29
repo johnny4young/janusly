@@ -169,7 +169,7 @@ func inboxItem(props map[string]any, required ...string) Schema {
 var needsYouItem = map[string]any{"oneOf": []any{
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "tool_approval"}, "id": str(), "runId": str(), "nodeId": str(),
-		"workflowId": str(), "tool": str(),
+		"workflowId": str(), "tool": str(), "expiresAt": str(), "onTimeout": strEnum([]string{domain.ToolApprovalOnTimeout}),
 	}, "id", "runId", "nodeId", "workflowId", "tool"),
 	inboxItem(map[string]any{
 		"kind": strEnum([]string{"approval", "human_form"}), "runId": str(), "nodeId": str(),
@@ -177,11 +177,11 @@ var needsYouItem = map[string]any{"oneOf": []any{
 	}, "runId", "nodeId", "workflowId"),
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "publish_request"}, "id": str(), "workflowId": str(),
-		"reasons": arr(str()), "requestedBy": str(),
+		"reasons": arr(str()), "requestedBy": str(), "expiresAt": str(), "onTimeout": strEnum([]string{"expire"}),
 	}, "id", "workflowId", "reasons", "requestedBy"),
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "agent_gate"}, "id": str(), "sessionId": str(), "tool": str(),
-		"agentClientName": str(),
+		"agentClientName": str(), "expiresAt": str(), "onTimeout": strEnum([]string{"expire"}),
 	}, "id", "sessionId", "tool", "agentClientName"),
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "recovery_patch"}, "id": str(), "runId": str(), "nodeId": str(),
@@ -199,13 +199,13 @@ var needsYou = closedObj(map[string]any{
 }, "items", "decidedToday")
 
 // One tool approval in decision order: the exact masked call, who may decide
-// it, what a denial leads to and what the run did first.
+// it (null without members.read), what a denial leads to and what the run did first.
 var toolApprovalDecision = closedObj(map[string]any{
 	"approval": closedObj(map[string]any{
 		"id": str(), "runId": str(), "nodeId": str(), "workflowId": str(), "workflowName": nullableString(),
 		"title": str(), "tool": str(), "status": strEnum([]string{"pending", "approved", "denied", "expired"}),
 		"params": map[string]any{}, "maskedPaths": arr(str()), "paramsDigest": str(),
-		"createdAt": str(), "expiresAt": str(), "onTimeout": strEnum([]string{"auto_reject"}),
+		"createdAt": str(), "expiresAt": str(), "onTimeout": strEnum([]string{domain.ToolApprovalOnTimeout}),
 		"decidedAt": nullableString(), "decidedBy": nullable(decisionActor), "requester": decisionActor,
 	}, "id", "runId", "nodeId", "workflowId", "workflowName", "title", "tool", "status", "params", "maskedPaths",
 		"paramsDigest", "createdAt", "expiresAt", "onTimeout", "decidedAt", "decidedBy", "requester"),

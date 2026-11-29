@@ -63,8 +63,9 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	if err != nil {
 		return internalError()
 	}
+	// The roster of who may decide is member data.
 	var approverViews any
-	if known {
+	if known && permissions["members.read"] {
 		views := make([]map[string]any, 0, len(approvers))
 		for _, member := range approvers {
 			views = append(views, names.actor(member.UserID))
@@ -99,8 +100,8 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 			"workflowName": optionalString(row.WorkflowName), "title": cmp.Or(row.StepLabel, row.Tool),
 			"tool": row.Tool, "status": status, "params": params.Values, "maskedPaths": params.Masked,
 			"paramsDigest": row.ParamsDigest, "createdAt": optionalTime(&row.CreatedAt), "expiresAt": optionalTime(&row.ExpiresAt),
-			"onTimeout": "auto_reject", "decidedAt": optionalTime(row.DecidedAt), "decidedBy": decidedBy,
-			"requester": names.actor(row.StartedBy),
+			"onTimeout": domain.ToolApprovalOnTimeout, "decidedAt": optionalTime(row.DecidedAt), "decidedBy": decidedBy,
+			"requester": names.actor(cmp.Or(row.ServicePrincipal, row.StartedBy)),
 		},
 		"canDecide":        canDecideNow,
 		"approvers":        approverViews,

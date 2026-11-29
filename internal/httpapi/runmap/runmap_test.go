@@ -163,6 +163,7 @@ func TestDayStartIsBoundedToTwoDays(t *testing.T) {
 		"":                          {true, time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)},
 		"2026-11-29T00:00:00-05:00": {true, time.Date(2026, 11, 29, 5, 0, 0, 0, time.UTC)},
 		"2026-11-27T14:00:00Z":      {false, time.Time{}},
+		"2026-11-29T15:02:00Z":      {true, now},
 		"2026-11-30T00:00:00Z":      {false, time.Time{}},
 		"yesterday":                 {false, time.Time{}},
 	}
