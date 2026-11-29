@@ -2878,6 +2878,13 @@ CREATE INDEX agent_session_gates_content_idx ON public.agent_session_gates USING
 
 
 --
+-- Name: agent_session_gates_org_decided_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_session_gates_org_decided_idx ON public.agent_session_gates USING btree (org_id, decided_at) INCLUDE (decided_by) WHERE (decided_at IS NOT NULL);
+
+
+--
 -- Name: agent_session_gates_pending_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3452,6 +3459,13 @@ CREATE INDEX publish_requests_org_created_idx ON public.publish_requests USING b
 
 
 --
+-- Name: publish_requests_org_decided_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX publish_requests_org_decided_idx ON public.publish_requests USING btree (org_id, decided_at) INCLUDE (decided_by) WHERE (decided_at IS NOT NULL);
+
+
+--
 -- Name: rate_limit_windows_expires_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3470,6 +3484,13 @@ CREATE INDEX recovery_approval_grants_active_idx ON public.recovery_approval_gra
 --
 
 CREATE INDEX recovery_approval_grants_binding_idx ON public.recovery_approval_grants USING btree (org_id, case_id, candidate_artifact_id, validation_artifact_id, case_revision, created_at DESC);
+
+
+--
+-- Name: recovery_approval_grants_org_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants USING btree (org_id, created_at) INCLUDE (granted_by);
 
 
 --
@@ -3722,6 +3743,13 @@ CREATE INDEX replay_campaigns_org_created_id_idx ON public.replay_campaigns USIN
 --
 
 CREATE UNIQUE INDEX routing_stats_org_node_idx ON public.routing_stats USING btree (org_id, node_id);
+
+
+--
+-- Name: run_actors_resume_acted_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX run_actors_resume_acted_idx ON public.run_actors USING btree (acted_at) WHERE (role = 'resume'::text);
 
 
 --
@@ -4030,6 +4058,13 @@ CREATE UNIQUE INDEX sso_state_nonces_org_nonce_idx ON public.sso_state_nonces US
 --
 
 CREATE UNIQUE INDEX tool_approval_requests_live_idx ON public.tool_approval_requests USING btree (run_id, node_id) WHERE (consumed_at IS NULL);
+
+
+--
+-- Name: tool_approval_requests_org_decided_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX tool_approval_requests_org_decided_idx ON public.tool_approval_requests USING btree (org_id, decided_at) INCLUDE (decided_by) WHERE (decided_at IS NOT NULL);
 
 
 --

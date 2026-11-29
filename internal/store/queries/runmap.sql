@@ -45,9 +45,13 @@ WHERE recent <= sqlc.arg(per_node)::int
 ORDER BY seq;
 
 -- name: ListPendingToolApprovalsForOrg :many
-SELECT t.id, t.run_id, t.node_id, t.tool, t.requester_ids, t.expires_at, coalesce(r.workflow_id, '')::text AS workflow_id
+SELECT t.id, t.run_id, t.node_id, t.tool, t.requester_ids, t.expires_at, t.created_at,
+       coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
+       coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label
 FROM tool_approval_requests t
 JOIN runs r ON r.id = t.run_id AND r.org_id = t.org_id
+LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
 WHERE t.org_id = sqlc.arg(org_id) AND t.status = 'pending' AND t.consumed_at IS NULL AND t.expires_at > now()
   AND sqlc.arg(viewer)::text <> ALL (t.requester_ids)
   AND r.status = 'running' AND r.replay_mode IS NULL
@@ -58,9 +62,17 @@ LIMIT 50;
 
 -- name: ListWaitingPersonStepsForOrg :many
 SELECT rn.run_id, rn.node_id, rn.started_at, coalesce(rn.state_json->'waiting'->>'kind', '')::text AS kind,
-       coalesce(r.workflow_id, '')::text AS workflow_id
+       coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
+       coalesce(rn.state_json->'waiting'->>'title', '')::text AS waiting_title,
+       coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', rn.node_id)) #>> '{}', '')::text AS step_label,
+       coalesce(CASE WHEN rn.state_json->'waiting'->>'kind' = 'human_form' THEN rn.state_json->'waiting'->>'resumeTokenExpiresAt'
+                     WHEN rn.state_json->'waiting'->'timeoutState' IS NULL OR rn.state_json->'waiting'->'timeoutState' = 'null'::jsonb
+                     THEN rn.state_json->'waiting'->>'deadlineAt' END, '')::text AS deadline_at,
+       coalesce(rn.state_json->'waiting'->>'onTimeout', '')::text AS on_timeout
 FROM run_nodes rn
 JOIN runs r ON r.org_id = rn.org_id AND r.id = rn.run_id
+LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
 WHERE rn.org_id = $1 AND rn.status = 'waiting' AND r.status = 'running' AND r.replay_mode IS NULL
   AND (rn.state_json->'waiting'->>'kind' = 'approval'
        OR (rn.state_json->'waiting'->>'kind' = 'human_form'
@@ -71,3 +83,106 @@ LIMIT 50;
 -- name: ListPendingToolApprovalRequesters :many
 SELECT node_id, requester_ids FROM tool_approval_requests
 WHERE org_id = $1 AND run_id = $2 AND status = 'pending' AND consumed_at IS NULL AND expires_at > now();
+
+-- Recovery patches a person must approve: validated, awaiting approval, and
+-- not yet approved at the case's current revision.
+-- name: ListRecoveryPatchesAwaitingApproval :many
+SELECT c.id, c.run_id, c.source_node_id, coalesce(c.workflow_id, '')::text AS workflow_id, c.updated_at,
+       coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
+       coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', c.source_node_id)) #>> '{}', '')::text AS step_label,
+       coalesce(cand.actor_kind, 'system')::text AS candidate_actor_kind, coalesce(cand.actor_id, '')::text AS candidate_actor_id,
+       coalesce(val.actor_id, '')::text AS validation_actor_id
+FROM recovery_cases c
+LEFT JOIN runs r ON r.org_id = c.org_id AND r.id = c.run_id
+LEFT JOIN workflows w ON w.org_id = c.org_id AND w.id = c.workflow_id
+LEFT JOIN LATERAL (
+  SELECT a.actor_id, a.payload_json FROM recovery_case_artifacts a
+  WHERE a.org_id = c.org_id AND a.case_id = c.id AND a.kind = 'validation'
+  ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+) val ON true
+LEFT JOIN recovery_case_artifacts cand ON cand.org_id = c.org_id AND cand.case_id = c.id
+  AND cand.kind = 'candidate' AND cand.id = val.payload_json->>'candidateArtifactId'
+WHERE c.org_id = sqlc.arg(org_id) AND c.state = 'awaiting_approval' AND c.source = 'semantic_violation'
+  AND NOT EXISTS (
+    SELECT 1 FROM recovery_approval_grants g
+    WHERE g.org_id = c.org_id AND g.case_id = c.id AND g.case_revision = c.revision
+      AND g.consumed_at IS NULL AND g.revoked_at IS NULL AND g.expires_at > now()
+  )
+ORDER BY c.updated_at, c.id
+LIMIT 50;
+
+-- Decisions people took since a moment: tool approvals, publish requests,
+-- agent gates, recovery approvals and person steps resumed by a member.
+-- name: CountDecisionsSince :one
+WITH decided AS (
+  SELECT t.decided_by AS actor FROM tool_approval_requests t
+  WHERE t.org_id = sqlc.arg(org_id) AND t.decided_at >= sqlc.arg(since)::timestamptz AND t.decided_by IS NOT NULL
+  UNION ALL
+  SELECT p.decided_by FROM publish_requests p
+  WHERE p.org_id = sqlc.arg(org_id) AND p.decided_at >= sqlc.arg(since)::timestamptz AND p.decided_by IS NOT NULL
+  UNION ALL
+  SELECT g.decided_by FROM agent_session_gates g
+  WHERE g.org_id = sqlc.arg(org_id) AND g.decided_at >= sqlc.arg(since)::timestamptz AND g.decided_by IS NOT NULL
+  UNION ALL
+  SELECT ra.granted_by FROM recovery_approval_grants ra
+  WHERE ra.org_id = sqlc.arg(org_id) AND ra.created_at >= sqlc.arg(since)::timestamptz
+  UNION ALL
+  SELECT a.actor FROM run_actors a JOIN runs r ON r.id = a.run_id
+  WHERE r.org_id = sqlc.arg(org_id) AND a.role = 'resume' AND a.acted_at >= sqlc.arg(since)::timestamptz
+    AND a.actor NOT LIKE 'agent:%' AND a.actor NOT LIKE 'system:%' AND a.actor NOT LIKE 'service-token:%'
+)
+SELECT count(*) FILTER (WHERE d.actor = sqlc.arg(viewer)::text)::int AS by_you,
+       count(*) FILTER (WHERE d.actor <> sqlc.arg(viewer)::text)::int AS by_others
+FROM decided d;
+
+-- name: GetToolApprovalDecision :one
+SELECT t.id, t.run_id, t.node_id, t.tool, t.params_json, t.params_digest, t.requester_ids, t.status,
+       t.decided_by, t.decided_at, t.consumed_at, t.expires_at, t.created_at,
+       r.status AS run_status, (r.replay_mode IS NOT NULL)::bool AS replay,
+       coalesce(r.workflow_id, '')::text AS workflow_id, coalesce(r.created_by, '')::text AS started_by,
+       coalesce(v.created_by, '')::text AS version_saved_by,
+       coalesce(w.name, r.input_json->'workflow'->>'name', '')::text AS workflow_name,
+       coalesce(jsonb_path_query_first(r.input_json, '$.workflow.nodes[*] ? (@.id == $node).label', jsonb_build_object('node', t.node_id)) #>> '{}', '')::text AS step_label,
+       coalesce(r.input_json->'workflow', '{}'::jsonb)::jsonb AS workflow,
+       EXISTS (SELECT 1 FROM run_nodes rn WHERE rn.org_id = t.org_id AND rn.run_id = t.run_id AND rn.node_id = t.node_id
+               AND rn.status = 'waiting' AND rn.state_json #>> '{waiting,approvalId}' = t.id)::bool AS waiting
+FROM tool_approval_requests t
+JOIN runs r ON r.id = t.run_id AND r.org_id = t.org_id
+LEFT JOIN workflow_versions v ON v.org_id = r.org_id AND v.id = r.workflow_version_id
+LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
+WHERE t.id = sqlc.arg(id) AND t.org_id = sqlc.arg(org_id);
+
+-- The steps of a run that finished before a moment, latest first, with the total.
+-- name: ListRunStepsFinishedBefore :many
+SELECT node_id, status, finished_at, count(*) OVER ()::int AS total
+FROM run_nodes
+WHERE org_id = sqlc.arg(org_id) AND run_id = sqlc.arg(run_id) AND node_id <> sqlc.arg(node_id)
+  AND finished_at IS NOT NULL AND finished_at <= sqlc.arg(before)::timestamptz
+ORDER BY finished_at DESC, node_id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- Earlier answers to the same step across the workflow's last 200 runs.
+-- name: CountEarlierToolDecisions :one
+WITH recent AS (
+  SELECT r.id FROM runs r
+  WHERE r.org_id = sqlc.arg(org_id) AND r.workflow_id = sqlc.arg(workflow_id)::text
+  ORDER BY r.created_at DESC, r.id DESC
+  LIMIT 200
+)
+SELECT count(*) FILTER (WHERE t.status = 'approved')::int AS approved,
+       count(*) FILTER (WHERE t.status = 'denied')::int AS denied
+FROM tool_approval_requests t
+JOIN recent ON t.run_id = recent.id
+WHERE t.org_id = sqlc.arg(org_id) AND t.node_id = sqlc.arg(node_id) AND t.id <> sqlc.arg(id);
+
+-- name: ListMemberEmails :many
+SELECT user_id, coalesce(email, '')::text AS email FROM org_members
+WHERE org_id = sqlc.arg(org_id) AND user_id = ANY(sqlc.arg(user_ids)::text[]);
+
+-- A publish request's name: the live workflow's, else the draft's.
+-- name: ListPublishRequestNames :many
+SELECT pr.id, coalesce(w.name, d.document->>'name', '')::text AS name
+FROM publish_requests pr
+LEFT JOIN workflows w ON w.org_id = pr.org_id AND w.id = pr.workflow_id
+LEFT JOIN workflow_drafts d ON w.id IS NULL AND d.org_id = pr.org_id AND d.id = pr.draft_id
+WHERE pr.org_id = sqlc.arg(org_id) AND pr.id = ANY(sqlc.arg(ids)::text[]);

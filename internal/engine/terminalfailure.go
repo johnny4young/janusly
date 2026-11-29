@@ -159,7 +159,7 @@ func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr erro
 		if wf == nil {
 			wf, _, _ = workflowFromRunInput(run.InputJson)
 		}
-		if wf != nil && run.Status == "running" && nodeFailureHandled(wf, claim.NodeID) {
+		if wf != nil && run.Status == "running" && NodeFailureHandled(wf, claim.NodeID) {
 			handled = true
 			handledPayload := map[string]any{"error": serr, "attempt": claim.Attempt, "handled": true}
 			handledJSON, err := json.Marshal(handledPayload)

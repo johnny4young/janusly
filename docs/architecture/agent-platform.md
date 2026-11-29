@@ -507,10 +507,32 @@ history) and `needsYou` (a person step or a tool approval a person with
 editor rank may decide, never one they caused),
 plus agent lanes from `agent.*` and `multi_agent.*` events and run totals.
 `GET /needs-you` lists, for the signed-in person, tool approvals they did not
-cause, approval and form steps (both with `runs.start` and `runs.read`) and agent publish
+cause, approval and form steps (both with `runs.start` and `runs.read`), agent publish
 requests (with `workflows.write`, and not to the people a second-person rule
-excludes). Both are in the versioned contract (`/v1/runs/{runId}/map`,
-`/v1/needs-you`). A lane step carries only its type, time and the string or
+excludes), agent gates (with `agents.read` and `agents.write`) and recovery
+patches awaiting approval at the case's current revision (with
+`recovery.read`, `recovery.write` and `runs.read`, never to the creator of an
+agent that prepared the patch or its validation). Every item is one the
+viewer may decide. Each carries a `title` from the workflow's own data (an
+approval's title, the step label, the tool or the workflow name), the
+`workflowName`, a `requester` (`person`, `agent` or `system`, named only when
+the viewer holds `members.read` or `agents.read`), `since`, `expiresAt` and
+`onTimeout`; items with a deadline come first, soonest on top, then the
+oldest. `decidedToday` counts decisions taken since `dayStart` (the caller's
+start of day, at most 48 hours back; midnight UTC by default) on tool
+approvals, publish requests, agent gates, recovery approvals and person steps
+a member resumed, split between the viewer and others.
+`GET /needs-you/tool-approvals/{approvalId}` (`runs.read`) returns one tool
+approval as an approver reviews it: the parameters masked when the request
+was raised and their digest, `canDecide`, the eligible `approvers` (null in
+an organization without member rows), the `excluded` people with a reason
+(`started_run`, `saved_version`, `owns_agent`, `acted_in_run`), `ifDenied`
+(`error_path` when the step has an on-error edge, else `run_fails`; a denial
+is never retried), the latest 20 steps the run finished before the request
+with their tool and whether it writes, and the approved and denied counts
+for the same step across the workflow's last 200 runs. All of these are in
+the versioned contract (`/v1/runs/{runId}/map`, `/v1/needs-you`,
+`/v1/needs-you/tool-approvals/{approvalId}`). A lane step carries only its type, time and the string or
 integer fields `tool`, `status`, `agent` (a crew agent's `name`) and
 `iteration`. A lane keeps its latest 200 events; `truncated` says it dropped
 older ones, and the Agents tab says so.

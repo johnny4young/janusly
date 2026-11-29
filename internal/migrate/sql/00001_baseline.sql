@@ -3888,4 +3888,11 @@ CREATE INDEX agent_session_gates_content_idx ON public.agent_session_gates (crea
 
 CREATE INDEX agent_session_events_run_idx ON public.agent_session_events (org_id, (janusly_refs->>'runId')) WHERE (janusly_refs->>'runId') IS NOT NULL;
 
+-- The decision inbox counts the day's decisions per organization.
+CREATE INDEX tool_approval_requests_org_decided_idx ON public.tool_approval_requests (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
+CREATE INDEX publish_requests_org_decided_idx ON public.publish_requests (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
+CREATE INDEX agent_session_gates_org_decided_idx ON public.agent_session_gates (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
+CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants (org_id, created_at) INCLUDE (granted_by);
+CREATE INDEX run_actors_resume_acted_idx ON public.run_actors (acted_at) WHERE role = 'resume';
+
 -- +goose StatementEnd

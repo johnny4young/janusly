@@ -1,5 +1,11 @@
 package contract
 
+import (
+	"maps"
+
+	"github.com/johnny4young/janusly/internal/domain"
+)
+
 var runStatusSchema = map[string]any{"type": "string", "enum": []any{"created", "running", "waiting", "succeeded", "failed", "cancelled", "timed_out"}}
 var runOutcomeSchema = map[string]any{"enum": []any{nil, "semantic_violation", "semantic_quarantined", "semantic_recovering", "semantic_recovered", "semantic_accepted_loss"}}
 var validationEvidenceSchema = map[string]any{"enum": []any{nil, "static", "writes_skipped", "provider_simulated", "live_canary"}}
@@ -143,23 +149,78 @@ var agentGateDecision = closedObj(map[string]any{
 	"gate": closedObj(map[string]any{"id": str(), "status": strEnum([]string{"approved", "denied"})}, "id", "status"),
 }, "gate")
 
+// decisionActor is who asked for a decision; name is null when the viewer may
+// not read members or agent clients, or the id is unknown.
+var decisionActor = closedObj(map[string]any{
+	"kind": strEnum(domain.ActorKinds), "id": nullableString(), "name": nullableString(),
+}, "kind", "id", "name")
+
+// inboxItem adds what every inbox row renders: a title from the workflow's own
+// data, the workflow name, who asked, since when, and when it closes.
+func inboxItem(props map[string]any, required ...string) Schema {
+	common := map[string]any{
+		"title": str(), "workflowName": nullableString(), "requester": decisionActor,
+		"since": str(), "expiresAt": nullableString(), "onTimeout": nullableStrEnum(domain.DecisionTimeouts),
+	}
+	maps.Copy(common, props)
+	return closedObj(common, append(required, "kind", "title", "workflowName", "requester", "since", "expiresAt", "onTimeout")...)
+}
+
 var needsYouItem = map[string]any{"oneOf": []any{
-	closedObj(map[string]any{
+	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "tool_approval"}, "id": str(), "runId": str(), "nodeId": str(),
-		"workflowId": str(), "tool": str(), "expiresAt": str(),
-	}, "kind", "id", "runId", "nodeId", "workflowId", "tool", "expiresAt"),
-	closedObj(map[string]any{
+		"workflowId": str(), "tool": str(),
+	}, "id", "runId", "nodeId", "workflowId", "tool"),
+	inboxItem(map[string]any{
 		"kind": strEnum([]string{"approval", "human_form"}), "runId": str(), "nodeId": str(),
 		"workflowId": str(), "since": nullableString(),
-	}, "kind", "runId", "nodeId", "workflowId", "since"),
-	closedObj(map[string]any{
+	}, "runId", "nodeId", "workflowId"),
+	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "publish_request"}, "id": str(), "workflowId": str(),
-		"reasons": arr(str()), "requestedBy": str(), "expiresAt": str(),
-	}, "kind", "id", "workflowId", "reasons", "requestedBy", "expiresAt"),
-	closedObj(map[string]any{
+		"reasons": arr(str()), "requestedBy": str(),
+	}, "id", "workflowId", "reasons", "requestedBy"),
+	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "agent_gate"}, "id": str(), "sessionId": str(), "tool": str(),
-		"agentClientName": str(), "expiresAt": str(),
-	}, "kind", "id", "sessionId", "tool", "agentClientName", "expiresAt"),
+		"agentClientName": str(),
+	}, "id", "sessionId", "tool", "agentClientName"),
+	inboxItem(map[string]any{
+		"kind": map[string]any{"const": "recovery_patch"}, "id": str(), "runId": str(), "nodeId": str(),
+		"workflowId": nullableString(),
+	}, "id", "runId", "nodeId", "workflowId"),
 }}
 
-var needsYou = closedObj(map[string]any{"items": arr(needsYouItem)}, "items")
+// Items are sorted by deadline, then oldest first; decidedToday counts every
+// decision people took in the organization since the start of the day.
+var needsYou = closedObj(map[string]any{
+	"items": arr(needsYouItem),
+	"decidedToday": closedObj(map[string]any{
+		"since": str(), "byYou": countT(), "byOthers": countT(),
+	}, "since", "byYou", "byOthers"),
+}, "items", "decidedToday")
+
+// One tool approval in decision order: the exact masked call, who may decide
+// it, what a denial leads to and what the run did first.
+var toolApprovalDecision = closedObj(map[string]any{
+	"approval": closedObj(map[string]any{
+		"id": str(), "runId": str(), "nodeId": str(), "workflowId": str(), "workflowName": nullableString(),
+		"title": str(), "tool": str(), "status": strEnum([]string{"pending", "approved", "denied", "expired"}),
+		"params": map[string]any{}, "maskedPaths": arr(str()), "paramsDigest": str(),
+		"createdAt": str(), "expiresAt": str(), "onTimeout": strEnum([]string{"auto_reject"}),
+		"decidedAt": nullableString(), "decidedBy": nullable(decisionActor), "requester": decisionActor,
+	}, "id", "runId", "nodeId", "workflowId", "workflowName", "title", "tool", "status", "params", "maskedPaths",
+		"paramsDigest", "createdAt", "expiresAt", "onTimeout", "decidedAt", "decidedBy", "requester"),
+	"canDecide": boolT(),
+	"approvers": nullable(arr(decisionActor)),
+	"excluded": arr(closedObj(map[string]any{
+		"actor": decisionActor, "reason": strEnum(domain.DecisionExclusionReasons),
+	}, "actor", "reason")),
+	"ifDenied": strEnum(domain.DecisionDeniedOutcomes),
+	"priorSteps": closedObj(map[string]any{
+		"steps": arr(closedObj(map[string]any{
+			"nodeId": str(), "title": str(), "tool": nullableString(), "writes": boolT(),
+			"status": runNodeStatus(), "finishedAt": str(),
+		}, "nodeId", "title", "tool", "writes", "status", "finishedAt")),
+		"total": countT(),
+	}, "steps", "total"),
+	"earlierDecisions": closedObj(map[string]any{"approved": countT(), "denied": countT()}, "approved", "denied"),
+}, "approval", "canDecide", "approvers", "excluded", "ifDenied", "priorSteps", "earlierDecisions")

@@ -199,19 +199,29 @@ func toolApprovalWaiting(row store.ToolApprovalRequest) executors.Waiting {
 	return executors.Waiting{Reason: "Waiting for human approval", Metadata: metadata, WakeAt: &deadline}
 }
 
-// eligibleApprovers counts members who may decide: they can start runs and
-// did not cause this execution. An org without member rows (local headers
-// mode) reports unknown rather than nobody.
+// eligibleApprovers counts the members EligibleApprovers lists; an org
+// without member rows (local headers mode) reports unknown rather than nobody.
 func eligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requesters []string) (pgtype.Int4, error) {
+	members, known, err := EligibleApprovers(ctx, q, orgID, requesters)
+	if err != nil || !known {
+		return pgtype.Int4{}, err
+	}
+	return pgtype.Int4{Int32: int32(len(members)), Valid: true}, nil
+}
+
+// EligibleApprovers lists the members who may decide a tool approval: editor
+// rank with runs.start, and not among the requesters. known is false for an
+// org without member rows.
+func EligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requesters []string) ([]store.ListOrgMembersRow, bool, error) {
 	members, err := q.ListOrgMembers(ctx, orgID)
 	if err != nil {
-		return pgtype.Int4{}, fmt.Errorf("list members for tool approval: %w", err)
+		return nil, false, fmt.Errorf("list members for tool approval: %w", err)
 	}
 	if len(members) == 0 {
-		return pgtype.Int4{}, nil
+		return nil, false, nil
 	}
 	canDecide := map[string]bool{}
-	count := int32(0)
+	eligible := []store.ListOrgMembersRow{}
 	for _, member := range members {
 		if slices.Contains(requesters, member.UserID) {
 			continue
@@ -220,22 +230,22 @@ func eligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requ
 		if !seen {
 			role, err := auth.ResolveRoleFromMembership(ctx, q, orgID, member.Role, auth.ModeSupabase)
 			if err != nil {
-				return pgtype.Int4{}, err
+				return nil, false, err
 			}
 			if role != nil && auth.Rank[role.InheritsFrom] >= auth.Rank[auth.RoleEditor] {
 				permissions, err := auth.EffectivePermissions(ctx, q, orgID, role)
 				if err != nil {
-					return pgtype.Int4{}, err
+					return nil, false, err
 				}
 				allowed = permissions["runs.start"]
 			}
 			canDecide[member.Role] = allowed
 		}
 		if allowed {
-			count++
+			eligible = append(eligible, member)
 		}
 	}
-	return pgtype.Int4{Int32: count, Valid: true}, nil
+	return eligible, true, nil
 }
 
 // ToolApprovalDecision is one approver's answer to one request.

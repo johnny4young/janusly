@@ -1,15 +1,13 @@
 // Package runmap serves the read models behind the run map: per-step state,
-// time, cost, a stuck signal and agent lanes for one run, and the decisions
-// waiting on the viewer across the organization.
+// time, cost, a stuck signal and agent lanes for one run, and the decision
+// inbox: what waits on the viewer across the organization and one decision's detail.
 package runmap
 
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +16,6 @@ import (
 
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/httpkit"
-	"github.com/johnny4young/janusly/internal/publishgate"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -62,6 +59,12 @@ func Mount(mux *http.ServeMux, deps Deps) {
 	})
 	deps.Routes.Route(mux, "GET /v1/needs-you", inbox, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
 		httpkit.WriteVersioned(w, rc.ID, s.needsYou(r, rc))
+	})
+	deps.Routes.Route(mux, "GET /needs-you/tool-approvals/{approvalId}", read, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
+		httpkit.WriteUnversioned(w, s.toolApprovalDecision(r, rc))
+	})
+	deps.Routes.Route(mux, "GET /v1/needs-you/tool-approvals/{approvalId}", read, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
+		httpkit.WriteVersioned(w, rc.ID, s.toolApprovalDecision(r, rc))
 	})
 }
 
@@ -107,9 +110,10 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 		totals["tokens"] = totals["tokens"].(int64) + cost.Tokens
 	}
 	typical := s.typicalDurations(r, rc, runID, nodes)
+	granted, decider := s.grant(r, rc)
 	permissions := map[string]bool{}
-	if run.Status == "running" && !run.ReplayMode.Valid {
-		permissions = s.deciderPermissions(r, rc)
+	if decider && run.Status == "running" && !run.ReplayMode.Valid {
+		permissions = granted
 	}
 	pending, err := q.ListPendingToolApprovalRequesters(ctx, store.ListPendingToolApprovalRequestersParams{OrgID: rc.OrgID, RunID: runID})
 	if err != nil {
@@ -130,7 +134,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	// Sessions name agent clients, so only viewers with agents.read see them.
 	var linked []store.ListAgentSessionsForRunRow
-	if s.viewerHolds(r, rc, "agents.read") {
+	if granted["agents.read"] {
 		linked, err = q.ListAgentSessionsForRun(ctx, store.ListAgentSessionsForRunParams{OrgID: rc.OrgID, RunID: runID})
 		if err != nil {
 			return internalError()
@@ -310,169 +314,6 @@ func laneStep(event store.ListRunAgentEventsRow) map[string]any {
 	}
 	return step
 }
-
-// viewerHolds reports whether the viewer's live grant includes permission,
-// resolved the way the route gate resolves it.
-func (s *service) viewerHolds(r *http.Request, rc httpkit.Request, permission string) bool {
-	if rc.Auth == nil {
-		return false
-	}
-	q := store.New(s.pool)
-	role, err := auth.ResolveRoleFromMembership(r.Context(), q, rc.OrgID, rc.Auth.MembershipRole, rc.Auth.Mode)
-	if err != nil || role == nil {
-		return false
-	}
-	permissions, err := auth.EffectivePermissions(r.Context(), q, rc.OrgID, role)
-	return err == nil && permissions[permission]
-}
-
-// deciderPermissions is the viewer's grant when they can decide at all: a
-// person with at least editor rank, as every decision route requires.
-func (s *service) deciderPermissions(r *http.Request, rc httpkit.Request) map[string]bool {
-	if rc.Auth == nil || !auth.IsPersonMode(rc.Auth.Mode) {
-		return map[string]bool{}
-	}
-	q := store.New(s.pool)
-	role, err := auth.ResolveRoleFromMembership(r.Context(), q, rc.OrgID, rc.Auth.MembershipRole, rc.Auth.Mode)
-	if err != nil || role == nil || auth.Rank[role.InheritsFrom] < auth.Rank[auth.RoleEditor] {
-		return map[string]bool{}
-	}
-	permissions, err := auth.EffectivePermissions(r.Context(), q, rc.OrgID, role)
-	if err != nil || permissions == nil {
-		return map[string]bool{}
-	}
-	return permissions
-}
-
-// needsYou lists the decisions waiting on the viewer: tool approvals they did
-// not cause, approval and form steps (runs.start and runs.read, since each
-// names a run), and agent publish requests.
-func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
-	ctx := r.Context()
-	q := store.New(s.pool)
-	permissions := s.deciderPermissions(r, rc)
-	items := []map[string]any{}
-	if permissions["runs.start"] && permissions["runs.read"] {
-		approvals, err := q.ListPendingToolApprovalsForOrg(ctx, store.ListPendingToolApprovalsForOrgParams{OrgID: rc.OrgID, Viewer: rc.UserID})
-		if err != nil {
-			return internalError()
-		}
-		for _, row := range approvals {
-			items = append(items, map[string]any{"kind": "tool_approval", "id": row.ID, "runId": row.RunID,
-				"nodeId": row.NodeID, "workflowId": row.WorkflowID, "tool": row.Tool,
-				"expiresAt": row.ExpiresAt.UTC().Format(time.RFC3339)})
-		}
-		steps, err := q.ListWaitingPersonStepsForOrg(ctx, rc.OrgID)
-		if err != nil {
-			return internalError()
-		}
-		for _, row := range steps {
-			items = append(items, map[string]any{"kind": row.Kind, "runId": row.RunID, "nodeId": row.NodeID,
-				"workflowId": row.WorkflowID, "since": optionalTime(row.StartedAt)})
-		}
-	}
-	if permissions["workflows.write"] {
-		requests, err := q.ListPublishRequests(ctx, store.ListPublishRequestsParams{OrgID: rc.OrgID, FilterStatus: publishgate.OptionalText("pending")})
-		if err != nil {
-			return internalError()
-		}
-		secondPerson, err := s.secondPersonRequired(r, rc)
-		if err != nil {
-			secondPerson = true
-		}
-		var creators map[string]string
-		if secondPerson {
-			creators = s.agentCreators(r, rc, requests)
-		}
-		now := s.now()
-		for _, row := range requests {
-			if row.RequestedBy == rc.UserID || !now.Before(row.ExpiresAt) {
-				continue
-			}
-			if secondPerson && accountableFor(rc.UserID, row, creators) {
-				continue
-			}
-			reasons := row.Reasons
-			if reasons == nil {
-				reasons = []string{}
-			}
-			items = append(items, map[string]any{"kind": "publish_request", "id": row.ID, "workflowId": row.WorkflowID,
-				"reasons": reasons, "requestedBy": row.RequestedBy, "expiresAt": row.ExpiresAt.UTC().Format(time.RFC3339)})
-		}
-	}
-	if permissions["agents.write"] && permissions["agents.read"] {
-		// Under the second-person rule a creator is never offered their own
-		// client's gates; filtered in the query so they cannot crowd the page.
-		secondPerson, err := s.secondPersonRequired(r, rc)
-		exclude := pgtype.Text{String: rc.UserID, Valid: secondPerson || err != nil}
-		gates, err := q.ListPendingAgentGatesForOrg(ctx, store.ListPendingAgentGatesForOrgParams{
-			OrgID: rc.OrgID, Now: s.now().UTC(), ExcludeCreator: exclude,
-		})
-		if err != nil {
-			return internalError()
-		}
-		for _, gate := range gates {
-			items = append(items, map[string]any{"kind": "agent_gate", "id": gate.ID, "sessionId": gate.SessionID,
-				"tool": gate.Tool, "agentClientName": gate.AgentClientName, "expiresAt": gate.ExpiresAt.UTC().Format(time.RFC3339)})
-		}
-	}
-	return httpkit.OK(map[string]any{"items": items})
-}
-
-// secondPersonRequired and accountableFor mirror the approval route, so the
-// inbox never offers a decision that route would refuse.
-func (s *service) secondPersonRequired(r *http.Request, rc httpkit.Request) (bool, error) {
-	raw, err := store.New(s.pool).GetOrgConfigValue(r.Context(), store.GetOrgConfigValueParams{OrgID: rc.OrgID, Key: secondPersonKey})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var required bool
-	return json.Unmarshal(raw, &required) == nil && required, nil
-}
-
-// accountableFor fails closed: a drafting agent whose creator is unknown
-// counts as the viewer's.
-func accountableFor(viewer string, row store.PublishRequest, creators map[string]string) bool {
-	if row.OnBehalfOf == viewer || row.DraftedBy == viewer {
-		return true
-	}
-	clientID, ok := strings.CutPrefix(row.DraftedBy, "agent:")
-	if !ok {
-		return false
-	}
-	creator, known := creators[clientID]
-	return !known || creator == viewer
-}
-
-// agentCreators reads the creators of every drafting agent in one query.
-func (s *service) agentCreators(r *http.Request, rc httpkit.Request, requests []store.PublishRequest) map[string]string {
-	seen := map[string]struct{}{}
-	for _, row := range requests {
-		if clientID, ok := strings.CutPrefix(row.DraftedBy, "agent:"); ok {
-			seen[clientID] = struct{}{}
-		}
-	}
-	creators := map[string]string{}
-	if len(seen) == 0 {
-		return creators
-	}
-	ids := slices.Collect(maps.Keys(seen))
-	rows, err := store.New(s.pool).ListAgentClientCreators(r.Context(), store.ListAgentClientCreatorsParams{OrgID: rc.OrgID, Ids: ids})
-	if err != nil {
-		return creators
-	}
-	for _, row := range rows {
-		creators[row.ID] = row.CreatedBy
-	}
-	return creators
-}
-
-// secondPersonKey is publishrequests.SecondPersonKey; feature packages do not
-// import each other.
-const secondPersonKey = "agents.publishRequiresSecondPerson"
 
 func optionalText(value pgtype.Text) any {
 	if !value.Valid || value.String == "" {

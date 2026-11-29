@@ -2,11 +2,16 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isShape } from "../../guards"
+import { arrayOf, isInteger, isShape, isString, shape } from "../../guards"
 import { isNeedsYouItem } from "./NeedsYouItem"
 
 export function isNeedsYou(value: unknown): value is Api.NeedsYou {
   return isShape(value, {
+    decidedToday: shape({
+      byOthers: isInteger,
+      byYou: isInteger,
+      since: isString,
+    }),
     items: arrayOf(isNeedsYouItem),
   })
 }

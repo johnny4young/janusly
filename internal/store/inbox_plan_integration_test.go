@@ -45,6 +45,7 @@ func TestNeedsYouToolApprovalsUseTheOrganizationIndex(t *testing.T) {
 		 FROM generate_series(1, 20000) g`,
 		`ANALYZE runs`, `ANALYZE tool_approval_requests`,
 		`PREPARE inbox_plan AS ` + listPendingToolApprovalsForOrg,
+		`PREPARE decided_plan AS ` + countDecisionsSince,
 	} {
 		if _, err := tx.Exec(ctx, seed); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -66,5 +67,21 @@ func TestNeedsYouToolApprovalsUseTheOrganizationIndex(t *testing.T) {
 	})
 	if !slices.Contains(indexes, "tool_approval_requests_org_pending_idx") {
 		t.Fatalf("inbox plan does not use the organization index: %v", indexes)
+	}
+	// The day's decided counts read one organization's recent decisions only.
+	if err := tx.QueryRow(ctx, `EXPLAIN (FORMAT JSON) EXECUTE decided_plan('viewer', 'plan-org-7', now() - interval '1 day')`).Scan(&planJSON); err != nil {
+		t.Fatalf("explain decided: %v", err)
+	}
+	if err := json.Unmarshal(planJSON, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	indexes = nil
+	walkPlan(parsed[0]["Plan"].(map[string]any), func(node map[string]any) {
+		if name, _ := node["Index Name"].(string); name != "" {
+			indexes = append(indexes, name)
+		}
+	})
+	if !slices.Contains(indexes, "tool_approval_requests_org_decided_idx") {
+		t.Fatalf("decided counts do not use the organization index: %v", indexes)
 	}
 }

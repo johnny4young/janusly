@@ -46,7 +46,7 @@ ORDER BY created_at
 LIMIT 50;
 
 -- name: ListPendingAgentGatesForOrg :many
-SELECT g.id, g.session_id, g.tool, g.expires_at, c.created_by AS client_created_by, c.name AS agent_client_name
+SELECT g.id, g.session_id, g.tool, g.expires_at, g.created_at, c.id AS agent_client_id, c.created_by AS client_created_by, c.name AS agent_client_name
 FROM agent_session_gates g
 JOIN agent_clients c ON c.org_id = g.org_id AND c.id = g.agent_client_id
 WHERE g.org_id = sqlc.arg(org_id) AND g.status = 'pending' AND g.expires_at > sqlc.arg(now)::timestamptz

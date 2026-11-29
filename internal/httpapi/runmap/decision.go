@@ -1,0 +1,182 @@
+package runmap
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/engine"
+	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/store"
+)
+
+const maxPriorSteps = 20
+
+// toolApprovalDecision is one tool approval as an approver reviews it. The
+// parameters were masked when the request was raised; the digest binds the
+// decision to them.
+func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) httpkit.Result {
+	ctx := r.Context()
+	q := store.New(s.pool)
+	row, err := q.GetToolApprovalDecision(ctx, store.GetToolApprovalDecisionParams{ID: r.PathValue("approvalId"), OrgID: rc.OrgID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return httpkit.Error(http.StatusNotFound, "tool_approval_not_found", "Tool approval not found", nil)
+	}
+	if err != nil {
+		return internalError()
+	}
+	workflow, err := engine.WorkflowSnapshot(row.Workflow)
+	if err != nil {
+		workflow = &domain.Workflow{}
+	}
+	var params struct {
+		Values any      `json:"values"`
+		Masked []string `json:"masked"`
+	}
+	_ = json.Unmarshal(row.ParamsJson, &params)
+	if params.Masked == nil {
+		params.Masked = []string{}
+	}
+	status := row.Status
+	if status == "pending" && !s.now().Before(row.ExpiresAt) {
+		status = "expired"
+	}
+	permissions, decider := s.grant(r, rc)
+	live := status == "pending" && row.ConsumedAt == nil && row.Waiting && row.RunStatus == "running" && !row.Replay
+	canDecideNow := live && decider && canDecide("tool_approval", permissions, row.RequesterIds, rc.UserID)
+
+	approvers, known, err := engine.EligibleApprovers(ctx, q, rc.OrgID, row.RequesterIds)
+	if err != nil {
+		return internalError()
+	}
+	ids := append([]string{row.StartedBy, row.DecidedBy.String}, row.RequesterIds...)
+	for _, member := range approvers {
+		ids = append(ids, member.UserID)
+	}
+	names, err := s.loadNames(r, rc, permissions, ids)
+	if err != nil {
+		return internalError()
+	}
+	var approverViews any
+	if known {
+		views := make([]map[string]any, 0, len(approvers))
+		for _, member := range approvers {
+			views = append(views, names.actor(member.UserID))
+		}
+		approverViews = views
+	}
+	creators, err := s.creatorsOf(ctx, rc.OrgID, row.RequesterIds)
+	if err != nil {
+		return internalError()
+	}
+	steps, total, err := s.priorSteps(r, rc, row, workflow)
+	if err != nil {
+		return internalError()
+	}
+	earlier, err := q.CountEarlierToolDecisions(ctx, store.CountEarlierToolDecisionsParams{
+		OrgID: rc.OrgID, WorkflowID: row.WorkflowID, NodeID: row.NodeID, ID: row.ID,
+	})
+	if err != nil {
+		return internalError()
+	}
+	var decidedBy any
+	if row.DecidedBy.Valid {
+		decidedBy = names.actor(row.DecidedBy.String)
+	}
+	ifDenied := domain.DeniedRunFails
+	if engine.NodeFailureHandled(workflow, row.NodeID) {
+		ifDenied = domain.DeniedErrorPath
+	}
+	return httpkit.OK(map[string]any{
+		"approval": map[string]any{
+			"id": row.ID, "runId": row.RunID, "nodeId": row.NodeID, "workflowId": row.WorkflowID,
+			"workflowName": optionalString(row.WorkflowName), "title": cmp.Or(row.StepLabel, row.Tool),
+			"tool": row.Tool, "status": status, "params": params.Values, "maskedPaths": params.Masked,
+			"paramsDigest": row.ParamsDigest, "createdAt": optionalTime(&row.CreatedAt), "expiresAt": optionalTime(&row.ExpiresAt),
+			"onTimeout": "auto_reject", "decidedAt": optionalTime(row.DecidedAt), "decidedBy": decidedBy,
+			"requester": names.actor(row.StartedBy),
+		},
+		"canDecide":        canDecideNow,
+		"approvers":        approverViews,
+		"excluded":         excluded(row, names, creators),
+		"ifDenied":         ifDenied,
+		"priorSteps":       map[string]any{"steps": steps, "total": total},
+		"earlierDecisions": map[string]any{"approved": earlier.Approved, "denied": earlier.Denied},
+	})
+}
+
+// excluded names the people the request refuses and why, most specific
+// reason first. creators maps each requesting agent to its creator.
+func excluded(row store.GetToolApprovalDecisionRow, names names, creators map[string]string) []map[string]any {
+	owners := map[string]bool{}
+	for _, creator := range creators {
+		owners[creator] = true
+	}
+	out := []map[string]any{}
+	for _, id := range row.RequesterIds {
+		if domain.ActorKindOf(id) != domain.ActorPerson {
+			continue
+		}
+		reason := domain.ExcludedActedInRun
+		switch {
+		case id == row.StartedBy:
+			reason = domain.ExcludedStartedRun
+		case id == row.VersionSavedBy:
+			reason = domain.ExcludedSavedVersion
+		case owners[id]:
+			reason = domain.ExcludedOwnsAgent
+		}
+		out = append(out, map[string]any{"actor": names.actor(id), "reason": reason})
+	}
+	return out
+}
+
+// priorSteps is what the run did before the call, oldest first: each step's
+// tool and whether that tool writes.
+func (s *service) priorSteps(r *http.Request, rc httpkit.Request, row store.GetToolApprovalDecisionRow, workflow *domain.Workflow) ([]map[string]any, int32, error) {
+	rows, err := store.New(s.pool).ListRunStepsFinishedBefore(r.Context(), store.ListRunStepsFinishedBeforeParams{
+		OrgID: rc.OrgID, RunID: row.RunID, NodeID: row.NodeID, Before: row.CreatedAt, PageLimit: maxPriorSteps,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	nodes := map[string]domain.Node{}
+	for _, node := range workflow.Nodes {
+		nodes[node.ID] = node
+	}
+	registry := executors.SharedToolRegistry()
+	steps := make([]map[string]any, len(rows))
+	var total int32
+	for index, step := range rows {
+		total = step.Total
+		node := nodes[step.NodeID]
+		view := map[string]any{
+			"nodeId": step.NodeID, "title": cmp.Or(strings.TrimSpace(node.Label), step.NodeID), "tool": nil,
+			"writes": false, "status": step.Status, "finishedAt": optionalTime(step.FinishedAt),
+		}
+		if tool, input := stepTool(node); tool != "" {
+			view["tool"] = tool
+			view["writes"] = executors.ToolCallWriteSide(registry, tool, input)
+		}
+		steps[len(rows)-1-index] = view
+	}
+	return steps, total, nil
+}
+
+func stepTool(node domain.Node) (string, map[string]any) {
+	switch node.Type {
+	case "http":
+		return "http.request", node.Config
+	case "tool":
+		name, _ := node.Config["tool"].(string)
+		input, _ := node.Config["input"].(map[string]any)
+		return name, input
+	}
+	return "", nil
+}
