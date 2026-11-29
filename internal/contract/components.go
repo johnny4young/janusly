@@ -125,6 +125,8 @@ var Components = []Component{
 	{"WorkflowBriefCompilation", workflowBriefCompilation},
 	{"WorkflowCapabilityBinding", workflowCapabilityBinding},
 	{"WorkflowBindingReport", workflowBindingReport},
+	{"WorkflowAuthorityChange", workflowAuthorityChange},
+	{"WorkflowProposalChanges", workflowProposalChanges},
 	{"WorkflowProposalResponse", workflowProposalResponse},
 	{"AuthoringMCPInputField", authoringMCPInputField},
 	{"AuthoringCapabilities", authoringCapabilities},

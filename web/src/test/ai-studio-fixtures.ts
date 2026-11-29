@@ -87,6 +87,8 @@ export function workflowProposal(overrides: Partial<WorkflowProposalResponse> = 
         edgesBefore: 0,
         edgesAfter: 0,
       },
+      authorityChange: { rows: [] },
+      changes: { entries: [], truncated: false },
       applicable: true,
     },
     ...overrides,

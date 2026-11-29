@@ -87,6 +87,8 @@ function validProposal(): WorkflowProposalResponse {
         edgesBefore: 0,
         edgesAfter: 0,
       },
+      authorityChange: { rows: [] },
+      changes: { entries: [], truncated: false },
       applicable: true,
     },
   }

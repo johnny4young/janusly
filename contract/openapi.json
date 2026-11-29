@@ -6289,6 +6289,82 @@
         ],
         "type": "object"
       },
+      "WorkflowAuthorityChange": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "added": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                },
+                "after": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "before": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kept": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                },
+                "kind": {
+                  "enum": [
+                    "write_effects",
+                    "approvals",
+                    "credentials",
+                    "agent_writes"
+                  ],
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "none",
+                    "unchanged",
+                    "added",
+                    "removed",
+                    "replaced"
+                  ],
+                  "type": "string"
+                },
+                "removed": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "before",
+                "after",
+                "added",
+                "removed",
+                "kept",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      },
       "WorkflowBindingReport": {
         "additionalProperties": false,
         "properties": {
@@ -7176,6 +7252,94 @@
         ],
         "type": "object"
       },
+      "WorkflowProposalChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "fields": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "masked": {
+                        "type": "boolean"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "before",
+                      "after",
+                      "masked"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "fieldsTruncated": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "enum": [
+                    "step_added",
+                    "approval_added",
+                    "step_changed",
+                    "step_removed",
+                    "approval_removed"
+                  ],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "nodeType": {
+                  "type": "string"
+                },
+                "upstream": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "nodeId",
+                "nodeType",
+                "label",
+                "upstream",
+                "fields",
+                "fieldsTruncated"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "WorkflowProposalResponse": {
         "additionalProperties": false,
         "properties": {
@@ -7234,6 +7398,12 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "authorityChange": {
+                "$ref": "#/components/schemas/WorkflowAuthorityChange"
+              },
+              "changes": {
+                "$ref": "#/components/schemas/WorkflowProposalChanges"
               },
               "diff": {
                 "additionalProperties": false,
@@ -7325,6 +7495,8 @@
               "risks",
               "readiness",
               "diff",
+              "authorityChange",
+              "changes",
               "applicable"
             ],
             "type": "object"

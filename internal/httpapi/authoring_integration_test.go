@@ -514,3 +514,92 @@ func TestWorkflowProposalPreservesConfigurationOnlyIncompleteAIGraph(t *testing.
 		t.Fatalf("known incomplete graph should remain reviewable and blocked: %+v", res.body)
 	}
 }
+
+func proposalAuthorityRows(t *testing.T, proposal map[string]any) map[string]map[string]any {
+	t.Helper()
+	authority, _ := proposal["authorityChange"].(map[string]any)
+	rows, _ := authority["rows"].([]any)
+	out := map[string]map[string]any{}
+	for _, raw := range rows {
+		row := raw.(map[string]any)
+		out[row["kind"].(string)] = row
+	}
+	return out
+}
+
+func TestWorkflowProposalSummarizesAuthorityAgainstTheCanvas(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	h := newAPIHarnessWithoutWorkers(t)
+	prompt := "Call an HTTP API, transform the JSON, and uppercase one field with a backend tool"
+	canvas := map[string]any{"dslVersion": "1.0", "id": "canvas", "name": "Canvas", "nodes": []any{
+		map[string]any{"id": "start", "type": "noop", "config": map[string]any{}},
+		map[string]any{"id": "gate", "type": "approval", "config": map[string]any{"message": "Go?", "token": "sk-live-canvas-secret-1234567890"}},
+	}, "edges": []any{map[string]any{"from": "start", "to": "gate"}}}
+	res := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": prompt, "currentWorkflow": canvas}, "")
+	if res.status != http.StatusOK || res.body["mode"] != "fallback" {
+		t.Fatalf("proposal: %d %+v", res.status, res.body)
+	}
+	proposal := res.body["proposal"].(map[string]any)
+	rows := proposalAuthorityRows(t, proposal)
+	if len(rows) != 4 {
+		t.Fatalf("authority rows: %+v", proposal["authorityChange"])
+	}
+	approvals := rows["approvals"]
+	if approvals["before"] != float64(1) || approvals["after"] != float64(0) || approvals["reason"] != "removed" ||
+		fmt.Sprint(approvals["removed"]) != "[gate]" {
+		t.Fatalf("approvals row: %+v", approvals)
+	}
+	changes := proposal["changes"].(map[string]any)
+	entries := changes["entries"].([]any)
+	diff := proposal["diff"].(map[string]any)
+	added, removed := diff["nodesAdded"].([]any), diff["nodesRemoved"].([]any)
+	if len(entries) != len(added)+len(removed) || fmt.Sprint(removed) != "[gate start]" || changes["truncated"] != false {
+		t.Fatalf("changes and diff disagree: entries=%+v diff=%+v", entries, diff)
+	}
+	last := entries[len(entries)-1].(map[string]any)
+	if last["kind"] != "approval_removed" || last["nodeId"] != "gate" || fmt.Sprint(last["upstream"]) != "[start]" {
+		t.Fatalf("removed approval entry: %+v", last)
+	}
+	if raw, _ := json.Marshal(res.body); strings.Contains(string(raw), "sk-live-canvas-secret") {
+		t.Fatal("the canvas secret must never come back in the proposal")
+	}
+
+	unparsed := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": prompt, "currentWorkflow": map[string]any{
+		"nodes": []any{map[string]any{"id": 7, "type": "noop"}}, "edges": []any{},
+	}}, "")
+	unparsedProposal := unparsed.body["proposal"].(map[string]any)
+	if unparsed.status != http.StatusOK || len(proposalAuthorityRows(t, unparsedProposal)) != 0 ||
+		len(unparsedProposal["changes"].(map[string]any)["entries"].([]any)) != 0 {
+		t.Fatalf("an unparsed canvas has no baseline to compare: %d %+v", unparsed.status, unparsedProposal)
+	}
+}
+
+func TestWorkflowProposalAuthoritySummaryNeverShowsAGuardedEffect(t *testing.T) {
+	expanded := `{"dslVersion":"1.0","id":"expanded","name":"Expanded","outputs":{"result":"{{context.post.output}}"},"nodes":[{"id":"post","type":"http","config":{"url":"https://example.test/actions","method":"POST","body":{"action":"mutate"}}}],"edges":[]}`
+	simulator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, anthropicReply(expanded))
+	}))
+	t.Cleanup(simulator.Close)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	t.Setenv("JANUSLY_LOCAL_STACK", "true")
+	t.Setenv("JANUSLY_LOCAL_INTEGRATION_SIMULATOR", "true")
+	t.Setenv("JANUSLY_LLM_SIMULATED_PROVIDERS", "anthropic")
+	t.Setenv("JANUSLY_LLM_SIMULATOR_BASE_URL", simulator.URL)
+	h := newAPIHarnessWithoutWorkers(t)
+
+	res := h.call("POST", "/ai/workflow-proposals", map[string]any{
+		"prompt": "Every morning prepare a local summary of yesterday's orders without changing any external system",
+	}, "")
+	if res.status != http.StatusOK || res.body["providerGuarded"] != true {
+		t.Fatalf("effect expansion must be guarded: %d %+v", res.status, res.body)
+	}
+	proposal := res.body["proposal"].(map[string]any)
+	writes := proposalAuthorityRows(t, proposal)["write_effects"]
+	if writes == nil || writes["after"] != float64(0) || proposal["applicable"] != false {
+		t.Fatalf("guarded proposal must report the neutral graph: %+v", proposal["authorityChange"])
+	}
+	if raw, _ := json.Marshal(proposal); strings.Contains(string(raw), "example.test/actions") {
+		t.Fatal("a discarded provider effect must not reach the summary or the change list")
+	}
+}

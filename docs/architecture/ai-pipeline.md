@@ -151,6 +151,22 @@ transport retries. Best-effort audit failures never fail an otherwise valid copy
   inspected, never the original provider map: normalized identifiers,
   metadata, recovery policy, and editor positions cannot disagree with the
   draft copied by Apply.
+  Every proposal also says what authority Apply would change. `authorityChange`
+  has one row each for write effects (write-side tools, MCP writes, HTTP
+  writes and subworkflow delegations), approval steps, credentials (the
+  names publish requests list: named credentials and `{{secret.NAME}}`
+  references) and write-enabled agents, with
+  before and after counts, the added, removed and kept identities, and a reason
+  code (`none`, `unchanged`, `added`, `removed`, `replaced`) the UI words in
+  each locale. It is computed from the same catalog facts the binder checks the
+  brief with, after the provider guard, so a discarded graph never appears in
+  it. `changes` lists each added step or approval, changed step and removed
+  step with the steps that lead into it; a changed step carries a leaf-level
+  field diff (incoming wiring is one leaf, so rerouting around an approval
+  shows). Values under credential-shaped keys are masked unless they are only
+  `{{secret.NAME}}` references, and any token-shaped value is masked whole.
+  Lists are capped (25 identities per row, 50 entries, 20 fields, 160-character
+  values) with exact counts and explicit truncation flags.
   Credential and subworkflow projections are each capped at 200 entries; the
   builder fetches one sentinel row beyond the cap and emits an explicit
   `*_truncated` warning rather than presenting a silently incomplete catalog.

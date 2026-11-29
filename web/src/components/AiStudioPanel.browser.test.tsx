@@ -64,6 +64,7 @@ function proposal(): WorkflowProposalResponse {
       risks: [],
       readiness: { status: 'pass', issues: [] },
       diff: { nodesAdded: [], nodesRemoved: [], nodesChanged: [], edgesBefore: 0, edgesAfter: 0 },
+      authorityChange: { rows: [] }, changes: { entries: [], truncated: false },
       applicable: true,
     },
   }

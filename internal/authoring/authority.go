@@ -1,0 +1,373 @@
+package authoring
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/johnny4young/janusly/internal/aiguidance"
+	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/grammar"
+)
+
+const (
+	authorityListCap   = 25
+	proposalChangeCap  = 50
+	fieldChangeCap     = 20
+	fieldValueMaxRunes = 160
+)
+
+// AuthorityRow compares one kind of authority before and after a proposal.
+// Counts are exact; the identity lists are capped at authorityListCap.
+type AuthorityRow struct {
+	Kind    string   `json:"kind"`
+	Before  int      `json:"before"`
+	After   int      `json:"after"`
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Kept    []string `json:"kept"`
+	Reason  string   `json:"reason"`
+}
+
+// AuthorityChange has one row per domain.AuthorityKinds entry, or none when
+// the proposal did not parse.
+type AuthorityChange struct {
+	Rows []AuthorityRow `json:"rows"`
+}
+
+// FieldChange is one leaf of a changed step. Before and After hold JSON
+// text; an empty side means the field is absent there.
+type FieldChange struct {
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Masked bool   `json:"masked"`
+}
+
+// ProposalChange is one step a proposal adds, changes or removes. Upstream
+// lists the steps that lead into it; Fields is filled for changed steps.
+type ProposalChange struct {
+	Kind            string        `json:"kind"`
+	NodeID          string        `json:"nodeId"`
+	NodeType        string        `json:"nodeType"`
+	Label           string        `json:"label"`
+	Upstream        []string      `json:"upstream"`
+	Fields          []FieldChange `json:"fields"`
+	FieldsTruncated bool          `json:"fieldsTruncated"`
+}
+
+// ProposalChanges is capped at proposalChangeCap entries.
+type ProposalChanges struct {
+	Entries   []ProposalChange `json:"entries"`
+	Truncated bool             `json:"truncated"`
+}
+
+// SummarizeAuthorityChange counts the write effects, approval steps,
+// credentials and write-enabled agents of the current canvas and of the
+// proposal, by the same catalog facts the binder checks the brief with.
+func SummarizeAuthorityChange(catalog Catalog, before, after *domain.Workflow) AuthorityChange {
+	if after == nil {
+		return AuthorityChange{Rows: []AuthorityRow{}}
+	}
+	was, now := authorityHoldings(catalog, before), authorityHoldings(catalog, after)
+	rows := make([]AuthorityRow, 0, len(domain.AuthorityKinds))
+	for _, kind := range domain.AuthorityKinds {
+		rows = append(rows, authorityRow(kind, was[kind], now[kind]))
+	}
+	return AuthorityChange{Rows: rows}
+}
+
+func authorityHoldings(catalog Catalog, workflow *domain.Workflow) map[string]map[string]bool {
+	out := make(map[string]map[string]bool, len(domain.AuthorityKinds))
+	for _, kind := range domain.AuthorityKinds {
+		out[kind] = map[string]bool{}
+	}
+	if workflow == nil {
+		return out
+	}
+	writes := out[domain.AuthorityWriteEffects]
+	for _, fact := range collectProposalFacts(catalog, workflow) {
+		switch {
+		case fact.ToolWrite:
+			writes[fact.Tool] = true
+		case fact.MCPWrite:
+			writes[fact.MCP] = true
+		case fact.HTTPWrite:
+			writes["http"] = true
+		case fact.Subworkflow != "":
+			// A child workflow is a delegation effect even when it reads today.
+			writes["subworkflow:"+fact.Subworkflow] = true
+		}
+	}
+	credentials := out[domain.AuthorityCredentials]
+	for _, node := range workflow.Nodes {
+		if domain.ConsumesHumanDecision(node.Type) {
+			out[domain.AuthorityApprovals][node.ID] = true
+		}
+		if allowWrites, _ := node.Config["allowWriteTools"].(bool); allowWrites && (node.Type == "agent" || node.Type == "multi_agent") {
+			out[domain.AuthorityAgentWrites][node.ID] = true
+		}
+		for _, name := range domain.CredentialNames(node.Config) {
+			credentials[name] = true
+		}
+	}
+	report := BindWorkflow(catalog, workflow)
+	for _, binding := range slices.Concat(report.Resolved, report.Missing) {
+		if binding.Kind == "credential" && binding.Requested != "" {
+			credentials[binding.Requested] = true
+		}
+	}
+	return out
+}
+
+func authorityRow(kind string, before, after map[string]bool) AuthorityRow {
+	var added, removed, kept []string
+	for id := range after {
+		if before[id] {
+			kept = append(kept, id)
+		} else {
+			added = append(added, id)
+		}
+	}
+	for id := range before {
+		if !after[id] {
+			removed = append(removed, id)
+		}
+	}
+	reason := domain.AuthorityNone
+	switch {
+	case len(added) > 0 && len(removed) > 0:
+		reason = domain.AuthorityReplaced
+	case len(added) > 0:
+		reason = domain.AuthorityAdded
+	case len(removed) > 0:
+		reason = domain.AuthorityRemoved
+	case len(kept) > 0:
+		reason = domain.AuthorityUnchanged
+	}
+	return AuthorityRow{
+		Kind: kind, Before: len(before), After: len(after), Reason: reason,
+		Added: sortedCapped(added), Removed: sortedCapped(removed), Kept: sortedCapped(kept),
+	}
+}
+
+func sortedCapped(values []string) []string {
+	slices.Sort(values)
+	if len(values) > authorityListCap {
+		values = values[:authorityListCap]
+	}
+	return append([]string{}, values...)
+}
+
+// StepDiff names every step a proposal adds, changes or removes, uncapped.
+type StepDiff struct {
+	Added, Changed, Removed []string
+}
+
+// CompareProposal lists the steps a proposal adds, changes and removes
+// relative to the current canvas. Changed steps carry a leaf-level field
+// diff in which credential material is masked; entries are capped at 50 and
+// StepDiff keeps the full id lists.
+func CompareProposal(before, after *domain.Workflow) (ProposalChanges, StepDiff) {
+	out := ProposalChanges{Entries: []ProposalChange{}}
+	steps := StepDiff{Added: []string{}, Changed: []string{}, Removed: []string{}}
+	if after == nil {
+		return out, steps
+	}
+	if before == nil {
+		before = &domain.Workflow{}
+	}
+	wasIncoming, nowIncoming := incomingByNode(before), incomingByNode(after)
+	wasNodes := make(map[string]domain.Node, len(before.Nodes))
+	for _, node := range before.Nodes {
+		wasNodes[node.ID] = node
+	}
+	nowNodes := make(map[string]bool, len(after.Nodes))
+	var added, changed, removed []ProposalChange
+	for _, node := range after.Nodes {
+		nowNodes[node.ID] = true
+		previous, existed := wasNodes[node.ID]
+		if !existed {
+			added = append(added, newProposalChange(stepKind(node, domain.ChangeStepAdded, domain.ChangeApprovalAdded), node, nowIncoming))
+			continue
+		}
+		fields, truncated := diffNodeFields(stepLeaves(previous, wasIncoming), stepLeaves(node, nowIncoming))
+		if len(fields) > 0 {
+			change := newProposalChange(domain.ChangeStepChanged, node, nowIncoming)
+			change.Fields, change.FieldsTruncated = fields, truncated
+			changed = append(changed, change)
+		}
+	}
+	for _, node := range before.Nodes {
+		if !nowNodes[node.ID] {
+			removed = append(removed, newProposalChange(stepKind(node, domain.ChangeStepRemoved, domain.ChangeApprovalRemoved), node, wasIncoming))
+		}
+	}
+	for _, change := range slices.Concat(added, changed, removed) {
+		if len(out.Entries) == proposalChangeCap {
+			out.Truncated = true
+			break
+		}
+		out.Entries = append(out.Entries, change)
+	}
+	steps.Added, steps.Changed, steps.Removed = sortedNodeIDs(added), sortedNodeIDs(changed), sortedNodeIDs(removed)
+	return out, steps
+}
+
+func stepKind(node domain.Node, step, approval string) string {
+	if domain.ConsumesHumanDecision(node.Type) {
+		return approval
+	}
+	return step
+}
+
+func sortedNodeIDs(changes []ProposalChange) []string {
+	ids := make([]string, 0, len(changes))
+	for _, change := range changes {
+		ids = append(ids, change.NodeID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// incomingByNode indexes each graph's edges by the step they lead into.
+func incomingByNode(graph *domain.Workflow) map[string][]domain.Edge {
+	out := map[string][]domain.Edge{}
+	for _, edge := range graph.Edges {
+		out[edge.To] = append(out[edge.To], edge)
+	}
+	return out
+}
+
+func newProposalChange(kind string, node domain.Node, incoming map[string][]domain.Edge) ProposalChange {
+	upstream := []string{}
+	for _, edge := range incoming[node.ID] {
+		upstream = append(upstream, edge.From)
+	}
+	slices.Sort(upstream)
+	return ProposalChange{
+		Kind: kind, NodeID: node.ID, NodeType: node.Type, Label: node.Label,
+		Upstream: slices.Compact(upstream), Fields: []FieldChange{},
+	}
+}
+
+// stepLeaves flattens a step to dotted leaf paths. Incoming wiring is one
+// leaf so rerouting a step around an approval shows as a change.
+func stepLeaves(node domain.Node, incoming map[string][]domain.Edge) map[string]any {
+	leaves := map[string]any{"type": node.Type}
+	if node.Label != "" {
+		leaves["label"] = node.Label
+	}
+	flattenLeaves("config", map[string]any(node.Config), leaves)
+	var wires []string
+	for _, edge := range incoming[node.ID] {
+		wire := edge.From
+		if edge.Condition != "" {
+			wire += " if " + edge.Condition
+		}
+		if edge.OnError {
+			wire += " on error"
+		}
+		wires = append(wires, wire)
+	}
+	if len(wires) > 0 {
+		slices.Sort(wires)
+		leaves["incoming"] = wires
+	}
+	return leaves
+}
+
+func flattenLeaves(path string, value any, into map[string]any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		if len(typed) == 0 {
+			if path != "config" {
+				into[path] = typed
+			}
+			return
+		}
+		for key, item := range typed {
+			flattenLeaves(path+"."+key, item, into)
+		}
+	case []any:
+		if len(typed) == 0 {
+			into[path] = typed
+			return
+		}
+		for index, item := range typed {
+			flattenLeaves(fmt.Sprintf("%s[%d]", path, index), item, into)
+		}
+	default:
+		into[path] = value
+	}
+}
+
+func diffNodeFields(before, after map[string]any) ([]FieldChange, bool) {
+	paths := slices.Sorted(maps.Keys(before))
+	for path := range after {
+		if _, seen := before[path]; !seen {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	fields := []FieldChange{}
+	for _, path := range paths {
+		was, hadBefore := before[path]
+		now, hasAfter := after[path]
+		if hadBefore && hasAfter && jsonText(was) == jsonText(now) {
+			continue
+		}
+		if len(fields) == fieldChangeCap {
+			return fields, true
+		}
+		wasText, wasMasked := maskedFieldValue(path, was, hadBefore)
+		nowText, nowMasked := maskedFieldValue(path, now, hasAfter)
+		fields = append(fields, FieldChange{Path: path, Before: wasText, After: nowText, Masked: wasMasked || nowMasked})
+	}
+	return fields, false
+}
+
+func jsonText(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(raw)
+}
+
+// maskedFieldValue renders one leaf for review. Values under a
+// credential-shaped key are masked unless they are only {{secret.NAME}}
+// references; elsewhere any token-shaped value is masked whole.
+func maskedFieldValue(path string, value any, present bool) (string, bool) {
+	if !present {
+		return "", false
+	}
+	if pathHasSensitiveKey(path) {
+		text, isString := value.(string)
+		if !isString || strings.TrimSpace(domain.StripSecretReferences(text)) != "" {
+			return grammar.RedactedPlaceholder, true
+		}
+	}
+	rendered := jsonText(value)
+	if aiguidance.ContainsGuidanceSecret(rendered) {
+		return grammar.RedactedPlaceholder, true
+	}
+	if runes := []rune(rendered); len(runes) > fieldValueMaxRunes {
+		rendered = string(runes[:fieldValueMaxRunes-1]) + "…"
+	}
+	return rendered, false
+}
+
+func pathHasSensitiveKey(path string) bool {
+	for segment := range strings.SplitSeq(path, ".") {
+		if index := strings.IndexByte(segment, '['); index >= 0 {
+			segment = segment[:index]
+		}
+		if grammar.IsSensitiveKey(segment) {
+			return true
+		}
+	}
+	return false
+}
