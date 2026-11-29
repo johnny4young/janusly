@@ -270,7 +270,9 @@ describe('<RecoveryCasePanel />', () => {
       .toHaveTextContent('AI output is required')
     expect(screen.getByText('$.mode must equal "ai"')).toBeVisible()
     expect(screen.getByText('Downstream effects paused')).toBeVisible()
-    expect(screen.getByText(/System/)).toBeVisible()
+    expect(screen.getByTestId('recovery-case-actor-transition-1')).toHaveTextContent('SYSystem')
+    expect(screen.getByTestId('recovery-case-actor-transition-1').querySelector('.ui-actor-glyph'))
+      .toHaveAttribute('data-kind', 'system')
     expect(
       screen.getByTestId('recovery-autonomy-profile-case-1'),
     ).toHaveTextContent('Level 3')

@@ -97,7 +97,9 @@ describe('<PublishRequestsPanel />', () => {
 
     expect(await screen.findByTestId('publish-requests-waiting')).toHaveAccessibleName('1 waiting for you')
     const row = screen.getByTestId('publish-request-pub-1')
-    expect(row).toHaveTextContent('Claude Code · For: You')
+    expect(row).toHaveTextContent('Claude CodeFor: You')
+    expect(within(row).getByText('Claude Code')).toHaveAttribute('data-kind', 'agent')
+    expect(within(row).getByTestId('publish-request-deadline-pub-1')).toBeInTheDocument()
     expect(row).toHaveTextContent('Writes to other systems · Removes steps')
     const article = await openRequest()
     expect(window.location.hash).toBe('#/publishRequests/pub-1')

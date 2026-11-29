@@ -4,7 +4,7 @@ import type { ValidationEvidenceLevel } from '../types'
 const TONES: Record<ValidationEvidenceLevel | 'unknown', string> = {
   unknown: 'warning',
   static: 'neutral',
-  writes_skipped: 'warning',
+  writes_skipped: 'validation',
   provider_simulated: 'info',
   live_canary: 'primary',
 }

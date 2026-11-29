@@ -108,15 +108,16 @@ describe('<AgentSessionsPanel />', () => {
     window.history.replaceState(null, '', '/#/multiAgent/sessions/sess-1')
     const gates = [
       { id: 'gate-1', tool: 'mcp__stripe__create_refund', mcpServer: 'stripe', agentId: null, contentCaptured: true,
-        input: { charge: 'ch_1' }, expiresAt: '2026-11-12T10:15:00Z', needsYou: true },
+        input: { charge: 'ch_1' }, createdAt: '2026-11-12T10:13:00Z', expiresAt: '2026-11-12T10:15:00Z', needsYou: true },
       { id: 'gate-2', tool: 'Bash', mcpServer: null, agentId: null, contentCaptured: false,
-        input: null, expiresAt: '2026-11-12T10:15:00Z', needsYou: false },
+        input: null, createdAt: '2026-11-12T10:13:00Z', expiresAt: '2026-11-12T10:15:00Z', needsYou: false },
     ]
     vi.mocked(api).mockImplementation(async (path: string) =>
       path.includes('/decide') ? { gate: { id: 'gate-1', status: 'approved' } } : { ...detail, gates })
     render(<AgentSessionsPanel />)
     const cards = await screen.findAllByTestId('agent-session-gate')
     expect(within(cards[0]!).getByText(/"charge": "ch_1"/)).toBeVisible()
+    expect(within(cards[0]!).getByTestId('agent-session-gate-deadline-gate-1')).toHaveAttribute('data-tone', 'expired')
     expect(within(cards[1]!).getByText('Arguments were not captured for this call.')).toBeVisible()
     expect(within(cards[1]!).getByText('Someone else has to decide this call.')).toBeVisible()
     expect(within(cards[1]!).queryByRole('button')).toBeNull()

@@ -69,6 +69,13 @@
   gap: 6px;
 }
 
+.agent-sessions__gate-head {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
 .agent-sessions__gate pre {
   font-size: 12px;
   margin: 0;

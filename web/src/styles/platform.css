@@ -2455,6 +2455,14 @@ button.we-home-today__cell:focus-visible {
   color: var(--we-success-text);
 }
 
+/* Validation runs: slate with a hatch, so skipped writes never read as a live result. */
+.we-pill[data-tone="validation"] {
+  background-color: var(--we-surface-muted);
+  background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--we-muted) 14%, transparent) 0 6px, transparent 6px 12px);
+  border: 1px solid var(--we-line-strong);
+  color: var(--we-ink-soft);
+}
+
 /* Tag pills under a workflow name in the Flows list row. */
 .we-list-row__tags {
   align-items: center;

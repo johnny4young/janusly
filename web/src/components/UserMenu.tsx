@@ -51,6 +51,7 @@ import { currentSessionOrganization, sessionCan } from '../identity-context'
 import { TextInput } from '@/components/ui/Form'
 import { Button } from './ui/Button'
 import { clearTestData } from '../lib/test-data'
+import { monogramOf } from '../lib/monogram'
 
 type UserMenuProps = {
   aiHealth?: AiHealth | null
@@ -62,16 +63,7 @@ type UserMenuProps = {
 }
 
 function initials(label: string | null | undefined): string {
-  if (!label) return 'JN'
-  const trimmed = label.trim()
-  if (!trimmed) return 'JN'
-  if (trimmed.includes('@')) {
-    const local = trimmed.split('@')[0] ?? ''
-    return (local.slice(0, 2) || 'JN').toUpperCase()
-  }
-  const parts = trimmed.split(/\s+/).filter(Boolean)
-  if (parts.length >= 2) return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase()
-  return (parts[0]?.slice(0, 2) ?? 'JN').toUpperCase()
+  return (label && monogramOf(label)) || 'JN'
 }
 
 function displayName(user: unknown, fallback: string): string {

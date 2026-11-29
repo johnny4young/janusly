@@ -112,8 +112,8 @@ var agentSessionConversion = closedObj(map[string]any{
 // content for gated tools.
 var agentSessionGate = closedObj(map[string]any{
 	"id": str(), "tool": str(), "mcpServer": nullableString(), "agentId": nullableString(),
-	"contentCaptured": boolT(), "input": map[string]any{}, "expiresAt": str(), "needsYou": boolT(),
-}, "id", "tool", "mcpServer", "agentId", "contentCaptured", "input", "expiresAt", "needsYou")
+	"contentCaptured": boolT(), "input": map[string]any{}, "createdAt": str(), "expiresAt": str(), "needsYou": boolT(),
+}, "id", "tool", "mcpServer", "agentId", "contentCaptured", "input", "createdAt", "expiresAt", "needsYou")
 
 var agentSessionMap = closedObj(map[string]any{
 	"session": agentSession,

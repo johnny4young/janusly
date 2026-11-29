@@ -17,4 +17,9 @@ describe('<ValidationEvidencePill />', () => {
     expect(screen.getByTestId('evidence')).toHaveTextContent('Evidence unavailable')
     expect(screen.getByTestId('evidence')).toHaveAttribute('data-tone', 'warning')
   })
+
+  it('marks writes-skipped validation with its own tone', () => {
+    render(<ValidationEvidencePill level="writes_skipped" testId="evidence" />)
+    expect(screen.getByTestId('evidence')).toHaveAttribute('data-tone', 'validation')
+  })
 })

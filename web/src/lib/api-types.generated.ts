@@ -38,6 +38,7 @@ export type AgentSessionMap = {
   "gates": ({
     "agentId": string | null
     "contentCaptured": boolean
+    "createdAt": string
     "expiresAt": string
     "id": string
     "input": unknown

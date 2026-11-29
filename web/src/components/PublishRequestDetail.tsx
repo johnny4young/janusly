@@ -15,10 +15,12 @@ import { isPostPublishRequestsIdApproveResponse } from '../lib/api-guards/operat
 import { isPostPublishRequestsIdRejectResponse } from '../lib/api-guards/operations/PostPublishRequestsIdReject'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab, WorkflowDefinition } from '../types'
-import { actorLabel, formatWhen } from './agent-actors'
+import { actorFromId, actorLabel, requesterActor, type ActorNames } from '../lib/actors'
+import { formatWhen } from './agent-actors'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { STATUS_TONE } from './PublishRequestsPanel'
 import { WorkflowDiffView } from './WorkflowDiffView'
+import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import { FormField } from './ui/Form'
 
@@ -44,7 +46,7 @@ export function PublishRequestDetail({
   onOpenRun,
 }: {
   id: string
-  names: Parameters<typeof actorLabel>[1]
+  names: ActorNames
   onDecided: () => void
   onOpenWorkflow: (id: string) => void
   onOpenWorkflowVersion: (workflowId: string, versionId: string, targetTab?: ActiveTab) => Promise<boolean>
@@ -150,9 +152,9 @@ export function PublishRequestDetail({
           </>
         )}
         <dt>{t('publishRequests.field.requestedBy')}</dt>
-        <dd>{request.requesterName ?? actorLabel(request.requestedBy, names, t)}</dd>
+        <dd><ActorGlyph actor={requesterActor(request, names, t)} size="sm" withName testId="publish-request-requester" /></dd>
         <dt>{t('publishRequests.field.onBehalfOf')}</dt>
-        <dd>{actorLabel(request.onBehalfOf, names, t)}</dd>
+        <dd><ActorGlyph actor={actorFromId(request.onBehalfOf, names, t)} size="sm" withName /></dd>
         {request.status === 'pending' && (
           <>
             <dt>{t('workflowsDashboard.columnExpires')}</dt>

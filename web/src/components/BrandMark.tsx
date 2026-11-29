@@ -1,16 +1,7 @@
-/**
- * Janusly brand mark — cobalt→cyan gradient rounded square with the 3-node
- * DAG glyph (two top circles + one bottom apex + a V-path connecting them).
- *
- * Used in the topbar, sidebar workflow card, user-menu identity strip, and
- * boot screen. Replaces the legacy initials-only brand placeholder.
- *
- * Inline SVG (no fetch, no extra request). The gradient id is scoped per
- * instance to avoid collisions when multiple BrandMarks render on the same
- * page.
- */
+/** The Janusly mark; the gradient id is per instance so several marks can share a page. */
 import { useId } from 'react'
 import { useT } from '../i18n'
+import { BRAND_MARK as M } from '../lib/brand-mark'
 
 type BrandMarkProps = {
   size?: number
@@ -22,6 +13,7 @@ export function BrandMark({ size = 32, withWordmark = false, className }: BrandM
   const { t } = useT()
   const gradId = useId().replace(/[:]/g, '')
   const wordmarkSize = Math.round(size * 0.78)
+  const glyph = 'var(--we-brand-glyph)'
   return (
     <span className={className ? `brand-mark-lockup ${className}` : 'brand-mark-lockup'}>
       <svg
@@ -32,6 +24,7 @@ export function BrandMark({ size = 32, withWordmark = false, className }: BrandM
         aria-label={withWordmark ? undefined : t('app.brand')}
         aria-hidden={withWordmark ? 'true' : undefined}
         className="brand-mark-svg"
+        data-testid="brand-mark"
       >
         <defs>
           <linearGradient id={`brand-${gradId}`} x1="0" x2="1" y1="0" y2="1">
@@ -39,18 +32,12 @@ export function BrandMark({ size = 32, withWordmark = false, className }: BrandM
             <stop offset="1" stopColor="var(--we-accent)" />
           </linearGradient>
         </defs>
-        <rect width="64" height="64" rx="14" fill={`url(#brand-${gradId})`} />
-        <path
-          d="M20 20 L32 44 L44 20"
-          stroke="var(--we-brand-glyph)"
-          strokeWidth="2.5"
-          fill="none"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="20" cy="20" r="5" fill="var(--we-brand-glyph)" />
-        <circle cx="44" cy="20" r="5" fill="var(--we-brand-glyph)" />
-        <circle cx="32" cy="44" r="5" fill="var(--we-brand-glyph)" />
+        <rect width="64" height="64" rx={M.tileRadius} fill={`url(#brand-${gradId})`} />
+        <path d={M.flow} stroke={glyph} strokeWidth={M.flowWidth} strokeLinecap="round" fill="none" />
+        <rect x={M.step.x} y={M.step.y} width={M.step.size} height={M.step.size} rx={M.step.radius} fill={glyph} />
+        <circle cx={M.head.cx} cy={M.head.cy} r={M.head.r} fill={glyph} />
+        <path d={M.shoulders} fill={glyph} />
+        <path d={M.spark} fill={glyph} />
       </svg>
       {withWordmark && (
         <span className="brand-mark-word" style={{ fontSize: wordmarkSize * 0.42 }}>

@@ -18,6 +18,7 @@ export function isAgentSessionMap(value: unknown): value is Api.AgentSessionMap 
     gates: arrayOf(shape({
       agentId: nullable(isString),
       contentCaptured: isBoolean,
+      createdAt: isString,
       expiresAt: isString,
       id: isString,
       input: isAny,

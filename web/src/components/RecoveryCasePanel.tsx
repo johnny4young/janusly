@@ -7,9 +7,14 @@ import {
   History,
 } from 'lucide-react'
 import { useT } from '../i18n'
+import { sessionCan } from '../identity-context'
+import { actorFromRecovery } from '../lib/actors'
+import { useWorkflowStore } from '../store'
 import type { RecoveryCase } from '../types'
 import { EmptyView, PanelChrome } from './panel-primitives'
+import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
+import { useActorNames } from './agent-actors'
 import { RecoveryCaseAutonomy } from './recovery-case/RecoveryCaseAutonomy'
 import { RecoveryCaseDecision } from './recovery-case/RecoveryCaseDecision'
 import { useRecoveryCaseController, type RecoveryCasePanelProps } from './recovery-case/useRecoveryCaseController'
@@ -41,6 +46,8 @@ export function RecoveryCasePanel(props: RecoveryCasePanelProps) {
     transitions,
     details,
   } = model
+  const canReadMembers = useWorkflowStore(state => sessionCan(state.identityContext, 'members.read'))
+  const actorNames = useActorNames(canReadMembers && transitions.some(transition => transition.actorKind === 'user' && transition.actorId))
 
   if (!caseId) {
     return (
@@ -169,10 +176,14 @@ export function RecoveryCasePanel(props: RecoveryCasePanelProps) {
                           <ArrowRight size={13} aria-hidden="true" />
                           {t(`recoveryCase.state.${transition.toState}`)}
                         </strong>
-                        <span>
-                          {t(`recoveryCase.actor.${transition.actorKind}`)}
-                          {transition.actorId ? ` · ${transition.actorId}` : ''}
-                          {' · '}
+                        <span className="we-recovery-case__timeline-meta">
+                          <ActorGlyph
+                            actor={actorFromRecovery(transition.actorKind, transition.actorId, actorNames, t)}
+                            size="sm"
+                            withName
+                            testId={`recovery-case-actor-${transition.id}`}
+                          />
+                          <span aria-hidden="true">·</span>
                           {formatter.format(new Date(transition.occurredAt))}
                         </span>
                         {transition.reason && <p>{transition.reason}</p>}

@@ -191,6 +191,7 @@ func toolApprovalWaiting(row store.ToolApprovalRequest) executors.Waiting {
 		"kind": "tool_approval", "approvalId": row.ID, "tool": row.Tool,
 		"params": params.Values, "maskedPaths": params.Masked, "paramsDigest": row.ParamsDigest, "requiredApprovals": 1,
 		"requesterIds": row.RequesterIds, "deadlineAt": deadline.Format("2006-01-02T15:04:05.000Z"),
+		"onTimeout": "auto_reject",
 	}
 	if row.EligibleApprovers.Valid {
 		metadata["eligibleApprovers"] = row.EligibleApprovers.Int32

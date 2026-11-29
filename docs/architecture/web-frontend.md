@@ -537,6 +537,30 @@ themes: it re-binds the neutral aliases for its contents and hands the page
 tokens back to the popovers that open from it. `we-machine-text` sets exact
 calls in mono on navy. Shared pills, chips and kickers use sentence case.
 
+The mark is a person and a four-point spark flowing into one step, on the
+blue-to-cyan tile. `lib/brand-mark.ts` holds its geometry for `BrandMark`; the
+static files in `web/public/` (gradient, navy and one-colour marks, light and
+navy wordmarks, 16/32 px PNG favicons and a full-bleed apple-touch icon) draw
+the same shapes, and `brand-mark.test.ts` fails if they drift. The same two
+signs mark actors everywhere through `ActorGlyph` (`components/ui/ActorGlyph.tsx`):
+a person is an ink circle with initials or a bust, an agent a white spark on
+a cyan tile with its name in mono, Janusly AI the spark on the brand gradient,
+and the system a slate `SY` square. Surfaces never pick a kind themselves:
+`lib/actors.ts` maps stored ids (`agent:<clientId>` or a member's user id),
+recovery actor kinds and observed agent sessions to one `Actor`. Decision
+deadlines use `DeadlineRing` (`components/ui/DeadlineRing.tsx`): a ring that
+empties between the request and its deadline (30 minutes when the start is
+unknown) with the time left in the numeral face, minutes under an hour and
+hours above. It is green for the first sixth of the window, amber after and
+red in the last five minutes (the last sixth of a shorter window); expiry
+shows the caller's words for what it means, and run approvals say "denied"
+only when the step's `onTimeout` is `auto_reject`, which tool approvals now
+always send. It replaces the deadline text on the run approval card, agent
+session gates (whose payload now carries `createdAt`) and publish request
+rows, announces "N minutes left", reads one shared 15-second clock
+(`hooks/useNow.ts`) and drops its transition under reduced motion. Writes-skipped validation pills use
+the slate, hatched `validation` tone.
+
 Inter Tight ships with the bundle; nothing loads from another origin. The face
 lives in `src/assets/fonts/` with its OFL license and `foundations.css` imports it,
 so Vite emits it under `/assets/` with a content hash and the one-year immutable

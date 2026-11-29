@@ -236,6 +236,7 @@ func (s *service) pendingGates(r *http.Request, rc httpkit.Request, sessionID, c
 		gates = append(gates, map[string]any{
 			"id": row.ID, "tool": row.Tool, "mcpServer": optionalText(row.McpServer), "agentId": optionalText(row.AgentID),
 			"contentCaptured": len(row.Content) > 0, "input": input,
+			"createdAt": row.CreatedAt.UTC().Format(time.RFC3339Nano),
 			"expiresAt": row.ExpiresAt.UTC().Format(time.RFC3339Nano), "needsYou": canDecide,
 		})
 	}

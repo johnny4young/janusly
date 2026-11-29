@@ -18,12 +18,15 @@ import {
   type AgentSessionMap,
   type AgentSessionSummary,
 } from '../lib/agent-sessions'
+import { agentActor } from '../lib/actors'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 import { projectAgentLanes } from '../run-map'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { AgentLanes } from './RunAgentLanes'
+import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
+import { DeadlineRing } from './ui/DeadlineRing'
 import { StatusSummary } from './ui/StatusSummary'
 import './AgentSessionsPanel.css'
 
@@ -116,7 +119,7 @@ function SessionList({ onOpen }: { onOpen: (id: string) => void }) {
         <ul className="we-list" data-testid="agent-session-list">
           {sessions.map(session => (
             <li key={session.id} className="we-list-row">
-              <Bot size={16} aria-hidden="true" />
+              <ActorGlyph actor={agentActor(session.agentClientName || runtimeLabel(session.runtime))} />
               <div>
                 <button type="button" className="agent-sessions__open" onClick={() => onOpen(session.id)}>
                   {sessionTitle(session, t)}
@@ -248,7 +251,10 @@ function SessionGates({ gates, onDecided }: { gates: readonly AgentSessionGate[]
       <ul>
         {gates.map(gate => (
           <li key={gate.id} className="we-card agent-sessions__gate" data-testid="agent-session-gate">
-            <code>{gate.tool}</code>
+            <div className="agent-sessions__gate-head">
+              <code>{gate.tool}</code>
+              <DeadlineRing deadlineAt={gate.expiresAt} startedAt={gate.createdAt} size={36} testId={`agent-session-gate-deadline-${gate.id}`} />
+            </div>
             {gate.input != null && <pre className="we-machine-text" tabIndex={0}>{JSON.stringify(gate.input, null, 2)}</pre>}
             {!gate.contentCaptured && <p className="helper-text">{t('agentSessions.gate.notCaptured')}</p>}
             {gate.needsYou ? (
