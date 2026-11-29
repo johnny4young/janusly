@@ -551,8 +551,8 @@ suggestions, `<em>` in SafeMarkdown and the recovery delta skeleton hint)
 render as a synthesized oblique, because an italic face would add cold-path bytes.
 JetBrains Mono ships the same way for machine text (calls, ids, agent names):
 a 12 KB woff2 of its 500–700 axis with the same Latin range and kerning only.
-`--font-numeral` names a 2.6 KB static Fraunces 600 (optical size 72) holding
-digits, space and `. , : $ %`; the `we-numeral` class uses it for standalone
+`--font-numeral` names a 2.5 KB static Fraunces 600 (optical size 72) holding
+digits, space and `. , : $ %`, with equal-width digits; the `we-numeral` class uses it for standalone
 numbers such as the Home counts, and any other glyph falls through to Inter
 Tight. Each file has its OFL text beside it and a row in
 `THIRD-PARTY-NOTICES.md`. `cold-load-polish.test.ts` pins the faces, the ranges

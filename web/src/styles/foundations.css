@@ -213,7 +213,8 @@
    the :root resolution). Brand and status fills keep their light-theme hex;
    neutrals, soft grounds and the -text tints shift so text clears AA.
    -------------------------------------------------------------------------- */
-[data-theme="dark"] {
+[data-theme="dark"],
+[data-theme="dark"] [data-surface="page"] {
   --color-we-bg: #0a0f1f;
   --color-we-surface: #131a2d;
   --color-we-surface-2: #19223a;
@@ -278,8 +279,18 @@
   --we-accent: var(--color-we-accent);
   --we-accent-text: var(--color-we-accent-text);
   --we-accent-soft: var(--color-we-accent-soft);
-
+  --we-people: var(--color-we-primary);
+  --we-people-text: var(--color-we-primary-text);
+  --we-people-soft: var(--color-we-primary-soft);
+  --we-agent: var(--color-we-agent);
+  --we-agent-text: var(--color-we-accent-text);
+  --we-agent-soft: var(--color-we-accent-soft);
+  --we-brand-glyph: var(--color-we-brand-glyph);
+  --we-success: var(--color-we-success);
   --we-success-soft: var(--color-we-success-soft);
+  --we-success-text: var(--color-we-success-text);
+  --we-warning-text: var(--color-we-warning-text);
+  --we-danger-text: var(--color-we-danger-text);
   --we-warning: var(--color-we-warning);
   --we-warning-soft: var(--color-we-warning-soft);
   --we-danger: var(--color-we-danger);

@@ -17,7 +17,7 @@ function hexTokens(source: string): Map<string, string> {
 
 const rootAliases = block(':root,\n[data-surface="page"]')
 const light = new Map([...hexTokens(block('@theme')), ...hexTokens(rootAliases)])
-const dark = new Map([...light, ...hexTokens(block('[data-theme="dark"]'))])
+const dark = new Map([...light, ...hexTokens(block('[data-theme="dark"],\n[data-theme="dark"] [data-surface="page"]'))])
 
 function value(tokens: Map<string, string>, name: string): string {
   const hex = tokens.get(name)

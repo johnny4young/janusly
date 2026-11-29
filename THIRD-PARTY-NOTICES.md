@@ -13,4 +13,6 @@ licence text sits beside its file.
 
 The files are subsets made with fontTools: Latin only, no hinting. JetBrains
 Mono keeps the 500–700 weight axis and kerning. Fraunces is a static 600 weight
-instance at optical size 72 holding only digits, space, `.` `,` `:` `$` and `%`.
+instance at optical size 72 holding only digits, space, `.` `,` `:` `$` and `%`,
+with every digit set to the widest digit's advance and no kerning, so counts do not
+shift as they change.

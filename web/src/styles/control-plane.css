@@ -108,7 +108,7 @@
 
 .workspace-section-nav__item[data-active="true"] .workspace-section-nav__count {
   background: var(--we-brand-glyph);
-  color: var(--we-primary-text);
+  color: var(--we-primary-strong);
 }
 
 /* The Build layout carries the section tabs in the top bar. They stay whole:
