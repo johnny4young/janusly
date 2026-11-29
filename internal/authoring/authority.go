@@ -286,12 +286,19 @@ func newProposalChange(kind string, node domain.Node, incoming map[string][]doma
 
 // stepLeaves flattens a step to dotted leaf paths. Incoming wiring is one
 // leaf so rerouting a step around an approval shows as a change.
-func stepLeaves(node domain.Node, incoming map[string][]domain.Edge) map[string]any {
-	leaves := map[string]any{"type": node.Type}
+// leaf is one flattened value; sensitive marks a credential-shaped key on
+// its path, decided on the raw keys before they are joined.
+type leaf struct {
+	value     any
+	sensitive bool
+}
+
+func stepLeaves(node domain.Node, incoming map[string][]domain.Edge) map[string]leaf {
+	leaves := map[string]leaf{"type": {value: node.Type}}
 	if node.Label != "" {
-		leaves["label"] = node.Label
+		leaves["label"] = leaf{value: node.Label}
 	}
-	flattenLeaves("config", map[string]any(node.Config), leaves)
+	flattenLeaves("config", map[string]any(node.Config), false, leaves)
 	var wires []string
 	for _, edge := range incoming[node.ID] {
 		wire := edge.From
@@ -305,43 +312,42 @@ func stepLeaves(node domain.Node, incoming map[string][]domain.Edge) map[string]
 	}
 	if len(wires) > 0 {
 		slices.Sort(wires)
-		leaves["incoming"] = wires
+		leaves["incoming"] = leaf{value: wires}
 	}
 	return leaves
 }
 
-func flattenLeaves(path string, value any, into map[string]any) {
+func flattenLeaves(path string, value any, sensitive bool, into map[string]leaf) {
 	switch typed := value.(type) {
 	case map[string]any:
 		if len(typed) == 0 {
 			if path != "config" {
-				into[path] = typed
+				into[path] = leaf{typed, sensitive}
 			}
 			return
 		}
 		for key, item := range typed {
+			child := path + "." + key
 			// A key that looks like a path is quoted so it cannot collide with nesting.
 			if strings.ContainsAny(key, ".[]\"") {
-				key = "[" + strconv.Quote(key) + "]"
-			} else {
-				key = "." + key
+				child = path + "[" + strconv.Quote(key) + "]"
 			}
-			flattenLeaves(path+key, item, into)
+			flattenLeaves(child, item, sensitive || sensitiveKey(key), into)
 		}
 	case []any:
 		if len(typed) == 0 {
-			into[path] = typed
+			into[path] = leaf{typed, sensitive}
 			return
 		}
 		for index, item := range typed {
-			flattenLeaves(fmt.Sprintf("%s[%d]", path, index), item, into)
+			flattenLeaves(fmt.Sprintf("%s[%d]", path, index), item, sensitive, into)
 		}
 	default:
-		into[path] = value
+		into[path] = leaf{value, sensitive}
 	}
 }
 
-func diffNodeFields(before, after map[string]any) ([]FieldChange, bool) {
+func diffNodeFields(before, after map[string]leaf) ([]FieldChange, bool) {
 	paths := slices.Sorted(maps.Keys(before))
 	for path := range after {
 		if _, seen := before[path]; !seen {
@@ -353,14 +359,14 @@ func diffNodeFields(before, after map[string]any) ([]FieldChange, bool) {
 	for _, path := range paths {
 		was, hadBefore := before[path]
 		now, hasAfter := after[path]
-		if hadBefore && hasAfter && jsonText(was) == jsonText(now) {
+		if hadBefore && hasAfter && jsonText(was.value) == jsonText(now.value) {
 			continue
 		}
 		if len(fields) == fieldChangeCap {
 			return fields, true
 		}
-		wasText, wasMasked := maskedFieldValue(path, was, hadBefore)
-		nowText, nowMasked := maskedFieldValue(path, now, hasAfter)
+		wasText, wasMasked := maskedFieldValue(was, hadBefore)
+		nowText, nowMasked := maskedFieldValue(now, hasAfter)
 		fields = append(fields, FieldChange{Path: path, Before: wasText, After: nowText, Masked: wasMasked || nowMasked})
 	}
 	return fields, false
@@ -399,11 +405,12 @@ func containsReviewToken(rendered string) bool {
 // maskedFieldValue renders one leaf for review. Values under a
 // credential-shaped key are masked unless they are only {{secret.NAME}}
 // references; elsewhere any token-shaped value is masked whole.
-func maskedFieldValue(path string, value any, present bool) (string, bool) {
+func maskedFieldValue(field leaf, present bool) (string, bool) {
 	if !present {
 		return "", false
 	}
-	if pathHasSensitiveKey(path) {
+	value := field.value
+	if field.sensitive {
 		text, isString := value.(string)
 		if !isString || strings.TrimSpace(domain.StripSecretReferences(text)) != "" {
 			return grammar.RedactedPlaceholder, true
@@ -419,12 +426,14 @@ func maskedFieldValue(path string, value any, present bool) (string, bool) {
 	return rendered, false
 }
 
-func pathHasSensitiveKey(path string) bool {
-	for segment := range strings.SplitSeq(path, ".") {
-		if index := strings.IndexByte(segment, '['); index >= 0 {
-			segment = segment[:index]
-		}
-		if grammar.IsSensitiveKey(segment) {
+// sensitiveKey checks a raw key whole and by its dotted parts, so a key
+// such as "auth.token" stays credential-shaped.
+func sensitiveKey(key string) bool {
+	if grammar.IsSensitiveKey(key) {
+		return true
+	}
+	for part := range strings.SplitSeq(key, ".") {
+		if grammar.IsSensitiveKey(part) {
 			return true
 		}
 	}

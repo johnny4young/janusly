@@ -389,3 +389,16 @@ func TestCompareProposalMasksLabelsAndKeepsDottedKeysApart(t *testing.T) {
 		t.Fatalf("a token-shaped label must be masked: %+v", removed)
 	}
 }
+
+func TestCompareProposalMasksQuotedCredentialKeys(t *testing.T) {
+	before := &domain.Workflow{ID: "quoted", Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{}}}}
+	after := &domain.Workflow{ID: "quoted", Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+		"auth.token": "plain-but-secret", "body": map[string]any{"api_key": map[string]any{"value": "nested"}},
+	}}}}
+	changes, _ := CompareProposal(before, after)
+	for _, field := range changes.Entries[0].Fields {
+		if !field.Masked || field.After != grammar.RedactedPlaceholder {
+			t.Errorf("%s must be masked: %+v", field.Path, field)
+		}
+	}
+}
