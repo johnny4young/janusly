@@ -30,7 +30,7 @@
   border-radius: var(--we-radius-pill);
   border: 1px solid var(--we-primary);
   background: color-mix(in srgb, var(--we-primary) 8%, var(--we-surface) 92%);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-size: 12px;
   font-weight: 600;
 }

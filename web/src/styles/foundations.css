@@ -11,29 +11,32 @@
    Keep raw color values here; component rules below should consume aliases.
    ========================================================================== */
 @theme {
-  --color-we-primary: #245bff;
-  --color-we-primary-strong: #1537cc;
-  --color-we-primary-text: #245bff;
-  --color-we-primary-soft: #eef4ff;
-  --color-we-accent: #06b6d4;
+  /* Blue marks people and the brand; cyan marks agents. Fills, inks and soft
+     grounds share one lightness per role so no status shouts louder. */
+  --color-we-primary: #1f66d1;
+  --color-we-primary-strong: #1a55b0;
+  --color-we-primary-text: #1a55b0;
+  --color-we-primary-soft: #e9f1fc;
+  --color-we-accent: #17a7c4;
   --color-we-accent-text: #0e7490;
-  --color-we-accent-soft: #ecfeff;
-  --color-we-success: #10b981;
-  --color-we-success-soft: #ecfdf5;
-  /* Darker shade for success used as TEXT/icon — the saturated #10b981 only
-     reaches ~2.5:1 on light backgrounds (fails WCAG AA). Fills/borders keep the
-     saturated token. Dark theme overrides this back to the bright value. */
-  --color-we-success-text: #0f6b4f;
-  --color-we-warning: #f59e0b;
-  --color-we-warning-soft: #fffbeb;
-  --color-we-warning-text: #9a5108;
-  --color-we-danger: #ef4444;
-  --color-we-danger-solid: #b42318;
-  --color-we-danger-soft: #fef2f2;
-  --color-we-danger-text: #b42318;
-  --color-we-info: #3b82f6;
-  --color-we-info-text: #1d4ed8;
-  --color-we-info-soft: #eff6ff;
+  --color-we-accent-soft: #e2f6fa;
+  --color-we-agent: #0e7490;
+  --color-we-navy: #0b1533;
+  --color-we-ink-machine: #a5f3fc;
+  --color-we-success: #1a9a78;
+  --color-we-success-soft: #e6f6f0;
+  /* Fills stay saturated; -text inks carry text and icons at AA. */
+  --color-we-success-text: #0f6e56;
+  --color-we-warning: #dd9212;
+  --color-we-warning-soft: #fdf4e1;
+  --color-we-warning-text: #8a5606;
+  --color-we-danger: #d2504c;
+  --color-we-danger-solid: #ad2f31;
+  --color-we-danger-soft: #fceeed;
+  --color-we-danger-text: #ad2f31;
+  --color-we-info: #1f66d1;
+  --color-we-info-text: #1a55b0;
+  --color-we-info-soft: #e9f1fc;
   --color-we-ink: #0f172a;
   --color-we-ink-soft: #334155;
   /* Darkened from #64748b so muted/secondary text clears WCAG AA (4.5:1) on the
@@ -50,6 +53,7 @@
 
   --font-sans: "Inter Tight", "Avenir Next", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Menlo", monospace;
+  --font-numeral: "Fraunces Numerals", "Inter Tight", Georgia, serif;
 }
 
 /* Imported from src so it ships hashed under /assets/ with the immutable cache.
@@ -63,12 +67,32 @@
   unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-2019, U+201C-201D, U+2022, U+2026, U+20AC, U+2212;
 }
 
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono-latin-wght.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-2019, U+201C-201D, U+2022, U+2026, U+20AC, U+2212;
+}
+
+/* Digits-only face for standalone numerals; every other glyph falls through. */
+@font-face {
+  font-family: "Fraunces Numerals";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../assets/fonts/fraunces-numerals-600.woff2") format("woff2");
+  unicode-range: U+0020, U+0024-0025, U+002C, U+002E, U+0030-003A;
+}
+
 /* ==========================================================================
    Runtime token aliases
    Short semantic aliases used by hand-written component CSS. These make
    component rules easier to read and keep color usage centralized.
    ========================================================================== */
-:root {
+:root,
+[data-surface="page"] {
   --we-primary: var(--color-we-primary);
   --we-primary-strong: var(--color-we-primary-strong);
   --we-primary-solid-hover: color-mix(in srgb, var(--we-primary) 72%, #000000);
@@ -80,6 +104,25 @@
   --we-accent: var(--color-we-accent);
   --we-accent-text: var(--color-we-accent-text);
   --we-accent-soft: var(--color-we-accent-soft);
+  --we-people: var(--color-we-primary);
+  --we-people-text: var(--color-we-primary-text);
+  --we-people-soft: var(--color-we-primary-soft);
+  --we-agent: var(--color-we-agent);
+  --we-agent-text: var(--color-we-accent-text);
+  --we-agent-soft: var(--color-we-accent-soft);
+  --we-navy: var(--color-we-navy);
+  --we-navy-gradient: linear-gradient(90deg, var(--color-we-navy), #101d4a 60%, #0d2a52);
+  --we-navy-raised: #17234f;
+  --we-navy-raised-2: #1f2d62;
+  --we-navy-line: #2a3766;
+  --we-navy-line-strong: #33427a;
+  --we-on-navy: #ffffff;
+  --we-on-navy-soft: #dbe3f5;
+  --we-on-navy-muted: #9fb0d3;
+  --we-on-navy-link: #7fb0f5;
+  --we-on-navy-success: #4cc7a2;
+  --we-on-warning: #2b1700;
+  --we-ink-machine: var(--color-we-ink-machine);
   --we-brand-glyph: var(--color-we-brand-glyph);
   --we-bg: var(--color-we-bg);
   --we-surface: var(--color-we-surface);
@@ -167,10 +210,8 @@
    Dark theme tokens — opt-in via [data-theme="dark"] on <html>.
    Re-binds raw color tokens + semantic aliases (Tailwind v4 @theme values
    need an explicit re-resolve at the override scope or descendants keep
-   the :root resolution). Brand hues (cobalt + cyan) stay at their
-   canonical hex; only neutrals, soft fills, and the accessible text tint shift.
-   Token source values come from the design-system zip's colors_and_type.css
-   dark theme, with the text tint raised to meet WCAG AA on dark soft fills.
+   the :root resolution). Brand and status fills keep their light-theme hex;
+   neutrals, soft grounds and the -text tints shift so text clears AA.
    -------------------------------------------------------------------------- */
 [data-theme="dark"] {
   --color-we-bg: #0a0f1f;
@@ -183,27 +224,26 @@
   --color-we-ink-soft: #cbd2e0;
   --color-we-muted: #8c95ac;
   --color-we-faint: #5d6886;
-  --color-we-primary: #245bff;
-  --color-we-primary-strong: #4d7bff;
-  --color-we-primary-text: #7aa2ff;
-  --color-we-primary-soft: #1a2548;
-  --color-we-accent: #06b6d4;
-  --color-we-accent-text: #67e8f9;
+  --color-we-primary: #1f66d1;
+  --color-we-primary-strong: #1a55b0;
+  --color-we-primary-text: #7fb0f5;
+  --color-we-primary-soft: #14264a;
+  --color-we-accent: #17a7c4;
+  --color-we-accent-text: #67d8ea;
   --color-we-accent-soft: #0d2a32;
-  --color-we-success: #10b981;
+  --color-we-agent: #0e7490;
+  --color-we-success: #1a9a78;
   --color-we-success-soft: #0c2a22;
-  /* On dark surfaces the bright saturated status colors already clear AA as text
-     (success 6:1, warning 7.5:1, danger 4.6:1), so the -text shade stays bright. */
-  --color-we-success-text: #10b981;
-  --color-we-warning: #f59e0b;
+  --color-we-success-text: #4cc7a2;
+  --color-we-warning: #dd9212;
   --color-we-warning-soft: #2c1f08;
-  --color-we-warning-text: #f59e0b;
-  --color-we-danger: #ef4444;
-  --color-we-danger-solid: #b42318;
+  --color-we-warning-text: #e9a63a;
+  --color-we-danger: #d2504c;
+  --color-we-danger-solid: #ad2f31;
   --color-we-danger-soft: #2c1414;
-  --color-we-danger-text: #ef4444;
-  --color-we-info: #3b82f6;
-  --color-we-info-text: #60a5fa;
+  --color-we-danger-text: #ee7f7b;
+  --color-we-info: #1f66d1;
+  --color-we-info-text: #7fb0f5;
   --color-we-info-soft: #122035;
   --color-we-brand-glyph: #ffffff;
 
@@ -238,8 +278,7 @@
   --we-accent: var(--color-we-accent);
   --we-accent-text: var(--color-we-accent-text);
   --we-accent-soft: var(--color-we-accent-soft);
-  --we-brand-glyph: var(--color-we-brand-glyph);
-  --we-success: var(--color-we-success);
+
   --we-success-soft: var(--color-we-success-soft);
   --we-warning: var(--color-we-warning);
   --we-warning-soft: var(--color-we-warning-soft);
@@ -275,7 +314,7 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; font-family: inherit; }
 button:disabled { cursor: not-allowed; opacity: 0.5; }
-a { color: var(--we-primary); }
+a { color: var(--we-primary-text); }
 
 /* ==========================================================================
    App shell and workspace layout
@@ -305,16 +344,40 @@ a { color: var(--we-primary); }
   display: none;
 }
 
+/* The navy bar carries the brand in both themes. Neutral aliases are re-bound
+   for its contents; popovers opt back into page tokens with data-surface="page". */
 .top-bar {
+  --we-ink: var(--we-on-navy);
+  --we-text-1: var(--we-on-navy);
+  --we-ink-soft: var(--we-on-navy-soft);
+  --we-muted: var(--we-on-navy-muted);
+  --we-text-2: var(--we-on-navy-muted);
+  --we-faint: var(--we-on-navy-muted);
+  --we-line: var(--we-navy-line);
+  --we-line-strong: var(--we-navy-line-strong);
+  --we-surface: var(--we-navy-raised);
+  --we-surface-2: var(--we-navy-raised);
+  --we-surface-muted: var(--we-navy-raised-2);
+  --we-surface-hover: var(--we-navy-raised-2);
+  --we-primary-text: var(--we-on-navy-link);
   display: grid;
   grid-template-columns: minmax(0, auto) 1fr auto;
   align-items: center;
   gap: 16px;
-  border-bottom: 1px solid var(--we-line);
-  background: var(--we-surface-overlay);
+  border-bottom: 1px solid var(--we-navy-line);
+  background: var(--we-navy-gradient);
+  color: var(--we-on-navy);
   padding: 0 16px;
-  backdrop-filter: blur(12px);
   z-index: 5;
+}
+
+[data-surface="page"] { color: var(--we-ink); }
+
+.we-numeral {
+  font-family: var(--font-numeral);
+  font-variant-numeric: lining-nums tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 .top-bar-left {
@@ -361,10 +424,8 @@ a { color: var(--we-primary); }
   padding: 2px 7px;
   border-radius: var(--we-radius-pill);
   font-family: var(--font-sans);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .top-bar-env--sandbox {
@@ -387,6 +448,8 @@ a { color: var(--we-primary); }
   background: var(--we-surface);
   overflow: visible;
 }
+
+.top-bar-pill-group:empty { display: none; }
 
 .top-bar-pill-group > * + * {
   border-left: 1px solid var(--we-line);
@@ -414,37 +477,34 @@ a { color: var(--we-primary); }
 /* Attention (1–N open DLQ, no active blocker): amber soft — "there's work",
    without the emotional weight of a permanent red. */
 .top-bar-cta--attention {
-  background: var(--we-warning-soft);
-  color: var(--we-warning-text);
-  border: 1px solid color-mix(in srgb, var(--we-warning) 30%, transparent);
+  background: var(--we-warning);
+  color: var(--we-on-warning);
+  border: 1px solid var(--we-warning);
   box-shadow: none;
   padding: 5px 11px;
   font-weight: 700;
 }
 
-.top-bar-cta--attention:hover {
-  background: color-mix(in srgb, var(--we-warning) 16%, var(--we-surface) 84%);
-  filter: none;
-}
-
 /* Blocked (a run paused on a human gate right now): the one condition that
    earns the strongest red. */
 .top-bar-cta--blocked {
-  background: linear-gradient(135deg, var(--we-danger), color-mix(in srgb, var(--we-danger) 70%, var(--we-primary-strong)));
+  background: var(--we-danger-solid);
   box-shadow: 0 6px 14px -6px color-mix(in srgb, var(--we-danger) 55%, transparent);
 }
 
 .top-bar-cta--clear {
-  background: var(--we-success-soft);
-  color: var(--we-success-text);
-  border: 1px solid var(--we-success-border-30);
+  background: var(--we-surface);
+  color: var(--we-on-navy-soft);
+  border: 1px solid var(--we-line-strong);
   box-shadow: none;
   padding: 5px 11px;
   font-weight: 600;
 }
 
+.top-bar-cta--clear svg { color: var(--we-on-navy-success); }
+
 .top-bar-cta--clear:hover {
-  background: color-mix(in srgb, var(--we-success) 18%, var(--we-surface) 82%);
+  background: var(--we-surface-muted);
   filter: none;
 }
 
@@ -461,7 +521,7 @@ a { color: var(--we-primary); }
   cursor: pointer;
 }
 
-.top-bar-cmdk:hover { border-color: var(--we-primary); color: var(--we-primary); }
+.top-bar-cmdk:hover { border-color: var(--we-on-navy-link); color: var(--we-on-navy); }
 
 .top-bar-cmdk kbd {
   font-family: var(--font-mono);
@@ -483,6 +543,13 @@ a { color: var(--we-primary); }
 .brand-mark-svg {
   flex-shrink: 0;
   filter: drop-shadow(0 6px 14px var(--we-primary-shadow));
+}
+
+.top-bar .brand-mark-svg { filter: none; }
+
+.top-bar .user-menu__trigger-avatar {
+  background: var(--we-on-navy);
+  color: var(--we-navy);
 }
 
 .brand-mark-word {
@@ -528,7 +595,7 @@ a { color: var(--we-primary); }
   text-decoration: none;
 }
 
-.bottom-status-bar__item:hover { color: var(--we-primary); }
+.bottom-status-bar__item:hover { color: var(--we-primary-text); }
 
 .bottom-status-bar__item--live { color: var(--we-success-text); }
 
@@ -771,12 +838,10 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
 /* Shared typographic helper for compact section labels. */
 .section-kicker {
   color: var(--we-primary-text);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.08em;
   line-height: 1.1;
   margin-bottom: 8px;
-  text-transform: uppercase;
 }
 
 .helper-text {
@@ -839,6 +904,18 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
 
 .code-field-short { min-height: 84px; }
 
+/* Machine voice: exact calls, ids and agent names, in mono on navy. */
+.we-machine-text {
+  background: var(--we-navy);
+  border-color: var(--we-navy);
+  border-radius: var(--we-radius-sm);
+  color: var(--we-ink-machine);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+pre.we-machine-text { padding: 10px 12px; }
+
 /* ==========================================================================
    Command buttons
    Older compact/version-only controls. Product actions use ui-button.
@@ -862,7 +939,7 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
 .small-command:hover,
 .version-button:hover {
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 .small-command:active,
 .version-button:active { transform: translateY(1px); }

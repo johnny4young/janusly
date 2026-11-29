@@ -57,9 +57,9 @@
   font-size: 11px;
 }
 
-.we-run-lane__step[data-tone="tool"] svg { color: var(--we-info); }
-.we-run-lane__step[data-tone="success"] svg { color: var(--we-success); }
-.we-run-lane__step[data-tone="error"] svg { color: var(--we-danger); }
+.we-run-lane__step[data-tone="tool"] svg { color: var(--we-info-text); }
+.we-run-lane__step[data-tone="success"] svg { color: var(--we-success-text); }
+.we-run-lane__step[data-tone="error"] svg { color: var(--we-danger-text); }
 .we-run-lane__step[data-tone="info"] svg { color: var(--we-muted); }
 
 .we-run-lane[data-depth="1"] { margin-inline-start: 16px; }

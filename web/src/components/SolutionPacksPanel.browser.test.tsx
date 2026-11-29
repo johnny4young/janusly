@@ -7,6 +7,7 @@ import { userEvent } from 'vitest/browser'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Credential, SolutionPackPublic } from '../types'
 import { SolutionPacksPanel } from './SolutionPacksPanel'
+import { contrastRatio } from '../test/contrast'
 
 vi.mock('../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api')>(),
@@ -31,21 +32,6 @@ const PACK: SolutionPackPublic = {
   samplePayloadIds: [],
   failureFixtureIds: [],
   failureFixtures: [],
-}
-
-function luminance(color: string): number {
-  const channels = color.match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number)
-  if (!channels || channels.length !== 3) throw new Error(`Expected an RGB color, received ${color}`)
-  const [red, green, blue] = channels.map((channel) => {
-    const normalized = channel / 255
-    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
-  })
-  return (0.2126 * red!) + (0.7152 * green!) + (0.0722 * blue!)
-}
-
-function contrast(foreground: string, background: string): number {
-  const [lighter, darker] = [luminance(foreground), luminance(background)].sort((a, b) => b - a)
-  return (lighter! + 0.05) / (darker! + 0.05)
 }
 
 function renderPanel(theme: 'light' | 'dark', canInstall: boolean, credentials: Credential[] = [], credentialsKnown = true) {
@@ -76,12 +62,12 @@ describe('<SolutionPacksPanel /> Install contrast (browser)', () => {
     const label = button.querySelector('.ui-button__label')!
     const buttonBackground = getComputedStyle(button).backgroundColor
     expect(button).toHaveProperty('disabled', !canInstall)
-    expect(contrast(getComputedStyle(label).color, buttonBackground)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(getComputedStyle(label).color, buttonBackground)).toBeGreaterThanOrEqual(4.5)
 
     const note = screen.getByTestId(`pack-note-${PACK.id}`)
     const cardBackground = getComputedStyle(screen.getByTestId(`solution-pack-${PACK.id}`)).backgroundColor
     expect(note.getBoundingClientRect().height).toBeGreaterThan(0)
-    expect(contrast(getComputedStyle(note).color, cardBackground)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(getComputedStyle(note).color, cardBackground)).toBeGreaterThanOrEqual(4.5)
   })
 
   it.each(['light', 'dark'] as const)('keeps a primary Install and each row state at 4.5:1 (%s)', (theme) => {
@@ -94,7 +80,7 @@ describe('<SolutionPacksPanel /> Install contrast (browser)', () => {
       for (const name of ['billing_webhook', 'billing_slack']) {
         const row = screen.getByText(name).closest('li')!
         for (const part of [row.querySelector('code')!, row.querySelector('span')!, row.querySelector('svg')!]) {
-          expect(contrast(getComputedStyle(part).color, cardBackground)).toBeGreaterThanOrEqual(4.5)
+          expect(contrastRatio(getComputedStyle(part).color, cardBackground)).toBeGreaterThanOrEqual(4.5)
         }
       }
     }
@@ -109,7 +95,7 @@ describe('<SolutionPacksPanel /> Install contrast (browser)', () => {
     renderPanel(theme, true, PACK.requiredCredentials.map((cred) => ({ id: cred.name, name: cred.name, kind: cred.kind })))
     const button = screen.getByTestId(`pack-install-${PACK.id}`)
     expect(button.className).toContain('ui-button--primary')
-    expect(contrast(
+    expect(contrastRatio(
       getComputedStyle(button.querySelector('.ui-button__label')!).color,
       getComputedStyle(button).backgroundColor,
     )).toBeGreaterThanOrEqual(4.5)

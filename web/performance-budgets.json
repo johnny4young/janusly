@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 669.4,
+  "artifactGzipKiB": 669.8,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 620.0
+    "maxGzipKiB": 620.5
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -49,11 +49,11 @@
   },
   "routeBudgets": {
     "home": {
-      "maxTransferredKiB": 252,
+      "maxTransferredKiB": 272,
       "maxLongTaskMs": 500
     },
     "homeEs": {
-      "maxTransferredKiB": 257,
+      "maxTransferredKiB": 277,
       "maxLongTaskMs": 500
     },
     "workflowBuilder": {
@@ -73,7 +73,7 @@
       "maxLongTaskMs": 200
     },
     "localeSwitch": {
-      "maxTransferredKiB": 55,
+      "maxTransferredKiB": 56,
       "maxLongTaskMs": 200
     }
   },

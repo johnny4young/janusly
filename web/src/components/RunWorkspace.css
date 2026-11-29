@@ -85,7 +85,7 @@
 
 .we-run-workspace__tab[aria-selected="true"] {
   box-shadow: inset 0 -2px 0 var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-run-workspace__tab:focus-visible {

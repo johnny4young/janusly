@@ -48,7 +48,7 @@
   height: 36px;
   border-radius: 10px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   flex-shrink: 0;
 }
 
@@ -115,7 +115,7 @@
   gap: 4px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   cursor: pointer;
   padding: 6px 10px;
   border-radius: 6px;
@@ -278,9 +278,7 @@ button.we-recovery-heatmap__cell:focus-visible {
   padding: 2px 8px;
   border-radius: var(--we-radius-pill);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .we-recovery-center-budget__pill[data-severity="warning"] {
@@ -454,7 +452,7 @@ button.we-recovery-heatmap__cell:focus-visible {
   box-sizing: content-box;
   border-radius: 7px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-lab-entry__steps div {
@@ -500,7 +498,7 @@ button.we-recovery-heatmap__cell:focus-visible {
 
 .we-home-operator > svg {
   flex-shrink: 0;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-home-operator input {
@@ -569,10 +567,8 @@ button.we-recovery-heatmap__cell:focus-visible {
 }
 
 .we-recovery-watch-row__state {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   padding: 2px 7px;
   border-radius: var(--we-radius-pill);
   white-space: nowrap;

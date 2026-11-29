@@ -306,6 +306,7 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
       {open && (
         <div
           className="user-menu__popover"
+          data-surface="page"
           role="dialog"
           aria-modal="false"
           aria-label={t('userMenu.dialogLabel')}

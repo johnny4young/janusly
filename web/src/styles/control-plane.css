@@ -108,7 +108,7 @@
 
 .workspace-section-nav__item[data-active="true"] .workspace-section-nav__count {
   background: var(--we-brand-glyph);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 /* The Build layout carries the section tabs in the top bar. They stay whole:
@@ -216,7 +216,7 @@
   text-align: center;
 }
 
-.empty-panel svg { color: var(--we-primary); }
+.empty-panel svg { color: var(--we-primary-text); }
 
 .empty-panel strong {
   color: var(--we-ink);
@@ -249,7 +249,7 @@
 }
 
 .list-card-action {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-size: 12px;
   font-weight: 700;
   margin-top: 4px;
@@ -756,9 +756,7 @@
   background: var(--we-surface-muted);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
   padding: 3px 9px;
-  text-transform: uppercase;
 }
 
 .status-pill[data-status="succeeded"] { color: var(--we-success-text); border-color: var(--we-success-border-30); background: var(--we-success-soft); }
@@ -772,13 +770,11 @@
   border-radius: var(--we-radius-pill);
   display: inline-flex;
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.05em;
   line-height: 1;
   min-height: 24px;
   padding: 0 9px;
-  text-transform: uppercase;
 }
 
 .mode-pill-ai {
@@ -861,7 +857,7 @@
   align-items: center;
   background: var(--we-primary-soft);
   border-radius: 8px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   display: inline-flex;
   height: 28px;
   justify-content: center;
@@ -1044,7 +1040,7 @@
   padding-block: 0;
 }
 
-.boot-screen { font-weight: 600; color: var(--we-primary); }
+.boot-screen { font-weight: 600; color: var(--we-primary-text); }
 
 .boot-screen__inner {
   display: flex;
@@ -1254,10 +1250,8 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--we-radius-pill);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   background: var(--we-surface-muted);
   color: var(--we-muted);
   border: 1px solid var(--we-line);
@@ -1266,7 +1260,7 @@
 .we-list-row__pill--success { background: var(--we-success-soft); color: var(--we-success-text); border-color: var(--we-success-border-30); }
 .we-list-row__pill--warning { background: var(--we-warning-soft); color: var(--we-warning-text); border-color: var(--we-warning-border-30); }
 .we-list-row__pill--danger { background: var(--we-danger-soft); color: var(--we-danger-text); border-color: var(--we-danger-border-30); }
-.we-list-row__pill--cobalt { background: var(--we-primary-soft); color: var(--we-primary); border-color: color-mix(in srgb, var(--we-primary) 28%, transparent); }
+.we-list-row__pill--cobalt { background: var(--we-primary-soft); color: var(--we-primary-text); border-color: color-mix(in srgb, var(--we-primary) 28%, transparent); }
 .we-list-row__pill--cyan { background: var(--we-accent-soft); color: var(--we-accent-text); border-color: color-mix(in srgb, var(--we-accent) 30%, transparent); }
 
 .we-list-row--empty {
@@ -1496,7 +1490,7 @@
 }
 
 .we-empty-state__link {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1625,10 +1619,8 @@
 }
 
 .we-cmdk-row__pill {
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   padding: 2px 6px;
   border-radius: var(--we-radius-pill);
   background: var(--we-accent-soft);
@@ -1748,7 +1740,7 @@
   padding: 0;
 }
 
-.bottom-status-bar__item--button:hover { color: var(--we-primary); }
+.bottom-status-bar__item--button:hover { color: var(--we-primary-text); }
 
 .we-recovery-center-panel--operator { gap: 16px; }
 
@@ -1896,7 +1888,7 @@
 
 .workspace-gate__signout:hover:not(:disabled) {
   border-color: var(--we-danger);
-  color: var(--we-danger);
+  color: var(--we-danger-text);
 }
 
 .workspace-gate__intro {
@@ -1907,7 +1899,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
@@ -1975,7 +1967,7 @@
   place-items: center;
   border-radius: 9px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .workspace-gate__option-body {
@@ -2015,7 +2007,7 @@
 }
 
 .workspace-gate__section-heading svg {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .workspace-gate__create-action {

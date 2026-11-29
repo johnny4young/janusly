@@ -27,7 +27,7 @@
   border: 1px solid var(--we-line-strong);
   background: var(--we-surface);
   font-size: 11px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .version-button__check--on {

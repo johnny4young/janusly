@@ -14,7 +14,7 @@
 .canvas-step-picker__trigger[aria-expanded="true"] {
   background: var(--we-primary-soft);
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .canvas-step-picker__menu {

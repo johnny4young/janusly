@@ -527,6 +527,16 @@ feedback uses status/alert semantics, and decorative edge badges do not duplicat
 the directed edge announcement. Browser checks cover keyboard focus, serious and
 critical axe findings, overflow and readable text at compact and desktop widths.
 
+Colour has two roles. Blue (`--we-people`, the brand primary `#1f66d1`) marks
+people and the product; cyan (`--we-agent`, `#0e7490`, with the `#17a7c4`
+accent) marks agents. Status fills, their `-text` inks and soft grounds share
+one lightness per role, and text always uses an ink token, never a fill.
+`styles/palette-contrast.test.ts` checks every ink against the surfaces and
+its soft ground in both themes. The top bar is navy (`--we-navy`) in both
+themes: it re-binds the neutral aliases for its contents and hands the page
+tokens back to the popovers that open from it. `we-machine-text` sets exact
+calls in mono on navy. Shared pills, chips and kickers use sentence case.
+
 Inter Tight ships with the bundle; nothing loads from another origin. The face
 lives in `src/assets/fonts/` with its OFL license and `foundations.css` imports it,
 so Vite emits it under `/assets/` with a content hash and the one-year immutable
@@ -539,9 +549,14 @@ swap` with no preload keeps the first paint on the system fallback; a preload
 measured 130 ms later LCP. No italic file ships: the three italic uses (readiness
 suggestions, `<em>` in SafeMarkdown and the recovery delta skeleton hint)
 render as a synthesized oblique, because an italic face would add cold-path bytes.
-JetBrains Mono is not shipped; the mono stack falls
-through to the system monospace faces. `cold-load-polish.test.ts` pins the face, the range
-and both stacks, and `test/browser-setup.ts` loads the face before any browser
+JetBrains Mono ships the same way for machine text (calls, ids, agent names):
+a 12 KB woff2 of its 500–700 axis with the same Latin range and kerning only.
+`--font-numeral` names a 2.6 KB static Fraunces 600 (optical size 72) holding
+digits, space and `. , : $ %`; the `we-numeral` class uses it for standalone
+numbers such as the Home counts, and any other glyph falls through to Inter
+Tight. Each file has its OFL text beside it and a row in
+`THIRD-PARTY-NOTICES.md`. `cold-load-polish.test.ts` pins the faces, the ranges
+and both stacks, and `test/browser-setup.ts` loads all three faces before any browser
 test measures text. The Recover toolbar test keeps a Verdana override as a
 wider bound for the swap period. Spanish product copy uses neutral Latin American
 tuteo. Canonical product terms stay distinct: workflow/flujo, run/ejecución,

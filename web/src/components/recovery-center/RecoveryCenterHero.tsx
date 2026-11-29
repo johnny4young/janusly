@@ -148,7 +148,7 @@ export function RecoveryCenterHero({
       <div className="we-home-health-summary" data-testid="home-health-summary">
         <HealthRing score={hasEvidence ? healthScore : null} />
         <div>
-          <strong>{healthTitle}</strong>
+          <strong className="we-home-health-summary__title">{healthTitle}</strong>
           {(metricsStatus === 'unavailable' || metricsStatus === 'stale') && onRefreshStatus && (
             <Button variant="ghost" size="sm" type="button"  onClick={() => onRefreshStatus()}>
               {t('common.retry')}

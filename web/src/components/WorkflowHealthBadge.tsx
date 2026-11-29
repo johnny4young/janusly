@@ -193,7 +193,7 @@ export function WorkflowHealthBadge({ workflowId, showLabel = true, onScore }: W
         </span>
       )}
       {expanded && (
-        <ul className="we-readiness-badge__issues">
+        <ul className="we-readiness-badge__issues" data-surface="page">
           {(Object.keys(result.breakdown ?? {}) as HealthCategory[]).map((category) => {
             const entry = result.breakdown[category]
             // Same severity bands as the rollup but per category — green

@@ -14,7 +14,7 @@
 }
 
 .we-external-runtime__boundary > svg {
-  color: var(--we-info);
+  color: var(--we-info-text);
   flex: 0 0 auto;
   margin-top: 1px;
 }
@@ -163,7 +163,7 @@
   align-items: center;
   background: var(--we-danger-soft);
   border-radius: 7px;
-  color: var(--we-danger);
+  color: var(--we-danger-text);
   display: inline-flex;
   height: 30px;
   justify-content: center;
@@ -172,7 +172,7 @@
 
 .we-external-runtime__case-icon[data-tone="success"] {
   background: var(--we-success-soft);
-  color: var(--we-success);
+  color: var(--we-success-text);
 }
 
 .we-external-runtime__cases li > div:not(.we-external-runtime__case-meta) {

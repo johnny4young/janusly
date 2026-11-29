@@ -161,7 +161,7 @@
 }
 
 .we-experiments__table td[data-severity="danger"] {
-  color: var(--we-danger);
+  color: var(--we-danger-text);
   font-weight: 700;
 }
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A retuned palette: blue now marks people and the product, cyan marks
+  agents, and status colours share one lightness so none shouts louder. The
+  top bar is navy, exact tool calls read in mono on navy, Home counts use a
+  numeral face, and pills and chips use sentence case. JetBrains Mono and the
+  numeral face ship with the app; nothing loads from another origin.
 - Agent clients have a screen. Settings > Access lists them with a state in
   text and an icon (active, expires soon, expired, revoked, no owner, reduced
   permissions) and opens each one's tools, latest calls and open publish

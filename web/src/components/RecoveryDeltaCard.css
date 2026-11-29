@@ -86,7 +86,7 @@
 .we-recovery-delta-pill--counter .we-recovery-delta-pill__value {
   font-size: 15px;
   font-weight: 700;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-delta-pill--success,

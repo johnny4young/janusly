@@ -198,7 +198,7 @@
 }
 
 .authoring-workflow-tools__nav .small-command[aria-pressed="true"] {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   border-color: color-mix(in srgb, var(--we-primary) 40%, var(--we-line));
   background: color-mix(in srgb, var(--we-primary) 8%, var(--we-surface));
 }
@@ -411,14 +411,12 @@
 }
 
 .user-menu__id-role {
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   padding: 3px 7px;
   border-radius: var(--we-radius-pill);
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   border: 1px solid color-mix(in srgb, var(--we-primary) 28%, transparent);
 }
 
@@ -438,7 +436,7 @@
 }
 
 .user-menu__section--with-link a {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   text-decoration: none;
   font-weight: 700;
   font-size: 10px;
@@ -485,10 +483,8 @@
   display: inline-block;
   padding: 1px 6px;
   border-radius: var(--we-radius-pill);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .user-menu__env--sandbox {
@@ -516,7 +512,7 @@
   place-items: center;
 }
 
-.user-menu__workspace-pick:hover { color: var(--we-primary); border-color: var(--we-primary); }
+.user-menu__workspace-pick:hover { color: var(--we-primary-text); border-color: var(--we-primary); }
 
 .user-menu__recent { padding: 0 8px 4px; display: flex; flex-direction: column; gap: 2px; }
 
@@ -541,7 +537,7 @@
 
 .user-menu__recent-row--on {
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .user-menu__recent-dot {
@@ -577,7 +573,7 @@
   justify-content: center;
 }
 
-.user-menu__recent-add:hover { color: var(--we-primary); border-color: var(--we-primary); }
+.user-menu__recent-add:hover { color: var(--we-primary-text); border-color: var(--we-primary); }
 
 .user-menu__recent-create {
   display: grid;
@@ -650,10 +646,8 @@
   gap: 4px;
   padding: 2px 7px;
   border-radius: var(--we-radius-pill);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .user-menu__ai-pill--live {
@@ -697,7 +691,7 @@
   justify-content: center;
 }
 
-.user-menu__ai-actions button:hover { border-color: var(--we-primary); color: var(--we-primary); }
+.user-menu__ai-actions button:hover { border-color: var(--we-primary); color: var(--we-primary-text); }
 
 .user-menu__row {
   display: grid;
@@ -831,7 +825,7 @@
 .user-menu__footer-link {
   border: 0;
   background: transparent;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   cursor: pointer;
   font: inherit;
   padding: 0;

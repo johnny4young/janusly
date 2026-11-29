@@ -37,7 +37,7 @@
   height: 32px;
   border-radius: 9px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-automation__copy {

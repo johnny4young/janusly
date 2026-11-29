@@ -23,7 +23,7 @@
 .agent-sessions__open {
   background: none;
   border: 0;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   cursor: pointer;
   font: inherit;
   font-weight: 700;
@@ -41,7 +41,7 @@
   font-size: 12px;
 }
 
-.agent-sessions__totals [data-tone="danger"] { color: var(--we-danger, #b42318); font-weight: 600; }
+.agent-sessions__totals [data-tone="danger"] { color: var(--we-danger-text); font-weight: 600; }
 
 .agent-sessions__refs {
   display: flex;

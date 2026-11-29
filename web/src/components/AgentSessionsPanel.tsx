@@ -249,7 +249,7 @@ function SessionGates({ gates, onDecided }: { gates: readonly AgentSessionGate[]
         {gates.map(gate => (
           <li key={gate.id} className="we-card agent-sessions__gate" data-testid="agent-session-gate">
             <code>{gate.tool}</code>
-            {gate.input != null && <pre tabIndex={0}>{JSON.stringify(gate.input, null, 2)}</pre>}
+            {gate.input != null && <pre className="we-machine-text" tabIndex={0}>{JSON.stringify(gate.input, null, 2)}</pre>}
             {!gate.contentCaptured && <p className="helper-text">{t('agentSessions.gate.notCaptured')}</p>}
             {gate.needsYou ? (
               <div className="agent-sessions__refs">

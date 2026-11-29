@@ -33,14 +33,12 @@
   gap: 5px;
   padding: 2px 8px;
   border-radius: var(--we-radius-pill);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
   border: 1px solid transparent;
 }
 
-.we-ghost-lane__phase--config { color: var(--we-info); background: var(--we-info-soft); border-color: color-mix(in srgb, var(--we-info) 30%, transparent); }
+.we-ghost-lane__phase--config { color: var(--we-info-text); background: var(--we-info-soft); border-color: color-mix(in srgb, var(--we-info) 30%, transparent); }
 
 .we-ghost-lane__phase--ai { color: var(--we-accent-text); background: var(--we-accent-soft); border-color: color-mix(in srgb, var(--we-accent) 32%, transparent); }
 

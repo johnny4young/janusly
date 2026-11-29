@@ -41,7 +41,7 @@ export function HomeTodayStrip({
           <>
             <div className="we-home-today__cell" data-testid="home-today-runs">
               <span>{t('home.today.runs')}</span>
-              <b>{runsToday.count}{runsToday.capped ? '+' : ''}</b>
+              <b className="we-numeral">{runsToday.count}{runsToday.capped ? '+' : ''}</b>
             </div>
             <div className="we-home-today__cell" data-testid="home-today-success">
               <span>{t('home.today.success')}</span>
@@ -57,7 +57,7 @@ export function HomeTodayStrip({
           data-testid="recovery-center-metric-failures"
         >
           <span>{t('recoveryCenter.metric.failures.label')}</span>
-          <b>{openFailures}</b>
+          <b className="we-numeral">{openFailures}</b>
         </button>
         <button
           type="button"
@@ -67,7 +67,7 @@ export function HomeTodayStrip({
           data-testid="recovery-center-metric-approvals"
         >
           <span>{t('recoveryCenter.metric.approvals.label')}</span>
-          <b>{approvals}</b>
+          <b className="we-numeral">{approvals}</b>
         </button>
       </div>
     </section>

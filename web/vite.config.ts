@@ -88,6 +88,8 @@ export default defineConfig(({ mode }) => ({
     },
   },
   build: {
+    // Fonts stay hashed files so the eager stylesheet never carries base64 faces.
+    assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
     // Sourcemaps in dev + staging so error tracking + DX stay good; off in
     // production because inline .map files roughly double the JS bundle size
     // shipped to the browser on the first cold load. Future error-tracking

@@ -203,7 +203,7 @@ path.react-flow__edge-path.we-edge[data-selected="true"] {
 }
 .we-edge-label[data-selected="true"] {
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 /* On-error routes read as the exception path: dashed + danger-toned. */
@@ -216,7 +216,7 @@ path.react-flow__edge-path.we-edge[data-on-error="true"][data-selected="true"] {
 }
 .we-edge-label[data-kind="error"] {
   border-color: var(--we-danger);
-  color: var(--we-danger);
+  color: var(--we-danger-text);
 }
 
 .canvas-toolbar__history {
@@ -250,7 +250,7 @@ path.react-flow__edge-path.we-edge[data-on-error="true"][data-selected="true"] {
   background: var(--we-surface);
   border: 1px solid var(--we-line);
   border-radius: 8px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   display: inline-flex;
   height: 28px;
   justify-content: center;

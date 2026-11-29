@@ -15,7 +15,7 @@
 }
 
 .we-recovery-case__back:hover {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-case__notice {
@@ -274,7 +274,7 @@
 
 .we-recovery-case__section-head > svg {
   margin-top: 2px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-case__timeline {
@@ -409,7 +409,7 @@
 }
 
 .we-recovery-case__hypothesis-head > span:last-child {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-family: var(--font-mono);
   letter-spacing: normal;
 }
@@ -532,7 +532,7 @@
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-case__authoring-handoff > div:first-child > span {
