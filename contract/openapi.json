@@ -1625,6 +1625,37 @@
         ],
         "type": "object"
       },
+      "DecisionActor": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "person",
+              "agent",
+              "system"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "DlqSnapshot": {},
       "DrillOutcome": {
         "additionalProperties": false,
@@ -1968,6 +1999,28 @@
       "NeedsYou": {
         "additionalProperties": false,
         "properties": {
+          "decidedToday": {
+            "additionalProperties": false,
+            "properties": {
+              "byOthers": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "byYou": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "since": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "since",
+              "byYou",
+              "byOthers"
+            ],
+            "type": "object"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/NeedsYouItem"
@@ -1976,7 +2029,8 @@
           }
         },
         "required": [
-          "items"
+          "items",
+          "decidedToday"
         ],
         "type": "object"
       },
@@ -1997,7 +2051,22 @@
               "nodeId": {
                 "type": "string"
               },
+              "onTimeout": {
+                "enum": [
+                  "auto_reject"
+                ],
+                "type": "string"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
               "runId": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string"
+              },
+              "title": {
                 "type": "string"
               },
               "tool": {
@@ -2005,22 +2074,39 @@
               },
               "workflowId": {
                 "type": "string"
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
-              "kind",
               "id",
               "runId",
               "nodeId",
               "workflowId",
               "tool",
-              "expiresAt"
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
             ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "enum": [
                   "approval",
@@ -2031,6 +2117,22 @@
               "nodeId": {
                 "type": "string"
               },
+              "onTimeout": {
+                "enum": [
+                  "fail",
+                  "auto_reject",
+                  "escalate",
+                  "expire",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
               "runId": {
                 "type": "string"
               },
@@ -2040,16 +2142,30 @@
                   "null"
                 ]
               },
+              "title": {
+                "type": "string"
+              },
               "workflowId": {
                 "type": "string"
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
-              "kind",
               "runId",
               "nodeId",
               "workflowId",
-              "since"
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
             ],
             "type": "object"
           },
@@ -2065,6 +2181,12 @@
               "kind": {
                 "const": "publish_request"
               },
+              "onTimeout": {
+                "enum": [
+                  "expire"
+                ],
+                "type": "string"
+              },
               "reasons": {
                 "items": {
                   "type": "string"
@@ -2074,17 +2196,37 @@
               "requestedBy": {
                 "type": "string"
               },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
+              "since": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
               "workflowId": {
                 "type": "string"
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
-              "kind",
               "id",
               "workflowId",
               "reasons",
               "requestedBy",
-              "expiresAt"
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
             ],
             "type": "object"
           },
@@ -2103,20 +2245,117 @@
               "kind": {
                 "const": "agent_gate"
               },
+              "onTimeout": {
+                "enum": [
+                  "expire"
+                ],
+                "type": "string"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
               "sessionId": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string"
+              },
+              "title": {
                 "type": "string"
               },
               "tool": {
                 "type": "string"
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
-              "kind",
               "id",
               "sessionId",
               "tool",
               "agentClientName",
-              "expiresAt"
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "recovery_patch"
+              },
+              "nodeId": {
+                "type": "string"
+              },
+              "onTimeout": {
+                "enum": [
+                  "fail",
+                  "auto_reject",
+                  "escalate",
+                  "expire",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
+              "runId": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "runId",
+              "nodeId",
+              "workflowId",
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
             ],
             "type": "object"
           }
@@ -5243,6 +5482,248 @@
           "descriptionCode",
           "categoryCode",
           "workflow"
+        ],
+        "type": "object"
+      },
+      "ToolApprovalDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "additionalProperties": false,
+            "properties": {
+              "createdAt": {
+                "type": "string"
+              },
+              "decidedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "decidedBy": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionActor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "maskedPaths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nodeId": {
+                "type": "string"
+              },
+              "onTimeout": {
+                "enum": [
+                  "auto_reject"
+                ],
+                "type": "string"
+              },
+              "params": {},
+              "paramsDigest": {
+                "type": "string"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
+              "runId": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "approved",
+                  "denied",
+                  "expired"
+                ],
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": "string"
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "runId",
+              "nodeId",
+              "workflowId",
+              "workflowName",
+              "title",
+              "tool",
+              "status",
+              "params",
+              "maskedPaths",
+              "paramsDigest",
+              "createdAt",
+              "expiresAt",
+              "onTimeout",
+              "decidedAt",
+              "decidedBy",
+              "requester"
+            ],
+            "type": "object"
+          },
+          "approvers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DecisionActor"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canDecide": {
+            "type": "boolean"
+          },
+          "earlierDecisions": {
+            "additionalProperties": false,
+            "properties": {
+              "approved": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "denied": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "approved",
+              "denied"
+            ],
+            "type": "object"
+          },
+          "excluded": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "actor": {
+                  "$ref": "#/components/schemas/DecisionActor"
+                },
+                "reason": {
+                  "enum": [
+                    "started_run",
+                    "saved_version",
+                    "owns_agent",
+                    "acted_in_run"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "actor",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ifDenied": {
+            "enum": [
+              "error_path",
+              "run_fails"
+            ],
+            "type": "string"
+          },
+          "priorSteps": {
+            "additionalProperties": false,
+            "properties": {
+              "steps": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "finishedAt": {
+                      "type": "string"
+                    },
+                    "nodeId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "queued",
+                        "running",
+                        "waiting",
+                        "succeeded",
+                        "failed",
+                        "skipped",
+                        "cancelled"
+                      ],
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "writes": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "nodeId",
+                    "title",
+                    "tool",
+                    "writes",
+                    "status",
+                    "finishedAt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "steps",
+              "total"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "approval",
+          "canDecide",
+          "approvers",
+          "excluded",
+          "ifDenied",
+          "priorSteps",
+          "earlierDecisions"
         ],
         "type": "object"
       },
@@ -9690,7 +10171,47 @@
             "description": "Error — the v1 error envelope"
           }
         },
-        "summary": "Decisions waiting on the signed-in person"
+        "summary": "Decisions waiting on the signed-in person, by deadline, with the day's decided counts"
+      }
+    },
+    "/needs-you/tool-approvals/{approvalId}": {
+      "get": {
+        "operationId": "get_v1_needs-you_tool-approvals_approvalId",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ToolApprovalDecision"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "One tool approval with its masked call, who may decide it, what a denial leads to and what the run did first"
       }
     },
     "/operations/brief": {

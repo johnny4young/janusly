@@ -144,7 +144,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 		total++
 		if status == "failed" {
 			failedNodes++
-			if nodeFailureHandled(wf, nodeID) {
+			if NodeFailureHandled(wf, nodeID) {
 				handledFailures++
 			} else {
 				anyUnhandledFailed = true

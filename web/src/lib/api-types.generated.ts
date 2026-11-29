@@ -353,6 +353,12 @@ export type DeadLetterSummary = {
   "workflowName": string | null
 }
 
+export type DecisionActor = {
+  "id": string | null
+  "kind": "person" | "agent" | "system"
+  "name": string | null
+}
+
 export type DlqSnapshot = unknown
 
 export type DrillOutcome = {
@@ -430,6 +436,11 @@ export type MemoryMetadata = unknown
 export type MetricSeverity = "healthy" | "warn" | "unhealthy" | "neutral"
 
 export type NeedsYou = {
+  "decidedToday": {
+    "byOthers": number
+    "byYou": number
+    "since": string
+  }
   "items": NeedsYouItem[]
 }
 
@@ -438,21 +449,29 @@ export type NeedsYouItem = {
   "id": string
   "kind": "tool_approval"
   "nodeId": string
+  "onTimeout": "auto_reject"
+  "requester": DecisionActor
   "runId": string
+  "since": string
+  "title": string
   "tool": string
   "workflowId": string
-  "since"?: never
+  "workflowName": string | null
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
   "sessionId"?: never
 } | {
+  "expiresAt": string | null
   "kind": "approval" | "human_form"
   "nodeId": string
+  "onTimeout": "fail" | "auto_reject" | "escalate" | "expire" | null
+  "requester": DecisionActor
   "runId": string
   "since": string | null
+  "title": string
   "workflowId": string
-  "expiresAt"?: never
+  "workflowName": string | null
   "id"?: never
   "tool"?: never
   "reasons"?: never
@@ -463,13 +482,17 @@ export type NeedsYouItem = {
   "expiresAt": string
   "id": string
   "kind": "publish_request"
+  "onTimeout": "expire"
   "reasons": string[]
   "requestedBy": string
+  "requester": DecisionActor
+  "since": string
+  "title": string
   "workflowId": string
+  "workflowName": string | null
   "nodeId"?: never
   "runId"?: never
   "tool"?: never
-  "since"?: never
   "agentClientName"?: never
   "sessionId"?: never
 } | {
@@ -477,14 +500,35 @@ export type NeedsYouItem = {
   "expiresAt": string
   "id": string
   "kind": "agent_gate"
+  "onTimeout": "expire"
+  "requester": DecisionActor
   "sessionId": string
+  "since": string
+  "title": string
   "tool": string
+  "workflowName": string | null
   "nodeId"?: never
   "runId"?: never
   "workflowId"?: never
-  "since"?: never
   "reasons"?: never
   "requestedBy"?: never
+} | {
+  "expiresAt": string | null
+  "id": string
+  "kind": "recovery_patch"
+  "nodeId": string
+  "onTimeout": "fail" | "auto_reject" | "escalate" | "expire" | null
+  "requester": DecisionActor
+  "runId": string
+  "since": string
+  "title": string
+  "workflowId": string | null
+  "workflowName": string | null
+  "tool"?: never
+  "reasons"?: never
+  "requestedBy"?: never
+  "agentClientName"?: never
+  "sessionId"?: never
 }
 
 export type NullableCount = number | null
@@ -1191,6 +1235,50 @@ export type TemplateCatalogEntry = {
   "workflow": WorkflowDoc
 }
 
+export type ToolApprovalDecision = {
+  "approval": {
+    "createdAt": string
+    "decidedAt": string | null
+    "decidedBy": DecisionActor | null
+    "expiresAt": string
+    "id": string
+    "maskedPaths": string[]
+    "nodeId": string
+    "onTimeout": "auto_reject"
+    "params": unknown
+    "paramsDigest": string
+    "requester": DecisionActor
+    "runId": string
+    "status": "pending" | "approved" | "denied" | "expired"
+    "title": string
+    "tool": string
+    "workflowId": string
+    "workflowName": string | null
+  }
+  "approvers": DecisionActor[] | null
+  "canDecide": boolean
+  "earlierDecisions": {
+    "approved": number
+    "denied": number
+  }
+  "excluded": ({
+    "actor": DecisionActor
+    "reason": "started_run" | "saved_version" | "owns_agent" | "acted_in_run"
+  })[]
+  "ifDenied": "error_path" | "run_fails"
+  "priorSteps": {
+    "steps": ({
+      "finishedAt": string
+      "nodeId": string
+      "status": "pending" | "queued" | "running" | "waiting" | "succeeded" | "failed" | "skipped" | "cancelled"
+      "title": string
+      "tool": string | null
+      "writes": boolean
+    })[]
+    "total": number
+  }
+}
+
 export type ToolCatalogEntry = {
   "description": string
   "inputExample"?: ToolInputExample
@@ -1655,8 +1743,10 @@ export interface ApiRequests {
   "GET /dlq/entries/{deadLetterId}": undefined
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": undefined
-  /** Decisions waiting on the signed-in person */
+  /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
   "GET /needs-you": undefined
+  /** One tool approval with its masked call, who may decide it, what a denial leads to and what the run did first */
+  "GET /needs-you/tool-approvals/{approvalId}": undefined
   /** Bounded deterministic Operator Brief shared by UI and MCP */
   "GET /operations/brief": undefined
   /** The organization's latest agent publish requests, each with whether the caller may decide it */
@@ -2025,8 +2115,10 @@ export interface ApiResponses {
   "GET /dlq/entries/{deadLetterId}": DeadLetterDetail
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": MemoryConsentStatus
-  /** Decisions waiting on the signed-in person */
+  /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
   "GET /needs-you": NeedsYou
+  /** One tool approval with its masked call, who may decide it, what a denial leads to and what the run did first */
+  "GET /needs-you/tool-approvals/{approvalId}": ToolApprovalDecision
   /** Bounded deterministic Operator Brief shared by UI and MCP */
   "GET /operations/brief": OperatorBrief
   /** The organization's latest agent publish requests, each with whether the caller may decide it */
@@ -2635,8 +2727,10 @@ export interface ApiSuccessStatuses {
   "GET /dlq/entries/{deadLetterId}": 200
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": 200
-  /** Decisions waiting on the signed-in person */
+  /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
   "GET /needs-you": 200
+  /** One tool approval with its masked call, who may decide it, what a denial leads to and what the run did first */
+  "GET /needs-you/tool-approvals/{approvalId}": 200
   /** Bounded deterministic Operator Brief shared by UI and MCP */
   "GET /operations/brief": 200
   /** The organization's latest agent publish requests, each with whether the caller may decide it */

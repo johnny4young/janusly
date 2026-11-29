@@ -55,10 +55,10 @@ func depsDoomed(wf *domain.Workflow, nodeID string, statuses map[string]string) 
 	return false
 }
 
-// nodeFailureHandled reports whether the workflow declares at least one
+// NodeFailureHandled reports whether the workflow declares at least one
 // on-error edge out of the node — the author's statement that this
 // node's terminal failure is expected and routed, not a run failure.
-func nodeFailureHandled(wf *domain.Workflow, nodeID string) bool {
+func NodeFailureHandled(wf *domain.Workflow, nodeID string) bool {
 	for _, edge := range wf.Edges {
 		if edge.OnError && edge.From == nodeID {
 			return true

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `GET /v1/needs-you` now gives each waiting decision a title from the
+  workflow, the workflow's name, who asked (a person, an agent client or the
+  system), since when and when it closes and what happens then, sorted by
+  deadline and then oldest first. Recovery patches waiting for a person's
+  approval join the list, and a `decidedToday` count splits the day's
+  decisions between you and others (`dayStart` sets your day).
+  `GET /v1/needs-you/tool-approvals/{approvalId}` returns one tool approval
+  with its masked call and digest, the people who may decide it and those it
+  excludes and why, what a denial leads to, the steps the run took first and
+  earlier answers to the same step.
+
 - A new mark: a person and a spark flowing into one step, on the same tile,
   with navy and one-colour versions, PNG favicons and an iOS touch icon. The
   same signs now show who acted: people as an ink circle with initials,

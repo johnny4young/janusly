@@ -59,8 +59,10 @@ var Components = []Component{
 	{"RunMap", runMap},
 	{"AgentSession", agentSession},
 	{"AgentSessionMap", agentSessionMap},
+	{"DecisionActor", decisionActor},
 	{"NeedsYouItem", needsYouItem},
 	{"NeedsYou", needsYou},
+	{"ToolApprovalDecision", toolApprovalDecision},
 
 	// Dead letters
 	{"DeadLetterStatus", deadLetterStatus},

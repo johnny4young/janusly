@@ -291,7 +291,7 @@ func (q *Queries) InsertAgentGate(ctx context.Context, arg InsertAgentGateParams
 }
 
 const listPendingAgentGatesForOrg = `-- name: ListPendingAgentGatesForOrg :many
-SELECT g.id, g.session_id, g.tool, g.expires_at, c.created_by AS client_created_by, c.name AS agent_client_name
+SELECT g.id, g.session_id, g.tool, g.expires_at, g.created_at, c.id AS agent_client_id, c.created_by AS client_created_by, c.name AS agent_client_name
 FROM agent_session_gates g
 JOIN agent_clients c ON c.org_id = g.org_id AND c.id = g.agent_client_id
 WHERE g.org_id = $1 AND g.status = 'pending' AND g.expires_at > $2::timestamptz
@@ -311,6 +311,8 @@ type ListPendingAgentGatesForOrgRow struct {
 	SessionID       string
 	Tool            string
 	ExpiresAt       time.Time
+	CreatedAt       time.Time
+	AgentClientID   string
 	ClientCreatedBy string
 	AgentClientName string
 }
@@ -329,6 +331,8 @@ func (q *Queries) ListPendingAgentGatesForOrg(ctx context.Context, arg ListPendi
 			&i.SessionID,
 			&i.Tool,
 			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.AgentClientID,
 			&i.ClientCreatedBy,
 			&i.AgentClientName,
 		); err != nil {

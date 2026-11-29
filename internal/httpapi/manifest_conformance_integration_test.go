@@ -64,7 +64,8 @@ func conformanceFormRun(t *testing.T, h *apiHarness, id string) (string, string)
 
 // conformanceRunMapFixture seeds a run whose map and inbox fill every branch:
 // crew and agent lanes, a malformed event payload, a stuck step, cost, a tool
-// approval someone else caused, an approval step and a publish request.
+// approval someone else caused, an approval step, a publish request and a
+// recovery patch awaiting approval.
 func conformanceRunMapFixture(t *testing.T, h *apiHarness) (string, string) {
 	t.Helper()
 	pool := testPool(t)
@@ -104,6 +105,8 @@ func conformanceRunMapFixture(t *testing.T, h *apiHarness) (string, string) {
 		($1 || '-e6', $1, $2, 'think', 'agent.completed', '{"agent":"agent","status":"ok"}')`, runID, h.org)
 	exec(`INSERT INTO publish_requests (id, org_id, workflow_id, draft_id, qualification_id, reasons, requested_by, on_behalf_of, drafted_by, expires_at)
 		VALUES ($1 || '-pub', $2, 'wf', 'draft', 'qual', '{first_publish}', $3, $3, $3, now() + interval '1 day')`, runID, h.org, requester)
+	exec(`INSERT INTO recovery_cases (id, org_id, run_id, workflow_version_id, source, detector_id, source_node_id, detector_kind, action, message, state)
+		VALUES ($1 || '-case', $2, $1, 'v', 'semantic_violation', 'd', 'gate', 'contract', 'quarantine', 'out of range', 'awaiting_approval')`, runID, h.org)
 	return runID, decider
 }
 
@@ -206,9 +209,11 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	for _, raw := range inbox["items"].([]any) {
 		kinds[raw.(map[string]any)["kind"].(string)] = true
 	}
-	if !kinds["tool_approval"] || !kinds["approval"] || !kinds["publish_request"] {
+	if !kinds["tool_approval"] || !kinds["approval"] || !kinds["publish_request"] || !kinds["recovery_patch"] {
 		t.Fatalf("needs-you must fill every item shape: %+v", inbox)
 	}
+	rec.record("GET /v1/needs-you/tool-approvals/{approvalId}", h.callWithHeaders("GET",
+		"/v1/needs-you/tool-approvals/"+mapRun+"-ta", nil, "", asDecider), http.StatusOK)
 	rec.record("GET /v1/needs-you", h.call("GET", "/v1/needs-you", nil, ""), http.StatusOK)
 	rec.record("POST /v1/ai/patch-workflow", h.call("POST", "/v1/ai/patch-workflow",
 		map[string]any{"deadLetterId": failed["patch"]}, ""), http.StatusOK)

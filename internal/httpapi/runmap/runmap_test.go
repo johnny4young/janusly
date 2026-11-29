@@ -1,7 +1,11 @@
 package runmap
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,5 +91,87 @@ func TestNodeViewIgnoresAPreviousAttemptsFinish(t *testing.T) {
 		"http", store.ListRunNodeCostsRow{}, nil, nil, nil, "viewer", now)
 	if view["finishedAt"] != nil || view["elapsedMs"] != (40*time.Minute).Milliseconds() || view["stuck"] != true {
 		t.Fatalf("redriven running step: %v", view)
+	}
+}
+
+func TestInboxSortsByDeadlineThenOldest(t *testing.T) {
+	at := func(minutes int) *time.Time {
+		value := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC).Add(time.Duration(minutes) * time.Minute)
+		return &value
+	}
+	entries := []inboxEntry{
+		{title: "no-deadline-new", since: at(-5)},
+		{title: "late", expiresAt: at(26), since: at(-1)},
+		{title: "no-start"},
+		{title: "soon", expiresAt: at(18), since: at(-2)},
+		{title: "no-deadline-old", since: at(-240)},
+	}
+	slices.SortStableFunc(entries, byDeadline)
+	got := []string{}
+	for _, entry := range entries {
+		got = append(got, entry.title)
+	}
+	want := []string{"soon", "late", "no-deadline-old", "no-deadline-new", "no-start"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestStepTimeoutFollowsTheStepPolicy(t *testing.T) {
+	cases := map[[2]string]string{
+		{"approval", "auto_reject"}: "auto_reject",
+		{"approval", "escalate"}:    "escalate",
+		{"approval", ""}:            "fail",
+		{"approval", "bogus"}:       "fail",
+		{"human_form", ""}:          "expire",
+	}
+	for in, want := range cases {
+		if got := stepTimeout(in[0], in[1]); got != want {
+			t.Errorf("stepTimeout(%q, %q) = %q, want %q", in[0], in[1], got, want)
+		}
+	}
+}
+
+func TestActorNamesNeedTheirGrants(t *testing.T) {
+	known := names{members: map[string]string{"u1": "ana@example.com"}, agents: map[string]string{"c1": "triage-agent"}}
+	cases := []struct {
+		id   string
+		want map[string]any
+	}{
+		{"u1", map[string]any{"kind": "person", "id": "u1", "name": "ana@example.com"}},
+		{"u2", map[string]any{"kind": "person", "id": "u2", "name": nil}},
+		{"agent:c1", map[string]any{"kind": "agent", "id": "agent:c1", "name": "triage-agent"}},
+		{"agent:c2", map[string]any{"kind": "agent", "id": "agent:c2", "name": nil}},
+		{"system:scheduler", map[string]any{"kind": "system", "id": nil, "name": nil}},
+		{"service-token:abcd", map[string]any{"kind": "system", "id": nil, "name": nil}},
+		{"", map[string]any{"kind": "system", "id": nil, "name": nil}},
+	}
+	for _, tc := range cases {
+		if got := known.actor(tc.id); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("actor(%q) = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestDayStartIsBoundedToTwoDays(t *testing.T) {
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	s := &service{now: func() time.Time { return now }}
+	cases := map[string]struct {
+		ok   bool
+		want time.Time
+	}{
+		"":                          {true, time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)},
+		"2026-11-29T00:00:00-05:00": {true, time.Date(2026, 11, 29, 5, 0, 0, 0, time.UTC)},
+		"2026-11-27T14:00:00Z":      {false, time.Time{}},
+		"2026-11-29T15:02:00Z":      {true, now},
+		"2026-11-30T00:00:00Z":      {false, time.Time{}},
+		"yesterday":                 {false, time.Time{}},
+	}
+	for raw, tc := range cases {
+		request := httptest.NewRequest(http.MethodGet, "/needs-you?dayStart="+url.QueryEscape(raw), nil)
+		got, ok := s.dayStart(request)
+		if ok != tc.ok || !got.Equal(tc.want) {
+			t.Errorf("dayStart(%q) = %v %v, want %v %v", raw, got, ok, tc.want, tc.ok)
+		}
 	}
 }

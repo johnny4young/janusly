@@ -3,6 +3,7 @@
 
 import type * as Api from "../../api-types.generated"
 import { anyOf, arrayOf, isString, literal, nullable, shape } from "../../guards"
+import { isDecisionActor } from "./DecisionActor"
 
 export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
   return anyOf(shape({
@@ -10,28 +11,60 @@ export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
     id: isString,
     kind: literal("tool_approval"),
     nodeId: isString,
+    onTimeout: literal("auto_reject"),
+    requester: isDecisionActor,
     runId: isString,
+    since: isString,
+    title: isString,
     tool: isString,
     workflowId: isString,
+    workflowName: nullable(isString),
   }), shape({
+    expiresAt: nullable(isString),
     kind: literal("approval", "human_form"),
     nodeId: isString,
+    onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
+    requester: isDecisionActor,
     runId: isString,
     since: nullable(isString),
+    title: isString,
     workflowId: isString,
+    workflowName: nullable(isString),
   }), shape({
     expiresAt: isString,
     id: isString,
     kind: literal("publish_request"),
+    onTimeout: literal("expire"),
     reasons: arrayOf(isString),
     requestedBy: isString,
+    requester: isDecisionActor,
+    since: isString,
+    title: isString,
     workflowId: isString,
+    workflowName: nullable(isString),
   }), shape({
     agentClientName: isString,
     expiresAt: isString,
     id: isString,
     kind: literal("agent_gate"),
+    onTimeout: literal("expire"),
+    requester: isDecisionActor,
     sessionId: isString,
+    since: isString,
+    title: isString,
     tool: isString,
+    workflowName: nullable(isString),
+  }), shape({
+    expiresAt: nullable(isString),
+    id: isString,
+    kind: literal("recovery_patch"),
+    nodeId: isString,
+    onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
+    requester: isDecisionActor,
+    runId: isString,
+    since: isString,
+    title: isString,
+    workflowId: nullable(isString),
+    workflowName: nullable(isString),
   }))(value)
 }
