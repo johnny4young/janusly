@@ -30,7 +30,8 @@ export function ActorGlyph({ actor, size = 'md', withName = false, testId }: Act
   return (
     <span className="ui-actor" data-testid={testId}>
       {glyph}
-      <span className="ui-actor__name" data-kind={actor.kind}>{name}</span>
+      <span className="ui-actor__name" data-kind={actor.kind} aria-hidden={label !== name || undefined}>{name}</span>
+      {label !== name && <span className="we-sr-only">{label}</span>}
     </span>
   )
 }

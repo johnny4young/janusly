@@ -21,7 +21,8 @@ export function deadlineState(deadlineMs: number, nowMs: number, windowMs = DEFA
     : remaining <= Math.min(LAST_MINUTES_MS, windowMs / 6) ? 'closing'
       : fraction > 5 / 6 ? 'fresh'
         : 'waiting'
-  if (remaining >= HOUR_MS) return { tone, value: Math.ceil(remaining / HOUR_MS), unit: 'h', fraction }
+  // Whole hours are floored so the face never promises more time than is left.
+  if (remaining >= HOUR_MS) return { tone, value: Math.floor(remaining / HOUR_MS), unit: 'h', fraction }
   return { tone, value: Math.ceil(remaining / MINUTE_MS), unit: 'min', fraction }
 }
 
@@ -70,7 +71,7 @@ export function DeadlineRing({ deadlineAt, startedAt, now, size = 44, expiredLab
           {state.unit === 'h' && <small>h</small>}
         </span>
       </span>
-      {expired && expiredLabel && <span className="ui-deadline__caption">{expiredLabel}</span>}
+      {expired && <span className="ui-deadline__caption" aria-hidden="true">{label}</span>}
     </span>
   )
 }

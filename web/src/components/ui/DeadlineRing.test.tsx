@@ -17,7 +17,8 @@ describe('deadlineState', () => {
   })
 
   it('counts hours and keeps the ring full past the default window', () => {
-    expect(deadlineState(NOW + 23.5 * 3_600_000, NOW)).toEqual({ tone: 'fresh', value: 24, unit: 'h', fraction: 1 })
+    expect(deadlineState(NOW + 23.5 * 3_600_000, NOW)).toEqual({ tone: 'fresh', value: 23, unit: 'h', fraction: 1 })
+    expect(deadlineState(NOW + 61 * 60_000, NOW)).toMatchObject({ value: 1, unit: 'h' })
   })
 
   it('scales to the request window, turning red in its last sixth when that is under five minutes', () => {
@@ -47,6 +48,13 @@ describe('<DeadlineRing />', () => {
     expect(screen.getByTestId('ring')).toHaveAttribute('data-tone', 'expired')
     expect(screen.getByRole('img', { name: 'Expired · denied' })).toBeInTheDocument()
     expect(screen.getByTestId('ring')).toHaveTextContent('Expired · denied')
+  })
+
+  it('always says it expired, once for screen readers', () => {
+    render(<DeadlineRing deadlineAt={at(-1)} now={NOW} testId="ring" />)
+    expect(screen.getByRole('img', { name: 'Expired' })).toBeInTheDocument()
+    expect(screen.getByTestId('ring').querySelector('.ui-deadline__caption')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('ring')).toHaveTextContent('Expired')
   })
 
   it('speaks Spanish and singular forms', async () => {

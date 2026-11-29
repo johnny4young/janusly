@@ -30,5 +30,7 @@ describe('<ActorGlyph />', () => {
     expect(who).toHaveTextContent('ops-claude')
     expect(who.querySelector('.ui-actor-glyph')).toHaveAttribute('aria-hidden', 'true')
     expect(who.querySelector('.ui-actor__name')).toHaveAttribute('data-kind', 'agent')
+    expect(who.querySelector('.ui-actor__name')).toHaveAttribute('aria-hidden', 'true')
+    expect(who.querySelector('.we-sr-only')).toHaveTextContent('Agent ops-claude')
   })
 })

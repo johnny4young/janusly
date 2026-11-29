@@ -17,8 +17,8 @@ describe('useNow', () => {
     const { unmount } = render(<><Clock id="a" /><Clock id="b" /><Clock id="off" enabled={false} /></>)
     expect(setInterval).toHaveBeenCalledOnce()
 
-    act(() => { vi.advanceTimersByTime(15_000) })
-    expect(screen.getByTestId('a').textContent).toBe(String(Date.parse('2026-11-29T12:00:15.000Z')))
+    act(() => { vi.advanceTimersByTime(5_000) })
+    expect(screen.getByTestId('a').textContent).toBe(String(Date.parse('2026-11-29T12:00:05.000Z')))
     expect(screen.getByTestId('b').textContent).toBe(screen.getByTestId('a').textContent)
 
     unmount()

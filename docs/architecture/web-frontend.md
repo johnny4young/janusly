@@ -557,7 +557,7 @@ shows the caller's words for what it means, and run approvals say "denied"
 only when the step's `onTimeout` is `auto_reject`, which tool approvals now
 always send. It replaces the deadline text on the run approval card, agent
 session gates (whose payload now carries `createdAt`) and publish request
-rows, announces "N minutes left", reads one shared 15-second clock
+rows, announces "N minutes left", reads one shared 5-second clock
 (`hooks/useNow.ts`) and drops its transition under reduced motion. Writes-skipped validation pills use
 the slate, hatched `validation` tone.
 

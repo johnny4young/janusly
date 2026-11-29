@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-const TICK_MS = 15_000
+const TICK_MS = 5_000
 
 let now = Date.now()
 let timer: number | undefined
@@ -29,5 +29,7 @@ const snapshot = () => now
 
 /** A coarse clock shared by every subscriber, so a list of deadlines runs one timer. */
 export function useNow(enabled = true): number {
+  // With no timer running the cached instant is stale; refresh it before the first render reads it.
+  if (timer === undefined) now = Date.now()
   return useSyncExternalStore(enabled ? subscribe : idle, snapshot)
 }
