@@ -6,7 +6,7 @@
  * (1) `index.html` MUST NOT load external styles or fonts. Production CSP
  *     intentionally allows styles and fonts from self only; keeping a remote
  *     font link here produces a blocked request and a console error on every
- *     cold load. Inter Tight ships from `src/assets` without a preload, and
+ *     cold load. The bundled faces ship from `src/assets` without a preload, and
  *     the CSS font stacks provide the fallback while it swaps in.
  *
  * (2) The ordered CSS modules imported by `index.css` MUST contain a universal
@@ -69,20 +69,38 @@ describe("production font boundary", () => {
     expect(indexHtml).not.toMatch(/<link\b[^>]*\b(?:href|src)="https?:\/\//);
   });
 
-  it("self-hosts only Inter Tight, hashed from src and swapped in without a preload", () => {
-    const faces = [...joinedCssBundleSource.matchAll(/@font-face\s*\{([^}]+)\}/g)].map((match) => match[1]);
-    expect(faces).toHaveLength(1);
-    const face = faces[0]!;
-    expect(face).toContain('font-family: "Inter Tight";');
-    expect(face).toContain("font-weight: 400 800;");
-    expect(face).toContain("font-display: swap;");
-    expect(face).toContain('src: url("../assets/fonts/inter-tight-latin-wght.woff2") format("woff2");');
-    expect(face).toContain(
-      "unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-2019, U+201C-201D, U+2022, U+2026, U+20AC, U+2212;",
-    );
-    for (const file of ["inter-tight-latin-wght.woff2", "OFL.txt"]) {
+  it("self-hosts the three bundled faces, hashed from src and swapped in without a preload", () => {
+    const faces = [...joinedCssBundleSource.matchAll(/@font-face\s*\{([^}]+)\}/g)].map((match) => match[1]!);
+    expect(faces.map((face) => face.match(/font-family: "([^"]+)";/)?.[1])).toEqual([
+      "Inter Tight",
+      "JetBrains Mono",
+      "Fraunces Numerals",
+    ]);
+    const [inter, mono, numerals] = faces as [string, string, string];
+    const latinRange =
+      "unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-2019, U+201C-201D, U+2022, U+2026, U+20AC, U+2212;";
+    expect(inter).toContain("font-weight: 400 800;");
+    expect(inter).toContain('src: url("../assets/fonts/inter-tight-latin-wght.woff2") format("woff2");');
+    expect(inter).toContain(latinRange);
+    expect(mono).toContain("font-weight: 500 700;");
+    expect(mono).toContain('src: url("../assets/fonts/jetbrains-mono-latin-wght.woff2") format("woff2");');
+    expect(mono).toContain(latinRange);
+    expect(numerals).toContain("font-weight: 600;");
+    expect(numerals).toContain('src: url("../assets/fonts/fraunces-numerals-600.woff2") format("woff2");');
+    expect(numerals).toContain("unicode-range: U+0020, U+0024-0025, U+002C, U+002E, U+0030-003A;");
+    for (const face of faces) expect(face).toContain("font-display: swap;");
+    for (const file of [
+      "inter-tight-latin-wght.woff2",
+      "OFL.txt",
+      "jetbrains-mono-latin-wght.woff2",
+      "OFL-jetbrains-mono.txt",
+      "fraunces-numerals-600.woff2",
+      "OFL-fraunces.txt",
+    ]) {
       expect(existsSync(resolve(PACKAGE_ROOT, "src/assets/fonts", file)), file).toBe(true);
     }
+    const notices = readFileSync(resolve(PACKAGE_ROOT, "../THIRD-PARTY-NOTICES.md"), "utf8");
+    for (const family of ["Inter Tight", "JetBrains Mono", "Fraunces"]) expect(notices).toContain(`| ${family} |`);
     expect(existsSync(resolve(PACKAGE_ROOT, "public/fonts"))).toBe(false);
     expect(indexHtml).not.toMatch(/rel="preload"/);
   });

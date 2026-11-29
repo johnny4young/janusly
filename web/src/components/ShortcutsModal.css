@@ -43,7 +43,7 @@
   height: 32px;
   border-radius: 8px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   display: grid;
   place-items: center;
 }

@@ -295,7 +295,7 @@
   background: transparent;
   border: 1px solid var(--we-line);
   border-radius: var(--we-radius-pill);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   cursor: pointer;
   display: inline-flex;
   font: inherit;

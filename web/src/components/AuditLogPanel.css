@@ -25,7 +25,7 @@
 .we-audit-preset--active {
   border-color: var(--we-primary);
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-audit-table-wrap {

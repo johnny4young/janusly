@@ -57,7 +57,7 @@ export function HealthRing({ score }: { score: number | null }) {
         />
       </svg>
       <div className="we-recovery-center-ring__label">
-        <strong className="we-recovery-center-ring__value">{score === null ? '—' : Math.round(animated)}</strong>
+        <strong className="we-recovery-center-ring__value we-numeral">{score === null ? '—' : Math.round(animated)}</strong>
         <small className="we-recovery-center-ring__caption">{t('recoveryCenter.healthRing.caption')}</small>
       </div>
     </div>

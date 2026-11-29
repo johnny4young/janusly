@@ -88,7 +88,7 @@
 .we-operations-rail__icon {
   display: inline-grid;
   place-items: center;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-operations-rail__label {

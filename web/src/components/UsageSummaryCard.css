@@ -28,13 +28,13 @@
 
 .we-usage-breakdown-chip:hover {
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-usage-breakdown-chip--active {
   background: var(--we-primary-soft);
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-usage-breakdown-list {

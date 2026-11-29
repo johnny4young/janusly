@@ -84,7 +84,7 @@
 
 .we-home-operator-panel__busy svg { animation: ui-spin 800ms linear infinite; }
 
-.we-home-operator-panel__error { color: var(--we-danger); }
+.we-home-operator-panel__error { color: var(--we-danger-text); }
 
 .we-home-operator-panel__mode {
   display: grid;

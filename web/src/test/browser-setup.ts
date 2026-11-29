@@ -7,8 +7,10 @@ import '../index.css'
 
 await bootstrapTestCatalogs()
 
-// Layout tests measure text, so the shipped face must be in place before the first render.
-if ((await document.fonts.load('16px "Inter Tight"')).length === 0) throw new Error('Inter Tight did not load')
+// Layout tests measure text, so the shipped faces must be in place before the first render.
+const faces = ['16px "Inter Tight"', '500 16px "JetBrains Mono"', '600 16px "Fraunces Numerals"']
+const loaded = await Promise.all(faces.map((face) => document.fonts.load(face, '0')))
+loaded.forEach((found, i) => { if (found.length === 0) throw new Error(`${faces[i]} did not load`) })
 await document.fonts.ready
 
 // `findBy*` waits on real lazy chunks here. The 1 s default fails on a busy host

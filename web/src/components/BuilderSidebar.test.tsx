@@ -83,6 +83,16 @@ describe('<BuilderSidebar />', () => {
     expect(screen.getByRole('searchbox', { name: 'Search sections…' })).toBeInTheDocument()
   })
 
+  it('translates the stream status in the footer', async () => {
+    try {
+      await changeRuntimeLocale('es')
+      renderSidebar({ streamStatus: 'idle' })
+      expect(document.querySelector('.sb-footer__live')).toHaveTextContent('inactivo')
+    } finally {
+      await act(() => changeRuntimeLocale('en'))
+    }
+  })
+
   it('reprojects destination search after a locale switch without clearing the query', async () => {
     await changeRuntimeLocale('en')
     renderSidebar()

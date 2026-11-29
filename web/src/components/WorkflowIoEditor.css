@@ -60,7 +60,7 @@
 
 .we-workflow-io__template { flex: 1 1 auto; min-width: 0; }
 
-.we-workflow-io__error { color: var(--we-danger); }
+.we-workflow-io__error { color: var(--we-danger-text); }
 
 @media (max-width: 560px) {
   .we-workflow-io__row-main { align-items: stretch; flex-wrap: wrap; }

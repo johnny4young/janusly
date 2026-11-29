@@ -89,7 +89,7 @@
   .mobile-nav-trigger:hover,
   .mobile-nav-close:hover {
     border-color: var(--we-primary);
-    color: var(--we-primary);
+    color: var(--we-primary-text);
   }
 
   .mobile-nav-trigger:focus-visible,
@@ -134,9 +134,6 @@
     gap: 10px;
     min-height: 0;
     padding: 10px 12px 12px;
-    background:
-      linear-gradient(180deg, color-mix(in srgb, var(--we-surface) 94%, transparent), color-mix(in srgb, var(--we-bg) 70%, transparent)),
-      var(--we-surface-overlay);
     box-shadow: 0 10px 26px var(--we-shadow-ink-14);
   }
 
@@ -575,7 +572,7 @@
 }
 
 .we-rollout-panel__versions strong {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-size: 12px;
 }
 
@@ -713,7 +710,7 @@
   height: 32px;
   border-radius: 8px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .run-input-dialog__heading h2 {
@@ -838,7 +835,7 @@
 .run-input-field-label > small[data-required="true"] {
   background: var(--we-primary-soft);
   border-color: color-mix(in srgb, var(--we-primary) 24%, var(--we-line));
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .run-input-form-error {
@@ -899,7 +896,7 @@
 .we-cluster-pill--parse_error,
 .we-cluster-pill--tool_input {
   background: var(--we-info-soft);
-  color: var(--we-info);
+  color: var(--we-info-text);
 }
 
 .we-cluster-pill--unknown {
@@ -1122,12 +1119,12 @@
 }
 
 .we-recovery-playbook__header > div { flex: 1; min-width: 0; }
-.we-recovery-playbook__icon { color: var(--we-primary); display: inline-flex; }
+.we-recovery-playbook__icon { color: var(--we-primary-text); display: inline-flex; }
 .we-recovery-playbook__version {
   padding: 3px 7px;
   border-radius: var(--we-radius-pill);
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 800;
@@ -1496,7 +1493,7 @@
 }
 
 .we-recovery-center-hero__streak { color: var(--we-success-text); }
-.we-recovery-center-hero__wins { color: var(--we-primary); }
+.we-recovery-center-hero__wins { color: var(--we-primary-text); }
 
 .we-recovery-center-hero__all-clear {
   display: grid;
@@ -1543,7 +1540,7 @@
   min-width: 0;
 }
 
-.we-home-health-summary strong {
+.we-home-health-summary__title {
   color: var(--we-text-1);
   font-size: 14px;
   line-height: 1.25;
@@ -1793,7 +1790,7 @@
   height: 30px;
   border-radius: 8px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-home-active__status[data-tone="warning"] {
@@ -1981,17 +1978,13 @@ button.we-home-today__cell:focus-visible {
 }
 
 .we-recovery-center-ring__value {
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 26px;
   color: var(--we-text-1);
-  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .we-recovery-center-ring__caption {
   font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--we-text-2);
 }
 
@@ -2040,7 +2033,7 @@ button.we-home-today__cell:focus-visible {
 }
 
 .we-recovery-validation__title svg {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   flex: 0 0 auto;
 }
 
@@ -2317,7 +2310,7 @@ button.we-home-today__cell:focus-visible {
   height: 40px;
   border-radius: 10px;
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   flex-shrink: 0;
 }
 
@@ -2417,10 +2410,8 @@ button.we-home-today__cell:focus-visible {
   gap: 4px;
   padding: 2px 7px;
   border-radius: var(--we-radius-pill);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .we-pill[data-tone="info"] {
@@ -2449,7 +2440,7 @@ button.we-home-today__cell:focus-visible {
 .we-pill[data-tone="primary"] {
   background: var(--we-primary-soft);
   border: 1px solid color-mix(in srgb, var(--we-primary) 28%, transparent);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-pill[data-tone="danger"] {
@@ -2690,7 +2681,7 @@ button.we-home-today__cell:focus-visible {
 .we-list-folder-new[data-drop-target="true"] {
   background: var(--we-surface);
   border-color: var(--we-primary);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-list-folder-new--naming {
@@ -3259,7 +3250,7 @@ button.we-home-today__cell:focus-visible {
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--we-success) 28%, var(--we-line));
   border-radius: 9px;
-  color: var(--we-success);
+  color: var(--we-success-text);
   background: color-mix(in srgb, var(--we-success) 7%, var(--we-surface));
   font-size: 12px;
   font-weight: 650;
@@ -3304,10 +3295,8 @@ button.we-authoring-problems__row:focus-visible {
   gap: 4px;
   align-self: start;
   color: var(--we-ink-soft);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .we-authoring-problems__severity[data-severity="fail"] { color: var(--we-danger-text); }
@@ -3330,10 +3319,10 @@ button.we-authoring-problems__row:focus-visible {
   grid-column: 3;
   grid-row: 1 / span 2;
   align-self: center;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
-/* "First recovered run" onboarding checklist — a soft cobalt guidance card
+/* "First recovered run" onboarding checklist — a quiet guidance card
  * in Recovery Center's document flow. It must never cover incident controls. */
 .we-onboarding-banner {
   display: flex;
@@ -3385,6 +3374,8 @@ button.we-authoring-problems__row:focus-visible {
   .we-onboarding-banner {
     flex-wrap: wrap;
   }
+
+  .we-onboarding-banner__copy { flex-basis: 100%; }
 }
 
 /* "Replay onboarding" footer control on the Recovery Center home — a quiet
@@ -3411,7 +3402,7 @@ button.we-authoring-problems__row:focus-visible {
 }
 
 .we-onboarding-replay__button:hover {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   border-color: color-mix(in srgb, var(--we-primary) 40%, transparent);
   background: color-mix(in srgb, var(--we-primary) 6%, transparent);
 }
@@ -3444,7 +3435,7 @@ button.we-authoring-problems__row:focus-visible {
 .we-list-search > input { width: 100%; padding-left: 30px; }
 .we-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 8px; background: var(--we-surface-muted); border: 1px solid var(--we-line-strong); }
 .we-seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; color: var(--we-ink-soft); cursor: pointer; }
-.we-seg button[aria-pressed="true"] { background: var(--we-surface); color: var(--we-primary); box-shadow: 0 1px 2px color-mix(in srgb, var(--we-ink) 6%, transparent); }
+.we-seg button[aria-pressed="true"] { background: var(--we-surface); color: var(--we-primary-text); box-shadow: 0 1px 2px color-mix(in srgb, var(--we-ink) 6%, transparent); }
 
 /* --- C7 forms: inline validation message + described role radio-cards --- */
 .helper-text--error { color: var(--we-danger-text); display: inline-flex; align-items: center; gap: 5px; }

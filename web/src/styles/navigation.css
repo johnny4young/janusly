@@ -106,7 +106,7 @@
 }
 
 .sb-workflow__ghost:hover {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   border-color: var(--we-primary);
 }
 
@@ -180,10 +180,8 @@
 .sb-ai-strip__pill {
   padding: 1px 6px;
   border-radius: var(--we-radius-pill);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .sb-ai-strip__pill--live {
@@ -373,7 +371,7 @@
   place-items: center;
 }
 
-.sb-footer__actions button:hover { color: var(--we-primary); border-color: var(--we-primary); }
+.sb-footer__actions button:hover { color: var(--we-primary-text); border-color: var(--we-primary); }
 
 /* Collapsed rail — show only the workflow run icon-button, the AI strip
    pill, the view icons, and the collapse-toggle. Everything else hides. */

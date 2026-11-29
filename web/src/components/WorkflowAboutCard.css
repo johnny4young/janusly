@@ -20,7 +20,7 @@
 
 .we-recovery-item-badge__sev--p3 {
   background: var(--we-primary-soft);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-item-badge__sev--p4 {
@@ -93,7 +93,7 @@
   align-items: center;
   background: var(--we-primary-soft);
   border-radius: var(--we-radius-pill);
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   display: inline-flex;
   flex: 0 0 auto;
   font-size: 10px;
@@ -129,7 +129,7 @@
 
 .we-workflow-about-card__link-row a {
   align-items: center;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   display: inline-flex;
   font-size: 12px;
   font-weight: 650;
@@ -185,6 +185,6 @@
 }
 
 .we-workflow-about-card__runbook-body a {
-  color: var(--we-primary);
+  color: var(--we-primary-text);
   font-weight: 650;
 }

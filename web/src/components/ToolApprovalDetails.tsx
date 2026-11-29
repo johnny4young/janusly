@@ -7,7 +7,7 @@ export function ToolApprovalDetails({ nodeId, request }: { nodeId: string; reque
   return (
     <div className="we-run-overview__payload">
       <strong>{t('rightPanel.runs.toolApproval.params')}</strong>
-      <pre className="code-field" data-testid={`tool-approval-params-${nodeId}`}>
+      <pre className="code-field we-machine-text" data-testid={`tool-approval-params-${nodeId}`}>
         {JSON.stringify(request.params, null, 2)}
       </pre>
       {request.maskedPaths.length > 0 && (

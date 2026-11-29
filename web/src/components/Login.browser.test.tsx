@@ -45,7 +45,7 @@ describe('<Login /> + LocaleSwitcher (browser smoke)', () => {
     try {
       render(<Login onAuthenticated={() => undefined} />)
       const toggle = await screen.findByRole('button', { name: 'Need an account? Sign up' })
-      expect(getComputedStyle(toggle).color).toBe('rgb(122, 162, 255)')
+      expect(getComputedStyle(toggle).color).toBe('rgb(127, 176, 245)')
     } finally {
       delete document.documentElement.dataset.theme
     }

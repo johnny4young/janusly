@@ -139,7 +139,7 @@ export function BuilderSidebar({
   const aiSubline = aiHealth?.enabled
     ? t('sidebar.aiMode.tagline', { model: aiHealth.model })
     : t('sidebar.aiMode.copyLocal')
-  const connectionLabel = streamStatus === 'connected' ? t('sidebar.footer.connected') : streamStatus
+  const connectionLabel = streamStatus === 'connected' ? t('sidebar.footer.connected') : t(`sidebar.streamStatus.${streamStatus}`)
 
   return (
     <aside className="builder-sidebar" data-collapsed={visuallyCollapsed ? 'true' : 'false'}>
