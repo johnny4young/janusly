@@ -37,7 +37,7 @@ func TestAuthoringHandoffLifecycle(t *testing.T) {
 	questions, _ := first["questions"].([]any)
 	if first["status"] != "open" || first["from"] != "ai:janusly" || first["kind"] != "authoring_question" ||
 		first["workflowId"] != workflowID || first["draftName"] != "PagerDuty snooze" || len(questions) != 2 ||
-		first["question"] != questions[0] || first["outcome"] != nil || first["requestedBy"] != editor {
+		first["question"] != questions[0] || first["outcome"] != nil || !strings.HasPrefix(first["requestedBy"].(string), "service-token:") {
 		t.Fatalf("handoff: %+v", first)
 	}
 	id := first["id"].(string)
@@ -54,7 +54,7 @@ func TestAuthoringHandoffLifecycle(t *testing.T) {
 	if from := item["requester"].(map[string]any); from["kind"] != "ai" || from["name"] != "Janusly AI" {
 		t.Fatalf("from actor: %+v", from)
 	}
-	if askedBy := item["askedBy"].(map[string]any); askedBy["kind"] != "person" || askedBy["id"] != editor {
+	if askedBy := item["askedBy"].(map[string]any); askedBy["kind"] != "system" {
 		t.Fatalf("asked by: %+v", askedBy)
 	}
 	if handoffInboxItem(t, h, viewer, id) != nil {
@@ -72,6 +72,7 @@ func TestAuthoringHandoffLifecycle(t *testing.T) {
 		"service token": {service, map[string]any{"answer": "x"}, http.StatusForbidden, "person_required"},
 		"blank":         {as(editor), map[string]any{"answer": "  "}, http.StatusBadRequest, "handoff_answer_invalid"},
 		"too long":      {as(editor), map[string]any{"answer": strings.Repeat("a", 1001)}, http.StatusBadRequest, "handoff_answer_invalid"},
+		"nul":           {as(editor), map[string]any{"answer": "a\x00b"}, http.StatusBadRequest, "handoff_answer_invalid"},
 	} {
 		res := h.callWithHeaders("POST", path, attempt.body, "", attempt.headers)
 		code, _ := res.body["error"].(map[string]any)["code"].(string)
@@ -128,6 +129,15 @@ func TestAuthoringHandoffLifecycle(t *testing.T) {
 	}
 }
 
+// PostgreSQL cannot store NUL, so a request carrying one is refused up front.
+func TestAuthoringHandoffRefusesNul(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	res := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": "Summarize\x00 tickets"}, "")
+	if res.status != http.StatusBadRequest || res.body["code"] != "authoring_proposal_invalid" {
+		t.Fatalf("nul prompt: %d %+v", res.status, res.body)
+	}
+}
+
 // One requester cannot keep more than the limit of questions open.
 func TestAuthoringHandoffLimit(t *testing.T) {
 	h := newAPIHarnessWithoutWorkers(t)
@@ -142,6 +152,28 @@ func TestAuthoringHandoffLimit(t *testing.T) {
 	res := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": "Summarize tickets"}, "")
 	if res.status != http.StatusTooManyRequests || res.body["code"] != "handoff_limit" {
 		t.Fatalf("limit: %d %+v", res.status, res.body)
+	}
+}
+
+// An answer may only use the room the prompt has left; the question stays open.
+func TestAuthoringHandoffAnswerFitsThePrompt(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	prompt := "When PagerDuty pages us, snooze the incident. " + strings.Repeat("Keep the on-call engineer informed. ", 100)
+	asked := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": prompt, "brief": map[string]any{
+		"objective": "Snooze PagerDuty incidents", "trigger": "pagerduty", "expectedOutcome": "Snoozed incident",
+		"externalEffects": []any{}, "language": "en",
+	}}, "")
+	if asked.status != http.StatusAccepted {
+		t.Fatalf("incomplete intent: %d %+v", asked.status, asked.body)
+	}
+	id := asked.body["handoff"].(map[string]any)["id"].(string)
+	res := h.call("POST", "/handoffs/"+id+"/answer", map[string]any{"answer": strings.Repeat("a", 1000)}, "")
+	limit, _ := res.body["params"].(map[string]any)["max"].(float64)
+	if res.status != http.StatusBadRequest || res.body["code"] != "handoff_answer_invalid" || limit <= 0 || limit >= 1000 {
+		t.Fatalf("an answer past the prompt limit: %d %+v", res.status, res.body)
+	}
+	if handoff := h.call("GET", "/handoffs/"+id, nil, "").body["handoff"].(map[string]any); handoff["status"] != "open" {
+		t.Fatalf("the question must stay open: %+v", handoff)
 	}
 }
 

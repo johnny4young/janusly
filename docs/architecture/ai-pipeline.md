@@ -165,11 +165,16 @@ transport retries. Best-effort audit failures never fail an otherwise valid copy
   reaches a provider. It opens a handoff instead (202, `{handoff}`): Janusly AI
   (`ai:janusly`) asks a person its first open question, keeping the request as
   it was asked (prompt, structured brief, current workflow, catalog version,
-  model). Asking again with the same context returns the same open handoff, and
-  one requester keeps at most 25 open (`handoff_limit`, 429). A brief with no
+  model, experience edits). Asking again with the same context returns the same open handoff, and
+  one requester keeps at most 25 open (`handoff_limit`, 429; a concurrent request
+from the same requester gets `rate_limited` while one opens). A service token
+is the requester as itself (`service-token:<suffix>`), not the free-form user
+header. Text with a NUL character is refused (400). A brief with no
   question to ask still returns `authoring_brief_incomplete` (422).
   `POST /handoffs/{id}/answer` (a person with editor rank and `ai.write`)
-  appends the answer as `Clarification N:` the way AI Studio does and
+  appends the answer as `Clarification N:` the way AI Studio does (an answer may
+use only the room the 4000-character prompt has left; past it, 400
+`handoff_answer_invalid` with that room as `max`) and
   recompiles: a complete brief runs the same proposal path as the caller and
   stores the finished proposal as the outcome; otherwise the next question opens
   as a new handoff for the same requester. The first answer wins (409 after);

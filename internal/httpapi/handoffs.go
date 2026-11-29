@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/authoring"
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -36,13 +38,14 @@ const (
 // handoffContext is what resumes a draft: the request as it was asked, the
 // answers so far and the questions still open.
 type handoffContext struct {
-	Prompt          string                `json:"prompt"`
-	Brief           authoring.IntentBrief `json:"brief"`
-	CurrentWorkflow map[string]any        `json:"currentWorkflow,omitempty"`
-	CatalogVersion  string                `json:"catalogVersion,omitempty"`
-	Model           string                `json:"model,omitempty"`
-	Answers         []string              `json:"answers"`
-	Questions       []string              `json:"questions"`
+	Prompt          string                      `json:"prompt"`
+	Brief           authoring.IntentBrief       `json:"brief"`
+	CurrentWorkflow map[string]any              `json:"currentWorkflow,omitempty"`
+	CatalogVersion  string                      `json:"catalogVersion,omitempty"`
+	Model           string                      `json:"model,omitempty"`
+	ExperienceEdits []authoring.DescriptiveEdit `json:"experienceEdits,omitempty"`
+	Answers         []string                    `json:"answers"`
+	Questions       []string                    `json:"questions"`
 }
 
 // prompt appends the answers the way AI Studio appends inline clarifications.
@@ -72,14 +75,15 @@ func (c handoffContext) digest() (string, error) {
 func newHandoffContext(request workflowProposalRequest, questions []string) handoffContext {
 	return handoffContext{
 		Prompt: request.Prompt, Brief: request.Brief, CurrentWorkflow: request.CurrentWorkflow,
-		CatalogVersion: request.CatalogVersion, Model: request.Model, Answers: []string{}, Questions: questions,
+		CatalogVersion: request.CatalogVersion, Model: request.Model, ExperienceEdits: request.ExperienceEdits,
+		Answers: []string{}, Questions: questions,
 	}
 }
 
 func (c handoffContext) request() workflowProposalRequest {
 	return workflowProposalRequest{
 		Prompt: c.prompt(), Brief: c.Brief, CurrentWorkflow: c.CurrentWorkflow,
-		CatalogVersion: c.CatalogVersion, Model: c.Model,
+		CatalogVersion: c.CatalogVersion, Model: c.Model, ExperienceEdits: c.ExperienceEdits,
 	}
 }
 
@@ -90,14 +94,19 @@ func (s *V1Server) handOffAuthoringQuestion(r *http.Request, rc v1Request, reque
 		return briefIncomplete()
 	}
 	draft := newHandoffContext(request, compiled.ClarifyingQuestions)
+	if raw, err := json.Marshal(draft); err != nil || bytes.Contains(raw, []byte(`\u0000`)) {
+		return opError(http.StatusBadRequest, "authoring_proposal_invalid", "Invalid workflow proposal request", nil)
+	}
 	workflowID, draftName := s.handoffDraft(r, rc, request.CurrentWorkflow, compiled.Brief)
 	var row store.Handoff
 	err := s.audit.WithAuditTx(r.Context(), s.pool, rc.authContext, func(tx pgx.Tx, txAudit audit.TxAudit) error {
 		var err error
-		row, err = s.openHandoff(r, tx, txAudit, rc.orgID, rc.userID, draft, workflowID, draftName, true)
+		row, err = s.openHandoff(r, tx, txAudit, rc.orgID, engine.ApprovalActorID(rc.authContext), draft, workflowID, draftName, true)
 		return err
 	})
 	switch {
+	case errors.Is(err, errHandoffBusy):
+		return opError(http.StatusTooManyRequests, "rate_limited", "Another request from you is opening a question; try again", nil)
 	case errors.Is(err, errHandoffLimit):
 		return opError(http.StatusTooManyRequests, "handoff_limit",
 			"Too many questions are waiting for an answer; answer one before asking again", map[string]any{"limit": maxOpenHandoffsPerRequester})
@@ -107,7 +116,10 @@ func (s *V1Server) handOffAuthoringQuestion(r *http.Request, rc v1Request, reque
 	return opResult{status: http.StatusAccepted, data: map[string]any{"handoff": handoffView(row)}}
 }
 
-var errHandoffLimit = errors.New("handoff limit reached")
+var (
+	errHandoffLimit = errors.New("handoff limit reached")
+	errHandoffBusy  = errors.New("handoff requester busy")
+)
 
 // openHandoff returns the open handoff for this requester and context,
 // writing it when none exists.
@@ -127,6 +139,15 @@ func (s *V1Server) openHandoff(r *http.Request, tx pgx.Tx, txAudit audit.TxAudit
 		return store.Handoff{}, err
 	}
 	if limited {
+		// Count and insert as one step per requester; a concurrent request waits for none.
+		var locked bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`,
+			"handoffs:"+orgID+":"+requester).Scan(&locked); err != nil {
+			return store.Handoff{}, err
+		}
+		if !locked {
+			return store.Handoff{}, errHandoffBusy
+		}
 		open, err := q.CountOpenHandoffsByRequester(ctx, store.CountOpenHandoffsByRequesterParams{OrgID: orgID, RequestedBy: requester})
 		if err != nil {
 			return store.Handoff{}, err
@@ -212,9 +233,8 @@ func (s *V1Server) answerHandoffCore(r *http.Request, rc v1Request) opResult {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body", nil)
 	}
 	answer := strings.TrimSpace(body.Answer)
-	if answer == "" || utf8.RuneCountInString(answer) > maxHandoffAnswerChars {
-		return opError(http.StatusBadRequest, "handoff_answer_invalid", "The answer must be 1 to {{max}} characters",
-			map[string]any{"max": maxHandoffAnswerChars})
+	if answer == "" || utf8.RuneCountInString(answer) > maxHandoffAnswerChars || strings.ContainsRune(answer, 0) {
+		return handoffAnswerInvalid(maxHandoffAnswerChars)
 	}
 	row, failure := s.loadHandoff(r, rc)
 	if failure != nil {
@@ -229,6 +249,10 @@ func (s *V1Server) answerHandoffCore(r *http.Request, rc v1Request) opResult {
 	}
 	draft.Answers = append(slices.Clone(draft.Answers), answer)
 	request := draft.request()
+	// The answer joins the prompt, so it may only use the room the prompt has left.
+	if over := utf8.RuneCountInString(request.Prompt) - authoring.MaxBriefPromptChars; over > 0 {
+		return handoffAnswerInvalid(max(0, utf8.RuneCountInString(answer)-over))
+	}
 	compiled, err := authoring.CompileBrief(authoring.CompileBriefRequest{Prompt: request.Prompt, Brief: request.Brief})
 	if err != nil {
 		return opError(http.StatusRequestEntityTooLarge, "ai_prompt_too_long", err.Error(), nil)
@@ -285,6 +309,11 @@ func briefIncomplete() opResult {
 		map[string]any{"clarifyingQuestions": []string{}})
 }
 
+func handoffAnswerInvalid(limit int) opResult {
+	return opError(http.StatusBadRequest, "handoff_answer_invalid", "The answer must be 1 to {{max}} characters",
+		map[string]any{"max": limit})
+}
+
 func handoffAlreadyAnswered() opResult {
 	return opError(http.StatusConflict, "handoff_answered", "Someone already answered this question", nil)
 }
@@ -296,6 +325,12 @@ func handoffView(row store.Handoff) map[string]any {
 		Answers   []string `json:"answers"`
 	}
 	_ = json.Unmarshal(row.Context, &draft)
+	if draft.Questions == nil {
+		draft.Questions = []string{}
+	}
+	if draft.Answers == nil {
+		draft.Answers = []string{}
+	}
 	var outcome any
 	if len(row.Outcome) > 0 {
 		outcome = json.RawMessage(row.Outcome)
