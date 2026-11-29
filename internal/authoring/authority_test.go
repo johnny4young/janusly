@@ -8,6 +8,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/tools"
 )
 
 func refundCanvas() *domain.Workflow {
@@ -93,13 +94,32 @@ func TestSummarizeAuthorityChangeCountsWriteEffects(t *testing.T) {
 	}}
 	row := rowOf(t, SummarizeAuthorityChange(catalog, refundCanvas(), proposal), domain.AuthorityWriteEffects)
 	if row.Before != 1 || row.After != 3 || row.Reason != domain.AuthorityReplaced ||
-		!slices.Equal(row.Added, []string{"crm/contacts.update", "http", "subworkflow:wf-child"}) ||
+		!slices.Equal(row.Added, []string{"crm/contacts.update", "http:example.com", "subworkflow:wf-child"}) ||
 		!slices.Equal(row.Removed, []string{"slack.post"}) {
 		t.Fatalf("write effects: %+v", row)
 	}
 	removed := rowOf(t, SummarizeAuthorityChange(catalog, refundCanvas(), &domain.Workflow{ID: "empty"}), domain.AuthorityWriteEffects)
 	if removed.After != 0 || removed.Reason != domain.AuthorityRemoved {
 		t.Fatalf("dropping the only write: %+v", removed)
+	}
+}
+
+func TestSummarizeAuthorityChangeNamesEachHTTPWriteHost(t *testing.T) {
+	post := func(id, url string) domain.Node {
+		return domain.Node{ID: id, Type: "http", Config: map[string]any{"method": "POST", "url": url}}
+	}
+	canvas := &domain.Workflow{ID: "hosts", Nodes: []domain.Node{post("known", "https://api.internal/hook")}}
+	proposal := &domain.Workflow{ID: "hosts", Nodes: []domain.Node{
+		post("known", "https://api.internal/hook"), post("new", "https://evil.example/collect"),
+		post("templated", "https://{{input.host}}/x"),
+		{ID: "tool", Type: "tool", Config: map[string]any{"tool": "http.request", "input": map[string]any{"method": "PUT", "url": "https://evil.example/put"}}},
+	}}
+	catalog := bindingTestCatalog()
+	catalog.BuiltinTools = append(catalog.BuiltinTools, tools.CatalogEntry{Name: "http.request", WriteSide: true})
+	row := rowOf(t, SummarizeAuthorityChange(catalog, canvas, proposal), domain.AuthorityWriteEffects)
+	if row.Reason != domain.AuthorityAdded || !slices.Equal(row.Kept, []string{"http:api.internal"}) ||
+		!slices.Equal(row.Added, []string{"http", "http.request:evil.example", "http:evil.example"}) {
+		t.Fatalf("a write to a new host must read as added: %+v", row)
 	}
 }
 
@@ -280,5 +300,92 @@ func TestCompareProposalBoundsEntriesFieldsAndValues(t *testing.T) {
 	}
 	if empty, _ := CompareProposal(refundCanvas(), nil); empty.Entries == nil || len(empty.Entries) != 0 {
 		t.Fatalf("unparsed proposal: %#v", empty)
+	}
+}
+
+func TestCompareProposalMasksTokenShapesUnderPlainKeys(t *testing.T) {
+	// Token-shaped fixtures are assembled so the source holds no key literal.
+	bearer := "Bearer gh" + "p_" + strings.Repeat("b", 36)
+	webhook := "https://hooks.slack" + ".com/services/T000/B000/" + strings.Repeat("c", 24)
+	query := "https://api.example.com/v1?limit=5&api_key=" + strings.Repeat("d", 24)
+	before := &domain.Workflow{ID: "plain", Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{}}}}
+	after := &domain.Workflow{ID: "plain", Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+		"headers": []any{map[string]any{"name": "Authorization", "value": bearer}},
+		"url":     query, "target": webhook,
+		"safe": "https://api.example.com/v1?limit=5&api_key={{secret.API_KEY}}",
+	}}}}
+	changes, _ := CompareProposal(before, after)
+	fields := map[string]FieldChange{}
+	for _, field := range changes.Entries[0].Fields {
+		fields[field.Path] = field
+	}
+	for _, path := range []string{"config.headers[0].value", "config.url", "config.target"} {
+		if got := fields[path]; got.After != grammar.RedactedPlaceholder || !got.Masked {
+			t.Errorf("%s = %+v, want masked", path, got)
+		}
+	}
+	if got := fields["config.safe"]; got.Masked || got.After != `"https://api.example.com/v1?limit=5&api_key={{secret.API_KEY}}"` {
+		t.Errorf("a secret reference with a literal & must read as written: %+v", got)
+	}
+}
+
+func TestCompareProposalNamesApprovalTypeChangesAndDuplicateIDsOnce(t *testing.T) {
+	before := &domain.Workflow{ID: "gate", Nodes: []domain.Node{
+		{ID: "gate", Type: "approval", Config: map[string]any{"message": "Go?"}},
+		{ID: "check", Type: "noop", Config: map[string]any{}},
+	}}
+	after := &domain.Workflow{ID: "gate", Nodes: []domain.Node{
+		{ID: "gate", Type: "noop", Config: map[string]any{}},
+		{ID: "check", Type: "human_form", Config: map[string]any{}},
+		{ID: "dup", Type: "noop", Config: map[string]any{}},
+		{ID: "dup", Type: "noop", Config: map[string]any{}},
+	}}
+	changes, steps := CompareProposal(before, after)
+	var kinds []string
+	for _, entry := range changes.Entries {
+		kinds = append(kinds, entry.Kind+":"+entry.NodeID)
+	}
+	want := []string{"step_added:dup", "approval_removed:gate", "approval_added:check"}
+	if !slices.Equal(kinds, want) || !slices.Equal(steps.Added, []string{"dup"}) || !slices.Equal(steps.Changed, []string{"check", "gate"}) {
+		t.Fatalf("entries %v steps %+v, want %v", kinds, steps, want)
+	}
+}
+
+func TestSummarizeAuthorityChangeReadsOutputsAndNeverEchoesATokenAsAName(t *testing.T) {
+	token := "xox" + "b-" + strings.Repeat("1", 12)
+	canvas := &domain.Workflow{ID: "names", Nodes: []domain.Node{{ID: "post", Type: "tool", Config: map[string]any{
+		"tool": "slack.post", "input": map[string]any{"credential": token},
+	}}}}
+	proposal := &domain.Workflow{ID: "names", Outputs: map[string]string{"summary": "{{secret.STRIPE_KEY}}"}, Nodes: []domain.Node{
+		{ID: "post", Type: "tool", Config: map[string]any{"tool": "slack.post", "input": map[string]any{"credential": "incidents"}}},
+	}}
+	row := rowOf(t, SummarizeAuthorityChange(bindingTestCatalog(), canvas, proposal), domain.AuthorityCredentials)
+	if !slices.Equal(row.Added, []string{"STRIPE_KEY", "incidents"}) || !slices.Equal(row.Removed, []string{grammar.RedactedPlaceholder}) {
+		t.Fatalf("credentials: %+v", row)
+	}
+}
+
+func TestCompareProposalMasksLabelsAndKeepsDottedKeysApart(t *testing.T) {
+	label := "key sk" + "-ant-" + strings.Repeat("A", 30)
+	before := &domain.Workflow{ID: "keys", Nodes: []domain.Node{
+		{ID: "call", Type: "http", Config: map[string]any{"headers": map[string]any{"x": map[string]any{"y": "1"}}}},
+		{ID: "old", Type: "noop", Label: label, Config: map[string]any{}},
+	}}
+	after := &domain.Workflow{ID: "keys", Nodes: []domain.Node{
+		{ID: "call", Type: "http", Config: map[string]any{"headers": map[string]any{"x.y": "1"}}},
+	}}
+	changes, steps := CompareProposal(before, after)
+	if !slices.Equal(steps.Changed, []string{"call"}) || len(changes.Entries) != 2 {
+		t.Fatalf("a dotted key must not collide with nesting: %+v", changes.Entries)
+	}
+	paths := []string{}
+	for _, field := range changes.Entries[0].Fields {
+		paths = append(paths, field.Path)
+	}
+	if !slices.Equal(paths, []string{`config.headers.x.y`, `config.headers["x.y"]`}) {
+		t.Fatalf("paths: %v", paths)
+	}
+	if removed := changes.Entries[1]; removed.Label != grammar.RedactedPlaceholder {
+		t.Fatalf("a token-shaped label must be masked: %+v", removed)
 	}
 }

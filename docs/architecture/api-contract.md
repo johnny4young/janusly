@@ -110,8 +110,10 @@ executable workflow submission. It requires `nodes` and `edges` arrays of
 objects because proposal diffing consumes node objects and edge cardinality;
 save, validation, and execution continue to use their independent full
 workflow contracts. The snapshot is parsed like the proposal, so `diff`,
-`changes` and `authorityChange` compare two normalized graphs; a snapshot that
-does not parse keeps the raw `diff` and leaves the other two empty.
+`changes` and `authorityChange` compare two normalized graphs. A snapshot that
+fails the full contract (an unsaved canvas with an empty name) is compared by
+its nodes, edges and outputs alone; one whose graph cannot be read keeps the
+raw `diff` and leaves the other two empty.
 
 Proposal responses expose the canonical parsed workflow, not the raw provider
 document. This matches workflow save: unknown carrier fields are stripped and

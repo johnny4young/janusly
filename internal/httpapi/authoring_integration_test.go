@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -562,6 +563,13 @@ func TestWorkflowProposalSummarizesAuthorityAgainstTheCanvas(t *testing.T) {
 	}
 	if raw, _ := json.Marshal(res.body); strings.Contains(string(raw), "sk-live-canvas-secret") {
 		t.Fatal("the canvas secret must never come back in the proposal")
+	}
+
+	unsaved := maps.Clone(canvas)
+	unsaved["name"] = ""
+	draft := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": prompt, "currentWorkflow": unsaved}, "")
+	if rows := proposalAuthorityRows(t, draft.body["proposal"].(map[string]any)); draft.status != http.StatusOK || rows["approvals"]["before"] != float64(1) {
+		t.Fatalf("an unsaved canvas with an empty name still has a graph to compare: %d %+v", draft.status, rows)
 	}
 
 	unparsed := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": prompt, "currentWorkflow": map[string]any{

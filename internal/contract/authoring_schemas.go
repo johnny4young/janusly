@@ -45,8 +45,10 @@ func cappedArr(items any, maxItems int) map[string]any {
 var workflowAuthorityChange = closedObj(map[string]any{
 	"rows": cappedArr(closedObj(map[string]any{
 		"kind": strEnum(domain.AuthorityKinds), "before": countT(), "after": countT(),
-		"added": cappedArr(str(), 25), "removed": cappedArr(str(), 25), "kept": cappedArr(str(), 25),
-		"reason": strEnum(domain.AuthorityReasons),
+		"added":   cappedArr(str(), domain.AuthorityIdentityCap),
+		"removed": cappedArr(str(), domain.AuthorityIdentityCap),
+		"kept":    cappedArr(str(), domain.AuthorityIdentityCap),
+		"reason":  strEnum(domain.AuthorityReasons),
 	}, "kind", "before", "after", "added", "removed", "kept", "reason"), len(domain.AuthorityKinds)),
 }, "rows")
 
@@ -58,9 +60,9 @@ var workflowProposalChanges = closedObj(map[string]any{
 		"upstream": arr(str()),
 		"fields": cappedArr(closedObj(map[string]any{
 			"path": str(), "before": str(), "after": str(), "masked": boolT(),
-		}, "path", "before", "after", "masked"), 20),
+		}, "path", "before", "after", "masked"), domain.ProposalFieldCap),
 		"fieldsTruncated": boolT(),
-	}, "kind", "nodeId", "nodeType", "label", "upstream", "fields", "fieldsTruncated"), 50),
+	}, "kind", "nodeId", "nodeType", "label", "upstream", "fields", "fieldsTruncated"), domain.ProposalChangeCap),
 	"truncated": boolT(),
 }, "entries", "truncated")
 

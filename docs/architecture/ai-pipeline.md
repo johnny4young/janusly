@@ -153,20 +153,23 @@ transport retries. Best-effort audit failures never fail an otherwise valid copy
   draft copied by Apply.
   Every proposal also says what authority Apply would change. `authorityChange`
   has one row each for write effects (write-side tools, MCP writes, HTTP
-  writes and subworkflow delegations), approval steps, credentials (the
-  names publish requests list: named credentials and `{{secret.NAME}}`
-  references) and write-enabled agents, with
-  before and after counts, the added, removed and kept identities, and a reason
-  code (`none`, `unchanged`, `added`, `removed`, `replaced`) the UI words in
-  each locale. It is computed from the same catalog facts the binder checks the
+  writes named by their literal host, and subworkflow delegations), approval
+  steps, credentials (the names publish requests list: named credentials and
+  `{{secret.NAME}}` references) and write-enabled agents, with before and
+  after counts, the added, removed and kept identities, and a reason code
+  (`none`, `unchanged`, `added`, `removed`, `replaced`) the UI words in each
+  locale. It is computed from the same catalog facts the binder checks the
   brief with, after the provider guard, so a discarded graph never appears in
   it. `changes` lists each added step or approval, changed step and removed
-  step with the steps that lead into it; a changed step carries a leaf-level
-  field diff (incoming wiring is one leaf, so rerouting around an approval
-  shows). Values under credential-shaped keys are masked unless they are only
-  `{{secret.NAME}}` references, and any token-shaped value is masked whole.
-  Lists are capped (25 identities per row, 50 entries, 20 fields, 160-character
-  values) with exact counts and explicit truncation flags.
+  step with the steps that lead into it; a step that becomes or stops being an
+  approval is listed as an added or removed approval. A changed step carries a
+  leaf-level field diff (incoming wiring is one leaf, so rerouting around an
+  approval shows). Values under credential-shaped keys are masked unless they
+  are only `{{secret.NAME}}` references; token-shaped values, credential URLs
+  and credential-named query parameters are masked whole. Identity lists
+  are capped at 25 per row with exact counts; entries (50) and fields (20)
+  carry truncation flags, and values stop at 160 characters. Credential
+  names and labels that look like tokens are masked too.
   Credential and subworkflow projections are each capped at 200 entries; the
   builder fetches one sentinel row beyond the cap and emits an explicit
   `*_truncated` warning rather than presenting a silently incomplete catalog.

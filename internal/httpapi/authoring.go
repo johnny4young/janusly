@@ -587,8 +587,9 @@ func proposalSignals(brief authoring.IntentBrief, bindings authoring.BindingRepo
 }
 
 // parseProposalBaseline reads the caller's canvas the way the proposal is
-// read, so both sides of a comparison share one normalization. An absent
-// canvas is comparable as empty; one that does not parse is not.
+// read. An unsaved canvas often fails the full contract (an empty name, a
+// long label), so its graph alone is the fallback; an absent canvas compares
+// as empty and only an unreadable graph is not comparable.
 func parseProposalBaseline(current map[string]any) (*domain.Workflow, bool) {
 	if current == nil {
 		return nil, true
@@ -597,8 +598,30 @@ func parseProposalBaseline(current map[string]any) (*domain.Workflow, bool) {
 	if err != nil {
 		return nil, false
 	}
-	workflow, _ := domain.Parse(raw)
-	return workflow, workflow != nil
+	if workflow, _ := domain.Parse(raw); workflow != nil {
+		return workflow, true
+	}
+	var graph struct {
+		Nodes   []domain.Node     `json:"nodes"`
+		Edges   []domain.Edge     `json:"edges"`
+		Outputs map[string]string `json:"outputs"`
+	}
+	if json.Unmarshal(raw, &graph) != nil {
+		return nil, false
+	}
+	workflow := &domain.Workflow{Nodes: graph.Nodes, Edges: graph.Edges, Outputs: graph.Outputs}
+	for index := range workflow.Nodes {
+		node := &workflow.Nodes[index]
+		node.ID, node.Type, node.Label = strings.TrimSpace(node.ID), strings.TrimSpace(node.Type), strings.TrimSpace(node.Label)
+		if node.Config == nil {
+			node.Config = map[string]any{}
+		}
+	}
+	for index := range workflow.Edges {
+		edge := &workflow.Edges[index]
+		edge.From, edge.To = strings.TrimSpace(edge.From), strings.TrimSpace(edge.To)
+	}
+	return workflow, true
 }
 
 func compareWorkflowDocuments(current, proposed map[string]any) proposalDiff {

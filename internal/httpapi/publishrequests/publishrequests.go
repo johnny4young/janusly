@@ -8,7 +8,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -190,7 +189,7 @@ func effects(wf *domain.Workflow) []map[string]any {
 		}
 		tool, _ := node.Config["tool"].(string)
 		out = append(out, map[string]any{
-			"kind": "step", "nodeId": node.ID, "type": node.Type, "tool": tool, "target": target(node.Config),
+			"kind": "step", "nodeId": node.ID, "type": node.Type, "tool": tool, "target": domain.StepTarget(node.Config),
 			"writes": engine.NodeMayHaveEffect(node), "credentials": domain.CredentialNames(node.Config),
 		})
 	}
@@ -202,17 +201,6 @@ func effects(wf *domain.Workflow) []map[string]any {
 		})
 	}
 	return out
-}
-
-// target is the host a step calls, when its URL is literal, or the MCP
-// connection it uses.
-func target(config map[string]any) string {
-	raw, _ := config["url"].(string)
-	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil && parsed.Host != "" && !strings.Contains(raw, "{{") {
-		return parsed.Host
-	}
-	alias, _ := config["connectionAlias"].(string)
-	return strings.TrimSpace(alias)
 }
 
 // document decodes a stored workflow; a canonical document with no edges

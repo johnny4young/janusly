@@ -1,10 +1,13 @@
 package authoring
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/johnny4young/janusly/internal/aiguidance"
@@ -13,11 +16,17 @@ import (
 )
 
 const (
-	authorityListCap   = 25
-	proposalChangeCap  = 50
-	fieldChangeCap     = 20
+	authorityListCap   = domain.AuthorityIdentityCap
+	proposalChangeCap  = domain.ProposalChangeCap
+	fieldChangeCap     = domain.ProposalFieldCap
 	fieldValueMaxRunes = 160
 )
+
+// Token shapes ContainsGuidanceSecret does not cover, plus credential-bearing
+// webhook URLs.
+var reviewTokenPattern = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|hooks\.slack\.com/services/`)
+
+var queryParamPattern = regexp.MustCompile(`[?&]([^=&\s"#]+)=([^&\s"#]*)`)
 
 // AuthorityRow compares one kind of authority before and after a proposal.
 // Counts are exact; the identity lists are capped at authorityListCap.
@@ -91,17 +100,17 @@ func authorityHoldings(catalog Catalog, workflow *domain.Workflow) map[string]ma
 	for _, fact := range collectProposalFacts(catalog, workflow) {
 		switch {
 		case fact.ToolWrite:
-			writes[fact.Tool] = true
+			writes[writeIdentity(fact.Tool, fact)] = true
 		case fact.MCPWrite:
 			writes[fact.MCP] = true
 		case fact.HTTPWrite:
-			writes["http"] = true
+			writes[writeIdentity("http", fact)] = true
 		case fact.Subworkflow != "":
 			// A child workflow is a delegation effect even when it reads today.
 			writes["subworkflow:"+fact.Subworkflow] = true
 		}
 	}
-	credentials := out[domain.AuthorityCredentials]
+	names := domain.CredentialNames(map[string]any{"outputs": workflow.Outputs})
 	for _, node := range workflow.Nodes {
 		if domain.ConsumesHumanDecision(node.Type) {
 			out[domain.AuthorityApprovals][node.ID] = true
@@ -109,17 +118,28 @@ func authorityHoldings(catalog Catalog, workflow *domain.Workflow) map[string]ma
 		if allowWrites, _ := node.Config["allowWriteTools"].(bool); allowWrites && (node.Type == "agent" || node.Type == "multi_agent") {
 			out[domain.AuthorityAgentWrites][node.ID] = true
 		}
-		for _, name := range domain.CredentialNames(node.Config) {
-			credentials[name] = true
-		}
+		names = append(names, domain.CredentialNames(node.Config)...)
 	}
 	report := BindWorkflow(catalog, workflow)
 	for _, binding := range slices.Concat(report.Resolved, report.Missing) {
 		if binding.Kind == "credential" && binding.Requested != "" {
-			credentials[binding.Requested] = true
+			names = append(names, binding.Requested)
 		}
 	}
+	// A credential field holding a pasted token is listed, never echoed.
+	for _, name := range names {
+		out[domain.AuthorityCredentials][maskedText(name)] = true
+	}
 	return out
+}
+
+// writeIdentity names an HTTP write by the host it reaches, so a write to a
+// new host reads as added.
+func writeIdentity(name string, fact nodeFact) string {
+	if !fact.HTTPWrite || fact.Target == "" {
+		return name
+	}
+	return name + ":" + fact.Target
 }
 
 func authorityRow(kind string, before, after map[string]bool) AuthorityRow {
@@ -187,6 +207,9 @@ func CompareProposal(before, after *domain.Workflow) (ProposalChanges, StepDiff)
 	nowNodes := make(map[string]bool, len(after.Nodes))
 	var added, changed, removed []ProposalChange
 	for _, node := range after.Nodes {
+		if nowNodes[node.ID] {
+			continue
+		}
 		nowNodes[node.ID] = true
 		previous, existed := wasNodes[node.ID]
 		if !existed {
@@ -195,13 +218,21 @@ func CompareProposal(before, after *domain.Workflow) (ProposalChanges, StepDiff)
 		}
 		fields, truncated := diffNodeFields(stepLeaves(previous, wasIncoming), stepLeaves(node, nowIncoming))
 		if len(fields) > 0 {
-			change := newProposalChange(domain.ChangeStepChanged, node, nowIncoming)
+			kind := domain.ChangeStepChanged
+			switch wasApproval, isApproval := domain.ConsumesHumanDecision(previous.Type), domain.ConsumesHumanDecision(node.Type); {
+			case wasApproval && !isApproval:
+				kind = domain.ChangeApprovalRemoved
+			case !wasApproval && isApproval:
+				kind = domain.ChangeApprovalAdded
+			}
+			change := newProposalChange(kind, node, nowIncoming)
 			change.Fields, change.FieldsTruncated = fields, truncated
 			changed = append(changed, change)
 		}
 	}
 	for _, node := range before.Nodes {
 		if !nowNodes[node.ID] {
+			nowNodes[node.ID] = true
 			removed = append(removed, newProposalChange(stepKind(node, domain.ChangeStepRemoved, domain.ChangeApprovalRemoved), node, wasIncoming))
 		}
 	}
@@ -248,7 +279,7 @@ func newProposalChange(kind string, node domain.Node, incoming map[string][]doma
 	}
 	slices.Sort(upstream)
 	return ProposalChange{
-		Kind: kind, NodeID: node.ID, NodeType: node.Type, Label: node.Label,
+		Kind: kind, NodeID: node.ID, NodeType: node.Type, Label: maskedText(node.Label),
 		Upstream: slices.Compact(upstream), Fields: []FieldChange{},
 	}
 }
@@ -289,7 +320,13 @@ func flattenLeaves(path string, value any, into map[string]any) {
 			return
 		}
 		for key, item := range typed {
-			flattenLeaves(path+"."+key, item, into)
+			// A key that looks like a path is quoted so it cannot collide with nesting.
+			if strings.ContainsAny(key, ".[]\"") {
+				key = "[" + strconv.Quote(key) + "]"
+			} else {
+				key = "." + key
+			}
+			flattenLeaves(path+key, item, into)
 		}
 	case []any:
 		if len(typed) == 0 {
@@ -329,12 +366,34 @@ func diffNodeFields(before, after map[string]any) ([]FieldChange, bool) {
 	return fields, false
 }
 
+// jsonText keeps <, > and & literal so URLs and templates read as written.
 func jsonText(value any) string {
-	raw, err := json.Marshal(value)
-	if err != nil {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
 		return fmt.Sprint(value)
 	}
-	return string(raw)
+	return strings.TrimSuffix(buffer.String(), "\n")
+}
+
+func maskedText(text string) string {
+	if containsReviewToken(text) {
+		return grammar.RedactedPlaceholder
+	}
+	return text
+}
+
+func containsReviewToken(rendered string) bool {
+	if aiguidance.ContainsGuidanceSecret(rendered) || reviewTokenPattern.MatchString(rendered) {
+		return true
+	}
+	for _, match := range queryParamPattern.FindAllStringSubmatch(rendered, -1) {
+		if grammar.IsSensitiveKey(match[1]) && strings.TrimSpace(domain.StripSecretReferences(match[2])) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // maskedFieldValue renders one leaf for review. Values under a
@@ -351,7 +410,7 @@ func maskedFieldValue(path string, value any, present bool) (string, bool) {
 		}
 	}
 	rendered := jsonText(value)
-	if aiguidance.ContainsGuidanceSecret(rendered) {
+	if containsReviewToken(rendered) {
 		return grammar.RedactedPlaceholder, true
 	}
 	if runes := []rune(rendered); len(runes) > fieldValueMaxRunes {
