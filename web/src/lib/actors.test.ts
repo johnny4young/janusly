@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest'
+
+import { t as translate } from '../i18n/runtime'
+import { actorFromId, actorFromRecovery, agentActor, actorName } from './actors'
+import { monogramOf } from './monogram'
+
+const names = {
+  userId: 'u-1',
+  emails: new Map([['u-1', 'ana.ruiz@example.com'], ['u-2', 'marco@example.com']]),
+  agents: new Map([['c-1', 'ops-claude']]),
+}
+
+describe('actors', () => {
+  it('derives initials from names and email local parts', () => {
+    expect(monogramOf('Ana Ruiz')).toBe('AR')
+    expect(monogramOf('ana.ruiz@example.com')).toBe('AR')
+    expect(monogramOf('marco@example.com')).toBe('MA')
+    expect(monogramOf('42')).toBeNull()
+  })
+
+  it('maps stored ids to people and agents', () => {
+    expect(actorFromId('agent:c-1', names, translate)).toEqual({ kind: 'agent', name: 'ops-claude', monogram: null })
+    expect(actorFromId('agent:c-unknown-id', names, translate)).toMatchObject({ kind: 'agent', name: 'Agent c-unknow' })
+    expect(actorFromId('u-1', names, translate)).toEqual({ kind: 'person', name: 'You', monogram: 'AR' })
+    expect(actorFromId('u-2', names, translate)).toEqual({ kind: 'person', name: 'marco@example.com', monogram: 'MA' })
+    expect(actorFromId('u-9', names, translate)).toEqual({ kind: 'person', name: 'u-9', monogram: null })
+  })
+
+  it('maps recovery actor kinds through the same helper', () => {
+    expect(actorFromRecovery('system', null, names, translate)).toEqual({ kind: 'system', name: null, monogram: null })
+    expect(actorFromRecovery('agent', 'c-1', names, translate).name).toBe('ops-claude')
+    expect(actorFromRecovery('agent', 'agent:c-1', names, translate).name).toBe('ops-claude')
+    expect(actorFromRecovery('user', 'u-2', names, translate).kind).toBe('person')
+    expect(actorName(actorFromRecovery('user', null, names, translate), translate)).toBe('A person')
+    expect(actorName(agentActor(''), translate)).toBe('Agent')
+  })
+})

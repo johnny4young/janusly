@@ -551,12 +551,7 @@ a { color: var(--we-primary-text); }
   min-width: 0;
 }
 
-.brand-mark-svg {
-  flex-shrink: 0;
-  filter: drop-shadow(0 6px 14px var(--we-primary-shadow));
-}
-
-.top-bar .brand-mark-svg { filter: none; }
+.brand-mark-svg { flex-shrink: 0; }
 
 .top-bar .user-menu__trigger-avatar {
   background: var(--we-on-navy);

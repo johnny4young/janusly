@@ -15,10 +15,12 @@ import { isPostAgentClientsIdRevokeResponse } from '../lib/api-guards/operations
 import { isPostAgentClientsIdRotateResponse } from '../lib/api-guards/operations/PostAgentClientsIdRotate'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { useWorkflowStore } from '../store'
-import { actorLabel, formatWhen, useMemberEmails, useViewer } from './agent-actors'
+import { actorFromId } from '../lib/actors'
+import { formatWhen, useActorNames, useViewer } from './agent-actors'
 import { useConfirm } from './ConfirmDialog'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
+import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import './AgentClientsPanel.css'
 
@@ -71,7 +73,7 @@ export function AgentClientsPanel({ canWrite: permitted, canReadMembers }: { can
   const viewer = useViewer()
   // The write routes also require an editor-ranked role.
   const canWrite = permitted && viewer.isEditor
-  const emails = useMemberEmails(canReadMembers)
+  const names = useActorNames(canReadMembers)
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [creating, setCreating] = useState(false)
   const [issued, setIssued] = useState<{ name: string; token: string; rotated: boolean } | null>(null)
@@ -178,7 +180,6 @@ export function AgentClientsPanel({ canWrite: permitted, canReadMembers }: { can
     requestAnimationFrame(() => (target?.isConnected ? target : newButtonRef.current)?.focus())
   }
 
-  const names = { userId: viewer.userId, emails }
   const clients = load.kind === 'ready' ? load.data.clients : []
 
   return (
@@ -275,7 +276,7 @@ export function AgentClientsPanel({ canWrite: permitted, canReadMembers }: { can
                     </td>
                     <td>{scope}</td>
                     <td>{formatWhen(client.expiresAt)}</td>
-                    <td>{actorLabel(client.createdBy, names, t)}</td>
+                    <td><ActorGlyph actor={actorFromId(client.createdBy, names, t)} size="sm" withName /></td>
                     <td>
                       <span className="we-pill we-agent-clients__state" data-tone={STATE_TONE[state]} data-testid={`agent-client-state-${client.id}`}>
                         {STATE_ICON[state]} {t(`agentClients.state.${state}`)}

@@ -14,10 +14,13 @@ import { isGetPublishRequestsResponse } from '../lib/api-guards/operations/GetPu
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 import type { ActiveTab } from '../types'
-import { actorLabel, formatWhen, useMemberEmails, useViewer } from './agent-actors'
+import { actorLabel, requesterActor } from '../lib/actors'
+import { useActorNames } from './agent-actors'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
+import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
+import { DeadlineRing } from './ui/DeadlineRing'
 import './PublishRequestsPanel.css'
 
 const PublishRequestDetail = lazy(() => import('./PublishRequestDetail').then((module) => ({ default: module.PublishRequestDetail })))
@@ -53,8 +56,7 @@ export function PublishRequestsPanel({
 }) {
   const { t } = useT()
   const nonce = useInvalidationNonce(LIST_TAGS)
-  const viewer = useViewer()
-  const emails = useMemberEmails(canReadMembers)
+  const names = useActorNames(canReadMembers)
   const [filter, setFilter] = useState<Filter>('pending')
   const [list, setList] = useState<Load>({ kind: 'loading' })
   const [refreshError, setRefreshError] = useState<string | null>(null)
@@ -132,7 +134,6 @@ export function PublishRequestsPanel({
     writeRoute({ tab: 'publishRequests', publishRequestId: id }, 'replace')
   }
 
-  const names = { userId: viewer.userId, emails }
   const waiting = pending?.filter((request) => request.viewer.canDecide).length ?? null
   const requests = list.kind === 'ready' ? list.requests : []
 
@@ -185,20 +186,22 @@ export function PublishRequestsPanel({
                       onClick={() => select(request.id)}
                       data-testid={`publish-request-${request.id}`}
                     >
-                      <span className="we-publish-requests__row-title">
-                        <strong>{request.workflowName ?? request.workflowId}</strong>
-                        <span className="we-pill" data-tone={STATUS_TONE[request.status]}>{t(`publishRequests.status.${request.status}`)}</span>
-                        {request.viewer.canDecide && <span className="we-pill" data-tone="info">{t('publishRequests.needsYou')}</span>}
-                      </span>
-                      <span className="we-publish-requests__row-meta">
-                        {request.requesterName ?? actorLabel(request.requestedBy, names, t)}
-                        {' · '}{t('publishRequests.forPerson', { person: actorLabel(request.onBehalfOf, names, t) })}
-                      </span>
-                      <span className="we-publish-requests__row-meta">
-                        {request.reasons.map((reason) => t(`publishRequests.reason.${reason}`)).join(' · ')}
+                      <span className="we-publish-requests__row-body">
+                        <span className="we-publish-requests__row-title">
+                          <strong>{request.workflowName ?? request.workflowId}</strong>
+                          <span className="we-pill" data-tone={STATUS_TONE[request.status]}>{t(`publishRequests.status.${request.status}`)}</span>
+                          {request.viewer.canDecide && <span className="we-pill" data-tone="info">{t('publishRequests.needsYou')}</span>}
+                        </span>
+                        <span className="we-publish-requests__row-actor">
+                          <ActorGlyph actor={requesterActor(request, names, t)} size="sm" withName />
+                          <span>{t('publishRequests.forPerson', { person: actorLabel(request.onBehalfOf, names, t) })}</span>
+                        </span>
+                        <span className="we-publish-requests__row-meta">
+                          {request.reasons.map((reason) => t(`publishRequests.reason.${reason}`)).join(' · ')}
+                        </span>
                       </span>
                       {request.status === 'pending' && (
-                        <span className="we-publish-requests__row-meta">{t('publishRequests.expires', { when: formatWhen(request.expiresAt) })}</span>
+                        <DeadlineRing deadlineAt={request.expiresAt} startedAt={request.createdAt} size={32} testId={`publish-request-deadline-${request.id}`} />
                       )}
                     </button>
                   </li>

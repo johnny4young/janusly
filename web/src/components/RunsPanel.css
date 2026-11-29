@@ -47,6 +47,20 @@
   padding: 10px;
 }
 
+.we-wait-card__head {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.we-wait-card__head > div {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+
 .we-wait-card__timing {
   color: var(--we-warning-text);
   display: flex;

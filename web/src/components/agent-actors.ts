@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { isRecord } from '../lib/guards'
 import { currentSessionOrganization } from '../identity-context'
+import type { ActorNames } from '../lib/actors'
 import { useWorkflowStore } from '../store'
-import type { Translate } from '../i18n/resources'
 import { getResolvedLocale } from '../i18n/runtime'
 
 /** The signed-in person as the agent routes see them. */
@@ -40,16 +40,11 @@ export function useMemberEmails(enabled: boolean): ReadonlyMap<string, string> {
   return emails
 }
 
-/** A person or `agent:<clientId>` actor, named for display. */
-export function actorLabel(
-  actor: string,
-  names: { userId: string | null; emails: ReadonlyMap<string, string>; agents?: ReadonlyMap<string, string> },
-  t: Translate,
-): string {
-  const clientId = actor.startsWith('agent:') ? actor.slice('agent:'.length) : null
-  if (clientId !== null) return names.agents?.get(clientId) ?? `${t('nodes.agent.label')} ${clientId.slice(0, 8)}`
-  if (actor === names.userId) return t('runExplain.you')
-  return names.emails.get(actor) ?? actor
+/** Display names for stored actor ids; emails load only when the viewer may read members. */
+export function useActorNames(canReadMembers: boolean): ActorNames {
+  const userId = useWorkflowStore((state) => state.identityContext?.identity.userId ?? null)
+  const emails = useMemberEmails(canReadMembers)
+  return useMemo(() => ({ userId, emails }), [userId, emails])
 }
 
 export function formatWhen(iso: string | null): string | null {

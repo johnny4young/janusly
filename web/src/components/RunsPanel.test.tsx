@@ -3,7 +3,7 @@
  * waiting-step observability surfaces.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RunsPanel } from './RunsPanel'
 import type { RunNode, RunSummary } from '../types'
@@ -335,13 +335,15 @@ describe('<RunsPanel /> observability', () => {
       />,
     )
 
-    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Approval')
+    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Needs a person')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveAttribute('data-wait-kind', 'approval')
     expect(screen.getByTestId('waiting-step-approve_refund').querySelector('.we-pill')).toHaveAttribute('data-tone', 'warning')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Approve refund')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Check the evidence')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Responsible: operator-1')
-    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Decision due in')
+    expect(screen.getByTestId('waiting-deadline-approve_refund')).toHaveAttribute('data-tone', 'fresh')
+    expect(within(screen.getByTestId('waiting-deadline-approve_refund')).getByRole('img', { name: '2 minutes left' })).toBeInTheDocument()
+    expect(screen.getByTestId('waiting-step-approve_refund')).not.toHaveTextContent('Decision due in')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Escalates to operator-2 if unanswered')
     expect(screen.getByRole('button', { name: 'Approve and resume' })).toBeInTheDocument()
     expect(screen.getByTestId('waiting-step-cooldown')).toHaveTextContent('Timer')
@@ -381,13 +383,13 @@ describe('<RunsPanel /> observability', () => {
 
     const card = screen.getByTestId('waiting-step-snooze')
     expect(card).toHaveAttribute('data-wait-kind', 'tool_approval')
-    expect(card).toHaveTextContent('Tool approval')
+    expect(card).toHaveTextContent('Needs a person')
     expect(screen.getByTestId('tool-approval-tool-snooze')).toHaveTextContent('pagerduty.incident.snooze')
     expect(screen.getByTestId('tool-approval-params-snooze')).toHaveTextContent('"incident_id": "Q1X2YZ"')
     expect(screen.getByTestId('tool-approval-params-snooze')).toHaveTextContent('[REDACTED]')
     expect(screen.getByTestId('tool-approval-masked-snooze')).toHaveTextContent('Hidden values in this call: token')
     expect(screen.getByTestId('tool-approval-policy-snooze')).toHaveTextContent('Self-approvalNot allowed')
-    expect(card).toHaveTextContent('Decision due in')
+    expect(within(screen.getByTestId('waiting-deadline-snooze')).getByRole('img', { name: '2 minutes left' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve and resume' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('tool-approval-deny-snooze'))

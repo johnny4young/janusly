@@ -28,6 +28,7 @@ import { StatusSummary } from './ui/StatusSummary'
 import './MembersPanel.css'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { useAliveRef } from '../hooks/useAliveRef'
+import { monogramOf } from '../lib/monogram'
 
 const MEMBER_MUTATION_TAGS = ['members', 'roles'] as const
 
@@ -435,7 +436,7 @@ function MembersPanelForOrganization() {
           <ul className="we-list">
             {members.map(member => {
               const label = member.email ?? member.userId
-              const initials = (label.includes('@') ? label.split('@')[0] : label).slice(0, 2).toUpperCase()
+              const initials = monogramOf(label) ?? label.slice(0, 2).toUpperCase()
               const memberRole = orgRoles.find(entry => entry.name === member.role)
               const canReceiveOwnership = currentOrganization?.isOwner === true
                 && !member.isOwner

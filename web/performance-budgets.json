@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 669.8,
+  "artifactGzipKiB": 673.3,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 620.5
+    "maxGzipKiB": 623.9
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -37,7 +37,7 @@
       "assets": [
         "workflow-workspace.js"
       ],
-      "maxGzipKiB": 16.3
+      "maxGzipKiB": 16.4
     },
     "eagerCss": {
       "label": "Eager stylesheet",
@@ -78,7 +78,7 @@
     }
   },
   "baselineGzipKiB": {
-    "ActivityRecoveryDetail.js": 2.43,
+    "ActivityRecoveryDetail.js": 2.68,
     "ActivityWorkspace.css": 1.02,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,

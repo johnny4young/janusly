@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A new mark: a person and a spark flowing into one step, on the same tile,
+  with navy and one-colour versions, PNG favicons and an iOS touch icon. The
+  same signs now show who acted: people as an ink circle with initials,
+  agents as a spark on cyan with their name in mono, Janusly AI as a spark on
+  the brand gradient and the system as a slate square, in recovery case
+  history, publish requests, agent clients and agent sessions. Approvals that
+  wait on a person show a ring that empties as the deadline nears, turning
+  red in the last five minutes and saying what expiry means.
+
 - A retuned palette: blue now marks people and the product, cyan marks
   agents, and status colours share one lightness so none shouts louder. The
   top bar is navy, exact tool calls read in mono on navy, Home counts use a
