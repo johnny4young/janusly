@@ -2,9 +2,13 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
+import { anyOf, shape } from "../../guards"
+import { isHandoff } from "../components/Handoff"
 import { isWorkflowProposalResponse } from "../components/WorkflowProposalResponse"
 
 /** POST /ai/workflow-proposals */
 export function isPostAiWorkflowProposalsResponse(value: unknown): value is Api.ApiResponses["POST /ai/workflow-proposals"] {
-  return isWorkflowProposalResponse(value)
+  return anyOf(isWorkflowProposalResponse, shape({
+    handoff: isHandoff,
+  }))(value)
 }

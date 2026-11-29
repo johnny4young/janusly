@@ -114,6 +114,15 @@ input validation: a `LIKE`/`ILIKE` pattern with no extractable trigram can
 degenerate to a full-index or table scan. `%`, `_`, and `\` are escaped and
 matched literally once the term passes that boundary.
 
+## Handoffs
+
+`handoffs` holds the questions Janusly AI asks a person to finish a draft: the
+asking actor, the requester, the question and the draft context (prompt, brief,
+answers so far) as JSON. A partial unique index keeps one open handoff per
+requester and context digest, so a repeated request returns it; checks bind an
+answered row to its answerer, answer, time and outcome. Partial indexes serve
+one organization's open questions and the day's answers.
+
 ## Authoring experience references
 
 `authoring_experiences` contains bounded canonical intent briefs and exact saved

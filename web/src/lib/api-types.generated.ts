@@ -355,7 +355,7 @@ export type DeadLetterSummary = {
 
 export type DecisionActor = {
   "id": string | null
-  "kind": "person" | "agent" | "system"
+  "kind": "person" | "agent" | "system" | "ai"
   "name": string | null
 }
 
@@ -410,6 +410,32 @@ export type FailureClusters = {
   "windowDays": number
 }
 
+export type Handoff = {
+  "answer": string | null
+  "answeredAt": string | null
+  "answeredBy": string | null
+  "answers": string[]
+  "createdAt": string
+  "draftName": string | null
+  "from": string
+  "id": string
+  "kind": "authoring_question"
+  "outcome": {
+    "kind": "proposal"
+    "proposal": WorkflowProposalResponse
+    "handoffId"?: never
+  } | {
+    "handoffId": string
+    "kind": "handoff"
+    "proposal"?: never
+  } | null
+  "question": string
+  "questions": string[]
+  "requestedBy": string
+  "status": "open" | "answered"
+  "workflowId": string | null
+}
+
 export type HealthEntry = {
   "rationale": string
   "rationaleCode": string
@@ -461,6 +487,8 @@ export type NeedsYouItem = {
   "requestedBy"?: never
   "agentClientName"?: never
   "sessionId"?: never
+  "askedBy"?: never
+  "handoffKind"?: never
 } | {
   "expiresAt": string | null
   "kind": "approval" | "human_form"
@@ -478,6 +506,8 @@ export type NeedsYouItem = {
   "requestedBy"?: never
   "agentClientName"?: never
   "sessionId"?: never
+  "askedBy"?: never
+  "handoffKind"?: never
 } | {
   "expiresAt": string
   "id": string
@@ -495,6 +525,8 @@ export type NeedsYouItem = {
   "tool"?: never
   "agentClientName"?: never
   "sessionId"?: never
+  "askedBy"?: never
+  "handoffKind"?: never
 } | {
   "agentClientName": string
   "expiresAt": string
@@ -512,6 +544,8 @@ export type NeedsYouItem = {
   "workflowId"?: never
   "reasons"?: never
   "requestedBy"?: never
+  "askedBy"?: never
+  "handoffKind"?: never
 } | {
   "expiresAt": string | null
   "id": string
@@ -524,6 +558,27 @@ export type NeedsYouItem = {
   "title": string
   "workflowId": string | null
   "workflowName": string | null
+  "tool"?: never
+  "reasons"?: never
+  "requestedBy"?: never
+  "agentClientName"?: never
+  "sessionId"?: never
+  "askedBy"?: never
+  "handoffKind"?: never
+} | {
+  "askedBy": DecisionActor
+  "expiresAt": null
+  "handoffKind": "authoring_question"
+  "id": string
+  "kind": "handoff"
+  "onTimeout": null
+  "requester": DecisionActor
+  "since": string
+  "title": string
+  "workflowId": string | null
+  "workflowName": string | null
+  "nodeId"?: never
+  "runId"?: never
   "tool"?: never
   "reasons"?: never
   "requestedBy"?: never
@@ -1741,6 +1796,8 @@ export interface ApiRequests {
   "GET /dlq/clusters": undefined
   /** Tenant-bound dead-letter snapshot */
   "GET /dlq/entries/{deadLetterId}": undefined
+  /** One question Janusly AI asked to finish a draft, with its answer and outcome */
+  "GET /handoffs/{handoffId}": undefined
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": undefined
   /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
@@ -1877,6 +1934,10 @@ export interface ApiRequests {
     "recoveryPlaybookId"?: string
     "suggestedWorkflow": WorkflowDoc
     "validationEffectMode"?: string
+  }
+  /** Answer Janusly AI's question and resume the draft; the first answer wins */
+  "POST /handoffs/{handoffId}/answer": {
+    "answer": string
   }
   /** Approve and publish an agent's draft */
   "POST /publish-requests/{id}/approve": {
@@ -2113,6 +2174,10 @@ export interface ApiResponses {
   "GET /dlq/clusters": FailureClusters
   /** Tenant-bound dead-letter snapshot */
   "GET /dlq/entries/{deadLetterId}": DeadLetterDetail
+  /** One question Janusly AI asked to finish a draft, with its answer and outcome */
+  "GET /handoffs/{handoffId}": {
+    "handoff": Handoff
+  }
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": MemoryConsentStatus
   /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
@@ -2520,7 +2585,9 @@ export interface ApiResponses {
   /** Compile a bounded deterministic workflow intent brief */
   "POST /ai/workflow-briefs/compile": WorkflowBriefCompilation
   /** Build a capability-bound workflow proposal without applying it */
-  "POST /ai/workflow-proposals": WorkflowProposalResponse
+  "POST /ai/workflow-proposals": WorkflowProposalResponse | {
+    "handoff": Handoff
+  }
   /** Explicitly register an immutable authoring experience */
   "POST /authoring/experiences/register": AuthoringExperienceRecord
   /** Withdraw a same-tenant authoring experience registration */
@@ -2540,6 +2607,10 @@ export interface ApiResponses {
   /** Start a write-suppressed validation replay for a proposed fix */
   "POST /dlq/validate-fix": {
     "runId": string
+  }
+  /** Answer Janusly AI's question and resume the draft; the first answer wins */
+  "POST /handoffs/{handoffId}/answer": {
+    "handoff": Handoff
   }
   /** Approve and publish an agent's draft */
   "POST /publish-requests/{id}/approve": {
@@ -2725,6 +2796,8 @@ export interface ApiSuccessStatuses {
   "GET /dlq/clusters": 200
   /** Tenant-bound dead-letter snapshot */
   "GET /dlq/entries/{deadLetterId}": 200
+  /** One question Janusly AI asked to finish a draft, with its answer and outcome */
+  "GET /handoffs/{handoffId}": 200
   /** Tenant memory consent and purge posture */
   "GET /memory/consent-status": 200
   /** Decisions waiting on the signed-in person, by deadline, with the day's decided counts */
@@ -2813,6 +2886,8 @@ export interface ApiSuccessStatuses {
   "POST /dlq/resolve": 200
   /** Start a write-suppressed validation replay for a proposed fix */
   "POST /dlq/validate-fix": 200
+  /** Answer Janusly AI's question and resume the draft; the first answer wins */
+  "POST /handoffs/{handoffId}/answer": 200
   /** Approve and publish an agent's draft */
   "POST /publish-requests/{id}/approve": 200
   /** Reject an agent's publish request; the agent reads the reason in publish.status */

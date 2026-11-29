@@ -57,6 +57,8 @@ type inboxEntry struct {
 	since        *time.Time
 	expiresAt    *time.Time
 	onTimeout    string
+	// askedBy is who asked for a handoff's draft.
+	askedBy string
 }
 
 func (e inboxEntry) render(names names) map[string]any {
@@ -67,6 +69,9 @@ func (e inboxEntry) render(names names) map[string]any {
 	view["since"] = optionalTime(e.since)
 	view["expiresAt"] = optionalTime(e.expiresAt)
 	view["onTimeout"] = optionalString(e.onTimeout)
+	if e.askedBy != "" {
+		view["askedBy"] = names.actor(e.askedBy)
+	}
 	return view
 }
 
@@ -95,7 +100,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	entries := []inboxEntry{}
 	for _, collect := range []func(*http.Request, httpkit.Request, inboxScope) ([]inboxEntry, error){
-		s.runDecisions, s.publishDecisions, s.gateDecisions, s.recoveryDecisions,
+		s.runDecisions, s.publishDecisions, s.gateDecisions, s.recoveryDecisions, s.handoffDecisions,
 	} {
 		found, err := collect(r, rc, scope)
 		if err != nil {
@@ -105,7 +110,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	requesters := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		requesters = append(requesters, entry.requester)
+		requesters = append(requesters, entry.requester, entry.askedBy)
 	}
 	names, err := s.loadNames(r, rc, scope.permissions, requesters)
 	if err != nil {
@@ -343,6 +348,28 @@ func (s *service) recoveryDecisions(r *http.Request, rc httpkit.Request, scope i
 	return entries, nil
 }
 
+// handoffDecisions lists the questions Janusly AI is waiting on a person to
+// answer, as the answer route allows: a person with ai.write.
+func (s *service) handoffDecisions(r *http.Request, rc httpkit.Request, scope inboxScope) ([]inboxEntry, error) {
+	if !scope.permissions["ai.write"] {
+		return nil, nil
+	}
+	rows, err := store.New(s.pool).ListOpenHandoffsForOrg(r.Context(), rc.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]inboxEntry, 0, len(rows))
+	for _, row := range rows {
+		entries = append(entries, inboxEntry{
+			fields: map[string]any{"kind": "handoff", "id": row.ID, "handoffKind": row.Kind,
+				"workflowId": optionalString(row.WorkflowID.String)},
+			title: row.Question, workflowName: row.DraftName.String, requester: row.FromActor,
+			since: &row.CreatedAt, askedBy: row.RequestedBy,
+		})
+	}
+	return entries, nil
+}
+
 // creatorsOf maps each `agent:<clientId>` among actor ids to the member who
 // created that client, in one query.
 func (s *service) creatorsOf(ctx context.Context, orgID string, actorIDs []string) (map[string]string, error) {
@@ -380,6 +407,11 @@ func (n names) actor(id string) map[string]any {
 	case domain.ActorPerson:
 		view["id"] = id
 		view["name"] = optionalString(n.members[id])
+	case domain.ActorAI:
+		view["id"] = id
+		if id == domain.JanuslyAIActor {
+			view["name"] = domain.JanuslyAIName
+		}
 	}
 	return view
 }

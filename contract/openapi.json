@@ -1638,7 +1638,8 @@
             "enum": [
               "person",
               "agent",
-              "system"
+              "system",
+              "ai"
             ],
             "type": "string"
           },
@@ -1903,6 +1904,142 @@
           "clusters",
           "totalSamples",
           "windowDays"
+        ],
+        "type": "object"
+      },
+      "Handoff": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answeredAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answeredBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "draftName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "authoring_question"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "proposal"
+                      },
+                      "proposal": {
+                        "$ref": "#/components/schemas/WorkflowProposalResponse"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "proposal"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "handoffId": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "handoff"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "handoffId"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "answered"
+            ],
+            "type": "string"
+          },
+          "workflowId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "from",
+          "requestedBy",
+          "question",
+          "questions",
+          "answers",
+          "workflowId",
+          "draftName",
+          "createdAt",
+          "answer",
+          "answeredBy",
+          "answeredAt",
+          "outcome"
         ],
         "type": "object"
       },
@@ -2349,6 +2486,67 @@
               "runId",
               "nodeId",
               "workflowId",
+              "kind",
+              "title",
+              "workflowName",
+              "requester",
+              "since",
+              "expiresAt",
+              "onTimeout"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "askedBy": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
+              "expiresAt": {
+                "type": "null"
+              },
+              "handoffKind": {
+                "enum": [
+                  "authoring_question"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "handoff"
+              },
+              "onTimeout": {
+                "type": "null"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/DecisionActor"
+              },
+              "since": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workflowName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "handoffKind",
+              "workflowId",
+              "askedBy",
               "kind",
               "title",
               "workflowName",
@@ -9447,7 +9645,23 @@
                     {
                       "properties": {
                         "data": {
-                          "$ref": "#/components/schemas/WorkflowProposalResponse"
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/WorkflowProposalResponse"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "handoff": {
+                                  "$ref": "#/components/schemas/Handoff"
+                                }
+                              },
+                              "required": [
+                                "handoff"
+                              ],
+                              "type": "object"
+                            }
+                          ]
                         }
                       },
                       "type": "object"
@@ -10092,6 +10306,123 @@
           }
         },
         "summary": "Start a write-suppressed validation replay for a proposed fix"
+      }
+    },
+    "/handoffs/{handoffId}": {
+      "get": {
+        "operationId": "get_v1_handoffs_handoffId",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "handoff": {
+                              "$ref": "#/components/schemas/Handoff"
+                            }
+                          },
+                          "required": [
+                            "handoff"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "One question Janusly AI asked to finish a draft, with its answer and outcome"
+      }
+    },
+    "/handoffs/{handoffId}/answer": {
+      "post": {
+        "operationId": "post_v1_handoffs_handoffId_answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "answer"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "handoff": {
+                              "$ref": "#/components/schemas/Handoff"
+                            }
+                          },
+                          "required": [
+                            "handoff"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Answer Janusly AI's question and resume the draft; the first answer wins"
       }
     },
     "/memory/consent-status": {

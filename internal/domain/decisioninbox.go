@@ -7,17 +7,26 @@ const (
 	ActorPerson = "person"
 	ActorAgent  = "agent"
 	ActorSystem = "system"
+	ActorAI     = "ai"
 )
 
 // ActorKinds is the vocabulary of decision requesters.
-var ActorKinds = []string{ActorPerson, ActorAgent, ActorSystem}
+var ActorKinds = []string{ActorPerson, ActorAgent, ActorSystem, ActorAI}
 
-// ActorKindOf classifies a stored actor id: `agent:<clientId>`, an automation
-// id (`system:…`, `service-token:…`, empty) or a member's user id.
+// Janusly's own AI authoring, as a stored actor id and its display name.
+const (
+	JanuslyAIActor = "ai:janusly"
+	JanuslyAIName  = "Janusly AI"
+)
+
+// ActorKindOf classifies a stored actor id: `agent:<clientId>`, `ai:<name>`,
+// an automation id (`system:…`, `service-token:…`, empty) or a member's user id.
 func ActorKindOf(id string) string {
 	switch {
 	case strings.HasPrefix(id, "agent:"):
 		return ActorAgent
+	case strings.HasPrefix(id, "ai:"):
+		return ActorAI
 	case id == "", strings.HasPrefix(id, "system:"), strings.HasPrefix(id, "service-token:"):
 		return ActorSystem
 	}
@@ -49,3 +58,18 @@ const (
 )
 
 var DecisionDeniedOutcomes = []string{DeniedErrorPath, DeniedRunFails}
+
+// A handoff is a question Janusly AI asks a person to finish a draft.
+const (
+	HandoffAuthoringQuestion = "authoring_question"
+	HandoffOpen              = "open"
+	HandoffAnswered          = "answered"
+	// An answer either completes the draft or leads to the next question.
+	HandoffOutcomeProposal = "proposal"
+	HandoffOutcomeHandoff  = "handoff"
+)
+
+var (
+	HandoffKinds    = []string{HandoffAuthoringQuestion}
+	HandoffStatuses = []string{HandoffOpen, HandoffAnswered}
+)

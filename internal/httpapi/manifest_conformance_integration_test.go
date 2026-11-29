@@ -444,6 +444,20 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	rec.record("POST /v1/ai/workflow-proposals", h.call("POST", "/v1/ai/workflow-proposals", map[string]any{
 		"prompt": prompt, "brief": compiled["brief"], "catalogVersion": "stale",
 	}, ""), http.StatusOK)
+	asked := rec.record("POST /v1/ai/workflow-proposals", h.call("POST", "/v1/ai/workflow-proposals",
+		map[string]any{"prompt": "Summarize tickets"}, ""), http.StatusAccepted)
+	handoffID := asked["handoff"].(map[string]any)["id"].(string)
+	rec.record("GET /v1/handoffs/{handoffId}", h.call("GET", "/v1/handoffs/"+handoffID, nil, ""), http.StatusOK)
+	handoffInbox := rec.record("GET /v1/needs-you", h.call("GET", "/v1/needs-you", nil, ""), http.StatusOK)
+	if raw, _ := json.Marshal(handoffInbox); !strings.Contains(string(raw), `"kind":"handoff"`) {
+		t.Fatalf("needs-you must list the handoff: %s", raw)
+	}
+	followed := rec.record("POST /v1/handoffs/{handoffId}/answer", h.call("POST", "/v1/handoffs/"+handoffID+"/answer",
+		map[string]any{"answer": "Not sure yet"}, ""), http.StatusOK)
+	nextID := followed["handoff"].(map[string]any)["outcome"].(map[string]any)["handoffId"].(string)
+	rec.record("POST /v1/handoffs/{handoffId}/answer", h.call("POST", "/v1/handoffs/"+nextID+"/answer",
+		map[string]any{"answer": "It only prepares information"}, ""), http.StatusOK)
+	rec.record("GET /v1/handoffs/{handoffId}", h.call("GET", "/v1/handoffs/"+nextID, nil, ""), http.StatusOK)
 	conformanceAgentClients(t, h, rec)
 
 	// Provider-backed patch suggestions through the local simulator.

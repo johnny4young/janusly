@@ -130,6 +130,9 @@ WITH decided AS (
   SELECT g.decided_by FROM agent_session_gates g
   WHERE g.org_id = sqlc.arg(org_id) AND g.decided_at >= sqlc.arg(since)::timestamptz AND g.decided_by IS NOT NULL
   UNION ALL
+  SELECT h.answered_by FROM handoffs h
+  WHERE h.org_id = sqlc.arg(org_id) AND h.answered_at >= sqlc.arg(since)::timestamptz AND h.answered_by IS NOT NULL
+  UNION ALL
   SELECT rg.granted_by FROM (
     SELECT DISTINCT ra.case_id, ra.case_revision, ra.granted_by FROM recovery_approval_grants ra
     WHERE ra.org_id = sqlc.arg(org_id) AND ra.created_at >= sqlc.arg(since)::timestamptz

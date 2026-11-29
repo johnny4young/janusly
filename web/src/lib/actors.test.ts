@@ -26,6 +26,14 @@ describe('actors', () => {
     expect(actorFromId('u-9', names, translate)).toEqual({ kind: 'person', name: 'u-9', monogram: null })
   })
 
+  it('never shows Janusly AI or an automation as a person', () => {
+    expect(actorFromId('ai:janusly', names, translate)).toEqual({ kind: 'ai', name: null, monogram: null })
+    expect(actorName(actorFromId('ai:janusly', names, translate), translate)).toBe('Janusly AI')
+    for (const id of ['system:scheduler', 'service-token:ab12', '']) {
+      expect(actorFromId(id, names, translate)).toEqual({ kind: 'system', name: null, monogram: null })
+    }
+  })
+
   it('maps recovery actor kinds through the same helper', () => {
     expect(actorFromRecovery('system', null, names, translate)).toEqual({ kind: 'system', name: null, monogram: null })
     expect(actorFromRecovery('agent', 'c-1', names, translate).name).toBe('ops-claude')

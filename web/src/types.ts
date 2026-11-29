@@ -372,7 +372,7 @@ export type WorkflowProposalReadiness = {
 }
 
 export type WorkflowProposalResponse = {
-  experienceDecision?: import('./lib/api-types.generated').ApiResponse<'POST /ai/workflow-proposals'>['experienceDecision']
+  experienceDecision?: import('./lib/api-types.generated').WorkflowProposalResponse['experienceDecision']
   mode: AiMode
   aiError?: string
   providerGuarded?: boolean

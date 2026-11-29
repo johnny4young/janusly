@@ -63,6 +63,7 @@ var Components = []Component{
 	{"NeedsYouItem", needsYouItem},
 	{"NeedsYou", needsYou},
 	{"ToolApprovalDecision", toolApprovalDecision},
+	{"Handoff", handoff},
 
 	// Dead letters
 	{"DeadLetterStatus", deadLetterStatus},

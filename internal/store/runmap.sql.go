@@ -24,6 +24,9 @@ WITH decided AS (
   SELECT g.decided_by FROM agent_session_gates g
   WHERE g.org_id = $2 AND g.decided_at >= $3::timestamptz AND g.decided_by IS NOT NULL
   UNION ALL
+  SELECT h.answered_by FROM handoffs h
+  WHERE h.org_id = $2 AND h.answered_at >= $3::timestamptz AND h.answered_by IS NOT NULL
+  UNION ALL
   SELECT rg.granted_by FROM (
     SELECT DISTINCT ra.case_id, ra.case_revision, ra.granted_by FROM recovery_approval_grants ra
     WHERE ra.org_id = $2 AND ra.created_at >= $3::timestamptz

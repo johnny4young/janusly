@@ -337,6 +337,8 @@ func manifestConformanceRows() map[string]conformanceRow {
 		"GET /v1/runs/{runId}/investigation":            onlyIntegration(),
 		"GET /v1/runs/{runId}/map":                      onlyIntegration(),
 		"GET /v1/needs-you":                             onlyIntegration(),
+		"GET /v1/handoffs/{handoffId}":                  onlyIntegration(),
+		"POST /v1/handoffs/{handoffId}/answer":          onlyIntegration(),
 		"GET /v1/needs-you/tool-approvals/{approvalId}": onlyIntegration(),
 		"GET /v1/publish-requests":                      onlyIntegration(),
 		"GET /v1/publish-requests/{id}":                 onlyIntegration(),
