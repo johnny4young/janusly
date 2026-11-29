@@ -47,6 +47,8 @@ function validProposal(): WorkflowProposalResponse {
       risks: [],
       readiness: { status: 'pass', issues: [] },
       diff: { nodesAdded: ['done'], nodesRemoved: [], nodesChanged: [], edgesBefore: 0, edgesAfter: 0 },
+      authorityChange: { rows: [] },
+      changes: { entries: [], truncated: false },
       applicable: true,
     },
   }
@@ -122,6 +124,30 @@ describe('authoring contract runtime guards', () => {
         missing: [{ ...incomplete.bindings.missing[0], alternatives: null }],
       },
     })).toBe(false)
+  })
+
+  it('accepts the authority summary and change entries, and rejects unknown kinds', () => {
+    const valid = validProposal()
+    const authorityChange = { rows: [{ kind: 'approvals', before: 1, after: 2, added: ['ask_finance'], removed: [], kept: ['approve'], reason: 'added' }] }
+    const changes = {
+      entries: [{
+        kind: 'step_changed', nodeId: 'refund', nodeType: 'tool', label: 'Refund', upstream: ['ask_finance'],
+        fields: [{ path: 'config.input.token', before: '', after: '[redacted]', masked: true }], fieldsTruncated: false,
+      }],
+      truncated: false,
+    }
+    const described = { ...valid, proposal: { ...valid.proposal, authorityChange, changes } }
+    expect(isWorkflowProposalResponse(described)).toBe(true)
+    expect(isWorkflowProposalResponse({
+      ...described,
+      proposal: { ...described.proposal, authorityChange: { rows: [{ ...authorityChange.rows[0], kind: 'scopes' }] } },
+    })).toBe(false)
+    expect(isWorkflowProposalResponse({
+      ...described,
+      proposal: { ...described.proposal, changes: { ...changes, entries: [{ ...changes.entries[0], kind: 'step_moved' }] } },
+    })).toBe(false)
+    const { authorityChange: _omitted, ...withoutSummary } = described.proposal
+    expect(isWorkflowProposalResponse({ ...valid, proposal: withoutSummary })).toBe(false)
   })
 
   it('rejects missing governed fields and malformed executable graph shapes', () => {

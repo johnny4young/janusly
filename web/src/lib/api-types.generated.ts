@@ -1395,6 +1395,18 @@ export type ValidationIssue = {
   "nodeId"?: string
 }
 
+export type WorkflowAuthorityChange = {
+  "rows": ({
+    "added": string[]
+    "after": number
+    "before": number
+    "kept": string[]
+    "kind": "write_effects" | "approvals" | "credentials" | "agent_writes"
+    "reason": "none" | "unchanged" | "added" | "removed" | "replaced"
+    "removed": string[]
+  })[]
+}
+
 export type WorkflowBindingReport = {
   "catalogVersion": string
   "complete": boolean
@@ -1598,6 +1610,24 @@ export type WorkflowPositionDoc = {
   "y": number
 }
 
+export type WorkflowProposalChanges = {
+  "entries": ({
+    "fields": {
+      "after": string
+      "before": string
+      "masked": boolean
+      "path": string
+    }[]
+    "fieldsTruncated": boolean
+    "kind": "step_added" | "approval_added" | "step_changed" | "step_removed" | "approval_removed"
+    "label": string
+    "nodeId": string
+    "nodeType": string
+    "upstream": string[]
+  })[]
+  "truncated": boolean
+}
+
 export type WorkflowProposalResponse = {
   "aiError"?: string
   "bindings": WorkflowBindingReport
@@ -1612,6 +1642,8 @@ export type WorkflowProposalResponse = {
   "proposal": {
     "applicable": boolean
     "assumptions": string[]
+    "authorityChange": WorkflowAuthorityChange
+    "changes": WorkflowProposalChanges
     "diff": {
       "edgesAfter": number
       "edgesBefore": number

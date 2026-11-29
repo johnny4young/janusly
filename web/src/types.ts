@@ -395,6 +395,8 @@ export type WorkflowProposalResponse = {
       edgesBefore: number
       edgesAfter: number
     }
+    authorityChange: import('./lib/api-types.generated').WorkflowAuthorityChange
+    changes: import('./lib/api-types.generated').WorkflowProposalChanges
     applicable: boolean
   }
 }

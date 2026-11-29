@@ -22,8 +22,10 @@ var (
 // MCP tool or subworkflow it names, and whether that identity writes.
 type nodeFact struct {
 	ID, Type, Tool, MCP, Subworkflow string
-	ToolWrite, MCPWrite, HTTPWrite   bool
-	AgentWrite                       bool
+	// Target is the literal host an HTTP write calls, when there is one.
+	Target                         string
+	ToolWrite, MCPWrite, HTTPWrite bool
+	AgentWrite                     bool
 }
 
 // collectProposalFacts projects every node (and every multi-agent member)
@@ -44,6 +46,7 @@ func collectProposalFacts(catalog Catalog, workflow *domain.Workflow) []nodeFact
 			method := strings.ToUpper(trimmedString(input["method"]))
 			fact.HTTPWrite = method != "" && method != "GET" && method != "HEAD" && method != "OPTIONS"
 			fact.ToolWrite = fact.HTTPWrite
+			fact.Target = domain.StepTarget(input)
 		}
 		if !writesAuthorized {
 			fact.ToolWrite = false
@@ -96,6 +99,7 @@ func collectProposalFacts(catalog Catalog, workflow *domain.Workflow) []nodeFact
 		case "http":
 			method := strings.ToUpper(trimmedString(node.Config["method"]))
 			fact.HTTPWrite = method != "" && method != "GET" && method != "HEAD" && method != "OPTIONS"
+			fact.Target = domain.StepTarget(node.Config)
 		}
 		facts = append(facts, fact)
 	}

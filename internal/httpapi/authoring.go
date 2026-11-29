@@ -182,15 +182,17 @@ type proposalReadiness struct {
 }
 
 type workflowProposal struct {
-	Workflow         map[string]any    `json:"workflow"`
-	IntentContract   map[string]string `json:"intentContract"`
-	RecoveryContract any               `json:"recoveryContract"`
-	Qualification    map[string]bool   `json:"qualification"`
-	Assumptions      []string          `json:"assumptions"`
-	Risks            []string          `json:"risks"`
-	Readiness        proposalReadiness `json:"readiness"`
-	Diff             proposalDiff      `json:"diff"`
-	Applicable       bool              `json:"applicable"`
+	Workflow         map[string]any            `json:"workflow"`
+	IntentContract   map[string]string         `json:"intentContract"`
+	RecoveryContract any                       `json:"recoveryContract"`
+	Qualification    map[string]bool           `json:"qualification"`
+	Assumptions      []string                  `json:"assumptions"`
+	Risks            []string                  `json:"risks"`
+	Readiness        proposalReadiness         `json:"readiness"`
+	Diff             proposalDiff              `json:"diff"`
+	AuthorityChange  authoring.AuthorityChange `json:"authorityChange"`
+	Changes          authoring.ProposalChanges `json:"changes"`
+	Applicable       bool                      `json:"applicable"`
 }
 
 type finalizedAuthoringProposal struct {
@@ -455,10 +457,24 @@ func (s *V1Server) workflowProposalCore(r *http.Request, rc v1Request) opResult 
 			qualification["semantic"] = workflow.Recovery.Contract.Version == "2"
 		}
 	}
+	// A canvas that does not parse has no comparable baseline: the raw diff
+	// stays and the authority summary and change entries are left empty.
+	baseline, comparable := parseProposalBaseline(request.CurrentWorkflow)
+	compared := workflow
+	if !comparable {
+		compared = nil
+	}
+	changes, steps := authoring.CompareProposal(baseline, compared)
+	diff := compareWorkflowDocuments(request.CurrentWorkflow, workflowDoc)
+	if compared != nil {
+		diff.NodesAdded, diff.NodesChanged, diff.NodesRemoved = steps.Added, steps.Changed, steps.Removed
+	}
 	proposal := workflowProposal{
 		Workflow: workflowDoc, IntentContract: intentContract, RecoveryContract: recoveryContract,
 		Qualification: qualification, Assumptions: assumptions, Risks: risks,
-		Readiness: readiness, Diff: compareWorkflowDocuments(request.CurrentWorkflow, workflowDoc),
+		Readiness: readiness, Diff: diff,
+		AuthorityChange: authoring.SummarizeAuthorityChange(catalog, baseline, compared),
+		Changes:         changes,
 		// Apply means copy into an unsaved dirty canvas, not save, validate or
 		// execute. Exact capability bindings and a parseable graph are the
 		// apply gate; readiness findings remain visible and are enforced by
@@ -568,6 +584,44 @@ func proposalSignals(brief authoring.IntentBrief, bindings authoring.BindingRepo
 		risks = append(risks, "readiness_warning")
 	}
 	return assumptions, risks
+}
+
+// parseProposalBaseline reads the caller's canvas the way the proposal is
+// read. An unsaved canvas often fails the full contract (an empty name, a
+// long label), so its graph alone is the fallback; an absent canvas compares
+// as empty and only an unreadable graph is not comparable.
+func parseProposalBaseline(current map[string]any) (*domain.Workflow, bool) {
+	if current == nil {
+		return nil, true
+	}
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return nil, false
+	}
+	if workflow, _ := domain.Parse(raw); workflow != nil {
+		return workflow, true
+	}
+	var graph struct {
+		Nodes   []domain.Node     `json:"nodes"`
+		Edges   []domain.Edge     `json:"edges"`
+		Outputs map[string]string `json:"outputs"`
+	}
+	if json.Unmarshal(raw, &graph) != nil {
+		return nil, false
+	}
+	workflow := &domain.Workflow{Nodes: graph.Nodes, Edges: graph.Edges, Outputs: graph.Outputs}
+	for index := range workflow.Nodes {
+		node := &workflow.Nodes[index]
+		node.ID, node.Type, node.Label = strings.TrimSpace(node.ID), strings.TrimSpace(node.Type), strings.TrimSpace(node.Label)
+		if node.Config == nil {
+			node.Config = map[string]any{}
+		}
+	}
+	for index := range workflow.Edges {
+		edge := &workflow.Edges[index]
+		edge.From, edge.To = strings.TrimSpace(edge.From), strings.TrimSpace(edge.To)
+	}
+	return workflow, true
 }
 
 func compareWorkflowDocuments(current, proposed map[string]any) proposalDiff {

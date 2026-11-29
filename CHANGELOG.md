@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Workflow proposals now say what authority applying them would change. Each
+  proposal from `POST /v1/ai/workflow-proposals` carries `authorityChange`:
+  before and after counts of write effects, approval steps, credentials and
+  write-enabled agents against the current canvas, with what was added,
+  removed or kept and why. `changes` lists each added step or approval,
+  changed step and removed step, with a field-level diff of what changed in
+  which credentials stay masked. The diff's added, changed and removed steps
+  now compare the canvas and the proposal after the same normalization.
+
 - `GET /v1/needs-you` now gives each waiting decision a title from the
   workflow, the workflow's name, who asked (a person, an agent client or the
   system), since when and when it closes and what happens then, sorted by

@@ -96,6 +96,8 @@ export async function mockWorkflowProposal(
             edgesBefore: 0,
             edgesAfter: edges.length,
           },
+          authorityChange: { rows: [] },
+          changes: { entries: [], truncated: false },
           applicable: true,
         },
         ...(options.bonBackoff ? { bonBackoff: options.bonBackoff } : {}),
