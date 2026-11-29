@@ -221,6 +221,7 @@ func manifestConformanceRows() map[string]conformanceRow {
 		"POST /v1/workflows/{workflowId}/rollout/{rolloutId}/{decision}": rolloutRow,
 		"GET /v1/workflows/{workflowId}/rollout/qualification":           qualificationRow,
 		"POST /v1/workflows/{workflowId}/rollout/qualification":          qualificationRow,
+
 		"POST /v1/start":                       onlyIntegration(),
 		"POST /v1/webhooks/{workflowId}":       onlyIntegration(),
 		"POST /v1/triggers/email/ingest":       onlyIntegration(),
