@@ -156,7 +156,8 @@ for (const locale of ['en', 'es'] as const) {
       expect(observed.mutations).not.toContain('/workflows/save')
       await page.getByLabel(copy.name, { exact: true }).fill(`Reviewed copy ${locale}`)
       await expect(page.getByTestId('workflow-proposal')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: copy.apply, exact: true })).toBeDisabled()
+      // A renamed preview is stale: its review, and Apply with it, is gone until it is rebuilt.
+      await expect(page.getByRole('button', { name: copy.apply, exact: true })).toHaveCount(0)
       const previewResponse = page.waitForResponse(response => /\/ai\/workflow-proposals$/.test(new URL(response.url()).pathname))
       await page.getByRole('button', { name: copy.build, exact: true }).click()
       const previewEnvelope = await (await previewResponse).json()
@@ -260,6 +261,12 @@ if (profile === 'review') {
         }
         await expect(page.getByText(copy.applied, { exact: true })).toHaveCount(0)
         const canvas = page.getByTestId('workflow-canvas')
+        // The rejected proposal is still only drawn; hiding it shows the committed steps.
+        await expect(canvas.locator('.workflow-node[data-proposal="added"]')).toHaveText(/Original immutable step/)
+        await expect(canvas.locator('.workflow-node:not([data-proposal])')).toHaveCount(0)
+        await page.getByTestId('canvas-proposal-toggle').click()
+        await expect(canvas.locator('.workflow-node')).toHaveCount(2)
+        await expect(canvas.locator('.workflow-node[data-proposal]')).toHaveCount(0)
         await expect(canvas).toContainText('Replacement latest step')
         await expect(canvas).not.toContainText('Original immutable step')
         expect(observed.mutations.filter(path => path === '/workflows/save' || path === '/start')).toEqual([])
