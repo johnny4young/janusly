@@ -55,8 +55,13 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
     if (!active) return
     const request = ownCanvas(refresh, currentSavedWorkflowAuthority)
     owner.current = request
-    readWorkflowVersionPage(useWorkflowStore.getState().currentWorkflowId, { limit: RIBBON_SIZE }, request.signal)
-      .then(rows => { if (current(request)) setLatest(rows) })
+    const { currentWorkflowId, noteSavedVersion } = useWorkflowStore.getState()
+    readWorkflowVersionPage(currentWorkflowId, { limit: RIBBON_SIZE }, request.signal)
+      .then(rows => {
+        if (!current(request)) return
+        setLatest(rows)
+        if (rows[0]) noteSavedVersion(currentWorkflowId, rows[0].version)
+      })
       // Version History reports the failure; the ribbon only hides.
       .catch(() => { if (current(request)) setLatest([]) })
     return () => request.abort()

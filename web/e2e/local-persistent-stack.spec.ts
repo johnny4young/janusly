@@ -46,10 +46,7 @@ test('persistent local stack exposes configured packs and recoverable provider f
   await expect(incidentPack.getByLabel('ops_slack (slack_webhook): Connected')).toBeVisible()
   await screenshot(page, 'local-stack-packs-configured')
 
-  const recoverButton = page.locator('.top-bar-cta')
-  await expect(recoverButton).toBeVisible()
-  await expect(recoverButton).toContainText('Recover')
-  await recoverButton.click()
+  await openWorkspaceSection(page, 'Activity', 'Recover')
   const recoveryQueue = page.getByTestId('recovery-queue')
   await expect(recoveryQueue).toBeVisible()
   await expect(recoveryQueue).toContainText('page')

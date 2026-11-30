@@ -2,12 +2,11 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { AppWorkspace, streamStatusLabelKey, type StreamStatus } from './AppWorkspace'
+import { AppWorkspace } from './AppWorkspace'
 import type { ActiveTab } from './types'
 
 vi.mock('./components/AuthoringPanel', () => ({ AuthoringPanel: () => null }))
 vi.mock('./components/AiStudioPanel', () => ({ AiStudioPanel: () => null }))
-vi.mock('./components/BuilderSidebar', () => ({ BuilderSidebar: () => null }))
 vi.mock('./components/BudgetBlockedBanner', () => ({ BudgetBlockedBanner: () => null }))
 vi.mock('./components/CanvasWorkspace', () => ({
   CanvasWorkspace: () => null,
@@ -15,7 +14,12 @@ vi.mock('./components/CanvasWorkspace', () => ({
 }))
 vi.mock('./components/UserMenu', () => ({ UserMenu: () => null }))
 vi.mock('./components/WorkflowHealthBadge', () => ({ WorkflowHealthBadge: () => null }))
-vi.mock('./components/WorkflowReadinessBadge', () => ({ WorkflowReadinessBadge: () => null }))
+vi.mock('./components/WorkflowReadinessBadge', () => ({
+  ReadinessSummary: () => null,
+  useWorkflowReadiness: () => ({ result: null, loading: false, error: false }),
+}))
+const needsYou = vi.hoisted(() => ({ count: null as number | null }))
+vi.mock('./hooks/useNeedsYouCount', () => ({ useNeedsYouCount: () => needsYou.count }))
 
 function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn(), extra: Record<string, unknown> = {}) {
   const props = {
@@ -28,11 +32,8 @@ function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn(), extra: Recor
       workflowSaved: false,
       workflowId: 'draft',
       workflowVersion: null,
-      workflowRunsCount: 0,
       aiHealth: null,
       streamStatus: 'idle',
-      recoveryPosture: 'clear',
-      recoveryBlockerCount: 0,
       openRecoveryCount: 0,
       activeRunCount: 0,
     },
@@ -55,30 +56,53 @@ function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn(), extra: Recor
   return render(<AppWorkspace {...props} />)
 }
 
-describe('<AppWorkspace /> section navigation', () => {
-  it.each<ActiveTab>(['inspector', 'ai-studio'])('puts the sections in the top bar on %s', async (tab) => {
+describe('<AppWorkspace /> chrome', () => {
+  it.each<ActiveTab>(['inspector', 'ai-studio'])('gives the Builder the full width on %s, led back through the Workflows crumb', (tab) => {
     const onOpenTab = vi.fn()
-    renderWorkspace(tab, onOpenTab)
+    const { container } = renderWorkspace(tab, onOpenTab)
 
+    expect(container.querySelector('#workspace-sidebar')).toBeNull()
+    expect(container.querySelector('.mobile-nav-bar')).toBeNull()
+    expect(container.querySelector('.workspace-grid')).toHaveClass('workspace-grid--no-sidebar')
     const banner = screen.getByRole('banner')
-    const nav = await within(banner).findByRole('navigation', { name: 'Workflows sections' })
-    expect(nav).toHaveAttribute('data-testid', 'workspace-section-nav')
-    expect(banner).toHaveClass('top-bar--authoring')
-
-    const build = within(nav).getByRole('button', { name: 'Build' })
-    expect(build).toHaveAttribute('aria-current', 'page')
-    fireEvent.click(within(nav).getByRole('button', { name: 'Templates' }))
-    expect(onOpenTab).toHaveBeenCalledWith('templates')
+    expect(within(banner).queryByRole('navigation', { name: 'Workflows sections' })).toBeNull()
+    for (const id of ['builder-validate', 'builder-test-draft', 'builder-save', 'builder-run']) {
+      expect(within(banner).getByTestId(id)).toBeInTheDocument()
+    }
+    fireEvent.click(within(banner).getByTestId('builder-breadcrumb-workflows'))
+    expect(onOpenTab).toHaveBeenCalledWith('workflows')
   })
 
-  it('keeps the header row of every other view out of the top bar', async () => {
+  it('keeps every other view on the sidebar, with its sections under the top bar', async () => {
     renderWorkspace('templates')
 
     const nav = await screen.findByRole('navigation', { name: 'Workflows sections' })
     expect(within(nav).getByRole('button', { name: 'Templates' })).toHaveAttribute('aria-current', 'page')
-    const banner = screen.getByRole('banner')
-    expect(banner).not.toHaveClass('top-bar--authoring')
-    expect(banner).not.toContainElement(nav)
+    expect(screen.getByRole('banner')).not.toContainElement(nav)
+    expect(screen.getByTestId('shell-nav-workflows')).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByTestId('top-bar-needs-you')).toBeNull()
+  })
+
+  it.each<[ActiveTab, string]>([
+    ['home', 'defaultHome'],
+    ['templates', 'WorkflowsTemplates'],
+  ])('names the organization only on Home (%s)', (tab, crumbs) => {
+    renderWorkspace(tab)
+    expect(screen.getByRole('navigation', { name: 'Workflow status' })).toHaveTextContent(new RegExp(`^${crumbs}$`))
+  })
+
+  it('shows the decisions waiting on the viewer in the top bar and on Home, and opens Home', () => {
+    needsYou.count = 6
+    const onOpenTab = vi.fn()
+    renderWorkspace('templates', onOpenTab, { permissions: ['workflows.read', 'recovery.read'] })
+
+    const chip = screen.getByTestId('top-bar-needs-you')
+    expect(chip).toHaveTextContent('6 need you')
+    expect(screen.getByTestId('shell-nav-home-count')).toHaveTextContent('6')
+    expect(screen.getByTestId('shell-nav-home')).toHaveAccessibleDescription('6 need you')
+    fireEvent.click(chip)
+    expect(onOpenTab).toHaveBeenCalledWith('home')
+    needsYou.count = null
   })
 })
 
@@ -111,17 +135,5 @@ describe('<AppWorkspace /> run page', () => {
   it.each(['operations', 'credentials', 'members', 'marketplace'] as const)('gives the Settings page %s the full width', (tab) => {
     const { container } = renderWorkspace(tab)
     expect(container.querySelector('[data-layout="contextual"]')).toHaveAttribute('data-page', 'settings')
-  })
-})
-
-describe('streamStatusLabelKey', () => {
-  it.each<[StreamStatus, string]>([
-    ['idle', 'statusBar.operatorIdle'],
-    ['connecting', 'statusBar.operatorConnecting'],
-    ['connected', 'statusBar.operatorOnline'],
-    ['closed', 'statusBar.operatorOffline'],
-    ['error', 'statusBar.operatorOffline'],
-  ])('maps %s without describing a resting system as offline', (status, expected) => {
-    expect(streamStatusLabelKey(status)).toBe(expected)
   })
 })

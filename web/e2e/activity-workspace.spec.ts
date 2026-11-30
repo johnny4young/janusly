@@ -190,7 +190,6 @@ async function preparePage(page: Page, orgId: string, locale: Locale): Promise<v
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', selectedLocale)
     window.localStorage.setItem('janusly:activeTab', 'runs')
-    window.localStorage.removeItem('janusly:sidebar:state')
   }, { activeOrg: orgId, selectedLocale: locale })
   await page.goto('/')
   await expect(page.getByTestId('activity-workspace')).toBeVisible()

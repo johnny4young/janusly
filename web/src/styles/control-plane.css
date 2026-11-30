@@ -111,36 +111,6 @@
   color: var(--we-primary-strong);
 }
 
-/* The Build layout carries the section tabs in the top bar. They stay whole:
-   the workflow name yields first, then below 1400px they take their own row. */
-.top-bar--authoring .workspace-section-nav {
-  background: none;
-  border: 0;
-  margin: 0;
-  min-height: 0;
-  padding: 0;
-}
-
-.top-bar--authoring .workspace-section-nav__intro,
-.top-bar--authoring .workspace-section-nav__item > span:first-child,
-.top-bar--authoring .top-bar-cmdk > span { display: none; }
-
-.top-bar--authoring .workspace-section-nav__rail { flex-wrap: nowrap; }
-.top-bar--authoring .workspace-section-nav__item { padding-inline: 6px; white-space: nowrap; }
-
-@media (max-width: 1400px) {
-  .top-bar--authoring {
-    grid-template-areas: "brand right" "nav nav";
-    grid-template-columns: minmax(0, auto) 1fr;
-    padding-block: 12px 4px;
-    row-gap: 4px;
-  }
-
-  .top-bar--authoring .top-bar-left { grid-area: brand; }
-  .top-bar--authoring .top-bar-right { grid-area: right; }
-  .top-bar--authoring .workspace-section-nav { grid-area: nav; }
-}
-
 .we-card,
 .list-card { padding: 14px; }
 
@@ -1059,16 +1029,11 @@
 /* ==========================================================================
    Density compact — opt-in via [data-density="compact"] on <html>.
    Tightens paddings on the operator surfaces a power-user touches most:
-   workflow card, AI strip, view rows, palette chips, user menu items, and
+   sidebar rows, palette chips, user menu items, and
    recovery tiles. The toggle persists via `theme.ts`. Comfortable density
    stays at the default tokens (no-op).
    ========================================================================== */
-[data-density="compact"] .sb-workflow { padding: 8px; gap: 6px; }
-[data-density="compact"] .sb-workflow__acts { gap: 4px; }
-[data-density="compact"] .sb-workflow__ghost { height: 26px; }
-[data-density="compact"] .sb-ai-strip { padding: 6px 8px; margin: 0 12px 8px; }
-[data-density="compact"] .sb-view { padding: 5px 8px; }
-[data-density="compact"] .sb-group { margin-bottom: 4px; }
+[data-density="compact"] .shell-sidebar__item { min-height: 30px; }
 [data-density="compact"] .user-menu__item { padding: 5px 8px; }
 [data-density="compact"] .user-menu__workspace { padding: 8px; }
 [data-density="compact"] .user-menu__id { padding: 10px 12px; }
@@ -1708,17 +1673,6 @@
 }
 
 .we-shortcuts-close:hover { background: var(--we-surface-muted); color: var(--we-ink); }
-
-.bottom-status-bar__item--button {
-  background: transparent;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-
-.bottom-status-bar__item--button:hover { color: var(--we-primary-text); }
 
 .we-recovery-center-panel--operator { gap: 16px; }
 

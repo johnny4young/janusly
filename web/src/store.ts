@@ -26,6 +26,7 @@
  */
 
 import { create } from 'zustand'
+import type { StreamStatus } from './lib/stream-status'
 import type { Connection, OnEdgesChange, OnNodesChange } from '@xyflow/react'
 import type { Session, User } from '@supabase/auth-js'
 import type { ActiveTab, AiHealth, JsonObject, RunEvent, RunNode, RunSummary, WorkflowDefinition, WorkflowGraphEdge, WorkflowGraphNode } from './types'
@@ -144,7 +145,12 @@ export function registerNodePlacementResolver(resolver: NodePlacementResolver): 
   }
 }
 
-type StreamStatus = 'idle' | 'connecting' | 'connected' | 'closed' | 'error'
+type NewestSavedVersion = { workflowId: string; version: number }
+
+function newerSaved(known: NewestSavedVersion | null, workflowId: string, version: number | undefined): NewestSavedVersion | null {
+  if (version === undefined) return known
+  return known?.workflowId === workflowId && known.version >= version ? known : { workflowId, version }
+}
 /**
  * How the active run's timeline is being kept fresh:
  * - `'idle'`   — no active run, or not yet started.
@@ -196,6 +202,8 @@ type WorkflowStore = {
    * visible while editing, but run start binds it only while workflowDirty is
    * false. Null means a template/proposal/ad-hoc document with no exact source. */
   currentWorkflowVersion: WorkflowVersionIdentity | null
+  /** The newest saved version known for a workflow, so Save can name the one it makes. */
+  newestSavedVersion: NewestSavedVersion | null
   /** How the unsaved canvas was made, recorded on its next saved version. */
   currentWorkflowSaveSource: VersionSaveSource
   /** The hydration that set the save source, so a late save receipt clears only its own. */
@@ -282,6 +290,8 @@ type WorkflowStore = {
   newWorkflow: () => void
   /** Mark the current workflow as persisted server-side (after a successful save). */
   markWorkflowSaved: (version?: WorkflowVersionIdentity) => void
+  /** Record a saved version read from the server; only a newer one replaces what is known. */
+  noteSavedVersion: (workflowId: string, version: number) => void
   setWorkflowName: (name: string) => void
   setNodes: (nodes: WorkflowGraphNode[]) => void
   setEdges: (edges: WorkflowGraphEdge[]) => void
@@ -383,6 +393,7 @@ function clearedWorkflowProjection(workflowRevision: number) {
     currentWorkflowName: t('workflow.defaultName'),
     currentWorkflowSaved: false,
     currentWorkflowVersion: null,
+    newestSavedVersion: null,
     currentWorkflowSaveSource: 'editor' as const,
     currentWorkflowSaveSourceRevision: workflowRevision + 1,
     workflowDirty: false,
@@ -497,6 +508,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   currentWorkflowName: '',
   currentWorkflowSaved: false,
   currentWorkflowVersion: null,
+  newestSavedVersion: null,
   currentWorkflowSaveSource: 'editor',
   currentWorkflowSaveSourceRevision: 0,
   workflowDirty: false,
@@ -630,6 +642,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       currentWorkflowName: workflow.name ?? workflow.id ?? (t('workflow.defaultName')),
       currentWorkflowSaved: saved,
       currentWorkflowVersion: options?.version ?? null,
+      newestSavedVersion: newerSaved(state.newestSavedVersion, workflow.id ?? 'ui-test', options?.version?.version),
       currentWorkflowSaveSource: options?.saveSource ?? 'editor',
       currentWorkflowSaveSourceRevision: state.workflowRevision + 1,
       workflowDirty: dirty,
@@ -657,8 +670,14 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     currentWorkflowSaved: true,
     workflowDirty: false,
     currentWorkflowVersion: version ?? state.currentWorkflowVersion,
+    newestSavedVersion: newerSaved(state.newestSavedVersion, state.currentWorkflowId, version?.version),
     currentWorkflowSaveSource: 'editor',
   })),
+
+  noteSavedVersion: (workflowId, version) => set((state) => {
+    const next = newerSaved(state.newestSavedVersion, workflowId, version)
+    return next === state.newestSavedVersion ? state : { newestSavedVersion: next }
+  }),
 
   getWorkflowJson: () => {
     const state = get()

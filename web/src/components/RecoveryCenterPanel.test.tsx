@@ -8,7 +8,6 @@ import {
 } from './recovery-all-clear-bus'
 import {
   buildGreeting,
-  countActiveRecoveryBlockers,
   decodeOperatorBrief,
   humanizeAge,
   homeEvidenceStatus,
@@ -254,34 +253,6 @@ beforeEach(() => {
   baseProps.onOpenTab = vi.fn()
   baseProps.onOpenRun = vi.fn()
   baseProps.onOpenRecoveryQueue = vi.fn()
-})
-
-describe('countActiveRecoveryBlockers', () => {
-  it('counts semantic quarantine from the run projection even when every node is terminal', () => {
-    expect(countActiveRecoveryBlockers([
-      {
-        id: 'run-semantic',
-        status: 'waiting',
-        outcomeStatus: 'semantic_quarantined',
-      },
-    ], [
-      { nodeId: 'answer', status: 'succeeded' },
-    ], 'run-semantic')).toBe(1)
-  })
-
-  it('uses the selected node fallback without double-counting a projected run', () => {
-    const waitingNode = [{ nodeId: 'approval', status: 'waiting' }]
-    expect(countActiveRecoveryBlockers([], waitingNode, 'run-selected')).toBe(1)
-    expect(countActiveRecoveryBlockers([
-      { id: 'run-selected', status: 'waiting' },
-    ], waitingNode, 'run-selected')).toBe(1)
-  })
-
-  it('merges semantic case ids without double-counting the run projection', () => {
-    expect(countActiveRecoveryBlockers([
-      { id: 'run-semantic', status: 'waiting' },
-    ], [], null, ['run-semantic', 'run-other'])).toBe(2)
-  })
 })
 
 describe('listActiveRuns', () => {
@@ -1330,23 +1301,7 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
 })
 
 describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
-  it('does not republish empty semantic blockers while the Home snapshot is pending', () => {
-    vi.mocked(api).mockImplementation((path: string) => {
-      if (path === '/recovery/home') return new Promise(() => {})
-      return Promise.resolve(null)
-    })
-    const onSemanticBlockerRunsChange = vi.fn()
-    const props = { ...baseProps, onSemanticBlockerRunsChange }
-    const { rerender } = render(<RecoveryCenterPanel {...props} />)
-
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledExactlyOnceWith([])
-    rerender(<RecoveryCenterPanel {...props} />)
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledExactlyOnceWith([])
-  })
-
   it('surfaces semantic work as a priority and opens the exact case', async () => {
-    const onSemanticBlockerRunsChange = vi.fn()
     mockRecoveryApi(async (path: string) => {
       if (path === '/operations/brief') return operatorBrief(briefAction({
         id: 'recovery-case:case-1', kind: 'semantic_case', severity: 'critical',
@@ -1399,14 +1354,9 @@ describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
       throw new Error(`unexpected fetch: ${path}`)
     })
 
-    const props = { ...baseProps, onSemanticBlockerRunsChange }
-    const { rerender } = render(<RecoveryCenterPanel {...props} />)
+    render(<RecoveryCenterPanel {...baseProps} />)
 
     const action = await screen.findByTestId('recovery-center-action-recovery-case:case-1')
-    await waitFor(() => expect(onSemanticBlockerRunsChange).toHaveBeenLastCalledWith(['run-1']))
-    const notifications = onSemanticBlockerRunsChange.mock.calls.length
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledTimes(notifications)
     expect(action).toHaveTextContent('Diagnose a business outcome incident')
     expect(screen.getByText('A declared workflow outcome did not hold. Review bounded evidence and recovery candidates.')).toBeVisible()
     expect(screen.getByTestId('recovery-center-greeting').closest('header'))
@@ -1417,9 +1367,6 @@ describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
       expect.stringContaining('/resolve'),
       expect.anything(),
     )
-    activeOrgId = 'org-b'
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenLastCalledWith([])
   })
 
   it.each([

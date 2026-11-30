@@ -394,7 +394,7 @@ test('HTTP JSON and unresolved templates stay explicit from runtime through the 
     await capture(englishPolicy, 'web-en-template-policy-strict-selected')
 
     const englishSave = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/workflows/save')
-    await page.locator(`button.sb-workflow__ghost[aria-label="${english.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     expect((await englishSave).ok()).toBe(true)
     const latestStrict = await getJson(request, orgId, `/workflows/latest?workflowId=${encodeURIComponent(validWorkflowId)}`) as {
       dagJson?: { templatePolicy?: string }
@@ -425,7 +425,7 @@ test('HTTP JSON and unresolved templates stay explicit from runtime through the 
     await capture(spanishPolicy, 'web-es-template-policy-lenient-selected')
 
     const spanishSave = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/workflows/save')
-    await page.locator(`button.sb-workflow__ghost[aria-label="${spanish.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     expect((await spanishSave).ok()).toBe(true)
     const latestLenient = await getJson(request, orgId, `/workflows/latest?workflowId=${encodeURIComponent(validWorkflowId)}`) as {
       dagJson?: { templatePolicy?: string }

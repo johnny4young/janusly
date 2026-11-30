@@ -32,6 +32,5 @@ export type AppCommandsOptions = {
   setActivityRecoveryId: Dispatch<SetStateAction<string | null>>
   setPaletteOpen: Dispatch<SetStateAction<boolean>>
   setShortcutsOpen: Dispatch<SetStateAction<boolean>>
-  focusSidebarSearch: () => boolean
   t: Translate
 }

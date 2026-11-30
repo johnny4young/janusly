@@ -1,5 +1,6 @@
 import {
   openWorkflowOperation,
+  openWorkspaceDestination,
   openWorkspaceSection,
 } from './_helpers/workspace-navigation'
 /**
@@ -322,8 +323,7 @@ test('starts an accessible canary and automatically returns unhealthy traffic to
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.localStorage.setItem('janusly:locale', 'es'))
   await page.reload()
-  await page.getByRole('button', { name: 'Navegación', exact: true }).click()
-  await page.getByRole('button', { name: 'Flujos', exact: true }).click()
+  await openWorkspaceDestination(page, 'Flujos', true)
   const spanishRow = page.getByTestId(`workflows-row-${workflowId}`)
   await expect(spanishRow).toContainText(workflowName)
   await spanishRow.locator('strong').click()
@@ -357,7 +357,6 @@ test('starts an accessible canary and automatically returns unhealthy traffic to
   const receipt = await rolled.json() as { workflowId: string; versionId: string; version: number; sourceVersion: number }
   expect(receipt).toMatchObject({ workflowId, version: 3, sourceVersion: 1 })
   await expect(confirmation).toHaveCount(0)
-  await page.getByRole('button', { name: 'Navegación', exact: true }).click()
   const run = page.getByRole('button', { name: 'Ejecutar', exact: true })
   await expect(run).toBeEnabled()
   const [started] = await Promise.all([

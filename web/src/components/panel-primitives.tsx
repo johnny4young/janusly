@@ -67,8 +67,7 @@ export function EmptyView({
 
 /**
  * Inline search/filter box for list panels (Templates / Packs). The parent owns
- * the query state + filtering; this is just the labelled input affordance,
- * mirroring the sidebar search look.
+ * the query state + filtering; this is just the labelled input affordance.
  */
 export function PanelSearch({
   value,

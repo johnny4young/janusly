@@ -249,10 +249,8 @@ defined there and are passed to `contractApi` as its `guard` option (see
 reader, `src/lib/org-config-model.ts`. AI Studio and the Inspector load
 lazily like every other tab panel: `src/components/panel-loaders.ts` holds one
 dynamic importer per tab, `RightPanel` builds its `lazy()` components from
-them, and `WorkspaceSectionNav` reuses those importers on hover/focus. On the
-canvas tabs `AppWorkspace` renders that navigation in the top bar, lazily from
-the `RightPanel` chunk, and `RightPanel` omits it; every other tab keeps it as
-the panel's header row. The
+them, and `WorkspaceSectionNav` reuses those importers on hover/focus. It is
+the panel's header row on every tab except the canvas tabs. The
 `authoring-workspace` group also contains shared dependencies, so its code can
 load before an authoring panel mounts. `lazy()` defers mounting, not necessarily
 transfer; a second destination-level preload effect is unnecessary. First-open
@@ -292,6 +290,25 @@ own component styles. Action menus use `Menu` (`components/ui/Menu.tsx`): arrow
 keys, Home/End and optional single-key shortcuts move or select, Escape and Tab
 close and return focus to the trigger, and fixed positioning keeps the menu
 visible inside tables that scroll.
+
+## Shell chrome
+
+`ShellSidebar` lists only the four destinations with their ⌘1–⌘4 shortcuts; Home
+shows the number of decisions waiting on the viewer (`GET /v1/needs-you`, read by
+`useNeedsYouCount` for viewers who can open Home) in place of its shortcut, and the
+top bar repeats it as the amber "N need you" chip that opens Home. Recovery is
+reached from Activity's Recover section. There is no status bar: the operator
+stream, open dead letters and active runs sit in the account menu's footer, and
+`/` opens Quick jump.
+
+The Builder (`inspector`, `ai-studio`) has no sidebar and uses the full width.
+`BuilderTopBar` shows `Workflows › name`, a chip for what the canvas holds
+(`v4`, `Draft · v4`, `+ N proposed changes` while a proposal is drawn) and the
+actions Validate, Test draft (`POST /runs/draft-test`, validation mode, so
+writes are skipped), Save as vN and Run. Save names one past the newest saved
+version the store knows (`newestSavedVersion`, fed by open, save and the version
+ribbon's read). Readiness, the workflow score, sandbox/production mode and the AI mode live under Workflow details; the
+readiness check keeps running from the bar and feeds the canvas and Problems.
 
 ## Routing
 
@@ -470,8 +487,8 @@ remains the standalone route.
 
 The eager shell owns the core locale catalog. Non-home main and authoring-panel
 slots own a `WorkspaceArea`: the workspace namespace and lazy route chunk load
-behind an accessible, height-preserving skeleton while the sidebar, top bar and
-status bar remain interactive. The same local boundary contains a rejected
+behind an accessible, height-preserving skeleton while the sidebar and top bar
+remain interactive. The same local boundary contains a rejected
 chunk or render failure and offers an in-place retry; navigation changes reset
 only the failed area. Full-screen boot UI is reserved for application bootstrap,
 not route-level loading.

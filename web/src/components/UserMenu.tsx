@@ -13,15 +13,16 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  Activity,
   BookOpen,
   Building2,
-  ChevronDown,
   DollarSign,
   KeyRound,
   Keyboard,
   LogOut,
   Monitor,
   Moon,
+  PlayCircle,
   Plus,
   Settings2,
   Sparkles,
@@ -52,6 +53,10 @@ import { TextInput } from '@/components/ui/Form'
 import { Button } from './ui/Button'
 import { clearTestData } from '../lib/test-data'
 import { monogramOf } from '../lib/monogram'
+import { streamStatusLabelKey, type StreamStatus } from '../lib/stream-status'
+
+/** Live operator facts for the menu footer; a null count is one the viewer may not read. */
+export type OperatorStatus = { stream: StreamStatus; dlq: number | null; activeRuns: number | null }
 
 type UserMenuProps = {
   aiHealth?: AiHealth | null
@@ -60,6 +65,9 @@ type UserMenuProps = {
   docsUrl?: string | null
   onOpenTab?: (tab: ActiveTab) => void
   onOpenShortcuts?: () => void
+  operator?: OperatorStatus
+  /** Only the avatar, for the Builder's bar. */
+  compact?: boolean
 }
 
 function initials(label: string | null | undefined): string {
@@ -88,7 +96,7 @@ function resolveEnv(): 'sandbox' | 'production' {
   return 'sandbox'
 }
 
-export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null, onOpenTab, onOpenShortcuts }: UserMenuProps) {
+export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null, onOpenTab, onOpenShortcuts, operator, compact = false }: UserMenuProps) {
   const { t } = useT()
   const safeDocsUrl = parseDocsUrl(docsUrl)
   const user = useWorkflowStore(state => state.user)
@@ -289,10 +297,16 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={triggerLabel}
+        title={`${name} · ${currentOrganization?.name ?? orgId ?? 'default'}`}
+        data-testid="user-menu-trigger"
       >
         <span className="user-menu__trigger-avatar" aria-hidden="true">{initials(email)}</span>
-        <span className="user-menu__trigger-name">{name}</span>
-        <ChevronDown size={12} aria-hidden="true" />
+        {!compact && (
+          <>
+            <span className="user-menu__trigger-name">{name}</span>
+            <small className="user-menu__trigger-role">{roleLabel}</small>
+          </>
+        )}
       </button>
 
       {open && (
@@ -586,22 +600,26 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
             )}
           </div>
 
-          {/* Footer */}
-          <div className="user-menu__footer">
-            <span className="user-menu__footer-live">
-              <span className="user-menu__footer-dot" />
-              <span>{t('userMenu.footer.allNormal')}</span>
-            </span>
-            <button
-              type="button"
-              className="user-menu__footer-link"
-              onClick={comingSoon}
-              title={t('userMenu.footer.statusUnavailable')}
-              aria-label={t('userMenu.footer.statusUnavailable')}
-            >
-              {t('userMenu.footer.status')}
-            </button>
-          </div>
+          {operator && (
+            <div className="user-menu__footer" data-testid="user-menu-operator">
+              <span className="user-menu__footer-live" data-stream={operator.stream}>
+                <span className="user-menu__footer-dot" />
+                <span>{t(streamStatusLabelKey(operator.stream))}</span>
+              </span>
+              {operator.dlq !== null && (
+                <span className="user-menu__footer-item">
+                  <Activity size={11} aria-hidden="true" />
+                  {t('statusBar.dlq', { dlq: operator.dlq })}
+                </span>
+              )}
+              {operator.activeRuns !== null && (
+                <span className="user-menu__footer-item">
+                  <PlayCircle size={11} aria-hidden="true" />
+                  {t('statusBar.activeRuns', { count: operator.activeRuns })}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

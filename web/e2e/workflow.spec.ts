@@ -24,7 +24,7 @@ test('dev session can create, save, run, and reopen a workflow', async ({ page }
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
   await expect(page.getByText('Flow is ready to run')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByTestId('builder-save').click()
   await expect(page.getByText(/Saved version \d+/)).toBeVisible()
 
   await page.getByRole('button', { name: 'Run', exact: true }).click()

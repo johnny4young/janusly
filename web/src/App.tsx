@@ -44,7 +44,6 @@ import type { AiAuthoringAction, AiAuthoringActionRequest, AiReviewIssue, Readin
 import { isCanvasTab } from './types'
 import { isOpenRunStatus } from '@/lib/status'
 import { useT } from './i18n'
-import { countActiveRecoveryBlockers } from './components/recovery-center/recovery-center-model'
 import { DOCS_URL } from './docs-link'
 import { createRunTransitionGuard } from './run-transition'
 import { currentSessionOrganization } from './identity-context'
@@ -247,7 +246,6 @@ export default function App() {
     }
   }, [addToast, currentWorkflowId, t])
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [semanticBlockerRunIds, setSemanticBlockerRunIds] = useState<string[]>([])
   const [activityRecoveryId, setActivityRecoveryId] = useState<string | null>(null)
   const [initialRecoveryDeepLink] = useState(() => consumeDeadLetterDeepLink())
   const recoveryDeepLinkOpened = useRef(false)
@@ -261,7 +259,6 @@ export default function App() {
   const [canvasActivated, setCanvasActivated] = useState(() => isCanvasTab(activeTab))
 
   useEffect(() => {
-    setSemanticBlockerRunIds([])
     setActivityRecoveryId(null)
   }, [orgId])
   useEffect(() => {
@@ -295,18 +292,6 @@ export default function App() {
     addNode(type, position)
     setActiveTab('inspector')
   }, [addNode, setActiveTab])
-
-  const focusSidebarSearch = useCallback(() => {
-    // Focus the sidebar search input via a stable data attribute so a
-    // future CSS class rename doesn't silently no-op the shortcut.
-    const search = document.querySelector<HTMLInputElement>('[data-shortcut="sidebar-search"]')
-    if (search) {
-      search.focus()
-      search.select()
-      return true
-    }
-    return false
-  }, [])
 
   const openAiAuthoringAction = useCallback((action: AiAuthoringAction, prompt?: string): void => {
     setAiActionRequest((current) => ({
@@ -455,7 +440,6 @@ export default function App() {
     setActivityRecoveryId,
     setPaletteOpen,
     setShortcutsOpen,
-    focusSidebarSearch,
     t,
   })
 
@@ -501,13 +485,6 @@ export default function App() {
     focusActivityFeed()
   }, [clearActiveRun])
   const openDlqCount = useMemo(() => deadLetters.filter(dlq => dlq.status === 'open').length, [deadLetters])
-  // Waiting is a run-level posture. Semantic quarantine deliberately leaves
-  // its source node succeeded, so node-only counting would report all-clear
-  // while downstream effects remain contained.
-  const blockerCount = useMemo(
-    () => countActiveRecoveryBlockers(projectedRuns, runNodes, runId, semanticBlockerRunIds),
-    [projectedRuns, runNodes, runId, semanticBlockerRunIds],
-  )
   const activeRunCount = useMemo(() => projectedRuns.filter(run => isOpenRunStatus(run.status)).length, [projectedRuns])
   const observedRun = useMemo(
     () => runId ? (runDetail?.id === runId ? runDetail : projectedRuns.find(run => run.id === runId)) : undefined,
@@ -535,8 +512,6 @@ export default function App() {
 
   const env: 'sandbox' | 'production' = (import.meta as { env?: { PROD?: boolean } }).env?.PROD ? 'production' : 'sandbox'
   const currentOrganizationLabel = currentOrganization?.name ?? orgId ?? 'default'
-  const recoverState: 'blocked' | 'attention' | 'clear' =
-    blockerCount > 0 ? 'blocked' : openDlqCount > 0 ? 'attention' : 'clear'
 
   return (
     <AppWorkspace
@@ -549,11 +524,8 @@ export default function App() {
         workflowSaved: currentWorkflowSaved,
         workflowId: currentWorkflowId,
         workflowVersion: currentWorkflowVersion?.version ?? null,
-        workflowRunsCount: runs.length,
         aiHealth,
         streamStatus,
-        recoveryPosture: recoverState,
-        recoveryBlockerCount: blockerCount,
         openRecoveryCount: openDlqCount,
         activeRunCount,
       }}
@@ -657,7 +629,6 @@ export default function App() {
         runNodes,
         canReadRuns: tenantPermissions.includes('runs.read'),
         deadLetters,
-        onSemanticBlockerRunsChange: setSemanticBlockerRunIds,
         onOpenTab: openHomeTab,
         onOpenRecoveryCase: openRecoveryCase,
         onOpenRun: openRun,
@@ -719,7 +690,6 @@ export default function App() {
       onStart={startWorkflow}
       onOpenTab={setActiveTab}
       onOpenHelp={openShortcuts}
-      onOpenRecovery={openRecoveryQueue}
       onRecoverRunNode={recoverRunNode}
       onCloseRun={closeRunPage}
       onReadinessResult={handleReadinessResult}

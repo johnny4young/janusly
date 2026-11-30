@@ -36,9 +36,7 @@ const LOCALES = [
     connections: 'Connections',
     aiConfiguration: 'AI configuration',
     automation: 'Automation and patterns',
-    primaryGroup: 'Workspace',
     homeKicker: 'Home',
-    search: 'Search sections…',
     emptyActivity: 'No activity yet',
   },
   {
@@ -60,9 +58,7 @@ const LOCALES = [
     connections: 'Conexiones',
     aiConfiguration: 'Configuración de IA',
     automation: 'Automatización y patrones',
-    primaryGroup: 'Principal',
     homeKicker: 'Inicio',
-    search: 'Buscar secciones…',
     emptyActivity: 'Aún no hay actividad',
   },
 ] as const
@@ -123,11 +119,10 @@ test('workflow creation is reachable from the workflow inventory', async ({ page
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', 'en')
     window.localStorage.setItem('janusly:activeTab', 'home')
-    window.localStorage.removeItem('janusly:sidebar:state')
   }, orgId)
   await page.goto('/')
 
-  const sidebar = page.locator('.builder-sidebar')
+  const sidebar = page.locator('.shell-sidebar')
   const workflowsDestination = sidebar.getByRole('button', {
     name: 'Workflows',
     exact: true,
@@ -177,18 +172,17 @@ test('a cold settings chunk keeps the workspace shell and offers a local loading
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', 'en')
     window.localStorage.setItem('janusly:activeTab', 'home')
-    window.localStorage.removeItem('janusly:sidebar:state')
   }, orgId)
   await page.goto('/')
 
   try {
-    await page.locator('.builder-sidebar').getByRole('button', {
+    await page.locator('.shell-sidebar').getByRole('button', {
       name: 'Settings',
       exact: true,
     }).click()
     await chunkRequested
 
-    await expect(page.locator('.builder-sidebar')).toBeVisible()
+    await expect(page.locator('.shell-sidebar')).toBeVisible()
     await expect(page.locator('.top-bar')).toBeVisible()
     await expect(page.getByTestId('workspace-content-loading')).toBeVisible()
     await expect(page.locator('.boot-screen')).toHaveCount(0)
@@ -233,17 +227,14 @@ for (const locale of LOCALES) {
       window.localStorage.setItem('janusly:activeOrg', activeOrg)
       window.localStorage.setItem('janusly:locale', selectedLocale)
       window.localStorage.setItem('janusly:activeTab', 'home')
-      window.localStorage.removeItem('janusly:sidebar:state')
-    }, { activeOrg: orgId, selectedLocale: locale.locale })
+      }, { activeOrg: orgId, selectedLocale: locale.locale })
     await page.goto('/')
 
     const shell = page.locator('.app-shell')
-    const sidebar = page.locator('.builder-sidebar')
+    const sidebar = page.locator('.shell-sidebar')
     await expect(
       page.locator('.we-recovery-center-hero .section-kicker'),
     ).toHaveText(locale.homeKicker)
-    await expect(sidebar.getByText(locale.primaryGroup, { exact: true }))
-      .toBeVisible()
     for (const destination of [
       locale.home,
       locale.workflows,
@@ -256,11 +247,10 @@ for (const locale of LOCALES) {
         }),
       ).toBeVisible()
     }
-    await expect(sidebar.getByLabel(locale.search)).toBeVisible()
-    await expect(sidebar.locator('.sb-workflow')).toHaveCount(0)
-    await expect(sidebar.locator('.sb-ai-strip')).toHaveCount(0)
-    await expect(sidebar.locator('.sb-pinned')).toHaveCount(0)
-    await expectReadablePrimaryText(sidebar.locator('.sb-view, .sb-view__meta'))
+    // Four destinations and nothing else: no search, group heading or footer.
+    await expect(sidebar.getByRole('button')).toHaveCount(4)
+    await expect(sidebar.getByRole('searchbox')).toHaveCount(0)
+    await expectReadablePrimaryText(sidebar.locator('.shell-sidebar__label'))
     await expectReadablePrimaryText(page.locator(
       '.we-recovery-center-hero__copy, .we-home-workspace button, .we-home-workspace p',
     ))

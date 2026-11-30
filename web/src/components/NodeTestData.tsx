@@ -2,19 +2,16 @@
 
 import { useRef, useState } from 'react'
 import { Pin, Play } from 'lucide-react'
-import { api } from '../api'
 import { getNodeLabel } from '../constants'
 import { useT } from '../i18n'
-import { tApiError } from '../i18n/server-events'
-import { testDataFor, useTestData, useTestDataPins, type TestDatum } from '../lib/test-data'
+import { NO_STAND_IN, sameWorkflowRun, startDraftTest } from '../lib/draft-test'
+import { asRecord } from '../lib/guards'
+import { useTestData, useTestDataPins, type TestDatum } from '../lib/test-data'
 import { useWorkflowStore } from '../store'
-import type { JsonObject, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
+import type { WorkflowGraphEdge, WorkflowGraphNode } from '../types'
 import { Button } from './ui/Button'
 import { FormActions } from './ui/Form'
 import './NodeTestData.css'
-
-// The server refuses stand-ins where a person decides or a router picks a branch.
-const NO_STAND_IN = new Set(['approval', 'human_form', 'router', 'router_llm'])
 
 function ancestorsOf(nodeId: string, edges: WorkflowGraphEdge[]): Set<string> {
   const seen = new Set<string>()
@@ -31,9 +28,6 @@ function ancestorsOf(nodeId: string, edges: WorkflowGraphEdge[]): Set<string> {
   return seen
 }
 
-const asObject = (value: unknown): JsonObject | undefined =>
-  value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined
-
 export function NodeTestData({ node, nodes, edges, readOnly }: {
   node: WorkflowGraphNode
   nodes: WorkflowGraphNode[]
@@ -45,10 +39,6 @@ export function NodeTestData({ node, nodes, edges, readOnly }: {
   const runId = useWorkflowStore(state => state.runId)
   const runDetail = useWorkflowStore(state => state.runDetail)
   const runNodes = useWorkflowStore(state => state.runNodes)
-  const addToast = useWorkflowStore(state => state.addToast)
-  const setRunId = useWorkflowStore(state => state.setRunId)
-  const setRunDetail = useWorkflowStore(state => state.setRunDetail)
-  const bumpPlatformVersion = useWorkflowStore(state => state.bumpPlatformVersion)
   const pins = useTestDataPins(workflowId) ?? {}
   const setDatum = useTestData(state => state.setDatum)
   const [mockDraft, setMockDraft] = useState<string | null>(null)
@@ -56,14 +46,11 @@ export function NodeTestData({ node, nodes, edges, readOnly }: {
   const [busy, setBusy] = useState(false)
   const mockRef = useRef<HTMLTextAreaElement>(null)
 
-  const runInput = asObject(runDetail?.inputJson)
-  const runWorkflowId = asObject(runInput?.workflow)?.id ?? runDetail?.workflowId
-  const sameWorkflowRun = Boolean(runId && runDetail?.id === runId && runWorkflowId === workflowId)
   // Only a production run's outputs are real; a test run's may derive from a mock.
-  const productionRun = sameWorkflowRun && !runDetail?.replayMode
+  const productionRun = sameWorkflowRun(runId, runDetail, workflowId).same && !runDetail?.replayMode
   const lastOutput = (id: string): { found: boolean; value?: unknown } => {
     const row = productionRun ? runNodes.find(item => item.nodeId === id) : undefined
-    const state = asObject(row?.stateJson)
+    const state = asRecord(row?.stateJson)
     return row?.status === 'succeeded' && state && 'output' in state ? { found: true, value: state.output } : { found: false }
   }
 
@@ -96,24 +83,9 @@ export function NodeTestData({ node, nodes, edges, readOnly }: {
   }
 
   const start = async (stepNodeId?: string) => {
-    const workflow = useWorkflowStore.getState().getWorkflowJson()
-    const accepts = new Set(workflow.nodes.filter(item => !NO_STAND_IN.has(item.type)).map(item => item.id))
-    const standIns = Object.fromEntries(Object.entries(testDataFor(workflowId))
-      .filter(([id]) => accepts.has(id))
-      .map(([id, datum]) => [id, datum.kind === 'pinned' ? { sourceRunId: datum.sourceRunId } : { mock: datum.output }]))
-    const input = sameWorkflowRun ? runInput?.input : undefined
     setBusy(true)
     try {
-      const { runId: nextRunId } = await api('/runs/draft-test', {
-        method: 'POST',
-        body: JSON.stringify({ workflow, pins: standIns, ...(stepNodeId ? { stepNodeId } : {}), ...(input !== undefined ? { input } : {}) }),
-      }) as { runId: string }
-      setRunId(nextRunId)
-      setRunDetail({ id: nextRunId, workflowId, status: 'running', replayMode: 'validation', inputJson: { workflow, draftTest: { pins: standIns } } })
-      bumpPlatformVersion()
-      addToast(t('testData.started', { run: nextRunId.slice(0, 8) }), 'success')
-    } catch (error) {
-      addToast(tApiError(error), 'error')
+      await startDraftTest(stepNodeId)
     } finally {
       setBusy(false)
     }

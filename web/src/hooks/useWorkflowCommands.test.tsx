@@ -124,7 +124,6 @@ function options(): AppCommandsOptions {
     setActivityRecoveryId: vi.fn(),
     setPaletteOpen: vi.fn(),
     setShortcutsOpen: vi.fn(),
-    focusSidebarSearch: vi.fn(() => false),
     t: ((key: string) => key) as AppCommandsOptions['t'],
   }
 }
@@ -423,6 +422,8 @@ describe('useWorkflowCommands save authority', () => {
       workflowDirty: true,
     })
     expect(useWorkflowStore.getState().currentWorkflowVersion).toBeNull()
+    // Save still names the next version after the one this request made.
+    expect(useWorkflowStore.getState().newestSavedVersion).toEqual({ workflowId: 'current-workflow', version: 8 })
     expect(vi.mocked(contractApi).mock.calls.at(-1)?.[2]).toMatchObject({ source: 'ai_apply' })
     expect(useWorkflowStore.getState().currentWorkflowSaveSource).toBe('editor')
     expect(useWorkflowStore.getState().toasts.at(-1)).toMatchObject({

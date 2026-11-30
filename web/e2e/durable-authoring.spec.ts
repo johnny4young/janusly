@@ -218,7 +218,7 @@ for (const contract of LOCALES) {
       const url = new URL(response.url())
       return response.request().method() === 'POST' && url.pathname === '/workflows/save'
     })
-    await page.locator(`button.sb-workflow__ghost[aria-label="${contract.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     expect((await saveResponse).ok()).toBe(true)
 
     const latest = await request.get(`${API_URL}/workflows/latest?workflowId=${encodeURIComponent(workflowId)}`, {

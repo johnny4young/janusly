@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The Builder uses the full width: the sidebar and the Local mode card are gone,
+  and the top bar reads "Workflows › name" with a chip for what the canvas holds
+  ("Draft · v4 + 3 proposed changes") and the actions Validate, Test draft ·
+  writes skipped, Save as v5 and Run. Readiness, the workflow score, the
+  sandbox/production mode and the AI mode open from Workflow details (⋯). The
+  sidebar elsewhere lists only Home, Workflows, Activity and Settings, with the
+  number of decisions waiting on you on Home; the top bar shows the same count
+  as "N need you" in place of the Recovery chip (Recover stays in Activity).
+  The bottom status bar is gone: the operator status, open dead letters and
+  active runs moved to the account menu, and `/` opens Quick jump.
+
 - Builder steps read like the design: each card names what the step does
   (Trigger, Reads, Writes, Agent · reads only, Asks a person · 1h, Branch, On
   error), its title, the exact call in mono, and who last changed it in which
