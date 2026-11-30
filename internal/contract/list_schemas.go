@@ -28,7 +28,9 @@ var workflowVersion = closedObj(map[string]any{
 	"id": str(), "orgId": str(), "workflowId": str(), "version": map[string]any{"type": "integer", "minimum": 1},
 	"dagJson": workflowDoc, "sloJson": storedColumnJSON, "upstreamHealthSources": storedColumnJSON,
 	"createdBy": nullableString(), "createdAt": nullableString(),
-}, "id", "orgId", "workflowId", "version", "dagJson", "sloJson", "upstreamHealthSources", "createdBy", "createdAt")
+	"source": strEnum(domain.VersionSources), "actor": decisionActor,
+}, "id", "orgId", "workflowId", "version", "dagJson", "sloJson", "upstreamHealthSources", "createdBy", "createdAt",
+	"source", "actor")
 
 // An example of the tool's own input object; the tool validates it.
 var toolInputExample = map[string]any{"type": "object"}

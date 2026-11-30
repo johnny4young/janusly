@@ -179,9 +179,10 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
     if (!canvasAuthorityMatches(authorityBeforeValidation)) return
     try {
       const workflow = getWorkflowJson()
+      const source = useWorkflowStore.getState().currentWorkflowSaveSource
       const authorityAtSave = currentCanvasAuthority()
       const [result, { workflowVersionIdentity }] = await Promise.all([
-        contractApi('POST /workflows/save', '/workflows/save', workflow, { guard: isPostWorkflowsSaveResponse })
+        contractApi('POST /workflows/save', '/workflows/save', { ...workflow, source }, { guard: isPostWorkflowsSaveResponse })
           .catch(malformedAs(t('apiErrors.workflows_version_malformed'))),
         import('../lib/authoring-contract'),
       ])
@@ -435,7 +436,7 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
         }
         if (!stillOwns()) return { status: 'canvas_changed' }
       }
-      hydrateWorkflow(proposalSnapshot.proposal.workflow, { saved: false, dirty: true })
+      hydrateWorkflow(proposalSnapshot.proposal.workflow, { saved: false, dirty: true, saveSource: 'ai_apply' })
       setValidationIssues([])
       setAiReviewIssues([])
       addToast(t('toasts.aiProposalApplied'), 'success')
@@ -518,7 +519,7 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
     suggestion: WorkflowImprovementSuggestion,
   ): Promise<boolean> => {
     if (!await prepareCanvasReplacement()) return false
-    hydrateWorkflow(suggestion.workflow, { saved: false, dirty: true })
+    hydrateWorkflow(suggestion.workflow, { saved: false, dirty: true, saveSource: 'ai_apply' })
     setValidationIssues([])
     setAiReviewIssues([])
     setActiveTab('inspector')

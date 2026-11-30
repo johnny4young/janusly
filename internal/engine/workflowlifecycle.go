@@ -113,6 +113,7 @@ func (e *Engine) rollbackWorkflowVersionAttempt(
 		CreatedBy:             pgtype.Text{String: input.UserID, Valid: input.UserID != ""},
 		SloJson:               latest.SloJson,
 		UpstreamHealthSources: latest.UpstreamHealthSources,
+		Source:                domain.VersionSourceRollback,
 	}); err != nil {
 		return RollbackWorkflowResult{}, err
 	}

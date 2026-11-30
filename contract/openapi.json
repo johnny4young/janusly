@@ -7711,6 +7711,14 @@
           "recovery": {
             "$ref": "#/components/schemas/WorkflowParsedJSON"
           },
+          "source": {
+            "enum": [
+              "editor",
+              "ai_apply",
+              "recovery"
+            ],
+            "type": "string"
+          },
           "templatePolicy": {
             "type": "string"
           },
@@ -7799,6 +7807,9 @@
       "WorkflowVersion": {
         "additionalProperties": false,
         "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/DecisionActor"
+          },
           "createdAt": {
             "type": [
               "string",
@@ -7823,6 +7834,16 @@
           "sloJson": {
             "$ref": "#/components/schemas/StoredColumnJSON"
           },
+          "source": {
+            "enum": [
+              "editor",
+              "mcp",
+              "ai_apply",
+              "rollback",
+              "recovery"
+            ],
+            "type": "string"
+          },
           "upstreamHealthSources": {
             "$ref": "#/components/schemas/StoredColumnJSON"
           },
@@ -7843,7 +7864,9 @@
           "sloJson",
           "upstreamHealthSources",
           "createdBy",
-          "createdAt"
+          "createdAt",
+          "source",
+          "actor"
         ],
         "type": "object"
       },

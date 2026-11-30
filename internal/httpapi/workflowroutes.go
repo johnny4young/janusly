@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
@@ -39,6 +41,13 @@ func (s *V1Server) saveCore(r *http.Request, rc v1Request) opResult {
 	if field := unknownWorkflowSaveField(rawDocument); field != "" {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
 			map[string]any{"field": field})
+	}
+	source := domain.VersionSourceEditor
+	if sourceRaw, provided := rawDocument["source"]; provided {
+		if json.Unmarshal(sourceRaw, &source) != nil || !slices.Contains(domain.VersionSaveSources, source) {
+			return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
+				map[string]any{"field": "source"})
+		}
 	}
 	upstreamTagsRaw, upstreamTagsProvided := rawDocument["upstreamHealthSources"]
 	if upstreamTagsProvided && bytes.Equal(bytes.TrimSpace(upstreamTagsRaw), []byte("null")) {
@@ -86,14 +95,14 @@ func (s *V1Server) saveCore(r *http.Request, rc v1Request) opResult {
 	wf.ID = workflowID
 	wf.Name = name
 	committed, rejection := s.persistWorkflowVersion(
-		r.Context(), rc, wf, upstreamTags, upstreamTagsProvided,
+		r.Context(), rc, wf, upstreamTags, upstreamTagsProvided, source,
 	)
 	if rejection != nil {
 		return *rejection
 	}
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.saved", audit.Options{
 		TargetType: "workflow", TargetID: workflowID,
-		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts},
+		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts, "versionSource": source},
 	})
 	return opOK(map[string]any{
 		"workflowId": workflowID, "versionId": committed.VersionID, "version": committed.Version,
@@ -103,7 +112,7 @@ func (s *V1Server) saveCore(r *http.Request, rc v1Request) opResult {
 var workflowSaveTopLevelFields = map[string]bool{
 	"dslVersion": true, "id": true, "name": true, "metadata": true,
 	"inputs": true, "outputs": true, "templatePolicy": true, "recovery": true,
-	"ui": true, "nodes": true, "edges": true, "upstreamHealthSources": true,
+	"ui": true, "nodes": true, "edges": true, "upstreamHealthSources": true, "source": true,
 }
 
 func unknownWorkflowSaveField(document map[string]json.RawMessage) string {
@@ -135,11 +144,12 @@ func (s *V1Server) persistWorkflowVersion(
 	wf *domain.Workflow,
 	upstreamTags json.RawMessage,
 	upstreamTagsProvided bool,
+	source string,
 ) (workflowSaveCommit, *opResult) {
 	committed, err := s.engine.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
 		OrgID: rc.orgID, UserID: rc.userID, Workflow: wf,
 		UpstreamHealthSources: upstreamTags, UpstreamHealthSourcesProvided: upstreamTagsProvided,
-		NewID: s.newID,
+		NewID: s.newID, Source: source,
 	})
 	switch {
 	case err == nil:
@@ -235,8 +245,27 @@ func (s *V1Server) listWorkflowsCore(r *http.Request, rc v1Request) opResult {
 
 // versionView emits the contract's WorkflowVersion key set; columns the
 // runtime does not populate surface as explicit nulls.
-func versionView(id, orgID, workflowID string, version int32, dagJSON json.RawMessage, createdBy pgtype.Text, createdAt *time.Time) VersionView {
-	return newVersionView(id, orgID, workflowID, version, dagJSON, createdBy, createdAt)
+// versionViews resolves who saved each version with the viewer's own
+// permissions, as the decision inbox does.
+func (s *V1Server) versionViews(r *http.Request, rc v1Request, rows []versionRow) ([]VersionView, *opResult) {
+	permissions, rejection := s.effectivePermissions(r, rc)
+	if rejection != nil {
+		return nil, rejection
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.CreatedBy.String)
+	}
+	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.orgID, permissions, ids)
+	if err != nil {
+		failed := opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		return nil, &failed
+	}
+	views := make([]VersionView, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, newVersionView(row, names))
+	}
+	return views, nil
 }
 
 // requireActiveWorkflow implements the shared parent gate: missing or
@@ -281,8 +310,14 @@ func (s *V1Server) latestWorkflowVersionCore(r *http.Request, rc v1Request) opRe
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	return opOK(versionView(row.ID, row.OrgID, row.WorkflowID, row.Version,
-		row.DagJson, row.CreatedBy, row.CreatedAt))
+	views, rejection := s.versionViews(r, rc, []versionRow{{
+		ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
+		DagJSON: row.DagJson, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, Source: row.Source,
+	}})
+	if rejection != nil {
+		return *rejection
+	}
+	return opOK(views[0])
 }
 
 // A workflow's history used to come back whole, every dag_json included.
@@ -325,10 +360,16 @@ func (s *V1Server) listWorkflowVersionsCore(r *http.Request, rc v1Request) opRes
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	items := make([]VersionView, 0, len(rows))
+	versions := make([]versionRow, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, versionView(row.ID, row.OrgID, row.WorkflowID, row.Version,
-			row.DagJson, row.CreatedBy, row.CreatedAt))
+		versions = append(versions, versionRow{
+			ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
+			DagJSON: row.DagJson, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, Source: row.Source,
+		})
+	}
+	items, rejection := s.versionViews(r, rc, versions)
+	if rejection != nil {
+		return *rejection
 	}
 	return opOK(items)
 }

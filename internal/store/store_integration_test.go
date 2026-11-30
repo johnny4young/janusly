@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/johnny4young/janusly/internal/domain"
 )
 
 // farFuture starts keyset walks: any real row sorts before it.
@@ -54,7 +55,7 @@ func seedRun(t *testing.T, ctx context.Context, q *Queries, org, runID string) {
 	if err := q.InsertWorkflow(ctx, InsertWorkflowParams{ID: "wf-" + runID, OrgID: org, Name: "wf", CreatedBy: text("tester")}); err != nil {
 		t.Fatalf("insert workflow: %v", err)
 	}
-	if err := q.InsertWorkflowVersion(ctx, InsertWorkflowVersionParams{
+	if err := q.InsertWorkflowVersion(ctx, InsertWorkflowVersionParams{Source: domain.VersionSourceEditor,
 		ID: "wfv-" + runID, OrgID: org, WorkflowID: "wf-" + runID, Version: 1,
 		DagJson: json.RawMessage(`{"nodes":[],"edges":[]}`), CreatedBy: text("tester"),
 	}); err != nil {

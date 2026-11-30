@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Version History names who saved each version and how: a person or agent
+  client, then editor, MCP save, AI apply, rollback or recovery patch.
+  `GET /v1/workflows/versions` and `GET /v1/workflows/latest` return the
+  version's `source` and an `actor` named with your member and agent read
+  permissions, and `POST /v1/workflows/save` accepts an optional `source`
+  (`editor`, `ai_apply` or `recovery`). MCP saves, agent publications and
+  rollbacks record their own source.
+
 - AI Studio proposals are drawn on the workflow canvas before you apply them:
   new steps are dashed and tagged "+ new", changed steps "~ changed", and
   removed ones "− removed", under a banner you can hide with G. The review panel

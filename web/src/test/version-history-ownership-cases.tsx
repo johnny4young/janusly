@@ -18,7 +18,7 @@ function identity(permissions = grants): SessionContext {
     selectionRequired: false, needsOrganization: false, truncated: false, invitationsTruncated: false,
   }
 }
-const rows = (version: number) => [{ id: `version-${version}`, version, workflowId: 'saved-source', createdAt: null,
+const rows = (version: number) => [{ id: `version-${version}`, version, workflowId: 'saved-source', createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null },
   dagJson: { dslVersion: '1.0', id: 'saved-source', name: 'Exact saved example', nodes: [{ id: 'done', type: 'noop', config: {} }], edges: [] } }]
 
 export function registerVersionHistoryOwnershipCases() {

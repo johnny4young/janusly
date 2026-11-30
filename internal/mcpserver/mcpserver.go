@@ -246,7 +246,7 @@ func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.C
 	wf.ID = workflowID
 	wf.Name = name
 	committed, err := d.Engine.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
-		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID,
+		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID, Source: domain.VersionSourceMCP,
 	})
 	switch {
 	case err == nil:

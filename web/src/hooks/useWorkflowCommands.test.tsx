@@ -366,6 +366,29 @@ describe('useWorkflowCommands save authority', () => {
     await expect(result.current.compileWorkflowBrief('Handle incidents')).rejects.toBe(transport)
   })
 
+  it('names an applied AI proposal on its next save, then the editor', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/validate') return { valid: true, issues: [] }
+      throw new Error(`unexpected API path: ${path}`)
+    })
+    let version = 0
+    vi.mocked(contractApi).mockImplementation(async (operation) => {
+      if (operation === 'POST /workflows/save') return { workflowId: 'proposal-workflow', versionId: `version-${++version}`, version } as never
+      return authoringCatalog as never
+    })
+    const { result } = renderHook(() => useWorkflowCommands(options()))
+    const savedSources = () => vi.mocked(contractApi).mock.calls
+      .filter(([operation]) => operation === 'POST /workflows/save')
+      .map(([, , body]) => (body as { source?: string }).source)
+
+    await act(async () => { await result.current.applyWorkflowProposal(validProposal()) })
+    expect(useWorkflowStore.getState().currentWorkflowSaveSource).toBe('ai_apply')
+    await act(async () => { await result.current.saveWorkflow() })
+    await act(async () => { await result.current.saveWorkflow() })
+
+    expect(savedSources()).toEqual(['ai_apply', 'editor'])
+  })
+
   it('does not mark later edits saved when an earlier save request returns', async () => {
     let resolveSave!: (value: { workflowId: string; versionId: string; version: number }) => void
     const pendingSave = new Promise<{ workflowId: string; versionId: string; version: number }>((resolve) => {

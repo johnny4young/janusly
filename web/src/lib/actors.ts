@@ -1,5 +1,5 @@
 import type { Translate } from '../i18n/resources'
-import type { RecoveryActorKind } from './api-types.generated'
+import type { DecisionActor, RecoveryActorKind } from './api-types.generated'
 import { monogramOf } from './monogram'
 
 export type ActorKind = 'person' | 'agent' | 'ai' | 'system'
@@ -37,6 +37,17 @@ export function requesterActor(
 ): Actor {
   const actor = actorFromId(request.requestedBy, names, t)
   return request.requesterName ? { ...actor, name: request.requesterName } : actor
+}
+
+/** An actor the server already named; the viewer reads as "You". */
+export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
+  if (view.kind === 'agent') return agentActor(view.name)
+  if (view.kind !== 'person') return { kind: view.kind, name: null, monogram: null }
+  return {
+    kind: 'person',
+    name: view.id !== null && view.id === userId ? t('runExplain.you') : view.name ?? view.id,
+    monogram: view.name ? monogramOf(view.name) : null,
+  }
 }
 
 /** An agent known only by its display name, such as an observed session's client. */

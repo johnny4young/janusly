@@ -48,7 +48,7 @@ export async function readTemplateCatalog(): Promise<Template[]> {
 
 // A display/authoring projection, not a second workflow parser. Persisted DAGs
 // pass the same existing workflow guard used when opening an exact version.
-export type WorkflowVersionRow = Pick<ApiResponses['GET /workflows/versions'][number], 'id' | 'version' | 'createdAt'> & {
+export type WorkflowVersionRow = Pick<ApiResponses['GET /workflows/versions'][number], 'id' | 'version' | 'createdAt' | 'source' | 'actor'> & {
   dagJson: WorkflowDefinition
 }
 
@@ -66,7 +66,7 @@ export async function readWorkflowVersionPage(workflowId: string, options: { bef
       || (row.dagJson.id !== undefined && row.dagJson.id !== workflowId)
       || (options.version !== undefined && row.version !== options.version)
       || (options.beforeVersion !== undefined && row.version >= options.beforeVersion)) throw new MalformedResponseError()
-    rows.push({ id: row.id, version: row.version, dagJson: row.dagJson, createdAt: row.createdAt })
+    rows.push({ id: row.id, version: row.version, dagJson: row.dagJson, createdAt: row.createdAt, source: row.source, actor: row.actor })
   }
   if (!unique(rows, row => row.id) || !unique(rows, row => row.version)) throw new MalformedResponseError()
   return rows

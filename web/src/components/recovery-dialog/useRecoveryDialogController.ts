@@ -442,7 +442,7 @@ export function useRecoveryDialogController({
     try {
       // Unguarded: the save is durable, and the replay below must still run on an odd receipt.
       const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } =
-        await contractApi('POST /workflows/save', '/workflows/save', selected.workflow)
+        await contractApi('POST /workflows/save', '/workflows/save', { ...selected.workflow, source: 'recovery' })
       const appliedWorkflowId = typeof saveResponse.workflowId === 'string' ? saveResponse.workflowId : undefined
       const sourceWorkflowVersionId = typeof saveResponse.versionId === 'string' ? saveResponse.versionId : undefined
       const appliedVersion = typeof saveResponse.version === 'number' ? saveResponse.version : undefined

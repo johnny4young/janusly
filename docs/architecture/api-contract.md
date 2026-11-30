@@ -95,7 +95,10 @@ is the latest saved version, for the starts listed in
 newest first: `limit` (default 50, at most 200), `beforeVersion` as the
 cursor below the oldest row shown, and `version` to pin one exact row. Rows
 keep `dagJson`; the version panel restores, compares and diffs from the
-list, and the recovery delta card pins the two versions it compares.
+list, and the recovery delta card pins the two versions it compares. Each
+row, like `GET /v1/workflows/latest`, carries its `source` and an `actor`
+(`kind`, `id`, `name`) named as the decision inbox names people and agents:
+member emails need `members.read`, agent client names `agents.read`.
 
 Dynamic contracted reads participate in the same `/v1` lane. The browser path
 catalog matches `{parameter}` segments rather than only literal paths, and the

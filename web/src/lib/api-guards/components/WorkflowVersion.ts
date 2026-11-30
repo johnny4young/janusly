@@ -2,17 +2,20 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isAny, isInteger, isShape, isString, nullable } from "../../guards"
+import { isAny, isInteger, isShape, isString, literal, nullable } from "../../guards"
+import { isDecisionActor } from "./DecisionActor"
 import { isWorkflowDoc } from "./WorkflowDoc"
 
 export function isWorkflowVersion(value: unknown): value is Api.WorkflowVersion {
   return isShape(value, {
+    actor: isDecisionActor,
     createdAt: nullable(isString),
     createdBy: nullable(isString),
     dagJson: isWorkflowDoc,
     id: isString,
     orgId: isString,
     sloJson: isAny,
+    source: literal("editor", "mcp", "ai_apply", "rollback", "recovery"),
     upstreamHealthSources: isAny,
     version: isInteger,
     workflowId: isString,

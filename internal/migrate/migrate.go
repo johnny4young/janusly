@@ -171,6 +171,7 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		{"run_nodes", []string{"org_id"}},
 		{"run_events", []string{"org_id", "seq"}},
 		{"run_event_sequences", []string{"run_id", "last_seq"}},
+		{"workflow_versions", []string{"source"}},
 	}
 	for _, requirement := range requiredColumns {
 		for _, column := range requirement.columns {

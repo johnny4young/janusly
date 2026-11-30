@@ -42,7 +42,7 @@ describe('Version history in Chromium', () => {
     } })
     const workflow = { id: 'history', name: 'History', nodes: [], edges: [] }
     apiMock.mockImplementation(async path => path.startsWith('/workflows/versions')
-      ? [2, 1].map(version => ({ workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, dagJson: workflow }))
+      ? [2, 1].map(version => ({ workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null }, dagJson: workflow }))
       : { mode: 'ai', suggestions: [
         { workflow: { ...workflow, name: 'First proposal' }, rationale: 'FIRST rationale', approachLabel: 'add_retry', confidence: 0.8 },
         { workflow: { ...workflow, name: 'Second proposal' }, rationale: 'SECOND rationale', approachLabel: 'raise_timeout', confidence: 0.9 },
@@ -89,7 +89,7 @@ describe('Version history in Chromium', () => {
       await expect.element(page.getByRole('alert')).toHaveTextContent(error)
       expect(screen.queryByTestId('version-history-empty')).not.toBeInTheDocument()
       apiMock.mockResolvedValue([2, 1].map(version => ({
-        workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null,
+        workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null },
         dagJson: { id: 'history', name: `History ${version}`, nodes: [], edges: [] },
       })))
       screen.getByRole('button', { name: retry }).focus()

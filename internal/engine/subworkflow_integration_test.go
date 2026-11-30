@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -23,7 +24,7 @@ func saveWorkflowVersion(t *testing.T, ctx context.Context, q *store.Queries, or
 		t.Fatalf("insert workflow: %v", err)
 	}
 	versionID := workflowID + "-v1"
-	if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{
+	if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{Source: domain.VersionSourceEditor,
 		ID: versionID, OrgID: org, WorkflowID: workflowID, Version: 1,
 		DagJson: json.RawMessage(doc),
 	}); err != nil {

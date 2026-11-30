@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/executors"
@@ -68,7 +69,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	if known && permissions["members.read"] {
 		views := make([]map[string]any, 0, len(approvers))
 		for _, member := range approvers {
-			views = append(views, names.actor(member.UserID))
+			views = append(views, names.Actor(member.UserID))
 		}
 		approverViews = views
 	}
@@ -88,7 +89,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	}
 	var decidedBy any
 	if row.DecidedBy.Valid {
-		decidedBy = names.actor(row.DecidedBy.String)
+		decidedBy = names.Actor(row.DecidedBy.String)
 	}
 	ifDenied := domain.DeniedRunFails
 	if engine.NodeFailureHandled(workflow, row.NodeID) {
@@ -101,7 +102,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 			"tool": row.Tool, "status": status, "params": params.Values, "maskedPaths": params.Masked,
 			"paramsDigest": row.ParamsDigest, "createdAt": optionalTime(&row.CreatedAt), "expiresAt": optionalTime(&row.ExpiresAt),
 			"onTimeout": domain.ToolApprovalOnTimeout, "decidedAt": optionalTime(row.DecidedAt), "decidedBy": decidedBy,
-			"requester": names.actor(cmp.Or(row.ServicePrincipal, row.StartedBy)),
+			"requester": names.Actor(cmp.Or(row.ServicePrincipal, row.StartedBy)),
 		},
 		"canDecide":        canDecideNow,
 		"approvers":        approverViews,
@@ -114,7 +115,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 
 // excluded names the people the request refuses and why, most specific
 // reason first. creators maps each requesting agent to its creator.
-func excluded(row store.GetToolApprovalDecisionRow, names names, creators map[string]string) []map[string]any {
+func excluded(row store.GetToolApprovalDecisionRow, names actornames.Names, creators map[string]string) []map[string]any {
 	owners := map[string]bool{}
 	for _, creator := range creators {
 		owners[creator] = true
@@ -133,7 +134,7 @@ func excluded(row store.GetToolApprovalDecisionRow, names names, creators map[st
 		case owners[id]:
 			reason = domain.ExcludedOwnsAgent
 		}
-		out = append(out, map[string]any{"actor": names.actor(id), "reason": reason})
+		out = append(out, map[string]any{"actor": names.Actor(id), "reason": reason})
 	}
 	return out
 }
