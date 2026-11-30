@@ -347,17 +347,7 @@ func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, even
 // ToolApprovalPolicy reads the org's listed tools. Unlike ordinary settings
 // it fails closed: an unreadable or malformed policy stops the step.
 func (e *Engine) ToolApprovalPolicy(ctx context.Context, orgID string) (map[string]bool, error) {
-	raw, err := store.New(e.pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: orgconfig.ToolApprovalPolicyKey})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("read tool approval policy: %w", err)
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, fmt.Errorf("tool approval policy is not a string")
-	}
-	return orgconfig.ParseToolApprovalPolicy(text)
+	return orgconfig.LoadToolApprovalPolicy(ctx, e.pool, orgID)
 }
 
 // ApprovalActorID is who acted, for tool-approval purposes. A service token's

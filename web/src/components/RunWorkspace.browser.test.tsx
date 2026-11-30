@@ -30,7 +30,7 @@ describe('<RunWorkspaceNavigation /> (browser smoke)', () => {
     render(<NavigationFixture />)
 
     const overview = screen.getByRole('tab', { name: 'Overview' })
-    const timeline = screen.getByRole('tab', { name: 'Timeline, 3 steps' })
+    const timeline = screen.getByRole('tab', { name: 'Timeline' })
     const ask = screen.getByRole('tab', { name: 'Ask' })
 
     expect(overview).toHaveAttribute('tabindex', '0')
@@ -55,7 +55,7 @@ describe('<RunWorkspaceNavigation /> (browser smoke)', () => {
   it('keeps unavailable run-bound tabs disabled', () => {
     render(<NavigationFixture activeRun={false} />)
 
-    expect(screen.getByRole('tab', { name: 'Timeline, 3 steps' })).toBeDisabled()
-    expect(screen.getByRole('tab', { name: 'Agents, 4 agent events' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'Timeline' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'Steps, 3 steps' })).toBeDisabled()
   })
 })

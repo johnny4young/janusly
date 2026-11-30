@@ -75,11 +75,12 @@ var runMapNode = closedObj(map[string]any{
 	"stuck", "needsYou", "waitingKind", "childRunId", "writeLease")
 
 // runMapWriteLease is the one write a write step may attempt per execution;
-// deciders counts who can decide its live tool approval.
+// asksPerson says a person decides the write first, and deciders counts who
+// can decide its live tool approval.
 var runMapWriteLease = closedObj(map[string]any{
 	"attemptsAllowed": countT(), "attemptsUsed": countT(), "attemptsLeft": countT(),
-	"waitingForPerson": boolT(), "deciders": nullableCountT(),
-}, "attemptsAllowed", "attemptsUsed", "attemptsLeft", "waitingForPerson", "deciders")
+	"waitingForPerson": boolT(), "asksPerson": boolT(), "deciders": nullableCountT(),
+}, "attemptsAllowed", "attemptsUsed", "attemptsLeft", "waitingForPerson", "asksPerson", "deciders")
 
 var runActivity = closedObj(map[string]any{
 	"entries": map[string]any{"type": "array", "maxItems": 100, "items": closedObj(map[string]any{

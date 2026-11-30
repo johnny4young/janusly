@@ -18,6 +18,7 @@ import (
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -96,11 +97,11 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	var snapshot workflowSnapshot
 	_ = json.Unmarshal(run.InputJson, &snapshot)
 	types := map[string]string{}
-	writeSteps := map[string]bool{}
+	writeSteps := map[string]string{}
 	for _, node := range snapshot.Workflow.Nodes {
 		types[node.ID] = node.Type
 		if executors.HoldsWriteLease(node) {
-			writeSteps[node.ID] = true
+			writeSteps[node.ID] = executors.ApprovalToolName(node)
 		}
 	}
 	nodes, err := q.ListRunMapNodes(ctx, store.ListRunMapNodesParams{OrgID: rc.OrgID, RunID: runID})
@@ -135,7 +136,11 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 		deciders[row.NodeID] = row.EligibleApprovers
 	}
 	attempts := map[string]int32{}
+	var policy map[string]bool
 	if len(writeSteps) > 0 {
+		if policy, err = orgconfig.LoadToolApprovalPolicy(ctx, s.pool, rc.OrgID); err != nil {
+			return internalError()
+		}
 		spent, err := q.ListRunWriteAttempts(ctx, store.ListRunWriteAttemptsParams{OrgID: rc.OrgID, RunID: runID})
 		if err != nil {
 			return internalError()
@@ -149,7 +154,8 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	for _, node := range nodes {
 		view := s.nodeView(node, types[node.NodeID], costByNode[node.NodeID], typical, permissions, requesters[node.NodeID], rc.UserID, now)
 		kind, _ := view["waitingKind"].(string)
-		view["writeLease"] = writeLease(writeSteps[node.NodeID], node.Status, kind, attempts[node.NodeID], deciders[node.NodeID])
+		tool, holds := writeSteps[node.NodeID]
+		view["writeLease"] = writeLease(holds, policy[tool], node.Status, kind, attempts[node.NodeID], deciders[node.NodeID])
 		views = append(views, view)
 	}
 	lanes, err := s.lanes(r, rc, runID, types)
@@ -367,8 +373,9 @@ const toolApprovalKind = "tool_approval"
 
 // writeLease is what is left of a write step's lease in its current
 // execution; a finished step has none left, and a step queued for a retry or
-// redrive has its next execution's whole lease.
-func writeLease(holds bool, status, waitingKind string, used int32, deciders pgtype.Int4) any {
+// redrive has its next execution's whole lease. asksPerson says the write
+// waits for a person first, now or under the org's approval policy.
+func writeLease(holds, listed bool, status, waitingKind string, used int32, deciders pgtype.Int4) any {
 	if !holds {
 		return nil
 	}
@@ -379,9 +386,10 @@ func writeLease(holds bool, status, waitingKind string, used int32, deciders pgt
 	if !slices.Contains(liveStatuses, status) {
 		left = 0
 	}
+	waiting := slices.Contains(personWaitingKinds, waitingKind)
 	lease := map[string]any{
 		"attemptsAllowed": executors.WriteAttemptsPerExecution, "attemptsUsed": used, "attemptsLeft": left,
-		"waitingForPerson": slices.Contains(personWaitingKinds, waitingKind), "deciders": nil,
+		"waitingForPerson": waiting, "asksPerson": waiting || listed, "deciders": nil,
 	}
 	if waitingKind == toolApprovalKind && deciders.Valid {
 		lease["deciders"] = deciders.Int32

@@ -1114,6 +1114,7 @@ export type RunMapNode = {
   "type": string
   "waitingKind": string | null
   "writeLease": {
+    "asksPerson": boolean
     "attemptsAllowed": number
     "attemptsLeft": number
     "attemptsUsed": number

@@ -12,7 +12,7 @@
  */
 
 import type { Edge, Node } from '@xyflow/react'
-import type { ApiResponses, RecoveryActorKind, RecoveryArtifact, RecoveryCaseState, RecoveryCase as WireRecoveryCase } from './lib/api-types.generated'
+import type { ApiResponses, RecoveryActorKind, RecoveryArtifact, RecoveryCaseState, RecoveryCase as WireRecoveryCase, RunEvent as ApiRunEvent } from './lib/api-types.generated'
 import type { WorkflowRecovery } from './lib/recovery-contract'
 import type { AuthoringProblem } from './components/authoring-problems'
 import type { RunMapNodeOverlay } from './run-map'
@@ -29,7 +29,9 @@ export type RunNode = {
   startedAt?: string | null
   finishedAt?: string | null
 }
-export type RunEvent = { id: string; nodeId?: string | null; type: string; payload?: JsonObject | null; createdAt?: string | null }
+/** Who wrote a run event; absent on events built before the server named them. */
+export type RunEventActor = ApiRunEvent['actor']
+export type RunEvent = { id: string; nodeId?: string | null; type: string; payload?: JsonObject | null; createdAt?: string | null; actor?: RunEventActor }
 type WorkflowNodeData = {
   label: string
   type: string

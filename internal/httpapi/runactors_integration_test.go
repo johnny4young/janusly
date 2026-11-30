@@ -106,6 +106,9 @@ func TestRunMapWriteLease(t *testing.T) {
 		($1 || '-read', $1, $2, 'read', 'succeeded', now(), now(), '{}'),
 		($1 || '-each', $1, $2, 'each', 'running', now(), NULL, '{}'),
 		($1 || '-quiet', $1, $2, 'quiet', 'running', now(), NULL, '{}')`, runID, h.org)
+	// The policy lists http.request, so the notify step's write asks a person first.
+	exec(`INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1 || '-policy', $1, 'tools.approvalRequired', '"http.request"', 'integrations', 'test', 'string')`, h.org)
 	exec(`INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, expires_at, eligible_approvers)
 		VALUES ($1 || '-ta', $2, $1, 'refund', 'http.request', '{}', 'digest', ARRAY['someone'], now() + interval '30 minutes', 3)`, runID, h.org)
 	// An attempt from the agent's previous execution, then a new claim and one
@@ -135,9 +138,9 @@ func TestRunMapWriteLease(t *testing.T) {
 	}
 	got := nodes()
 	for id, want := range map[string]string{
-		"refund": `{"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":3,"waitingForPerson":true}`,
-		"triage": `{"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":null,"waitingForPerson":false}`,
-		"notify": `{"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}`,
+		"refund": `{"asksPerson":true,"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":3,"waitingForPerson":true}`,
+		"triage": `{"asksPerson":false,"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":null,"waitingForPerson":false}`,
+		"notify": `{"asksPerson":true,"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}`,
 		"read":   `null`, "each": `null`, "quiet": `null`,
 	} {
 		if lease(got, id) != want {
@@ -146,12 +149,12 @@ func TestRunMapWriteLease(t *testing.T) {
 	}
 	exec(`INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, actor) VALUES
 		($1 || '-e6', $1, $2, 'triage', 'agent.write.attempted', '{}', 'agent-step:triage')`, runID, h.org)
-	if got := lease(nodes(), "triage"); got != `{"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}` {
+	if got := lease(nodes(), "triage"); got != `{"asksPerson":false,"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}` {
 		t.Fatalf("a spent agent lease: %s", got)
 	}
 	// Queued for a redrive, the step's next execution has its whole lease.
 	exec(`UPDATE run_nodes SET status = 'queued' WHERE run_id = $1 AND node_id = 'notify'`, runID)
-	if got := lease(nodes(), "notify"); got != `{"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":null,"waitingForPerson":false}` {
+	if got := lease(nodes(), "notify"); got != `{"asksPerson":true,"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":null,"waitingForPerson":false}` {
 		t.Fatalf("a step queued for a redrive: %s", got)
 	}
 }

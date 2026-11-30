@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getRunFinishedAt, getRunTerminalAt, getRunTriggerInput, getRunWaitingInfo, getRunWorkflowIdentity, getToolApprovalRequest } from './run-observability'
+import { getRunFinishedAt, getRunTerminalAt, getRunTriggerInput, getRunWaitingInfo, getRunWorkflowIdentity, getToolApprovalRequest, waitsForPerson } from './run-observability'
 import { getRunWorkflowSnapshot } from './canvas-projections'
 
 describe('run observability projections', () => {
@@ -124,5 +124,16 @@ describe('run observability projections', () => {
     const { paramsDigest: _, ...unbound } = waiting
     expect(getToolApprovalRequest({ nodeId: 'post', status: 'waiting', stateJson: { waiting: unbound } })).toBeNull()
     expect(getToolApprovalRequest({ nodeId: 'gate', status: 'waiting', stateJson: { waiting: { kind: 'approval' } } })).toBeNull()
+  })
+})
+
+describe('waitsForPerson', () => {
+  const node = (status: string, waiting: Record<string, unknown> | null) => ({ id: 'r', runId: 'run', nodeId: 'n', status, stateJson: waiting ? { waiting } : null })
+
+  it('is true only for a waiting approval, tool approval or form', () => {
+    expect(['approval', 'tool_approval', 'human_form'].map(kind => waitsForPerson(node('waiting', { kind })))).toEqual([true, true, true])
+    expect(waitsForPerson(node('waiting', { kind: 'timer' }))).toBe(false)
+    expect(waitsForPerson(node('waiting', { kind: 'subworkflow' }))).toBe(false)
+    expect(waitsForPerson(node('succeeded', { kind: 'approval' }))).toBe(false)
   })
 })

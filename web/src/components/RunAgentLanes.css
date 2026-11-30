@@ -67,9 +67,3 @@
 .we-run-lane[data-depth="3"],
 .we-run-lane[data-depth="4"] { margin-inline-start: 48px; }
 
-.we-run-lanes__sessions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 0 10px;
-}
