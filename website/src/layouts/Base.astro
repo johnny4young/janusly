@@ -1,80 +1,63 @@
 ---
-import '../styles/tokens.css';
-import '../styles/global.css';
-import Footer from '../components/Footer.astro';
-import Header from '../components/Header.astro';
-import { alternateLinks, canonicalUrl, getLocaleMeta, type Locale } from '../lib/i18n';
-import { SITE } from '../lib/site';
+import '~/styles/tokens.css';
+import '~/styles/global.css';
+import Header from '~/components/Header.astro';
+import Footer from '~/components/Footer.astro';
+import { SITE } from '~/lib/site';
+import { alternateLinks, canonicalUrl, getLocaleMeta, type Locale, t } from '~/lib/i18n';
 
 interface Props {
-  title: string;
-  description: string;
   locale: Locale;
+  title?: string;
+  description?: string;
+  noindex?: boolean;
 }
 
-const { title, description, locale } = Astro.props;
+const { locale, title, description, noindex = false } = Astro.props;
+const copy = t(locale);
 const localeMeta = getLocaleMeta(locale);
-const canonical = canonicalUrl(locale, Astro.url.pathname);
+const pageTitle = title ?? copy.meta.title;
+const pageDescription = description ?? copy.meta.description;
+const canonicalHref = canonicalUrl(locale, Astro.url.pathname);
 const alternates = alternateLinks(Astro.url.pathname);
-const ogImage = `${SITE.url}/og-default.svg`;
-const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
-
+const ogImage = new URL('/og-default.svg', SITE.url).toString();
+const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN as string | undefined;
 const organization = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
   name: SITE.name,
+  applicationCategory: 'BusinessApplication',
+  operatingSystem: 'Linux, macOS, Docker',
   url: SITE.url,
-  applicationCategory: 'DeveloperApplication',
-  operatingSystem: 'Linux, macOS',
-  description,
-  inLanguage: ['en', 'es'],
-  codeRepository: SITE.social.githubUrl,
-  publisher: {
-    '@type': 'Organization',
-    name: SITE.name,
-    url: SITE.url,
-    logo: `${SITE.url}/logomark.svg`,
-  },
+  description: pageDescription,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD', description: 'Self-hosted' },
 };
 ---
 
 <!doctype html>
-<html lang={localeMeta.htmlLang} data-type="software" data-radius="soft" data-buttons="solid" data-motion>
+<html lang={localeMeta.htmlLang}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="site-kind" content="software" />
-    <meta name="page-type" content="software" />
-    <meta name="theme-color" content="#f7f9fc" />
-    <meta name="generator" content={Astro.generator} />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
-    {alternates.map((alt) => (
-      <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />
-    ))}
-    <link rel="icon" type="image/svg+xml" href="/logomark.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href={canonicalHref} />
+    {alternates.map((alternate) => <link rel="alternate" hreflang={alternate.hreflang} href={alternate.href} />)}
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <title>{pageTitle}</title>
+    <meta name="description" content={pageDescription} />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content={SITE.name} />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonical} />
-    <meta property="og:locale" content={localeMeta.ogLocale} />
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={pageDescription} />
+    <meta property="og:url" content={canonicalHref} />
     <meta property="og:image" content={ogImage} />
-    <meta property="og:image:alt" content={title} />
+    <meta property="og:site_name" content={SITE.name} />
+    <meta property="og:locale" content={localeMeta.ogLocale} />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
-    <meta name="twitter:description" content={description} />
+    <meta name="twitter:title" content={pageTitle} />
+    <meta name="twitter:description" content={pageDescription} />
     <meta name="twitter:image" content={ogImage} />
-    <link rel="stylesheet" href="/assets/system.css" />
-    <link rel="stylesheet" href="/assets/motion/motion.css" />
-    <link rel="stylesheet" href="/assets/diagrams/diagram.css" />
-    <link rel="stylesheet" href="/assets/icons/icon.css" />
-    <link rel="stylesheet" href="/assets/layout/layout.css" />
-    <link rel="modulepreload" href="/assets/moments/moments.js" />
-    <link rel="modulepreload" href="/assets/moments/word-highlight/moment.js" />
-    <script is:inline src="/scripts/enter.js"></script>
-    <script is:inline src="/scripts/mo-head.js"></script>
+    <meta name="theme-color" content="#245bff" />
+    <meta name="generator" content={Astro.generator} />
     <script is:inline type="application/ld+json" set:html={JSON.stringify(organization)} />
   </head>
   <body>
@@ -82,19 +65,9 @@ const organization = {
     <main id="main">
       <slot />
     </main>
-    <Footer locale={locale} currentPath={Astro.url.pathname} />
-    <script is:inline type="module" src="/assets/system.js"></script>
-    <script is:inline type="module" src="/assets/motion/motion.js"></script>
-    <script is:inline type="module" src="/assets/moments/moments.js"></script>
-    <script is:inline type="module" src="/assets/diagrams/mount.js"></script>
-    <script is:inline defer src="/scripts/nav.js"></script>
+    <Footer locale={locale} />
     {cfAnalytics && (
-      <script
-        is:inline
-        defer
-        src="https://static.cloudflareinsights.com/beacon.min.js"
-        data-cf-beacon={`{"token": "${cfAnalytics}"}`}
-      />
+      <script is:inline defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon={`{"token": "${cfAnalytics}"}`} />
     )}
   </body>
 </html>

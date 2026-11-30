@@ -1,5 +1,5 @@
 ---
-import { t, type Locale } from '../lib/i18n';
+import { type Locale, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -7,79 +7,102 @@ interface Props {
 
 const { locale } = Astro.props;
 const copy = t(locale);
-const isProd = import.meta.env.PROD;
-
+const p = copy.product;
 const screens = [
-  { ...copy.product.screens.recovery, src: 'recovery-center' },
-  { ...copy.product.screens.studio, src: 'ai-studio' },
-  { ...copy.product.screens.home, src: 'home' },
-] as const;
+  { key: 'recovery', src: '/screens/recovery-center.jpg', ...p.screens.recovery },
+  { key: 'studio', src: '/screens/ai-studio.jpg', ...p.screens.studio },
+  { key: 'home', src: '/screens/home.jpg', ...p.screens.home },
+];
 ---
 
-<section id="product" class="section ground-inverse" aria-labelledby="product-heading">
-  <div class="wrap product-wrap fill">
-    <div class="product-head">
-      <h2 id="product-heading">{copy.product.title}</h2>
-      <div class="product-controls">
-        <div class="tabs m-tabs" role="tablist" aria-label={copy.product.tabsAria}>
-          {screens.map((screen, idx) => (
-            <button
-              type="button"
-              role="tab"
-              class="tab"
-              id={`tab-${screen.id}`}
-              aria-selected={idx === 0 ? 'true' : 'false'}
-              aria-controls={`panel-${screen.id}`}
-              tabindex={idx === 0 ? '0' : '-1'}
-            >
-              {screen.title}
-            </button>
-          ))}
-        </div>
-      </div>
+<section id="product" class="section tour">
+  <div class="container tour-inner">
+    <div class="section-head">
+      <span class="kicker kicker-night">{p.kicker}</span>
+      <h2 class="h2 h2-night">{p.title}</h2>
+      <p class="lede lede-night">{p.lede}</p>
     </div>
 
-    <div class="product-panels">
-      {screens.map((screen, idx) => (
-        <div
-          class="product-panel"
-          role="tabpanel"
-          id={`panel-${screen.id}`}
-          aria-labelledby={`tab-${screen.id}`}
-          tabindex={idx === 0 ? 0 : undefined}
-          hidden={idx !== 0}
-        >
-          <p class="product-desc">{screen.summary}</p>
-          <div class="frame product-stage">
-            {isProd ? (
-              <picture>
-                <source
-                  type="image/webp"
-                  srcset={`/screens/${screen.src}-480.webp 480w, /screens/${screen.src}-960.webp 960w, /screens/${screen.src}-1280.webp 1280w`}
-                  sizes="(max-width: 639px) calc(100vw - 32px), (max-width: 1023px) calc(100vw - 64px), 1280px"
-                />
-                <img
-                  src={`/screens/${screen.src}.jpg`}
-                  alt={screen.alt}
-                  width="1440"
-                  height="900"
-                  loading="lazy"
-                  decoding="async"
-                />
-              </picture>
-            ) : (
-              <img
-                src={`/screens/${screen.src}.jpg`}
-                alt={screen.alt}
-                width="1440"
-                height="900"
-                loading="lazy"
-                decoding="async"
-              />
-            )}
-          </div>
-        </div>
-      ))}
+    <div class="screens">
+      {
+        screens.map((screen, index) => (
+          <figure class:list={['screen', index === 0 && 'is-lead']}>
+            <div class="screen-frame">
+              <img src={screen.src} alt={screen.alt} width="1440" height="900" loading={index === 0 ? 'eager' : 'lazy'} decoding="async" />
+            </div>
+            <figcaption>
+              <span class="screen-title">{screen.title}</span>
+              <span class="screen-caption">{screen.caption}</span>
+            </figcaption>
+          </figure>
+        ))
+      }
     </div>
   </div>
 </section>
+
+<style>
+  .tour {
+    background: var(--color-night);
+    color: #ffffff;
+  }
+  .tour-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+  }
+  .kicker-night {
+    color: #67e8f9;
+  }
+  .h2-night {
+    color: #ffffff;
+  }
+  .lede-night {
+    color: var(--color-night-text);
+  }
+  .screens {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+  .screen {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    margin: 0;
+  }
+  .screen.is-lead {
+    grid-column: 1 / -1;
+  }
+  .screen-frame {
+    overflow: hidden;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-night-border);
+    background: var(--color-night-elevated);
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
+  }
+  .screen-frame img {
+    width: 100%;
+    height: auto;
+  }
+  figcaption {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .screen-title {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .screen-caption {
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--color-night-text);
+  }
+  @media (max-width: 900px) {
+    .screens {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

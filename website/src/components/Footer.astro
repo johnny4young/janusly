@@ -1,95 +1,63 @@
 ---
-import { LOCALES, switchLocalePath, t, type Locale } from '../lib/i18n';
-import { NAV, SITE } from '../lib/site';
+import LanguageSelect from './LanguageSelect.astro';
+import { SITE } from '~/lib/site';
+import { type Locale, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
-  currentPath: string;
 }
 
-const { locale, currentPath } = Astro.props;
+const { locale } = Astro.props;
 const copy = t(locale);
 ---
 
-<footer class="footer closing footer--dark ground-inverse">
-  <div class="wrap">
-    <div class="closing__cta close--type">
-      <div class="section-head">
-        <h2>{copy.footer.ctaTitle}</h2>
-        <p>{copy.footer.ctaBody}</p>
-      </div>
-      <a class="btn btn--primary btn--xl btn--wide" href={SITE.contactUrl} target="_blank" rel="noopener noreferrer">
-        <span>{copy.access.cta}</span>
-        <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true">
-          <line class="m-arrow__stem" x1="1" y1="6" x2="9.5" y2="6" />
-          <path class="m-arrow__head" d="M5.5 2L9.5 6L5.5 10" />
-        </svg>
-      </a>
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <img src="/logomark.svg" alt="" width="24" height="24" />
+      <span>{copy.footer.rights}</span>
     </div>
-
-    <div class="closing__links">
-      <div class="grid">
-        <div class="span-4">
-          <div class="footer__mark">
-            <svg viewBox="0 0 64 64" width="24" height="24" aria-hidden="true" style="margin-right: 10px;">
-              <defs>
-                <linearGradient id="janusly-foot-grad" x1="0" x2="1" y1="0" y2="1">
-                  <stop offset="0" stop-color="#245BFF"></stop>
-                  <stop offset="1" stop-color="#06B6D4"></stop>
-                </linearGradient>
-              </defs>
-              <rect width="64" height="64" rx="14" fill="url(#janusly-foot-grad)"></rect>
-              <path d="M20 20 L32 44 L44 20" stroke="#FFFFFF" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
-              <circle cx="20" cy="20" r="5" fill="#FFFFFF"></circle>
-              <circle cx="44" cy="20" r="5" fill="#FFFFFF"></circle>
-              <circle cx="32" cy="44" r="5" fill="#FFFFFF"></circle>
-            </svg>
-            <span>{SITE.name}</span>
-          </div>
-          <p class="footer__lede" style="margin-top: 12px;">{copy.hero.title}</p>
-        </div>
-
-        <div class="footer__col span-2 start-6">
-          <h3>{copy.footer.colProduct}</h3>
-          <ul>
-            {NAV.slice(0, 4).map((item) => (
-              <li><a href={item.href}>{copy.nav[item.key]}</a></li>
-            ))}
-          </ul>
-        </div>
-
-        <div class="footer__col span-3">
-          <h3>{copy.footer.colResources}</h3>
-          <ul>
-            <li><a href="#faq">{copy.nav.faq}</a></li>
-            <li><a href={SITE.docsUrl} target="_blank" rel="noopener noreferrer">{copy.footer.docs}</a></li>
-            <li><a href={SITE.social.githubUrl} target="_blank" rel="noopener noreferrer">{copy.footer.github}</a></li>
-            <li><a href={SITE.securityUrl} target="_blank" rel="noopener noreferrer">{copy.footer.security}</a></li>
-          </ul>
-        </div>
-
-        <div class="footer__col span-2">
-          <h3>{copy.footer.colLanguage}</h3>
-          <nav class="footer__langs" aria-label={copy.common.languageSelect}>
-            {LOCALES.map((loc) => (
-              <a
-                class="footer__lang-link"
-                href={switchLocalePath(currentPath, loc.code)}
-                hreflang={loc.code}
-                lang={loc.code}
-                aria-current={loc.code === locale ? 'page' : undefined}
-              >
-                {loc.label}
-              </a>
-            ))}
-          </nav>
-        </div>
-      </div>
-
-      <div class="footer__legal">
-        <span>{copy.footer.rights}</span>
-        <span>{copy.footer.trademarks}</span>
-      </div>
-    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href={SITE.docsUrl} rel="external noopener">{copy.footer.docs}</a>
+      <a href={SITE.social.githubUrl} rel="external noopener">{copy.footer.github}</a>
+      <a href={SITE.securityUrl} rel="external noopener">{copy.footer.security}</a>
+      <a href={SITE.contactUrl} rel="external noopener">{copy.footer.contact}</a>
+    </nav>
+    <LanguageSelect locale={locale} currentPath={Astro.url.pathname} />
   </div>
 </footer>
+
+<style>
+  .site-footer {
+    padding: 2.5rem 0;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-surface);
+  }
+  .footer-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem 2rem;
+  }
+  .footer-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.875rem;
+    color: var(--color-muted);
+  }
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem;
+  }
+  .footer-links a {
+    font-size: 0.875rem;
+    color: var(--color-muted);
+  }
+  .footer-links a:hover {
+    color: var(--color-ink);
+  }
+</style>
