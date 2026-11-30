@@ -65,6 +65,14 @@
   min-width: 0;
 }
 
+.version-button__line > b {
+  font-family: var(--font-mono);
+}
+
+.version-button__saved-by .ui-actor {
+  font-weight: 400;
+}
+
 .version-button__time {
   margin-left: auto;
   white-space: nowrap;
