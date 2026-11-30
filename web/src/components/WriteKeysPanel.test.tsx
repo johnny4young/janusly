@@ -1,0 +1,206 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { api, ApiError } from '../api'
+import { initI18n } from '../i18n'
+import type { SessionContext } from '../identity-context'
+import type { ApiResponse } from '../lib/api-types.generated'
+import { useWorkflowStore } from '../store'
+import { WriteKeysPanel } from './WriteKeysPanel'
+
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>()
+  const { contractApiOver } = await import('../test/contract-api-mock')
+  const api = vi.fn()
+  return { ...actual, api, contractApi: contractApiOver(api) }
+})
+
+type WriteKeys = ApiResponse<'GET /write-keys'>
+
+function keys(overrides: Partial<WriteKeys> = {}): WriteKeys {
+  return {
+    mcp: {
+      server: { on: true }, consent: { key: 'mcp.writeConsent', on: true }, result: 'allowed',
+      agents: [
+        { id: 'a1', name: 'ops-claude', writeTools: ['runs.start', 'runs.cancel'], result: 'allowed' },
+        { id: 'a2', name: 'support-bot', writeTools: [], result: 'blocked_by_ceiling' },
+      ],
+      operator: null,
+    },
+    agent: {
+      server: { on: true }, consent: { key: 'ai.agentWriteConsent', on: false }, result: 'blocked_by_consent',
+      steps: [{ workflowId: 'w1', workflowName: 'Customer refunds', nodeId: 'settle', label: 'Settle', approvalOnEveryPath: true, result: 'blocked_by_consent' }],
+    },
+    client: {
+      server: { on: false, setting: 'JANUSLY_MCP_CLIENT_WRITES_ENABLED' }, consent: { key: 'mcp.clientWriteConsent', on: true },
+      result: 'blocked_by_server',
+      tools: [{ connection: 'stripe-prod', tool: 'refund' }, { connection: 'stripe-prod', tool: 'void' }],
+    },
+    approvalRequired: ['email.send', 'http.request'],
+    ...overrides,
+  }
+}
+
+function signIn(permissions: string[]) {
+  useWorkflowStore.setState({
+    identityContext: {
+      currentOrganizationId: 'org-1',
+      organizations: [{ id: 'org-1', name: 'Org', plan: null, role: 'admin', roleBase: 'admin', permissions, usable: true, developmentFallback: false, isOwner: false }],
+    } as unknown as SessionContext,
+  })
+}
+
+type Route = (init?: RequestInit) => unknown
+function routeApi(routes: Record<string, Route>) {
+  vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+    const handler = routes[`${init?.method ?? 'GET'} ${path.split('?')[0]}`]
+    if (!handler) throw new Error(`unexpected ${init?.method ?? 'GET'} ${path}`)
+    return handler(init)
+  })
+}
+
+const body = (init?: RequestInit) => JSON.parse(String(init?.body)) as Record<string, unknown>
+const row = (kind: string) => screen.findByTestId(`write-keys-row-${kind}`)
+
+beforeEach(() => {
+  initI18n('en')
+  vi.mocked(api).mockReset()
+  signIn(['org.config.write'])
+})
+
+describe('<WriteKeysPanel />', () => {
+  it('shows every key of each kind of write, who holds a missing one, and the result', async () => {
+    routeApi({ 'GET /v1/write-keys': () => keys() })
+    render(<WriteKeysPanel />)
+
+    const mcp = await row('mcp')
+    expect(within(mcp).getByTestId('write-keys-server-mcp')).toHaveTextContent('Writes enabled')
+    expect(within(mcp).getByTestId('write-keys-actor-mcp')).toHaveTextContent('1 agent may write')
+    expect(within(mcp).getByTestId('write-keys-actor-mcp')).toHaveTextContent('ops-claude · 2 write tools')
+    expect(within(mcp).getByTestId('write-keys-result-mcp')).toHaveTextContent('Allowed')
+
+    const agent = await row('agent')
+    expect(within(agent).getByTestId('write-keys-consent-agent')).not.toBeChecked()
+    expect(within(agent).getByText('Agent write consent is off')).toBeInTheDocument()
+    expect(within(agent).getByTestId('write-keys-actor-agent')).toHaveTextContent('Customer refunds › Settle')
+    expect(within(agent).getByTestId('write-keys-result-agent')).toHaveTextContent('Blocked by consent')
+
+    const client = await row('client')
+    expect(within(client).getByTestId('write-keys-server-client')).toHaveTextContent('Client writes are off')
+    expect(within(client).getByTestId('write-keys-server-client')).toHaveTextContent('Ask the server operator · JANUSLY_MCP_CLIENT_WRITES_ENABLED')
+    expect(within(client).getByTestId('write-keys-actor-client')).toHaveTextContent('2 tools marked write-sidestripe-prod')
+    expect(within(client).getByTestId('write-keys-result-client')).toHaveTextContent('Blocked by server')
+
+    // An operator switch that is on is never named.
+    expect(screen.queryByText(/JANUSLY_MCP_WRITES_ENABLED|JANUSLY_AGENT_WRITES_ENABLED/)).toBeNull()
+    expect(screen.getAllByRole('columnheader').map(cell => cell.textContent))
+      .toEqual(['Kind of write', '1Server operator', '2Your organization', '3This agent or workflow', 'Result'])
+    expect(screen.getAllByTestId('write-keys-approval-tool').map(chip => chip.textContent)).toEqual(['email.send', 'http.request'])
+  })
+
+  it('says why no actor may write', async () => {
+    routeApi({
+      'GET /v1/write-keys': () => keys({
+        mcp: { ...keys().mcp, result: 'blocked_by_ceiling', agents: [], operator: { writeTools: [], result: 'blocked_by_ceiling', setting: 'JANUSLY_MCP_PERMISSIONS' } },
+        agent: { ...keys().agent, steps: [{ workflowId: 'w1', workflowName: 'Churn', nodeId: 'n1', label: '', approvalOnEveryPath: false, result: 'blocked_by_consent' }] },
+        client: { ...keys().client, tools: [], result: 'blocked_by_server' },
+      }),
+    })
+    render(<WriteKeysPanel />)
+
+    expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('No agent may write')
+    expect(screen.getByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator is read-only · JANUSLY_MCP_PERMISSIONS')
+    expect(screen.getByTestId('write-keys-result-mcp')).toHaveTextContent('Not granted')
+    expect(screen.getByTestId('write-keys-actor-agent')).toHaveTextContent('1 step opts in without approval on every path')
+    expect(screen.getByTestId('write-keys-actor-agent')).toHaveTextContent('Churn › n1')
+    expect(screen.getByTestId('write-keys-actor-client')).toHaveTextContent('No write-side tool enabled')
+  })
+
+  it('turns an organization consent on in place and reads the keys again', async () => {
+    let consented = false
+    const posted: Record<string, unknown>[] = []
+    routeApi({
+      'GET /v1/write-keys': () => keys({ agent: { ...keys().agent, consent: { key: 'ai.agentWriteConsent', on: consented }, result: consented ? 'allowed' : 'blocked_by_consent' } }),
+      'POST /org/config': (init) => { posted.push(body(init)); consented = true; return {} },
+    })
+    render(<WriteKeysPanel />)
+
+    fireEvent.click(await screen.findByTestId('write-keys-consent-agent'))
+    await waitFor(() => expect(screen.getByTestId('write-keys-result-agent')).toHaveTextContent('Allowed'))
+    expect(posted).toEqual([{ key: 'ai.agentWriteConsent', value: true }])
+    expect(screen.getByTestId('write-keys-consent-agent')).toBeChecked()
+  })
+
+  it('reports a consent that could not be saved', async () => {
+    routeApi({
+      'GET /v1/write-keys': () => keys(),
+      'POST /org/config': () => { throw new ApiError('Nope', { statusCode: 500 }) },
+    })
+    const addToast = vi.fn()
+    useWorkflowStore.setState({ addToast })
+    render(<WriteKeysPanel />)
+
+    fireEvent.click(await screen.findByTestId('write-keys-consent-mcp'))
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.any(String), 'error'))
+    expect(screen.getByTestId('write-keys-consent-mcp')).toBeChecked()
+  })
+
+  it('shows consents read-only to a viewer who cannot change them', async () => {
+    signIn(['agents.read'])
+    routeApi({ 'GET /v1/write-keys': () => keys() })
+    render(<WriteKeysPanel />)
+
+    const consent = await screen.findByTestId('write-keys-consent-agent')
+    expect(consent.tagName).toBe('DIV')
+    expect(consent).toHaveTextContent('Agent write consent is offAn admin turns it on here')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByTestId('write-keys-approval-edit')).toBeNull()
+  })
+
+  it('edits the always-ask-a-person list one tool at a time', async () => {
+    const posted: Record<string, unknown>[] = []
+    let listed = ['email.send', 'http.request']
+    routeApi({
+      'GET /v1/write-keys': () => keys({ approvalRequired: listed }),
+      'GET /tools': () => [{ name: 'email.send' }, { name: 'slack.post' }, { name: 'http.request' }].map(tool => ({ ...tool, description: '', inputFields: [], required: [], writeSide: false })),
+      'POST /org/tool-approval-policy': (init) => {
+        const change = body(init)
+        posted.push(change)
+        listed = change.required ? [...listed, String(change.tool)].sort() : listed.filter(tool => tool !== change.tool)
+        return { tools: listed }
+      },
+    })
+    render(<WriteKeysPanel />)
+
+    fireEvent.click(await screen.findByTestId('write-keys-approval-edit'))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove email.send' }))
+    await waitFor(() => expect(screen.getAllByTestId('write-keys-approval-tool').map(chip => chip.textContent)).toEqual(['http.request']))
+
+    const pick = screen.getByTestId('write-keys-approval-pick')
+    await waitFor(() => expect(within(pick).getAllByRole('option').map(option => option.textContent)).toEqual(['Add a tool', 'email.send', 'slack.post']))
+    fireEvent.change(pick, { target: { value: 'slack.post' } })
+    fireEvent.click(screen.getByTestId('write-keys-approval-add'))
+    await waitFor(() => expect(screen.getAllByTestId('write-keys-approval-tool').map(chip => chip.textContent)).toEqual(['http.request', 'slack.post']))
+    expect(posted).toEqual([{ tool: 'email.send', required: false }, { tool: 'slack.post', required: true }])
+
+    fireEvent.click(screen.getByTestId('write-keys-approval-edit'))
+    expect(screen.queryByTestId('write-keys-approval-pick')).toBeNull()
+  })
+
+  it('renders nothing for a viewer the server refuses', async () => {
+    routeApi({ 'GET /v1/write-keys': () => { throw new ApiError('Forbidden', { statusCode: 403 }) } })
+    const { container } = render(<WriteKeysPanel />)
+    await waitFor(() => expect(container).toBeEmptyDOMElement())
+  })
+
+  it('offers a retry when the keys cannot be read', async () => {
+    let fail = true
+    routeApi({ 'GET /v1/write-keys': () => { if (fail) throw new ApiError('Down', { statusCode: 503 }); return keys() } })
+    render(<WriteKeysPanel />)
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('write-keys-row-mcp')).toBeInTheDocument()
+  })
+})

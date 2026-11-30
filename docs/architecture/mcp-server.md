@@ -77,6 +77,11 @@ at 200 rows. `approvalRequired` lists the tools the policy
 holds for a person. Settings are named, never their values, and no credential
 or token field appears.
 
+Settings > Agents & access draws this as a table: one row per kind, the keys
+numbered 1 to 3 in the order above, then the result, and a fourth row for the
+tools that always ask a person first. An admin turns the organization consents
+on or off and edits that list in place; the server keys are read-only there.
+
 ## Agent clients
 
 An agent client is an organization's credential for one external agent,

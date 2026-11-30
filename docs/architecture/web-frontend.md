@@ -398,10 +398,11 @@ only the failed area. Full-screen boot UI is reserved for application bootstrap,
 not route-level loading.
 
 Settings keeps one workspace destination and a permission-aware focused-area
-rail. The configuration-first order is Organization, Access, Connections and
-AI configuration, followed by Reliability, Usage and Infrastructure. Organization
-owns workspace-wide data governance and audit history; Access owns membership,
-roles, authentication, SSO, SCIM and agent clients. Its permission matrix holds unsaved grants
+rail. The configuration-first order is Organization, Access, Agents & access,
+Connections and AI configuration, followed by Reliability, Usage and
+Infrastructure. Organization owns workspace-wide data governance and audit
+history; Access owns membership, roles, authentication, SSO and SCIM; Agents &
+access owns the actors that are not people. Access's permission matrix holds unsaved grants
 per role apart from server state and drops a draft once it matches that state,
 so a refetch keeps edits and untouched roles follow the server. Drafts belong
 to one organization. Save posts only edited roles, one request per role with
@@ -413,8 +414,14 @@ authority. Connections is the stable
 user-facing name for credentials and external services, while the existing `integrations` route
 identifier remains compatible with saved deep links. The canonical Connections
 inventory stays list-first with a separate add dialog; Settings links to it
-rather than duplicating the secret form. Access mounts `AgentClientsPanel`
-behind `agents.read`, lazy from `OperationsPage`; its create, token and detail
+rather than duplicating the secret form. Agents & access mounts
+`WriteKeysPanel` behind `org.config.write` and `AgentClientsPanel` behind
+`agents.read`, both lazy from `OperationsPage`. The write keys table reads
+`GET /v1/write-keys` and refreshes on organization config, agent client, MCP and
+workflow changes; an organization consent switch posts to `/org/config`, and
+the always-ask-a-person row edits the tool approval policy one tool at a time
+through `/org/tool-approval-policy`. Server keys stay read-only. The agent
+clients panel's create, token and detail
 views live in a second chunk that loads when one opens. An issued token stays
 in the panel's state while its dialog is open and is copied only through the
 Clipboard API; the issuing requests carry a private abort signal so request

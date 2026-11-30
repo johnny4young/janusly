@@ -3,6 +3,8 @@ import { useId, type InputHTMLAttributes, type ReactNode } from 'react'
 export type SwitchFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'size'> & {
   hint?: ReactNode
   label: ReactNode
+  /** Smaller track, without the field's border and padding, for use inside a table cell. */
+  inline?: boolean
 }
 
 /** A labelled native checkbox presented as a switch. Native checked, disabled,
@@ -11,6 +13,7 @@ export function SwitchField({
   className,
   hint,
   id,
+  inline = false,
   label,
   ...props
 }: SwitchFieldProps) {
@@ -20,7 +23,7 @@ export function SwitchField({
   const hintId = hint ? `${controlId}-hint` : undefined
 
   return (
-    <label className={['ui-switch-field', className].filter(Boolean).join(' ')} htmlFor={controlId}>
+    <label className={['ui-switch-field', inline && 'ui-switch-field--inline', className].filter(Boolean).join(' ')} htmlFor={controlId}>
       <input
         {...props}
         id={controlId}

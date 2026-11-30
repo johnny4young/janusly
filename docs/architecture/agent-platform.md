@@ -51,7 +51,7 @@ it is refused with `agent_client_expired`, and the person creates a new
 client. Only the creator rotates: the new token acts with
 the creator's authority, so nobody else may hold it.
 
-Settings > Access lists the clients with their capabilities, scope, expiry,
+Settings > Agents & access lists the clients with their capabilities, scope, expiry,
 creator and one state, in text and an icon: active, expires soon (seven days
 or less), expired, revoked, no owner (the creator left, so the token is
 refused) or reduced permissions (the creator lost a permission a capability

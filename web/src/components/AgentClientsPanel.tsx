@@ -1,5 +1,5 @@
 /**
- * Settings > Access: the organization's external agent clients. A token is
+ * Settings > Agents & access: the organization's external agent clients. A token is
  * held in component state only while its dialog is open, never in a list or
  * the store. Rotate is offered to the creator; revoke to the creator or an admin.
  */
