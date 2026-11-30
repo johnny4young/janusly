@@ -8,8 +8,8 @@
   - tabs: [role=tablist] with [role=tab][aria-controls] and [role=tabpanel]. aria-controls may name
     several ids (the tab's text and its screen in a frame); they are shown and hidden together.
   - text highlight: none. <p data-hl> (older markup) stays plain ink from the first frame; nothing
-    changes colour on load (MO-62).
-  - FAQ: every .faq answer is open (ST-47): a <details> in .faq is opened and stays open.
+    changes colour on load.
+  - FAQ: every .faq answer is open: a <details> in .faq is opened and stays open.
   - opening hours: <dl class="hours" data-tz="Europe/Berlin"> marks today's dt and dd .is-today in the
     venue's time zone (each dt names its days, "Mon to Fri", "Sat and Sun", "Daily", or carries
     data-days="mon-fri" / "sat,sun"). Without data-tz no row is marked: never the visitor's clock,
@@ -22,7 +22,7 @@
   - moments: a page with [data-moment] loads assets/moments/moments.js (references/moments.md), which
     mounts the dealt moments once; data-ready waits for them.
   - peek: [data-peek] holds rows [data-peek-to="key"] and photographs [data-peek-for="key"] (all but
-    the first hidden); the photograph changes at once (MO-07) to the row under the pointer, the
+    the first hidden); the photograph changes at once to the row under the pointer, the
     keyboard focus or a tap. A place's or a service's one moment (references/sections.md).
   - phone action bar: body > nav.actionbar shows (data-bar="shown") once the hero's main button has
     scrolled off the top, and hides (data-bar="hidden", inert) while that button, or a link or button
@@ -63,7 +63,7 @@
 */
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const HERE = new URL('./', import.meta.url);
-/* kind other (a cafe, a shop, a studio, a service firm) and a place: nothing moves by itself (MO-07) */
+/* kind other (a cafe, a shop, a studio, a service firm) and a place: nothing moves by itself */
 const kindOther = () => {
   const m = document.querySelector('meta[name="site-kind"]');
   return document.documentElement.dataset.type === 'place' || (!!m && m.content.trim().toLowerCase() === 'other');
@@ -127,7 +127,7 @@ function tabs() {
           const was = el.hidden;
           el.hidden = !on;
           // a panel or a screen in a frame fades in on a chosen tab only (opacity only, nothing moves;
-          // the panel shown at load is there on the first frame, MO-62)
+          // the panel shown at load is there on the first frame)
           if (on && was && !first && !reduced()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 280, easing: 'ease-out' });
         });
       });
@@ -314,7 +314,7 @@ function peek() {
     const pics = [...root.querySelectorAll('[data-peek-for]')];
     if (!rows.length || !pics.length) return;
     let cur = null;
-    // the swap is instant (MO-07): the row's photograph shows, the others hide, nothing fades
+    // the swap is instant: the row's photograph shows, the others hide, nothing fades
     const show = row => {
       const pic = pics.find(p => p.dataset.peekFor === row.dataset.peekTo);
       if (!pic || row === cur) return;

@@ -37,7 +37,7 @@ function nav() {
   const bar = document.querySelector('.nav');
   const links = bar?.querySelector('.nav__links');
   if (!links || bar.dataset.mNav) return;
-  bar.dataset.mNav = '1';   // no pill under the words (ST-08, ST-11): system.css draws their underline
+  bar.dataset.mNav = '1';   // no pill under the words: system.css draws their underline
 
   // one menu open: the next word swaps the panel at once (figma.com); leaving the bar closes softly
   let t = 0;

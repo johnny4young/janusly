@@ -38,6 +38,7 @@ func TestActorNamesNeedTheirGrants(t *testing.T) {
 		{"system:scheduler", map[string]any{"kind": "system", "id": nil, "name": nil}},
 		{"service-token:abcd", map[string]any{"kind": "system", "id": nil, "name": nil}},
 		{"", map[string]any{"kind": "system", "id": nil, "name": nil}},
+		{"ai:janusly", map[string]any{"kind": "ai", "id": "ai:janusly", "name": "Janusly AI"}},
 	}
 	for _, tc := range cases {
 		if got := known.Actor(tc.id); !reflect.DeepEqual(got, tc.want) {

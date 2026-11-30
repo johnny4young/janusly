@@ -367,12 +367,15 @@ func (s *V1Server) workflowProposalCore(r *http.Request, rc v1Request) opResult 
 	// Proposal generation is stage two of contract-first authoring. Direct API
 	// callers must not bypass the clarification gate enforced by the UI, spend a
 	// provider budget, or receive an executable-looking graph for an unresolved
-	// intent. The deterministic compiler returns at most three bounded questions.
+	// intent: the open question goes to a person as a handoff instead.
 	if !compiled.Complete {
-		return opError(http.StatusUnprocessableEntity, "authoring_brief_incomplete",
-			"Workflow intent requires clarification before proposal generation",
-			map[string]any{"clarifyingQuestions": compiled.ClarifyingQuestions})
+		return s.handOffAuthoringQuestion(r, rc, request, compiled)
 	}
+	return s.buildWorkflowProposal(r, rc, request, compiled)
+}
+
+// buildWorkflowProposal drafts a proposal for a complete brief.
+func (s *V1Server) buildWorkflowProposal(r *http.Request, rc v1Request, request workflowProposalRequest, compiled authoring.BriefCompilation) opResult {
 	catalog := s.authoringCatalog(rc, r)
 	proposalPrompt := authoring.ProposalGenerationPrompt(compiled, request.Prompt)
 	catalogChanged := request.CatalogVersion != "" && request.CatalogVersion != catalog.Version
@@ -681,4 +684,5 @@ func (s *V1Server) mountAuthoringRoutes(mux *http.ServeMux) {
 	s.route(mux, "POST /v1/ai/workflow-proposals", gate, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
 		writeVersioned(w, rc.id, s.workflowProposalCore(r, rc))
 	})
+	s.mountHandoffRoutes(mux)
 }

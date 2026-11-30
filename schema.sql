@@ -687,6 +687,36 @@ CREATE TABLE public.external_workflows (
 
 
 --
+-- Name: handoffs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.handoffs (
+    id text NOT NULL,
+    org_id text NOT NULL,
+    kind text NOT NULL,
+    from_actor text NOT NULL,
+    requested_by text NOT NULL,
+    question text NOT NULL,
+    context jsonb NOT NULL,
+    context_digest text NOT NULL,
+    workflow_id text,
+    draft_name text,
+    status text DEFAULT 'open'::text NOT NULL,
+    answered_by text,
+    answer text,
+    answered_at timestamp with time zone,
+    outcome jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT handoffs_answer_check CHECK (((answer IS NULL) OR ((char_length(answer) >= 1) AND (char_length(answer) <= 1000)))),
+    CONSTRAINT handoffs_answered_check CHECK (((status = 'answered'::text) = ((answered_by IS NOT NULL) AND (answer IS NOT NULL) AND (answered_at IS NOT NULL) AND (outcome IS NOT NULL)))),
+    CONSTRAINT handoffs_draft_name_check CHECK (((draft_name IS NULL) OR ((char_length(draft_name) >= 1) AND (char_length(draft_name) <= 120)))),
+    CONSTRAINT handoffs_kind_check CHECK ((kind = 'authoring_question'::text)),
+    CONSTRAINT handoffs_question_check CHECK (((char_length(question) >= 1) AND (char_length(question) <= 300))),
+    CONSTRAINT handoffs_status_check CHECK ((status = ANY (ARRAY['open'::text, 'answered'::text])))
+);
+
+
+--
 -- Name: installed_plugins; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2227,6 +2257,14 @@ ALTER TABLE ONLY public.external_workflows
 
 
 --
+-- Name: handoffs handoffs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.handoffs
+    ADD CONSTRAINT handoffs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: installed_plugins installed_plugins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3299,6 +3337,27 @@ CREATE UNIQUE INDEX external_workflows_connection_external_idx ON public.externa
 --
 
 CREATE INDEX external_workflows_org_observed_workflow_idx ON public.external_workflows USING btree (org_id, last_observed_at DESC, external_workflow_id);
+
+
+--
+-- Name: handoffs_open_context_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX handoffs_open_context_idx ON public.handoffs USING btree (org_id, requested_by, context_digest) WHERE (status = 'open'::text);
+
+
+--
+-- Name: handoffs_org_answered_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX handoffs_org_answered_idx ON public.handoffs USING btree (org_id, answered_at) INCLUDE (answered_by) WHERE (answered_at IS NOT NULL);
+
+
+--
+-- Name: handoffs_org_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX handoffs_org_open_idx ON public.handoffs USING btree (org_id, created_at) WHERE (status = 'open'::text);
 
 
 --
