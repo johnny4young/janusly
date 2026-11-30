@@ -53,11 +53,40 @@ export async function openWorkspaceDestination(
   await destinationButton.click()
 }
 
+/** Settings pages with their own route, by label, and the bar section that opens them. */
+const SETTINGS_PAGES: Record<string, { section: string; entry: string }> = {
+  Connections: { section: 'integrations', entry: 'credentials' },
+  Conexiones: { section: 'integrations', entry: 'credentials' },
+  Tools: { section: 'integrations', entry: 'marketplace' },
+  Herramientas: { section: 'integrations', entry: 'marketplace' },
+  Team: { section: 'access', entry: 'members' },
+  Equipo: { section: 'access', entry: 'members' },
+}
+
+/** Settings has one section bar: "Workspace" lands on it, a page with its own route opens from its section's entry. */
+async function openSettingsSection(page: Page, destination: string, section: string): Promise<void> {
+  const bar = page.getByTestId('settings-section-bar')
+  if (!await bar.isVisible().catch(() => false)) await openWorkspaceDestination(page, destination)
+  await bar.waitFor({ state: 'visible' })
+  if (section === 'Workspace' || section === 'Espacio de trabajo') return
+  const target = SETTINGS_PAGES[section]
+  if (!target) {
+    await bar.getByRole('button', { name: section, exact: true }).click()
+    return
+  }
+  await bar.getByTestId(`settings-section-${target.section}`).click()
+  await page.getByTestId(`settings-entry-${target.entry}`).getByRole('button').click()
+}
+
 export async function openWorkspaceSection(
   page: Page,
   destination: string,
   section: string,
 ): Promise<void> {
+  if (destination === 'Settings' || destination === 'Configuración') {
+    await openSettingsSection(page, destination, section)
+    return
+  }
   const activity = destination === 'Activity' || destination === 'Actividad'
   const recover = section === 'Recover' || section === 'Recuperar'
   const runPage = page.getByTestId('run-page')

@@ -47,9 +47,8 @@ test('narrow desktop keeps contextual navigation readable without overflow', asy
   await page.goto('/')
 
   await openWorkspaceSection(page, 'Settings', 'Connections')
-  const sectionNav = page.getByTestId('workspace-section-nav')
-  await expect(sectionNav).toHaveAttribute('data-destination', 'settings')
-  await expect(sectionNav.getByRole('button', {
+  const sectionBar = page.getByTestId('settings-section-bar')
+  await expect(sectionBar.getByRole('button', {
     name: 'Connections',
     exact: true,
   })).toHaveAttribute('aria-current', 'page')

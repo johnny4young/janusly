@@ -8,7 +8,7 @@ test('Settings auth policy panel validates and saves org settings', async ({ pag
   }, { activeOrg: orgId })
   await page.goto('/')
   await openWorkspaceSection(page, 'Settings', 'Workspace')
-  await page.getByTestId('operations-rail-tab-access').click()
+  await page.getByTestId('settings-section-access').click()
 
   await expect(page.getByRole('heading', { name: 'Authentication policies', exact: true })).toBeVisible()
 

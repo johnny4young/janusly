@@ -24,13 +24,11 @@ const copy = {
     workflows: 'Workflows',
     activity: 'Activity',
     settings: 'Settings',
-    workspace: 'Workspace',
     team: 'Team',
     newWorkflow: 'New workflow',
     needsAction: 'Needs action',
     recoverStep: 'Recover this step',
     recover: 'Suggest fix',
-    connectionIndex: 'Open Connections',
     addConnection: 'Add connection',
     addConnectionDialog: 'Register a protected secret',
     invite: 'Invite member',
@@ -40,13 +38,11 @@ const copy = {
     workflows: 'Flujos',
     activity: 'Actividad',
     settings: 'Configuración',
-    workspace: 'Espacio de trabajo',
     team: 'Equipo',
     newWorkflow: 'Nuevo flujo',
     needsAction: 'Requiere acción',
     recoverStep: 'Recuperar este paso',
     recover: 'Sugerir corrección',
-    connectionIndex: 'Abrir Conexiones',
     addConnection: 'Añadir conexión',
     addConnectionDialog: 'Registrar un secreto protegido',
     invite: 'Invitar miembro',
@@ -250,11 +246,7 @@ test('the local product is ready for the five moderated usability tasks', async 
     await page.keyboard.press('Escape')
     await expect(recoveryDialog).toHaveCount(0)
 
-    await openWorkspaceSection(page, copy[locale].settings, copy[locale].workspace)
-    await page.getByTestId('settings-index-integrations').click()
-    await page.locator('.we-operations-page__content')
-      .getByRole('button', { name: copy[locale].connectionIndex, exact: true })
-      .click()
+    await openWorkspaceSection(page, copy[locale].settings, locale === 'en' ? 'Connections' : 'Conexiones')
     const addConnection = page.getByRole('button', {
       name: copy[locale].addConnection,
       exact: true,

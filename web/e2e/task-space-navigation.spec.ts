@@ -30,7 +30,6 @@ const LOCALES = [
     allWorkflows: 'All workflows',
     emptyWorkflows: 'No flows saved yet',
     runs: 'Runs',
-    workspace: 'Workspace',
     operationsHeading: 'Workspace settings',
     organization: 'Organization',
     access: 'Access',
@@ -55,7 +54,6 @@ const LOCALES = [
     allWorkflows: 'Todos los flujos',
     emptyWorkflows: 'Aún no hay flujos guardados',
     runs: 'Ejecuciones',
-    workspace: 'Espacio de trabajo',
     operationsHeading: 'Configuración del espacio',
     organization: 'Organización',
     access: 'Acceso',
@@ -199,7 +197,7 @@ test('a cold settings chunk keeps the workspace shell and offers a local loading
     releaseChunk()
   }
 
-  await expect(page.getByRole('heading', { name: 'Workspace settings' })).toBeVisible()
+  await expect(page.getByTestId('settings-section-bar')).toBeVisible()
 })
 
 for (const locale of LOCALES) {
@@ -375,32 +373,29 @@ for (const locale of LOCALES) {
       name: locale.settings,
       exact: true,
     }).click()
-    await expect(sectionNav).toHaveAttribute('data-destination', 'settings')
-    await expect(sectionNav.getByRole('button', {
-      name: locale.workspace,
-      exact: true,
-    })).toHaveAttribute('aria-current', 'page')
+    // Settings has one section bar and no destination tabs above it.
+    await expect(sectionNav).toHaveCount(0)
+    const settingsBar = page.getByTestId('settings-section-bar')
+    await expect(settingsBar.locator('[aria-current="page"]')).toHaveCount(1)
     await expect(page.getByRole('heading', {
       name: locale.operationsHeading,
       exact: true,
-    })).toBeVisible()
-    const settingsRail = page.getByTestId('operations-rail')
+    })).toBeAttached()
     for (const [section, label] of [
       ['organization', locale.organization],
       ['access', locale.access],
       ['integrations', locale.connections],
       ['ai', locale.aiConfiguration],
     ] as const) {
-      const tab = settingsRail.getByTestId(`operations-rail-tab-${section}`)
+      const tab = settingsBar.getByTestId(`settings-section-${section}`)
       await expect(tab).toHaveText(label)
       await tab.click()
       await expect(tab).toHaveAttribute('aria-current', 'page')
-      await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible()
       await expect(page).toHaveURL(new RegExp(`#\\/operations\\/${section}$`))
       await expect(page.getByTestId('workspace-breadcrumb-section')).toHaveText(label)
     }
     await page.setViewportSize({ width: 390, height: 844 })
-    await expect(settingsRail).toBeVisible()
+    await expect(settingsBar).toBeVisible()
     expect(await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )).toBeLessThanOrEqual(2)
