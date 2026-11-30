@@ -32,7 +32,7 @@ async function leaveBuilder(page: Page): Promise<void> {
   const crumb = page.getByTestId('builder-breadcrumb-workflows')
   if (!await crumb.isVisible().catch(() => false)) return
   await crumb.click()
-  await page.locator('#workspace-sidebar, .mobile-nav-bar').first().waitFor({ state: 'visible' })
+  await page.locator('#workspace-sidebar:visible, .mobile-nav-bar:visible').first().waitFor()
 }
 
 export async function openWorkspaceDestination(
@@ -104,15 +104,17 @@ export async function openWorkspaceSection(
   }
   const activity = destination === 'Activity' || destination === 'Actividad'
   const recover = section === 'Recover' || section === 'Recuperar'
-  const build = section === 'Build' || section === 'Crear'
-  // The Builder is Build: it shows no sections, and AI Studio is Build too.
-  if (build && await page.getByTestId('builder-breadcrumb-workflows').isVisible().catch(() => false)) return
+
   const runPage = page.getByTestId('run-page')
   const sectionNav = page.getByTestId('workspace-section-nav')
   const sectionButton = sectionNav.getByRole('button', {
     name: section,
     exact: true,
   })
+  if (section === 'Build' || section === 'Crear') {
+    await openBuilder(page, destination, sectionButton)
+    return
+  }
   if (await sectionButton.count() === 0) await openWorkspaceDestination(page, destination)
   if (activity) {
     // A run's page hides the section tabs. Recover lists the open run's waits, so it is
@@ -150,6 +152,16 @@ export async function openWorkspaceSection(
     await page.getByTestId('activity-open-run-history').click()
     await runHistory.waitFor({ state: 'visible' })
   }
+}
+
+/** The Builder shows no sections (AI Studio is Build too); a workflow being opened lands there on its own. */
+async function openBuilder(page: Page, destination: string, buildButton: Locator): Promise<void> {
+  const crumb = page.getByTestId('builder-breadcrumb-workflows')
+  if (await crumb.isVisible().catch(() => false)) return
+  if (await buildButton.count() === 0) await openWorkspaceDestination(page, destination)
+  await crumb.or(buildButton).first().waitFor()
+  if (!await crumb.isVisible()) await buildButton.click({ timeout: 5_000 }).catch(() => undefined)
+  await crumb.waitFor()
 }
 
 /** A run's page hides the section tabs; its breadcrumb leads back to the Activity list. */

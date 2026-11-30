@@ -101,11 +101,12 @@ async function hideUnrelatedOverlays(page: Page): Promise<void> {
 
 async function capture(surface: Locator, name: string): Promise<void> {
   await expect(surface).toBeVisible()
-  await surface.scrollIntoViewIfNeeded()
+  // Center the surface: a focused field can leave its card partly below the fold, and an edge-aligned scroll rounds by a fraction of a pixel.
+  await surface.evaluate(element => element.scrollIntoView({ block: 'center' }))
   const box = await surface.boundingBox()
   const viewport = surface.page().viewportSize()
   if (!box || !viewport || box.x < 0 || box.y < 0 || box.x + box.width > viewport.width || box.y + box.height > viewport.height) {
-    throw new Error(`Evidence surface ${name} is clipped by the viewport`)
+    throw new Error(`Evidence surface ${name} is clipped by the viewport: ${JSON.stringify({ box, viewport })}`)
   }
   if (!EVIDENCE_DIR) return
   await mkdir(EVIDENCE_DIR, { recursive: true })

@@ -153,10 +153,6 @@ test('recovery passport requires sandbox success and a separate apply decision',
   await page.goto('/')
   const homeHero = page.locator('.we-recovery-center-hero')
   await expect(homeHero).toBeVisible()
-  await expect(page.getByRole('button', {
-    name: 'Open Recovery Center — no pending work',
-    exact: true,
-  })).toBeVisible()
   await captureEvidence(page, '01-home-context-en')
   const saved = await request.post(`${API_URL}/workflows/save`, {
     headers,

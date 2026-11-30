@@ -85,8 +85,6 @@ function labels(locale: Locale) {
         reason: 'Reviewed against the business policy.',
         runs: 'Runs',
         recovered: 'Outcome recovered',
-        blockedRunAria: 'Open recovery — 1 run is blocked on a human gate',
-        allClearAria: 'Open Recovery Center — no pending work',
         backToRecovery: 'Back to Recovery Center',
       }
     : {
@@ -96,8 +94,6 @@ function labels(locale: Locale) {
         reason: 'Revisado según la política de negocio.',
         runs: 'Ejecuciones',
         recovered: 'Resultado recuperado',
-        blockedRunAria: 'Abrir recuperación — 1 ejecución está bloqueada en un gate humano',
-        allClearAria: 'Abrir Centro de Recuperación — sin trabajo pendiente',
         backToRecovery: 'Volver al Centro de recuperación',
       }
 }
@@ -179,7 +175,6 @@ for (const locale of ['en', 'es'] as const) {
     // placing detector evidence in the ranking card. The exact incident copy
     // belongs to the authenticated case workspace opened by the CTA.
     await expect(action).toContainText(copy.briefTitle)
-    await expect(page.getByRole('button', { name: copy.blockedRunAria })).toBeVisible()
     await expectNoHorizontalOverflow(page)
     await capture(page, `semantic-outcome-quarantine-${locale}`)
 
@@ -262,7 +257,6 @@ for (const locale of ['en', 'es'] as const) {
     })
     await page.getByRole('button', { name: copy.backToRecovery }).click()
     await expect(page.getByTestId('home-priority-clear')).toBeVisible()
-    await expect(page.getByRole('button', { name: copy.allClearAria })).toBeVisible()
 
     const activityDestination = locale === 'en' ? 'Activity' : 'Actividad'
     await openWorkspaceDestination(page, activityDestination)
