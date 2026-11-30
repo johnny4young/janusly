@@ -37,25 +37,43 @@ func (s *V1Server) writeKeysCore(r *http.Request, rc v1Request) opResult {
 	mcpGate := writegate.MCP.Check(consent)
 	agents := make([]map[string]any, 0, len(clients))
 	anyMCPWriter := false
+	creators := map[string]map[string]bool{}
 	for _, client := range clients {
-		capabilities, err := agentclient.ParseCapabilities(client.Capabilities)
-		if err != nil {
-			continue
+		held, seen := creators[client.CreatedBy]
+		if !seen {
+			if held, err = agentclient.CreatorPermissions(ctx, q, rc.orgID, client.CreatedBy); err != nil {
+				return failed
+			}
+			creators[client.CreatedBy] = held
 		}
-		tools := writegate.MCPWriteTools(agentclient.CeilingPermissions(capabilities), agentclient.CeilingTools(capabilities))
+		// The runtime refuses an unreadable ceiling and intersects the rest
+		// with the creator's live grant.
+		tools := []string{}
+		if capabilities, err := agentclient.ParseCapabilities(client.Capabilities); err == nil && held != nil {
+			permissions := map[string]bool{}
+			for permission := range agentclient.CeilingPermissions(capabilities) {
+				permissions[permission] = held[permission]
+			}
+			tools = writegate.MCPWriteTools(permissions, agentclient.CeilingTools(capabilities))
+		}
 		anyMCPWriter = anyMCPWriter || len(tools) > 0
 		agents = append(agents, map[string]any{
 			"id": client.ID, "name": client.Name, "writeTools": tools,
 			"result": mcpGate.WithCeiling(len(tools) > 0),
 		})
 	}
+	// The stdio operator acts in one organization, and only when it holds no
+	// agent token; it is shown nowhere else.
+	var operator map[string]any
 	operatorTools := []string{}
-	if permissions, err := writegate.ParsePermissionCeiling(os.Getenv(writegate.MCPCeilingSetting)); err == nil {
-		operatorTools = writegate.MCPWriteTools(permissions, nil)
-	}
-	operator := map[string]any{"writeTools": operatorTools, "result": mcpGate.WithCeiling(len(operatorTools) > 0)}
-	if len(operatorTools) == 0 {
-		operator["setting"] = writegate.MCPCeilingSetting
+	if rc.orgID == writegate.StdioOrg() && os.Getenv("JANUSLY_AGENT_TOKEN") == "" {
+		if permissions, err := writegate.ParsePermissionCeiling(os.Getenv(writegate.MCPCeilingSetting)); err == nil {
+			operatorTools = writegate.MCPWriteTools(permissions, nil)
+		}
+		operator = map[string]any{"writeTools": operatorTools, "result": mcpGate.WithCeiling(len(operatorTools) > 0)}
+		if len(operatorTools) == 0 {
+			operator["setting"] = writegate.MCPCeilingSetting
+		}
 	}
 	mcpKind := writeKind(writegate.MCP, mcpGate, consent, len(operatorTools) > 0 || anyMCPWriter)
 	mcpKind["agents"], mcpKind["operator"] = agents, operator

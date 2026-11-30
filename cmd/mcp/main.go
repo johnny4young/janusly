@@ -97,10 +97,7 @@ func run() error {
 	})
 	defer func() { stopWorkers(); background.Wait() }()
 
-	org := os.Getenv("JANUSLY_ORG")
-	if org == "" {
-		org = "default"
-	}
+	org := writegate.StdioOrg()
 	tracker := ratelimit.NewTracker(pool, auditWriter)
 	limiter := ratelimit.New(pool, ratelimit.Hooks{
 		OnError: tracker.RecordError, OnSuccess: tracker.RecordRecovery,

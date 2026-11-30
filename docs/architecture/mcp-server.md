@@ -67,9 +67,13 @@ run.
 server switch is on (naming its setting only when off), the consent key and
 its value, the result (`allowed`, `blocked_by_server`, `blocked_by_consent` or
 `blocked_by_ceiling`, the first key that is off in that order) and the
-ceiling: each live agent client's write tools and the stdio ceiling as this
-process reads it, each opted-in agent step of a workflow's latest version, or
-each callable write-side tool. `approvalRequired` lists the tools the policy
+ceiling: each live agent client's write tools, narrowed to what its creator
+still holds; the stdio ceiling as this process reads it, only for the
+`JANUSLY_ORG` organization and only without `JANUSLY_AGENT_TOKEN` (an invalid
+ceiling reads as no writes, though the stdio server refuses to start); each
+opted-in agent step of a workflow's latest version, while a run in flight keeps
+the version it started on; or each callable write-side tool. Each list stops
+at 200 rows. `approvalRequired` lists the tools the policy
 holds for a person. Settings are named, never their values, and no credential
 or token field appears.
 

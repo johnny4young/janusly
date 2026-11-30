@@ -596,7 +596,7 @@ func (q *Queries) ListAgentScopedWorkflows(ctx context.Context, arg ListAgentSco
 }
 
 const listLiveAgentClientCeilings = `-- name: ListLiveAgentClientCeilings :many
-SELECT id, name, capabilities FROM agent_clients
+SELECT id, name, capabilities, created_by FROM agent_clients
 WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()
 ORDER BY created_at DESC, id DESC
 LIMIT 200
@@ -606,6 +606,7 @@ type ListLiveAgentClientCeilingsRow struct {
 	ID           string
 	Name         string
 	Capabilities []string
+	CreatedBy    string
 }
 
 // Clients whose token still works, for the write keys read model.
@@ -618,7 +619,12 @@ func (q *Queries) ListLiveAgentClientCeilings(ctx context.Context, orgID string)
 	var items []ListLiveAgentClientCeilingsRow
 	for rows.Next() {
 		var i ListLiveAgentClientCeilingsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Capabilities); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Capabilities,
+			&i.CreatedBy,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

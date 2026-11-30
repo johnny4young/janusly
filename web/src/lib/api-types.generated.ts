@@ -1807,7 +1807,7 @@ export type WriteKeys = {
       "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
       "setting"?: "JANUSLY_MCP_PERMISSIONS"
       "writeTools": string[]
-    }
+    } | null
     "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
     "server": {
       "on": boolean

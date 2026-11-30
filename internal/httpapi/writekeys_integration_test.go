@@ -47,6 +47,8 @@ func TestWriteKeysReadModel(t *testing.T) {
 	t.Setenv(writegate.Agent.Setting, "")
 	t.Setenv(writegate.Client.Setting, "true")
 	t.Setenv(writegate.MCPCeilingSetting, "workflows.read,runs.start")
+	t.Setenv("JANUSLY_ORG", h.org)
+	t.Setenv("JANUSLY_AGENT_TOKEN", "")
 	setConfig(writegate.MCP.Consent, true)
 	setConfig(writegate.Client.Consent, true)
 	for _, tool := range []string{"http.request", "email.send"} {
@@ -55,14 +57,19 @@ func TestWriteKeysReadModel(t *testing.T) {
 		}
 	}
 
-	insertClient := func(id, name, capabilities string, revoked bool) {
+	viewer := "viewer-" + s
+	exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, 'owner', 'admin'), ($3, $2, $4, 'viewer')`,
+		"m-owner-"+s, h.org, "m-"+viewer, viewer)
+	insertClient := func(id, name, capabilities, creator string, revoked bool) {
 		exec(`INSERT INTO agent_clients (id, org_id, name, capabilities, token_digest, token_last4, created_by, expires_at, revoked_at, revoked_by)
-			VALUES ($1, $2, $3, $4::text[], decode(md5($1) || md5($2), 'hex'), 'abcd', 'owner', now() + interval '1 day',
-			CASE WHEN $5 THEN now() END, CASE WHEN $5 THEN 'owner' END)`, id, h.org, name, capabilities, revoked)
+			VALUES ($1, $2, $3, $4::text[], decode(md5($1) || md5($2), 'hex'), 'abcd', $6, now() + interval '1 day',
+			CASE WHEN $5 THEN now() END, CASE WHEN $5 THEN 'owner' END)`, id, h.org, name, capabilities, revoked, creator)
 	}
-	insertClient("agc-ops-"+s, "ops-claude", "{read,operate}", false)
-	insertClient("agc-read-"+s, "support-bot", "{read}", false)
-	insertClient("agc-gone-"+s, "retired", "{read,operate}", true)
+	insertClient("agc-ops-"+s, "ops-claude", "{read,operate}", "owner", false)
+	insertClient("agc-read-"+s, "support-bot", "{read}", "owner", false)
+	insertClient("agc-gone-"+s, "retired", "{read,operate}", "owner", true)
+	insertClient("agc-demoted-"+s, "demoted-ops", "{read,operate}", viewer, false)
+	insertClient("agc-orphan-"+s, "orphan-ops", "{read,operate}", "left-"+s, false)
 
 	workflow := func(id, name string, versions ...string) {
 		exec(`INSERT INTO workflows (id, org_id, name, created_by) VALUES ($1, $2, $3, 'owner')`, id, h.org, name)
@@ -102,7 +109,7 @@ func TestWriteKeysReadModel(t *testing.T) {
 		agent := raw.(map[string]any)
 		agents[agent["name"].(string)] = agent
 	}
-	if len(agents) != 2 || agents["retired"] != nil {
+	if len(agents) != 4 || agents["retired"] != nil {
 		t.Fatalf("only live clients are listed: %+v", mcp["agents"])
 	}
 	if ops := agents["ops-claude"]; ops["result"] != "allowed" || !reflect.DeepEqual(ops["writeTools"], []any{
@@ -112,8 +119,10 @@ func TestWriteKeysReadModel(t *testing.T) {
 	}) {
 		t.Fatalf("ops-claude ceiling: %+v", ops)
 	}
-	if reader := agents["support-bot"]; reader["result"] != "blocked_by_ceiling" || len(reader["writeTools"].([]any)) != 0 {
-		t.Fatalf("a read-only client is blocked by its ceiling: %+v", reader)
+	for _, name := range []string{"support-bot", "demoted-ops", "orphan-ops"} {
+		if reader := agents[name]; reader["result"] != "blocked_by_ceiling" || len(reader["writeTools"].([]any)) != 0 {
+			t.Fatalf("%s writes nothing past its creator's grant: %+v", name, reader)
+		}
 	}
 	if !reflect.DeepEqual(mcp["operator"], map[string]any{"writeTools": []any{"runs.start"}, "result": "allowed"}) {
 		t.Fatalf("operator ceiling: %+v", mcp["operator"])
@@ -177,10 +186,18 @@ func TestWriteKeysReadModel(t *testing.T) {
 	}) {
 		t.Fatalf("the default stdio ceiling is read-only: %+v", kind(data, "mcp")["operator"])
 	}
+	// The stdio operator acts in one organization, and as an agent once it holds a token.
+	t.Setenv("JANUSLY_AGENT_TOKEN", "configured")
+	if data, _ = read(); kind(data, "mcp")["operator"] != nil {
+		t.Fatalf("an agent token replaces the operator ceiling: %+v", kind(data, "mcp")["operator"])
+	}
+	t.Setenv("JANUSLY_AGENT_TOKEN", "")
+	t.Setenv("JANUSLY_ORG", "another-org")
+	if data, _ = read(); kind(data, "mcp")["operator"] != nil {
+		t.Fatalf("another organization never sees the stdio operator: %+v", kind(data, "mcp")["operator"])
+	}
 
 	// Only an admin with org.config.write reads it.
-	viewer := "viewer-" + s
-	exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'viewer')`, "m-"+viewer, h.org, viewer)
 	if res := h.callWithHeaders("GET", "/v1/write-keys", nil, "", map[string]string{"x-user-id": viewer}); res.status != http.StatusForbidden {
 		t.Fatalf("viewer: %d %+v", res.status, res.body)
 	}

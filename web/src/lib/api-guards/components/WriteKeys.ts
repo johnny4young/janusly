@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isBoolean, isShape, isString, literal, shape } from "../../guards"
+import { arrayOf, isBoolean, isShape, isString, literal, nullable, shape } from "../../guards"
 
 export function isWriteKeys(value: unknown): value is Api.WriteKeys {
   return isShape(value, {
@@ -54,12 +54,12 @@ export function isWriteKeys(value: unknown): value is Api.WriteKeys {
         key: literal("mcp.writeConsent"),
         on: isBoolean,
       }),
-      operator: shape({
+      operator: nullable(shape({
         result: literal("allowed", "blocked_by_server", "blocked_by_consent", "blocked_by_ceiling"),
         writeTools: arrayOf(isString),
       }, {
         setting: literal("JANUSLY_MCP_PERMISSIONS"),
-      }),
+      })),
       result: literal("allowed", "blocked_by_server", "blocked_by_consent", "blocked_by_ceiling"),
       server: shape({
         on: isBoolean,

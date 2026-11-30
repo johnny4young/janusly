@@ -8139,35 +8139,42 @@
                 "type": "object"
               },
               "operator": {
-                "additionalProperties": false,
-                "properties": {
-                  "result": {
-                    "enum": [
-                      "allowed",
-                      "blocked_by_server",
-                      "blocked_by_consent",
-                      "blocked_by_ceiling"
-                    ],
-                    "type": "string"
-                  },
-                  "setting": {
-                    "enum": [
-                      "JANUSLY_MCP_PERMISSIONS"
-                    ],
-                    "type": "string"
-                  },
-                  "writeTools": {
-                    "items": {
-                      "type": "string"
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "result": {
+                        "enum": [
+                          "allowed",
+                          "blocked_by_server",
+                          "blocked_by_consent",
+                          "blocked_by_ceiling"
+                        ],
+                        "type": "string"
+                      },
+                      "setting": {
+                        "enum": [
+                          "JANUSLY_MCP_PERMISSIONS"
+                        ],
+                        "type": "string"
+                      },
+                      "writeTools": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
                     },
-                    "type": "array"
+                    "required": [
+                      "writeTools",
+                      "result"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
                   }
-                },
-                "required": [
-                  "writeTools",
-                  "result"
-                ],
-                "type": "object"
+                ]
               },
               "result": {
                 "enum": [

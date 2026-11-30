@@ -119,6 +119,14 @@ func MCPWriteTools(permissions map[string]bool, tools map[string]bool) []string 
 // MCPCeilingSetting holds the stdio server's permission ceiling.
 const MCPCeilingSetting = "JANUSLY_MCP_PERMISSIONS"
 
+// StdioOrg is the one organization the stdio server acts in.
+func StdioOrg() string {
+	if org := os.Getenv("JANUSLY_ORG"); org != "" {
+		return org
+	}
+	return "default"
+}
+
 var defaultMCPReadPermissions = []string{
 	"workflows.read", "runs.read", "dlq.read", "recovery.read",
 }

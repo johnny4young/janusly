@@ -29,10 +29,10 @@ var writeKeys = closedObj(map[string]any{
 		"agents": arr(closedObj(map[string]any{
 			"id": str(), "name": str(), "writeTools": arr(str()), "result": writeKeyResult,
 		}, "id", "name", "writeTools", "result")),
-		"operator": closedObj(map[string]any{
+		"operator": nullable(closedObj(map[string]any{
 			"writeTools": arr(str()), "result": writeKeyResult,
 			"setting": strEnum([]string{writegate.MCPCeilingSetting}),
-		}, "writeTools", "result"),
+		}, "writeTools", "result")),
 	}, "agents", "operator"),
 	"agent": writeKindSchema(writegate.Agent, map[string]any{
 		"steps": arr(closedObj(map[string]any{
