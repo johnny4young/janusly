@@ -121,6 +121,27 @@ describe('<CommandPalette /> effective permissions', () => {
     expect(screen.queryByText('Run workflow')).not.toBeInTheDocument()
   })
 
+  it('jumps to each Settings section the viewer may open', () => {
+    window.history.replaceState(null, '', '/')
+    const openTab = vi.fn()
+    render(<CommandPalette {...props({ openTab, permissions: ['recovery.read', 'agents.read'] })} />)
+
+    const sections = screen.getAllByRole('option').filter((option) => option.textContent?.endsWith('Settings'))
+      .map((option) => option.textContent?.replace(/Settings$/, ''))
+    expect(sections).toEqual(['Organization', 'Agents & access', 'AI configuration', 'Usage', 'Infrastructure'])
+
+    fireEvent.mouseDown(screen.getByRole('option', { name: /Agents & access/ }))
+    expect(window.location.hash).toBe('#/operations/agents')
+    expect(openTab).toHaveBeenCalledWith('operations')
+  })
+
+  it('offers no Settings section when the viewer cannot open the Settings tab', () => {
+    render(<CommandPalette {...props({ permissions: ['credentials.read', 'members.read'] })} />)
+
+    expect(screen.queryByRole('option', { name: /^Connections/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /^Access/ })).toBeNull()
+  })
+
   it('keeps four destinations first-class while retaining permitted deep jumps', () => {
     render(<CommandPalette {...props({
       permissions: [

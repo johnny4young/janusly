@@ -141,12 +141,6 @@
   .top-bar--authoring .workspace-section-nav { grid-area: nav; }
 }
 
-.we-operations-header__intro {
-  color: var(--we-muted);
-  font-size: 12px;
-  margin: 0;
-}
-
 .we-card,
 .list-card { padding: 14px; }
 

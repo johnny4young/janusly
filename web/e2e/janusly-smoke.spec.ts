@@ -122,7 +122,7 @@ test('the URL names the workspace: hash routes, deep links and the back button',
 
   // A shared Operations link lands on the named section.
   await page.goto('/#/operations/access')
-  await expect(page.getByTestId('operations-rail-tab-access')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('settings-section-access')).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/#\/operations\/access$/)
 
   // Back means back: the previous tab, not a dead button.

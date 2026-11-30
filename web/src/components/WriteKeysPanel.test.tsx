@@ -99,7 +99,9 @@ describe('<WriteKeysPanel />', () => {
     // An operator switch that is on is never named.
     expect(screen.queryByText(/JANUSLY_MCP_WRITES_ENABLED|JANUSLY_AGENT_WRITES_ENABLED/)).toBeNull()
     expect(screen.getAllByRole('columnheader').map(cell => cell.textContent))
-      .toEqual(['Kind of write', '1Server operator', '2Your organization', '3This agent or workflow', 'Result'])
+      .toEqual(['Kind of write', 'Server operator', 'Your organization', 'This agent or workflow', 'Result'])
+    expect(within(client).getByTestId('write-keys-server-client').closest('td')).toHaveAttribute('data-label', 'Server operator')
+    expect(within(screen.getByTestId('write-keys-row-approval')).getByRole('rowheader')).toHaveTextContent(/^Always ask a person first$/)
     expect(screen.getAllByTestId('write-keys-approval-tool').map(chip => chip.textContent)).toEqual(['email.send', 'http.request'])
   })
 

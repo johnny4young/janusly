@@ -13,13 +13,9 @@ type Locale = 'en' | 'es'
 const copy = {
   en: {
     settings: 'Settings',
-    workspace: 'Workspace',
     connections: 'Connections',
-    openConnections: 'Open Connections',
-    indexTitle: 'Find a setting',
-    search: 'Search settings…',
-    queue: 'queue',
-    infrastructure: 'Infrastructure',
+    sections: 'Settings sections',
+    agents: 'Agents & access',
     connectionSearch: 'Search by name, type, or owner…',
     create: 'Add connection',
     createTitle: 'Register a protected secret',
@@ -27,13 +23,9 @@ const copy = {
   },
   es: {
     settings: 'Configuración',
-    workspace: 'Espacio de trabajo',
     connections: 'Conexiones',
-    openConnections: 'Abrir Conexiones',
-    indexTitle: 'Buscar configuración',
-    search: 'Buscar configuración…',
-    queue: 'cola',
-    infrastructure: 'Infraestructura',
+    sections: 'Secciones de configuración',
+    agents: 'Agentes y acceso',
     connectionSearch: 'Buscar por nombre, tipo o propietario…',
     create: 'Añadir conexión',
     createTitle: 'Registrar un secreto protegido',
@@ -106,16 +98,11 @@ test('a fresh workspace shows a truthful Connections empty state', async ({ page
   await page.addInitScript((activeOrg) => {
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', 'en')
-    window.localStorage.setItem('janusly:operations:section', 'overview')
   }, orgId)
   await page.goto('/')
   await hideUnrelatedOverlays(page)
 
-  await openWorkspaceSection(page, copy.en.settings, copy.en.workspace)
-  await page.getByTestId('settings-index-integrations').click()
-  await page.locator('.we-operations-page__content')
-    .getByRole('button', { name: copy.en.openConnections, exact: true })
-    .click()
+  await openWorkspaceSection(page, copy.en.settings, copy.en.connections)
   await expect(
     page.getByRole('region', { name: copy.en.connections })
       .getByText('No connections yet', { exact: true }),
@@ -158,27 +145,23 @@ test('Settings and Connections are inventory-first in English and Spanish', asyn
     await page.addInitScript(({ activeOrg, selectedLocale }) => {
       window.localStorage.setItem('janusly:activeOrg', activeOrg)
       window.localStorage.setItem('janusly:locale', selectedLocale)
-      window.localStorage.setItem('janusly:operations:section', 'overview')
+      window.localStorage.removeItem('janusly:operations:section')
     }, { activeOrg: orgId, selectedLocale: locale })
     await page.goto('/')
     await hideUnrelatedOverlays(page)
 
-    await openWorkspaceSection(page, copy[locale].settings, copy[locale].workspace)
-    await expect(page.getByRole('heading', { name: copy[locale].indexTitle })).toBeVisible()
-    const settingsSearch = page.getByLabel(copy[locale].search)
-    await settingsSearch.fill(copy[locale].queue)
-    await expect(page.getByTestId('settings-index-infrastructure')).toContainText(
-      copy[locale].infrastructure,
-    )
-    await expect(page.getByTestId('settings-index-reliability')).toHaveCount(0)
-    await settingsSearch.fill('')
+    // Settings opens on its first section under one bar; there is no index page.
+    await page.goto('/#/operations')
+    await hideUnrelatedOverlays(page)
+    const bar = page.getByRole('navigation', { name: copy[locale].sections })
+    await expect(bar.getByTestId('settings-section-organization')).toHaveAttribute('aria-current', 'page')
+    await bar.getByRole('button', { name: copy[locale].agents, exact: true }).click()
+    await expect(page).toHaveURL(/#\/operations\/agents$/)
     await expectAccessible(page)
-    await capture(page.locator('.app-shell'), `web-${locale}-settings-index`)
+    await capture(page.locator('.app-shell'), `web-${locale}-settings-agents`)
 
-    await page.getByTestId('settings-index-integrations').click()
-    await page.locator('.we-operations-page__content')
-      .getByRole('button', { name: copy[locale].openConnections, exact: true })
-      .click()
+    await openWorkspaceSection(page, copy[locale].settings, copy[locale].connections)
+    await expect(bar.getByTestId('settings-section-integrations')).toHaveAttribute('aria-current', 'page')
     const inventory = page.getByTestId('connections-virtual-list')
     await expect(inventory).toContainText(managedName)
     await expect(inventory).toContainText(environmentName)

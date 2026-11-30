@@ -6,11 +6,8 @@ import {
   Database,
   FlaskConical,
   GitBranch,
-  KeyRound,
   Layers3,
-  Settings2,
   ShieldAlert,
-  Users,
   Workflow,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -37,10 +34,6 @@ const SECTION_ICONS: Partial<Record<ActiveTab, ReactNode>> = {
   reasoning: <GitBranch size={14} />,
   multiAgent: <Layers3 size={14} />,
   reports: <BarChart3 size={14} />,
-  operations: <Settings2 size={14} />,
-  credentials: <KeyRound size={14} />,
-  members: <Users size={14} />,
-  marketplace: <Boxes size={14} />,
 }
 
 export function WorkspaceSectionNav({

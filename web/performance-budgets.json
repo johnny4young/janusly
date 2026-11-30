@@ -37,7 +37,7 @@
       "assets": [
         "workflow-workspace.js"
       ],
-      "maxGzipKiB": 16.4
+      "maxGzipKiB": 16.5
     },
     "eagerCss": {
       "label": "Eager stylesheet",
@@ -106,7 +106,7 @@
     "CanvasWorkspace.js": 58.89,
     "catalog-en.js": 47,
     "catalog-es.js": 52.29,
-    "CommandPalette.js": 6.11,
+    "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
     "ExperimentsPanel.css": 1.05,
@@ -129,10 +129,10 @@
     "MemoryGovernancePanel.js": 0.83,
     "MultiAgentTimeline.css": 1.06,
     "MultiAgentTimeline.js": 1.78,
-    "OperationsPage.css": 1.36,
-    "OperationsPage.js": 6.56,
+    "OperationsPage.css": 0.47,
+    "OperationsPage.js": 5.15,
     "PermissionGrantsPanel.css": 0.88,
-    "PermissionGrantsPanel.js": 3.2,
+    "PermissionGrantsPanel.js": 3.56,
     "PlaybookMatchCard.js": 0.95,
     "PlaybookPromotionCard.js": 1.25,
     "PublishRequestDetail.js": 3.43,
@@ -165,6 +165,8 @@
     "ScheduleHistoryPanel.js": 1.96,
     "schemas.js": 17.88,
     "ScimDirectorySettingsPanel.js": 2.41,
+    "SettingsSectionBar.css": 0.5,
+    "SettingsSectionBar.js": 0.72,
     "ShortcutsModal.css": 0.74,
     "ShortcutsModal.js": 1.07,
     "SlackInteractionsPanel.css": 0.46,

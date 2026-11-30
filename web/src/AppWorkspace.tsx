@@ -159,7 +159,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
   const section = workspaceSectionForTab(activeTab)
   const destinationLabel = t(destination.labelKey)
   const settingsPane = useRouteOpsSection()
-  const sectionLabel = activeTab === 'operations' && settingsPane && settingsPane !== 'overview'
+  const sectionLabel = activeTab === 'operations' && settingsPane
     ? t(`operations.section.${settingsPane}.label`)
     : section ? t(section.labelKey) : null
   const environmentLabel = header.environment === 'production'
@@ -250,8 +250,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           ) : (
             <div
               data-layout="contextual"
-              data-width={(activeTab === 'operations' && settingsPane === 'agents') || runPage ? 'wide' : undefined}
-              data-page={runPage ? 'run' : undefined}
+              data-page={runPage ? 'run' : destination.id === 'settings' ? 'settings' : undefined}
             >
               {rightPanelElement}
             </div>

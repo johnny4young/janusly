@@ -39,11 +39,7 @@ export type WriteKeysFocus =
 
 const KINDS = ['mcp', 'agent', 'client'] as const
 type Kind = typeof KINDS[number]
-const COLUMNS = [
-  { step: 1, label: 'writeKeys.column.server' },
-  { step: 2, label: 'writeKeys.column.organization' },
-  { step: 3, label: 'writeKeys.column.actor' },
-] as const
+const COLUMNS = ['writeKeys.column.server', 'writeKeys.column.organization', 'writeKeys.column.actor'] as const
 const WRITE_KEY_TAGS = [PLATFORM_TAG, 'org-config', 'agent-clients', 'mcp', 'workflows'] as const
 const LISTED = 2
 
@@ -62,10 +58,6 @@ function Key({ on, label, detail, testId }: KeyState & { testId: string }) {
       </span>
     </div>
   )
-}
-
-function Step({ n }: { n: number }) {
-  return <span className="we-write-keys__step" aria-hidden="true">{n}</span>
 }
 
 /** A setting name that may wrap only after its underscores. */
@@ -172,6 +164,7 @@ export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?:
   const [busy, setBusy] = useState(false)
 
   if (load.kind === 'forbidden') return null
+  const [server, organization, actor] = COLUMNS.map(column => t(column))
 
   const save = async (write: () => Promise<void>): Promise<boolean> => {
     setBusy(true)
@@ -219,14 +212,13 @@ export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?:
           <thead>
             <tr>
               <th scope="col">{t('writeKeys.column.kind')}</th>
-              {COLUMNS.map(column => <th key={column.step} scope="col"><Step n={column.step} />{t(column.label)}</th>)}
+              {[server, organization, actor].map(label => <th key={label} scope="col">{label}</th>)}
               <th scope="col">{t('writeKeys.column.result')}</th>
             </tr>
           </thead>
           <tbody>
             {KINDS.map(kind => {
               const row = load.data[kind]
-              const [server, organization, actor] = COLUMNS.map(column => `${column.step} · ${t(column.label)}`)
               const consentLabel = t(`writeKeys.consent.${kind}.${row.consent.on ? 'on' : 'off'}`)
               const scoped = scopedKey(load.data, kind, focus, t)
               const result = scoped?.result ?? row.result
@@ -297,7 +289,7 @@ export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?:
   )
 }
 
-/** Key 4: built-in tools that wait for a person before every call, from anyone. */
+/** Built-in tools that wait for a person before every call, from anyone. */
 function ApprovalRow({ tools, canEdit, busy, onChange }: {
   tools: readonly string[]
   canEdit: boolean
@@ -332,7 +324,7 @@ function ApprovalRow({ tools, canEdit, busy, onChange }: {
   return (
     <tr className="we-write-keys__approval" data-testid="write-keys-row-approval">
       <th scope="row">
-        <span className="we-write-keys__kind"><Step n={4} />{t('writeKeys.approval.label')}</span>
+        <span className="we-write-keys__kind">{t('writeKeys.approval.label')}</span>
       </th>
       <td colSpan={3}>
         <div className="we-write-keys__tools">

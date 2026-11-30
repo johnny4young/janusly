@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Settings has one section bar (Organization, Access, Agents & access,
+  Connections, AI configuration, Reliability, Usage, Infrastructure) with the
+  open section filled, in place of the Workspace / Connections / Team / Tools
+  tabs and the side list. Settings opens on its first section; "Find a setting"
+  is gone and Quick jump lists every section. Team, the Connections inventory
+  and Tools open from cards in Access and Connections and keep their links.
+  Agents & access uses the full width: "Can change" reads as verbs (start runs,
+  apply recovery…) with the exact tools in their tooltip, the write keys have no
+  column numbers, and the tools that always ask a person sit inline as amber
+  chips. Pages sit on a plain background without grid lines.
+
 - When Janusly AI cannot finish a workflow draft without an answer, it now
   asks a person instead of failing: `POST /v1/ai/workflow-proposals` returns
   202 with a handoff holding its question, the question appears in
