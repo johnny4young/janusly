@@ -18,7 +18,6 @@ vi.mock('./DeadLettersPanel', () => ({
 }))
 vi.mock('./RunExplainChat', () => ({ RunExplainChat: () => null }))
 vi.mock('./UsageSummaryCard', () => ({ UsageSummaryCard: () => null }))
-vi.mock('./RunStreamChip', () => ({ RunStreamChip: () => <span>Live</span> }))
 vi.mock('./ReplayLabDialog', () => ({ ReplayLabDialog: () => null }))
 vi.mock('./ReplayLabForkDialog', () => ({ ReplayLabForkDialog: () => null }))
 vi.mock('./ReportDeliveryDialog', () => ({ ReportDeliveryDialog: () => <div role="dialog" aria-label="Send run report" /> }))
@@ -209,12 +208,35 @@ describe('<RunsPanel /> observability', () => {
     expect(screen.getByTestId('run-overview')).toHaveTextContent('Billing recovery')
     expect(screen.getByTestId('run-overview').querySelector('[data-status="failed"]')).toHaveTextContent('Needs attention')
     expect(screen.getByTestId('run-overview')).toHaveTextContent('5s')
-    expect(screen.getByRole('button', { name: 'Copy trace ID' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Copy trace ID/ })).toHaveTextContent('trace-ab')
     expect(screen.getByTestId('run-trigger-input')).toHaveTextContent('inv-42')
   })
 
-  it('keeps the data row and every run action in the sheet header', () => {
-    const onClose = vi.fn()
+  it('says how long is left for a person to decide in the header status', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2026-11-30T10:04:24Z'))
+    try {
+      render(
+        <RunsPanel
+          {...handlers}
+          activeRunId="run-waiting"
+          workflows={[]}
+          runs={[{ id: 'run-waiting', status: 'running', createdAt: '2026-11-30T10:02:10Z' }]}
+          runNodes={[{
+            nodeId: 'refund', status: 'waiting',
+            stateJson: { waiting: { kind: 'approval', deadlineAt: '2026-11-30T10:22:00Z' } },
+          }]}
+          usage={{}}
+          renderSheet={({ header }) => header}
+        />,
+      )
+      expect(screen.getByTestId('run-sheet-status')).toHaveTextContent('Waiting on a person · 18 minutes left')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the data row and every run action in the sheet header, each named by its text', () => {
     const dropped = vi.fn()
     render(
       <RunsPanel
@@ -232,7 +254,6 @@ describe('<RunsPanel /> observability', () => {
         }]}
         runNodes={[]}
         usage={{}}
-        onClose={onClose}
         renderSheet={({ header, overview }) => {
           dropped(overview)
           return header
@@ -241,7 +262,7 @@ describe('<RunsPanel /> observability', () => {
     )
 
     const header = screen.getByTestId('run-overview')
-    for (const fact of ['Status', 'Duration', 'Started', 'Version reference', 'Trace ID', 'Run ID']) {
+    for (const fact of ['run run-1234', 'Version', 'Mode', 'Production', 'Elapsed', 'Trace']) {
       expect(header).toHaveTextContent(fact)
     }
     expect(screen.getByTestId('run-sheet-status')).toHaveTextContent('Done')
@@ -250,8 +271,10 @@ describe('<RunsPanel /> observability', () => {
     expect(screen.getByTestId('run-sheet-send')).toHaveAccessibleName(/run-1234567890/)
     fireEvent.click(screen.getByTestId('run-sheet-source-run'))
     expect(handlers.onOpenRun).toHaveBeenCalledWith('source-run-id-1')
-    fireEvent.click(screen.getByTestId('run-sheet-close'))
-    expect(onClose).toHaveBeenCalledTimes(1)
+    // No action is an icon alone.
+    for (const button of header.querySelectorAll('.we-run-overview__actions button')) {
+      expect(button.textContent?.trim()).not.toBe('')
+    }
     // Outputs belong to the overview slot, and a finished run offers no cancel.
     expect(header).not.toHaveTextContent('Workflow output')
     expect(screen.queryByRole('button', { name: 'Cancel run' })).not.toBeInTheDocument()
@@ -335,20 +358,18 @@ describe('<RunsPanel /> observability', () => {
       />,
     )
 
-    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Needs a person')
+    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('This run is waiting at the Approve refund step')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveAttribute('data-wait-kind', 'approval')
-    expect(screen.getByTestId('waiting-step-approve_refund').querySelector('.we-pill')).toHaveAttribute('data-tone', 'warning')
-    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Approve refund')
+    expect(screen.getByRole('heading', { name: 'Approve refund' })).toBeInTheDocument()
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Check the evidence')
     expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Responsible: operator-1')
     expect(screen.getByTestId('waiting-deadline-approve_refund')).toHaveAttribute('data-tone', 'fresh')
     expect(within(screen.getByTestId('waiting-deadline-approve_refund')).getByRole('img', { name: '2 minutes left' })).toBeInTheDocument()
     expect(screen.getByTestId('waiting-step-approve_refund')).not.toHaveTextContent('Decision due in')
-    expect(screen.getByTestId('waiting-step-approve_refund')).toHaveTextContent('Escalates to operator-2 if unanswered')
+    expect(screen.getByTestId('waiting-deadline-sentence-approve_refund')).toHaveTextContent(/^If nobody decides by .+, it goes to operator-2\.$/)
     expect(screen.getByRole('button', { name: 'Approve and resume' })).toBeInTheDocument()
-    expect(screen.getByTestId('waiting-step-cooldown')).toHaveTextContent('Timer')
+    expect(screen.getByTestId('waiting-step-cooldown')).toHaveTextContent('Waiting for a timer')
     expect(screen.getByTestId('waiting-step-cooldown')).toHaveAttribute('data-wait-kind', 'timer')
-    expect(screen.getByTestId('waiting-step-cooldown').querySelector('.we-pill')).toHaveAttribute('data-tone', 'warning')
     expect(screen.getByTestId('waiting-step-cooldown')).toHaveTextContent('Wakes in')
     expect(screen.getByRole('button', { name: 'Resume now' })).toBeInTheDocument()
     expect(screen.getByTestId('waiting-step-child_flow')).toHaveTextContent('Resumes automatically when the subworkflow finishes')
@@ -383,12 +404,9 @@ describe('<RunsPanel /> observability', () => {
 
     const card = screen.getByTestId('waiting-step-snooze')
     expect(card).toHaveAttribute('data-wait-kind', 'tool_approval')
-    expect(card).toHaveTextContent('Needs a person')
-    expect(screen.getByTestId('tool-approval-tool-snooze')).toHaveTextContent('pagerduty.incident.snooze')
-    expect(screen.getByTestId('tool-approval-params-snooze')).toHaveTextContent('"incident_id": "Q1X2YZ"')
-    expect(screen.getByTestId('tool-approval-params-snooze')).toHaveTextContent('[REDACTED]')
-    expect(screen.getByTestId('tool-approval-masked-snooze')).toHaveTextContent('Hidden values in this call: token')
-    expect(screen.getByTestId('tool-approval-policy-snooze')).toHaveTextContent('Self-approvalNot allowed')
+    expect(screen.getByTestId('tool-approval-tool-snooze')).toHaveTextContent('Approve pagerduty.incident.snooze?')
+    expect(screen.getByTestId('tool-approval-params-snooze')).toHaveTextContent('pagerduty.incident.snooze { "incident_id": "Q1X2YZ"')
+    expect(within(screen.getByTestId('tool-approval-params-snooze')).getByTitle('Hidden value')).toHaveTextContent('"[REDACTED]"')
     expect(within(screen.getByTestId('waiting-deadline-snooze')).getByRole('img', { name: '2 minutes left' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve and resume' })).not.toBeInTheDocument()
 

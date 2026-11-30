@@ -179,7 +179,7 @@ async function openRunFromHistory(page: Page, contract: LocaleContract, runId: s
     const card = history.getByRole('article').filter({ hasText: prefix }).first()
     if (await card.isVisible().catch(() => false)) {
       await card.locator('button.list-card-row').click()
-      await expect(page.getByTestId('run-overview')).toContainText(runId.slice(0, 12))
+      await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
       return
     }
     const reachedEnd = await history.evaluate((element, rowOffset) => {

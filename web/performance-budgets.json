@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 702.7,
+  "artifactGzipKiB": 709.4,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 651.4
+    "maxGzipKiB": 657.8
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -79,7 +79,7 @@
   },
   "baselineGzipKiB": {
     "ActivityRecoveryDetail.js": 2.68,
-    "ActivityWorkspace.css": 1.02,
+    "ActivityWorkspace.css": 1.15,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
     "AgentClientDialogs.js": 3.16,
@@ -157,10 +157,10 @@
     "RunExplainChat.css": 0.74,
     "RunExplainChat.js": 4.86,
     "RunInputDialog.js": 3.26,
-    "RunsPanel.css": 2.99,
-    "RunsPanel.js": 25.7,
+    "RunsPanel.css": 3.76,
+    "RunsPanel.js": 26.51,
     "RunWorkspace.css": 0.77,
-    "RunWorkspace.js": 1.97,
+    "RunWorkspace.js": 2.43,
     "ScheduleHistoryPanel.css": 0.71,
     "ScheduleHistoryPanel.js": 1.96,
     "schemas.js": 17.88,

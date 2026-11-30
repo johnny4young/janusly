@@ -209,6 +209,9 @@ test('operator loop against Go: redrive and approve through the real UI', async 
     await expect(page.getByTestId('failed-node-call')).toBeHidden({ timeout: 15_000 })
 
     // ── T-065: approve and resume from the run panel ──────────────────
+    // A run opens as its own page; its breadcrumb leads back to the list.
+    await page.getByTestId('workspace-breadcrumb-section').click()
+    await expect(page.getByTestId('activity-workspace')).toBeVisible()
     await page.getByTestId(`activity-row-run:${gateRunId}`).click()
     await expect(page.getByTestId('waiting-step-gate')).toBeVisible()
     await page.getByRole('button', { name: 'Approve and resume' }).click()
@@ -324,7 +327,7 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   await page.getByTestId(`activity-row-run:${startedRunId}`).click()
   await expect(page.getByRole('button', { name: /Fill form/i })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: /Fill form/i }).click()
-  await expect(page.getByRole('heading', { name: 'Collect request details' })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Collect request details' })).toBeVisible()
   await page.getByLabel('requester').fill('Ada')
   await page.getByLabel('reason').fill('PTO request')
   await page.getByRole('button', { name: /Submit form/i }).click()

@@ -134,6 +134,8 @@ describe('useRunCommands status projection boundary', () => {
     const opts = options()
     const { result } = renderHook(() => useRunCommands(opts, { validateWorkflow: vi.fn(async () => true) }))
     await act(async () => { await result.current.openRun('requested') })
+    // The URL keeps naming the run on screen.
+    expect(window.location.hash).toBe('#/runs/kept')
     expect(useWorkflowStore.getState().runId).toBe('kept')
     expect(useWorkflowStore.getState().runNodes).toEqual([{ nodeId: 'work', status: 'running' }])
     expect(opts.projectRunSummary).not.toHaveBeenCalled()
@@ -153,6 +155,23 @@ describe('useRunCommands status projection boundary', () => {
       await opening
     })
     expect(useWorkflowStore.getState().runNodes).toEqual([{ nodeId: 'collect', status: 'waiting' }])
+  })
+
+  it('leaves a run closed when Back or Forward moved its page while it loaded', async () => {
+    useWorkflowStore.setState({ runId: 'shown', runNodes: [] })
+    let resolveRun!: (value: unknown) => void
+    vi.mocked(api).mockImplementation(() => new Promise(resolve => { resolveRun = resolve }))
+    const { result } = renderHook(() => useRunCommands(options(), { validateWorkflow: vi.fn(async () => true) }))
+    let opening!: Promise<void>
+    act(() => { opening = result.current.openRun('late') })
+    expect(window.location.hash).toBe('#/runs/late')
+    window.history.replaceState(null, '', '/#/runs/shown')
+    await act(async () => {
+      resolveRun(runView({ run: { id: 'late' }, nodes: [] }))
+      await opening
+    })
+    expect(useWorkflowStore.getState().runId).toBe('shown')
+    expect(window.location.hash).toBe('#/runs/shown')
   })
 
   it('does not consume the older-events cursor after an invalid page', async () => {

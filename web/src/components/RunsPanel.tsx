@@ -1,10 +1,9 @@
 /**
  * Right-side Runs tab body. Renders:
- *  - Run sheet header: identity, actions and the data row.
+ *  - Run sheet header (`RunSheetHeader`) and the decision a waiting run asks for (`RunDecisionPanel`).
  *  - Metric strip (shared VitalSignsStrip): total / active / done / failed.
  *  - Trigger input and workflow output of the active run.
  *  - Usage summary card (per-org cost/quota breakdown).
- *  - Classified paused-node cards with safe resume actions.
  *  - Failed-nodes action cards (per-node retry).
  *  - Fork-eligible nodes action cards (per-node Lab fork).
  *  - DeadLettersPanel.
@@ -16,18 +15,17 @@
  * - `RightPanel.tsx` (mounted in the runs branch of the dispatcher).
  */
 
-import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, CheckCircle2, CircleX, Copy, Download, FlaskConical, GitBranch, ListChecks, Send, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Activity, CheckCircle2, CircleX, GitBranch, ListChecks } from 'lucide-react'
 import type { RunEvent, RunNode, RunSummary, SavedWorkflow } from '../types'
 import { isOpenRunStatus, isTerminalRunStatus } from '@/lib/status'
-import { formatCompactDuration, formatStatusLabel, formatNodeDuration } from '../constants'
-import { downloadFromApi } from '../api'
+import { formatCompactDuration, formatNodeDuration } from '../constants'
 import { useWorkflowStore } from '../store'
-import { getResolvedLocale, useT } from '../i18n'
+import { useT } from '../i18n'
 import { DeadLettersPanel } from './DeadLettersPanel'
 export { DeadLetterCloseDialog } from './DeadLetterCloseDialog'
 export { RerunStepDialog } from './RerunStepDialog'
-export { ToolApprovalDetails }
+export { ToolApprovalDetails } from './ToolApprovalDetails'
 export { RunExplainChat } from './RunExplainChat'
 export { HumanFormDialog } from './HumanFormDialog'
 import { HumanFormDialog } from './HumanFormDialog'
@@ -36,17 +34,14 @@ import { ReplayLabForkDialog } from './ReplayLabForkDialog'
 import { ReportDeliveryDialog } from './ReportDeliveryDialog'
 import { PanelChrome } from './panel-primitives'
 import { UsageSummaryCard } from './UsageSummaryCard'
-import { RunStreamChip } from './RunStreamChip'
 import { VitalSignsStrip, withSeverityLabels, type VitalSignsTile } from './VitalSignsStrip'
 import { pickErrorMessage } from './recovery-dialog/recovery-dialog-model'
-import { getRunFinishedAt, getRunTerminalAt, getRunTriggerInput, getRunWaitingInfo, getRunWorkflowIdentity, getToolApprovalRequest, readHumanFormWaiting, type RunWaitKind, type ToolApprovalDecision } from '../run-observability'
+import { getRunFinishedAt, getRunStepTitles, getRunTerminalAt, getRunTriggerInput, readHumanFormWaiting, type ToolApprovalDecision } from '../run-observability'
 import { RunHistoryList } from './RunHistoryList'
-import { ToolApprovalDetails } from './ToolApprovalDetails'
-import { ValidationEvidencePill } from './ValidationEvidencePill'
-import { SemanticOutcomePill } from './SemanticOutcomePill'
+import { RunDecisionPanel } from './RunDecisionPanel'
+import { RunSheetHeader } from './RunSheetHeader'
 import './RunsPanel.css'
 import { Button } from './ui/Button'
-import { DeadlineRing } from './ui/DeadlineRing'
 
 export type RunsPanelProps = {
   mode?: 'runs' | 'recovery'
@@ -74,9 +69,8 @@ export type RunsPanelProps = {
   canUseRecovery?: boolean
   canReadAutoHealing?: boolean
   canDecideAutoHealing?: boolean
-  onClose?: () => void
   /** Lays out the sheet: the host places the header and overview between its tabs. */
-  renderSheet?: (parts: { header: ReactNode; overview: ReactNode }) => ReactNode
+  renderSheet?: (parts: { header: ReactNode; overview: ReactNode; decision: ReactNode }) => ReactNode
 }
 
 type SubmitHumanFormResult = string[] | undefined
@@ -88,23 +82,6 @@ type SubmitHumanFormHandler = (
   input: unknown,
   resumeToken: string,
 ) => SubmitHumanFormResult | SubmitHumanFormPromise
-
-function waitKindLabelKey(kind: RunWaitKind): string {
-  return `rightPanel.runs.waitKind.${kind}`
-}
-
-function waitActionLabelKey(kind: RunWaitKind): string {
-  if (kind === 'approval') return 'rightPanel.runs.approveAndResume'
-  if (kind === 'timer') return 'rightPanel.runs.resumeNow'
-  if (kind === 'webhook') return 'rightPanel.runs.resumeManually'
-  return 'rightPanel.runs.resume'
-}
-
-function canResumeWaitingKind(kind: RunWaitKind): boolean {
-  // A child-run completion is the only safe resume signal for subworkflow
-  // waits. Manually advancing the parent would violate the join boundary.
-  return kind !== 'subworkflow'
-}
 
 export function RunsPanel({
   mode = 'runs',
@@ -132,11 +109,11 @@ export function RunsPanel({
   canUseRecovery = true,
   canReadAutoHealing = true,
   canDecideAutoHealing = true,
-  onClose,
   renderSheet,
 }: RunsPanelProps) {
   const { t } = useT()
-  const waitingNodes = runNodes.filter(node => node.status === 'waiting')
+  // Stable between clock ticks, so the memoized decision panel skips them.
+  const waitingNodes = useMemo(() => runNodes.filter(node => node.status === 'waiting'), [runNodes])
   const failedNodes = runNodes.filter(node => node.status === 'failed')
   const completedRuns = runs.filter(run => run.status === 'succeeded').length
   const activeRuns = runs.filter(run => isOpenRunStatus(run.status)).length
@@ -144,7 +121,10 @@ export function RunsPanel({
   const [activeHumanFormNodeId, setActiveHumanFormNodeId] = useState<string | null>(null)
   const [humanFormErrors, setHumanFormErrors] = useState<string[]>([])
   const [humanFormSubmitting, setHumanFormSubmitting] = useState(false)
-  const addToast = useWorkflowStore(state => state.addToast)
+  const openForm = useCallback((nodeId: string) => {
+    setHumanFormErrors([])
+    setActiveHumanFormNodeId(nodeId)
+  }, [])
   const userId = useWorkflowStore(state => state.userId)
   const setActiveTab = useWorkflowStore(state => state.setActiveTab)
   // Replay Lab source — set when the operator clicks "Open in Lab" from
@@ -167,9 +147,10 @@ export function RunsPanel({
 
   // Cancellable when the active run is in a non-terminal status.
   const activeRun = activeRunId ? runs.find(run => run.id === activeRunId) : null
-  const activeRunTraceId = activeRun?.traceId ?? null
-  const activeRunIdentity = activeRun ? getRunWorkflowIdentity(activeRun) : null
   const activeRunInput = activeRun ? getRunTriggerInput(activeRun) : undefined
+  // Keyed on the snapshot, so a polled summary leaves the memoized decision alone.
+  const activeRunSnapshot = activeRun?.inputJson
+  const stepTitle = useMemo(() => getRunStepTitles({ inputJson: activeRunSnapshot }), [activeRunSnapshot])
   const activeRunFinishedAt = getRunTerminalAt(runEvents) ?? getRunFinishedAt(runNodes)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const shouldTickClock =
@@ -253,147 +234,37 @@ export function RunsPanel({
 
   const sheetHeader = !recoveryMode && activeRunId
     ? (
-        <section className="we-run-overview" data-testid="run-overview">
-          <div className="split-row we-run-overview__header">
-            <div className="we-run-overview__title">
-              <h2>{activeRunIdentity?.name ?? activeRunIdentity?.id ?? t('rightPanel.runs.activeRun')}</h2>
-              <RunStreamChip />
-            </div>
-            <div className="we-run-overview__actions">
-              {canStartRuns && activeRun && !activeRun.replayMode && isTerminalRunStatus(activeRun.status) && (
-                <Button
-                  size="sm"
-                  onClick={() => setLabSourceRun(activeRun)}
-                  data-testid="active-run-replay-in-lab"
-                >
-                  <FlaskConical size={12} aria-hidden="true" /> {t('rightPanel.runs.openInLab')}
-                </Button>
-              )}
-              {isActiveRunCancellable && (
-                <Button size="sm" onClick={() => onCancelActiveRun?.()}>
-                  {t('rightPanel.runs.cancelRun')}
-                </Button>
-              )}
-              {activeRun && (
-                <>
-                  <Button
-                    size="icon"
-                    onClick={async () => {
-                      try {
-                        await downloadFromApi(`/reports/run-explain?runId=${encodeURIComponent(activeRun.id)}`)
-                        addToast(t('rightPanel.runs.exportSuccess'), 'success')
-                      } catch (error) {
-                        addToast(error instanceof Error ? error.message : t('rightPanel.runs.exportFailed'), 'error')
-                      }
-                    }}
-                    aria-label={t('rightPanel.runs.exportAria', { id: activeRun.id })}
-                    title={t('rightPanel.runs.export')}
-                    data-testid="run-sheet-export"
-                  >
-                    <Download size={13} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    onClick={() => setDeliveryRun(activeRun)}
-                    aria-label={t('rightPanel.runs.sendAria', { id: activeRun.id })}
-                    title={t('rightPanel.runs.send')}
-                    data-testid="run-sheet-send"
-                  >
-                    <Send size={13} aria-hidden="true" />
-                  </Button>
-                </>
-              )}
-              {onClose && (
-                <Button
-                  size="icon"
-                  onClick={onClose}
-                  aria-label={t('common.close')}
-                  title={t('common.close')}
-                  data-testid="run-sheet-close"
-                >
-                  <X size={13} aria-hidden="true" />
-                </Button>
-              )}
-            </div>
-          </div>
-          <dl className="we-run-overview__facts">
-            <div>
-              <dt>{t('rightPanel.runs.status')}</dt>
-              <dd className="we-run-overview__status" data-testid="run-sheet-status">
-                {activeRun
-                  ? <span className="status-pill" data-status={activeRun.status}>{formatStatusLabel(activeRun.status)}</span>
-                  : t('rightPanel.runs.activeRunLoading')}
-                {activeRun?.outcomeStatus && (
-                  <SemanticOutcomePill status={activeRun.outcomeStatus} testId="active-run-semantic-outcome" />
-                )}
-                {activeRun?.replayMode === 'validation' && (
-                  <ValidationEvidencePill
-                    level={activeRun.validationEvidenceLevel}
-                    testId="active-run-validation-evidence"
-                  />
-                )}
-                {Boolean(activeRun?.inputJson?.draftTest) && (
-                  <span className="we-pill" data-tone="primary" data-testid="active-run-test-data">{t('testData.runBadge')}</span>
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>{t('rightPanel.runs.duration')}</dt>
-              <dd>{activeRunDuration ?? '—'}</dd>
-            </div>
-            <div>
-              <dt>{t('rightPanel.runs.startedAt')}</dt>
-              <dd>{activeRun?.createdAt ? new Date(activeRun.createdAt).toLocaleString(getResolvedLocale()) : '—'}</dd>
-            </div>
-            {activeRun?.workflowVersionId && (
-              <div>
-                <dt>{t('rightPanel.runs.versionRef')}</dt>
-                <dd><code title={activeRun.workflowVersionId}>{activeRun.workflowVersionId.slice(0, 12)}…</code></dd>
-              </div>
-            )}
-            {activeRunTraceId && (
-              <div className="we-run-overview__trace">
-                <dt>{t('rightPanel.runs.traceId')}</dt>
-                <dd>
-                  <code title={activeRunTraceId}>{activeRunTraceId.slice(0, 12)}…</code>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                   
-                   
-                    aria-label={t('rightPanel.runs.copyTrace')}
-                    title={t('rightPanel.runs.copyTrace')}
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(activeRunTraceId)
-                        addToast(t('rightPanel.runs.traceCopied'), 'success')
-                      } catch {
-                        addToast(t('rightPanel.runs.traceCopyFailed'), 'error')
-                      }
-                    }}
-                  >
-                    <Copy size={13} aria-hidden="true" />
-                  </Button>
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt>{t('rightPanel.runs.runId')}</dt>
-              <dd><code title={activeRunId}>{activeRunId.slice(0, 12)}…</code></dd>
-            </div>
-            {activeRun?.parentRunId && (
-              <div>
-                <dt>{t('replayLab.sourceRun')}</dt>
-                <dd>
-                  <Button size="sm" variant="ghost" data-testid="run-sheet-source-run" onClick={() => onOpenRun(activeRun.parentRunId as string)}>
-                    {activeRun.parentRunId.slice(0, 12)}…
-                  </Button>
-                </dd>
-              </div>
-            )}
-          </dl>
-        </section>
-    )
+        <RunSheetHeader
+          runId={activeRunId}
+          run={activeRun ?? null}
+          runNodes={runNodes}
+          duration={activeRunDuration}
+          userId={userId}
+          canOpenLab={Boolean(canStartRuns && activeRun && !activeRun.replayMode && isTerminalRunStatus(activeRun.status))}
+          cancellable={isActiveRunCancellable}
+          onCancel={() => onCancelActiveRun?.()}
+          onOpenLab={setLabSourceRun}
+          onSend={setDeliveryRun}
+          onOpenRun={onOpenRun}
+        />
+      )
+    : null
+
+  // Every run sheet asks the decision; the panel list only offers it in Recover.
+  const showDecision = recoveryMode || renderSheet !== undefined
+  const decision = showDecision && waitingNodes.length > 0
+    ? (
+        <RunDecisionPanel
+          runId={activeRunId ?? ''}
+          nodes={waitingNodes}
+          userId={userId}
+          canStartRuns={canStartRuns}
+          onApproveNode={onApproveNode}
+          onOpenForm={openForm}
+          shortcuts={!recoveryMode}
+          stepTitle={stepTitle}
+        />
+      )
     : null
 
   const overview = (
@@ -430,155 +301,7 @@ export function RunsPanel({
         <UsageSummaryCard usage={usage} onRefreshPlatform={onRefreshPlatform} />
       )}
 
-      {showRunActions && waitingNodes.length > 0 && (
-        <section className="we-card action-card" data-testid="waiting-steps">
-          <div>
-            <strong>{t('rightPanel.runs.pausedTitle')}</strong>
-            <p className="helper-text">{t('rightPanel.runs.pausedDescription')}</p>
-          </div>
-          {waitingNodes.map(node => {
-            const form = readHumanFormWaiting(node)
-            const waiting = getRunWaitingInfo(node)
-            const toolApproval = getToolApprovalRequest(node)
-            const waitingSinceMs = waiting.waitingSince ? Date.parse(waiting.waitingSince) : Number.NaN
-            const wakeAtMs = waiting.wakeAt ? Date.parse(waiting.wakeAt) : Number.NaN
-            const waitDuration = Number.isFinite(waitingSinceMs) ? formatCompactDuration(Math.max(0, clockNow - waitingSinceMs)) : null
-            const wakeDuration = Number.isFinite(wakeAtMs) ? formatCompactDuration(Math.max(0, wakeAtMs - clockNow)) : null
-            const approvalOwnerCopy = waiting.assignee
-              ? waiting.timeoutState === 'escalated'
-                ? t('rightPanel.runs.approvalEscalated', {
-                  previous: waiting.escalatedFrom ?? t('rightPanel.runs.unassigned'),
-                  assignee: waiting.assignee,
-                })
-                : t('rightPanel.runs.approvalAssignee', { assignee: waiting.assignee })
-              : null
-            return (
-              <article key={node.nodeId} className="we-wait-card" data-wait-kind={waiting.kind} data-testid={`waiting-step-${node.nodeId}`}>
-                <div className="we-wait-card__head">
-                  <div>
-                    <div className="split-row">
-                      <span className="we-pill" data-tone="warning">{t(waitKindLabelKey(waiting.kind))}</span>
-                      <code>{node.nodeId}</code>
-                    </div>
-                    {toolApproval
-                      ? <strong data-testid={`tool-approval-tool-${node.nodeId}`}><code>{toolApproval.tool}</code></strong>
-                      : <strong>{waiting.title ?? t('rightPanel.runs.waitingStep', { nodeId: node.nodeId })}</strong>}
-                    {waiting.description && <p className="helper-text">{waiting.description}</p>}
-                  </div>
-                  {waiting.deadlineAt && waiting.timeoutState !== 'escalated' && (
-                    <DeadlineRing
-                      deadlineAt={waiting.deadlineAt}
-                      startedAt={waiting.waitingSince}
-                      now={clockNow}
-                      expiredLabel={t(waiting.onTimeout === 'auto_reject' ? 'deadline.expiredDenied' : 'rightPanel.runs.approvalDeadlineDue')}
-                      testId={`waiting-deadline-${node.nodeId}`}
-                    />
-                  )}
-                </div>
-                {toolApproval && <ToolApprovalDetails nodeId={node.nodeId} request={toolApproval} />}
-                {(waitDuration || wakeDuration || waiting.assignee || waiting.kind === 'approval') && (
-                  <div className="we-wait-card__timing">
-                    {waitDuration && <span>{t('rightPanel.runs.waitingFor', { duration: waitDuration })}</span>}
-                    {wakeDuration && (
-                      <span>{wakeAtMs <= clockNow
-                        ? t('rightPanel.runs.wakeDue')
-                        : t('rightPanel.runs.wakesIn', { duration: wakeDuration })}</span>
-                    )}
-                    {approvalOwnerCopy && (
-                      <span data-testid={`waiting-owner-${node.nodeId}`}>{approvalOwnerCopy}</span>
-                    )}
-                    {waiting.kind === 'approval' && (
-                      <span
-                        className="we-sr-only"
-                        data-testid={`waiting-owner-announcement-${node.nodeId}`}
-                        role="status"
-                        aria-live="polite"
-                        aria-atomic="true"
-                      >
-                        {waiting.timeoutState === 'escalated' ? approvalOwnerCopy : ''}
-                      </span>
-                    )}
-                    {waiting.onTimeout === 'escalate' && waiting.escalateTo && waiting.timeoutState !== 'escalated' && (
-                      <span>{t('rightPanel.runs.approvalEscalatesTo', { assignee: waiting.escalateTo })}</span>
-                    )}
-                  </div>
-                )}
-                {toolApproval ? (
-                  toolApproval.eligibleApprovers === 0 ? (
-                    <span className="helper-text" data-testid={`tool-approval-no-eligible-${node.nodeId}`}>{t('rightPanel.runs.toolApproval.noEligible')}</span>
-                  ) : canStartRuns && !(userId && toolApproval.requesterIds.includes(userId)) && (
-                    <div className="we-run-overview__actions">
-                      {(['approve', 'deny'] as const).map(decision => (
-                        <Button
-                          key={decision}
-                          size="sm"
-                          variant={decision === 'approve' ? 'primary' : 'danger'}
-                          data-testid={`tool-approval-${decision}-${node.nodeId}`}
-                          onClick={() => onApproveNode(node.nodeId, {
-                            approvalId: toolApproval.approvalId,
-                            paramsDigest: toolApproval.paramsDigest,
-                            decision,
-                          })}
-                        >
-                          {t(`rightPanel.runs.toolApproval.${decision}`)}
-                        </Button>
-                      ))}
-                    </div>
-                  )
-                ) : form && canStartRuns ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                 
-                  onClick={() => {
-                    setHumanFormErrors([])
-                    setActiveHumanFormNodeId(node.nodeId)
-                  }}
-                >
-                  {t('rightPanel.runs.fillForm', { nodeId: node.nodeId })}
-                </Button>
-                ) : canStartRuns && canResumeWaitingKind(waiting.kind) ? (
-                  <Button size="sm" variant={waiting.kind === 'approval' ? 'primary' : undefined} onClick={() => onApproveNode(node.nodeId)}>
-                    {t(waitActionLabelKey(waiting.kind), { nodeId: node.nodeId })}
-                  </Button>
-                ) : (
-                  <span className="helper-text">{t('rightPanel.runs.waitAutomatic')}</span>
-                )}
-              </article>
-            )
-          })}
-        </section>
-      )}
-
-      {showRunActions && activeHumanFormNode && activeHumanForm && (
-        <HumanFormDialog
-          key={activeHumanFormNode.nodeId}
-          title={activeHumanForm.title}
-          description={activeHumanForm.description}
-          schema={activeHumanForm.schema}
-          initialValues={activeHumanForm.initialValues}
-          serverErrors={humanFormErrors}
-          submitting={humanFormSubmitting}
-          onCancel={() => {
-            setActiveHumanFormNodeId(null)
-            setHumanFormErrors([])
-          }}
-          onSubmit={async (input) => {
-            setHumanFormSubmitting(true)
-            setHumanFormErrors([])
-            try {
-              const result = await onSubmitHumanForm(activeHumanFormNode.nodeId, input, activeHumanForm.resumeToken)
-              if (Array.isArray(result) && result.length > 0) {
-                setHumanFormErrors(result)
-                return
-              }
-              setActiveHumanFormNodeId(null)
-            } finally {
-              setHumanFormSubmitting(false)
-            }
-          }}
-        />
-      )}
+      {recoveryMode && decision}
 
       {showRunActions && failedNodes.length > 0 && (
         <section className="we-card action-card">
@@ -679,11 +402,41 @@ export function RunsPanel({
     </PanelChrome>
   )
 
-  if (recoveryMode) return overview
+  const formDialog = showDecision && activeHumanFormNode && activeHumanForm && (
+        <HumanFormDialog
+          key={activeHumanFormNode.nodeId}
+          title={activeHumanForm.title}
+          description={activeHumanForm.description}
+          schema={activeHumanForm.schema}
+          initialValues={activeHumanForm.initialValues}
+          serverErrors={humanFormErrors}
+          submitting={humanFormSubmitting}
+          onCancel={() => {
+            setActiveHumanFormNodeId(null)
+            setHumanFormErrors([])
+          }}
+          onSubmit={async (input) => {
+            setHumanFormSubmitting(true)
+            setHumanFormErrors([])
+            try {
+              const result = await onSubmitHumanForm(activeHumanFormNode.nodeId, input, activeHumanForm.resumeToken)
+              if (Array.isArray(result) && result.length > 0) {
+                setHumanFormErrors(result)
+                return
+              }
+              setActiveHumanFormNodeId(null)
+            } finally {
+              setHumanFormSubmitting(false)
+            }
+          }}
+        />
+  )
+  if (recoveryMode) return <>{overview}{formDialog}</>
 
   return (
     <>
-      {renderSheet ? renderSheet({ header: sheetHeader, overview }) : <>{sheetHeader}{overview}</>}
+      {renderSheet ? renderSheet({ header: sheetHeader, overview, decision }) : <>{sheetHeader}{overview}</>}
+      {formDialog}
 
       {labSourceRun && (
         <ReplayLabDialog

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
@@ -176,10 +177,27 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"id": session.ID, "agentClientName": session.AgentClientName, "runtime": session.Runtime,
 		})
 	}
+	origin, err := q.GetRunOrigin(ctx, store.GetRunOriginParams{OrgID: rc.OrgID, RunID: runID})
+	if err != nil {
+		return internalError()
+	}
+	names, err := actornames.Load(ctx, q, rc.OrgID, granted, []string{origin.StartedBy, origin.VersionSavedBy})
+	if err != nil {
+		return internalError()
+	}
+	var version any
+	if origin.Version > 0 {
+		var savedBy any
+		if origin.VersionSavedBy != "" {
+			savedBy = names.Actor(origin.VersionSavedBy)
+		}
+		version = map[string]any{"number": origin.Version, "savedBy": savedBy}
+	}
 	return httpkit.OK(map[string]any{
 		"run": map[string]any{
 			"id": run.ID, "status": run.Status, "workflowVersionId": run.WorkflowVersionID,
-			"parentRunId": optionalText(run.ParentRunID),
+			"parentRunId": optionalText(run.ParentRunID), "startedBy": names.RunEventActor(origin.StartedBy),
+			"triggerKind": optionalString(origin.TriggerKind), "version": version,
 		},
 		"nodes": views, "lanes": lanes, "totals": totals, "sessions": sessions,
 	})

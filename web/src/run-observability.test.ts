@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { getRunFinishedAt, getRunTerminalAt, getRunTriggerInput, getRunWaitingInfo, getRunWorkflowIdentity, getToolApprovalRequest, waitsForPerson } from './run-observability'
+import {
+  getRunFinishedAt, getRunStepTitles, getRunTerminalAt, getRunTriggerInput, getRunWaitingInfo, getRunWorkflowIdentity,
+  getToolApprovalRequest, nearestPersonDeadline, waitsForPerson,
+} from './run-observability'
+import type { RunNode, RunSummary } from './types'
 import { getRunWorkflowSnapshot } from './canvas-projections'
 
 describe('run observability projections', () => {
@@ -135,5 +139,32 @@ describe('waitsForPerson', () => {
     expect(waitsForPerson(node('waiting', { kind: 'timer' }))).toBe(false)
     expect(waitsForPerson(node('waiting', { kind: 'subworkflow' }))).toBe(false)
     expect(waitsForPerson(node('succeeded', { kind: 'approval' }))).toBe(false)
+  })
+})
+
+describe('step titles and person deadlines', () => {
+  it('names a step by its snapshot label, else by its id spelled as words', () => {
+    const title = getRunStepTitles({
+      id: 'r', status: 'running',
+      inputJson: { workflow: { nodes: [{ id: 'get_charge', label: ' Get charge ' }, { id: 'refund', label: '' }, 'junk'] } },
+    } as RunSummary)
+    expect(title('get_charge')).toBe('Get charge')
+    expect(title('refund')).toBe('Refund')
+    expect(title('notify-billing_team')).toBe('Notify billing team')
+    expect(title('callApiNow')).toBe('Call API now')
+    expect(title('__')).toBe('__')
+    expect(getRunStepTitles(null)('x_y')).toBe('X y')
+  })
+
+  it('takes the soonest deadline among waits a person decides, skipping escalated and timer waits', () => {
+    const wait = (nodeId: string, waiting: Record<string, unknown>): RunNode => ({ nodeId, status: 'waiting', stateJson: { waiting } })
+    expect(nearestPersonDeadline([
+      wait('timer', { kind: 'timer', wakeAt: '2026-11-30T10:01:00Z', deadlineAt: '2026-11-30T10:01:00Z' }),
+      wait('late', { kind: 'approval', deadlineAt: '2026-11-30T10:30:00Z' }),
+      wait('soon', { kind: 'tool_approval', deadlineAt: '2026-11-30T10:20:00Z' }),
+      wait('moved', { kind: 'approval', deadlineAt: '2026-11-30T10:05:00Z', timeoutState: 'escalated' }),
+      { nodeId: 'done', status: 'succeeded', stateJson: { waiting: { kind: 'approval', deadlineAt: '2026-11-30T10:02:00Z' } } },
+    ])).toBe('2026-11-30T10:20:00Z')
+    expect(nearestPersonDeadline([wait('open', { kind: 'approval' })])).toBeNull()
   })
 })

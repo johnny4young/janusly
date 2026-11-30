@@ -108,7 +108,11 @@ var runMapLane = closedObj(map[string]any{
 var runMap = closedObj(map[string]any{
 	"run": closedObj(map[string]any{
 		"id": str(), "status": runStatusSchema, "workflowVersionId": str(), "parentRunId": nullableString(),
-	}, "id", "status", "workflowVersionId", "parentRunId"),
+		"startedBy": runActivityActor, "triggerKind": nullableString(),
+		"version": nullable(closedObj(map[string]any{
+			"number": countT(), "savedBy": nullable(decisionActor),
+		}, "number", "savedBy")),
+	}, "id", "status", "workflowVersionId", "parentRunId", "startedBy", "triggerKind", "version"),
 	"nodes":  arr(runMapNode),
 	"lanes":  arr(runMapLane),
 	"totals": closedObj(map[string]any{"costUsd": num(), "tokens": countT()}, "costUsd", "tokens"),

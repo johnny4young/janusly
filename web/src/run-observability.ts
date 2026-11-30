@@ -12,6 +12,7 @@
  * - `inputJson.workflow` is treated as display context, never authorization.
  */
 
+import { identifierSentence } from './components/input-display-label'
 import type { JsonObject, RunEvent, RunNode, RunSummary, WorkflowInputSchemaShape } from './types'
 
 export type RunWorkflowIdentity = { id: string | null; name: string | null }
@@ -45,6 +46,20 @@ export function getRunWorkflowIdentity(run: RunSummary): RunWorkflowIdentity {
     id: readNonEmptyString(workflow?.id),
     name: readNonEmptyString(workflow?.name),
   }
+}
+
+/** A step's readable name: its label in the run's own snapshot, else its id spelled as words. */
+export function getRunStepTitles(run: Pick<RunSummary, 'inputJson'> | null | undefined): (nodeId: string) => string {
+  const nodes = asObject(asObject(run?.inputJson)?.workflow)?.nodes
+  const labels = new Map<string, string>()
+  if (Array.isArray(nodes)) {
+    for (const node of nodes) {
+      const id = readNonEmptyString(asObject(node)?.id)
+      const label = readNonEmptyString(asObject(node)?.label)
+      if (id && label) labels.set(id, label)
+    }
+  }
+  return nodeId => labels.get(nodeId) ?? identifierSentence(nodeId)
 }
 
 /** Trigger-time payload only; deliberately excludes the much larger workflow snapshot. */
@@ -139,6 +154,18 @@ export function isPersonWaitKind(kind: RunWaitKind): boolean {
 /** The step waits for a person's approval or answer, not a timer, webhook or child run. */
 export function waitsForPerson(node: RunNode): boolean {
   return node.status === 'waiting' && isPersonWaitKind(getRunWaitingInfo(node).kind)
+}
+
+/** The soonest deadline a person must meet across the run's waiting steps. */
+export function nearestPersonDeadline(nodes: readonly RunNode[]): string | null {
+  let nearest: { iso: string; ms: number } | null = null
+  for (const node of nodes) {
+    if (!waitsForPerson(node)) continue
+    const { deadlineAt, timeoutState } = getRunWaitingInfo(node)
+    const ms = deadlineAt ? Date.parse(deadlineAt) : Number.NaN
+    if (deadlineAt && timeoutState !== 'escalated' && Number.isFinite(ms) && (!nearest || ms < nearest.ms)) nearest = { iso: deadlineAt, ms }
+  }
+  return nearest?.iso ?? null
 }
 
 /** The exact call an approver decides on; null unless every binding field is present. */

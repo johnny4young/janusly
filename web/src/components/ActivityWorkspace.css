@@ -222,3 +222,8 @@
   .we-activity-cell-run { order: 1; }
   .we-activity-cell-time { order: 2; }
 }
+
+.we-run-page {
+  min-width: 0;
+  outline: none;
+}

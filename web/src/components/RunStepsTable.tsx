@@ -8,7 +8,7 @@ import { useT } from '../i18n'
 import { isTerminalRunStatus } from '../lib/status'
 import { agentActor, type Actor } from '../lib/actors'
 import { agentStepName, isAgentStepType } from '../run-map'
-import { waitsForPerson } from '../run-observability'
+import { getRunStepTitles, waitsForPerson } from '../run-observability'
 import { firstStart, projectRunSteps } from '../run-steps'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { LoadOlderEvents } from './LoadOlderEvents'
@@ -48,6 +48,7 @@ export function RunStepsTable({
   }, [events, nodes])
   const mapNodes = useMemo(() => new Map((snapshot?.map.nodes ?? []).map(node => [node.nodeId, node])), [snapshot])
   const rows = useMemo(() => new Map(nodes.map(node => [node.nodeId, node])), [nodes])
+  const title = useMemo(() => getRunStepTitles(run), [run])
 
   return (
     <div className="we-card we-run-steps" data-testid="run-steps-table">
@@ -83,14 +84,14 @@ export function RunStepsTable({
                 who = { kind: 'person', name: t('runWorkspace.steps.waitingForPerson'), monogram: null }
                 status = t('runWorkspace.steps.needsPerson')
               } else if (agent) {
-                who = agentActor(agentStepName(snapshot?.map, step.nodeId) ?? step.nodeId)
+                who = agentActor(agentStepName(snapshot?.map, step.nodeId) ?? title(step.nodeId))
                 if (step.status === 'succeeded' && !lease) status = t('runWorkspace.steps.doneReadOnly')
               }
               const error = step.status === 'failed' ? last?.error ?? null : null
               return (
                 <tr key={step.nodeId} data-testid={`run-step-${step.nodeId}`} data-needs-person={needsPerson || undefined}>
                   <th scope="row">
-                    <code title={step.nodeId}>{step.nodeId}</code>
+                    <span className="we-run-steps__name" title={step.nodeId}>{title(step.nodeId)}</span>
                     {lease && <span className="we-run-steps__write">{t('runWorkspace.steps.write')}</span>}
                     {error && <p className="we-run-steps__error" title={error}>{error}</p>}
                     {step.attempts.length > 1 && (

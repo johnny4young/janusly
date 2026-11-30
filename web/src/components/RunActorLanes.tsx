@@ -1,20 +1,21 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react'
 import { Bot } from 'lucide-react'
 
-import { contractApi } from '../api'
 import { formatCompactDuration } from '../constants'
 import { useNow } from '../hooks/useNow'
-import { useRunMap, useRunMapFailed } from '../hooks/useRunMap'
+import { useRunActivity } from '../hooks/useRunActivity'
+import { refreshRunMap, useRunMap, useRunMapFailed } from '../hooks/useRunMap'
 import { useT } from '../i18n'
+import type { Translate } from '../i18n/resources'
 import { getResolvedLocale } from '../i18n/runtime'
 import { sessionCan } from '../identity-context'
 import { actorFromId, actorFromView, actorName, agentActor, JANUSLY_AI, type Actor } from '../lib/actors'
 import { runtimeLabel } from '../lib/agent-sessions'
-import { isGetRunsRunIdActivityResponse } from '../lib/api-guards/operations/GetRunsRunIdActivity'
 import { isTerminalRunStatus } from '../lib/status'
 import { writeRoute } from '../lib/route'
-import { layoutActorLanes, projectActorLanes, type ActorLane, type LaneItem, type PlacedItem, type RunActivityEntry } from '../run-actor-lanes'
+import { layoutActorLanes, projectActorLanes, type ActorLane, type LaneItem, type PlacedItem } from '../run-actor-lanes'
 import { projectAgentLanes } from '../run-map'
+import { getRunStepTitles } from '../run-observability'
 import { useWorkflowStore } from '../store'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { useActorNames } from './agent-actors'
@@ -22,10 +23,9 @@ import { LoadOlderEvents } from './LoadOlderEvents'
 import { AgentLanes } from './RunAgentLanes'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
-import { DeadlineRing } from './ui/DeadlineRing'
+import { DeadlineRing, deadlineLeftLabel } from './ui/DeadlineRing'
 import './RunActorLanes.css'
 
-const EMPTY_ACTIVITY: RunActivityEntry[] = []
 const CLOCK_AXIS_MIN_MS = 2_000
 /** Rough pill width for a label, so short labels never truncate at small scales. */
 const CHAR_PX = 6.4
@@ -34,6 +34,10 @@ const EXTRA_PX: Partial<Record<LaneItem['kind'], number>> = { wait: 44, call: 14
 const NOW_LABEL_PX = 96
 /** Below this track width the wait pill drops its decider count. */
 const WAIT_META_MIN_PX = 380
+/** Run-scoped agent calls read as what they did; any other tool keeps its name. */
+const READABLE_CALLS = new Set(['runs.get', 'runs.status', 'runs.inspect', 'runs.output', 'runs.cancel', 'runs.start', 'dlq.redrive'])
+
+type StepTitle = (nodeId: string) => string
 
 /** The track's width in pixels, followed as the sheet resizes. */
 function useTrackWidth(): [number, (element: HTMLElement | null) => void] {
@@ -48,21 +52,6 @@ function useTrackWidth(): [number, (element: HTMLElement | null) => void] {
     return () => observer.disconnect()
   }, [element])
   return [width, setElement]
-}
-
-/** Agent calls and Ask answers about this run: refreshed with the run map while live, read once after. */
-function useRunActivity(runId: string, refreshKey: number | 'final' | undefined): readonly RunActivityEntry[] {
-  const [state, setState] = useState<{ runId: string; entries: RunActivityEntry[] } | null>(null)
-  useEffect(() => {
-    if (refreshKey === undefined) return
-    const controller = new AbortController()
-    contractApi('GET /runs/{runId}/activity', `/v1/runs/${encodeURIComponent(runId)}/activity`, undefined, {
-      signal: controller.signal,
-      guard: isGetRunsRunIdActivityResponse,
-    }).then(data => setState({ runId, entries: data.entries }), () => undefined)
-    return () => controller.abort()
-  }, [runId, refreshKey])
-  return state?.runId === runId ? state.entries : EMPTY_ACTIVITY
 }
 
 type RunActorLanesProps = {
@@ -83,7 +72,7 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
   const failed = useRunMapFailed(runId)
   const live = !isTerminalRunStatus(run?.status) && !isTerminalRunStatus(snapshot?.map.run.status)
   const now = useNow(live)
-  const activity = useRunActivity(runId, snapshot === null ? undefined : live ? snapshot.receivedAt : 'final')
+  const activity = useRunActivity(runId)
   const canReadMembers = useWorkflowStore(state => sessionCan(state.identityContext, 'members.read'))
   const names = useActorNames(canReadMembers)
   const idPrefix = useId()
@@ -98,14 +87,20 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
     events, nodes, map: snapshot?.map ?? null, activity, now,
   }), [run, snapshot, events, nodes, activity, now])
   const agentLanes = useMemo(() => projectAgentLanes(snapshot?.map.lanes ?? []), [snapshot])
+  const title = useMemo(() => getRunStepTitles(run), [run])
   const waitMeta = trackPx >= WAIT_META_MIN_PX
-  const labels = useMemo(() => new Map(timeline.lanes.flatMap(lane => lane.items.map(item => [item.key, itemText(item, lane.kind, names, t)]))), [timeline, names, t])
+  const labels = useMemo(() => new Map(timeline.lanes.flatMap(lane => lane.items.map(item => [item.key, itemText(item, lane.kind, names, t, title)]))), [timeline, names, t, title])
+  const metas = useMemo(() => new Map(waitMeta
+    ? timeline.lanes.flatMap(lane => lane.items.flatMap(item => {
+      const meta = waitMetaText(item, now, t)
+      return meta ? [[item.key, meta] as const] : []
+    }))
+    : []), [timeline, now, t, waitMeta])
   const { ticks, endMs, nowFraction, placed } = useMemo(() => layoutActorLanes(timeline, trackPx, item => {
-    const extra = waitMeta && item.kind === 'wait' && item.deciders !== null
-      ? t('runWorkspace.lanes.canDecide', { count: item.deciders }).length + 3
-      : 0
-    return ((labels.get(item.key) ?? '').length + extra) * CHAR_PX + PILL_PAD_PX + (EXTRA_PX[item.kind] ?? 0)
-  }), [timeline, labels, t, trackPx, waitMeta])
+    const meta = metas.get(item.key)
+    const chars = (labels.get(item.key) ?? '').length + (meta ? meta.length + 3 : 0)
+    return chars * CHAR_PX + PILL_PAD_PX + (EXTRA_PX[item.kind] ?? 0)
+  }), [timeline, labels, metas, trackPx])
 
   if (!snapshot && !failed) return <p className="we-card helper-text">{t('common.loading')}</p>
 
@@ -128,7 +123,12 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
 
   return (
     <div className="we-card we-actor-lanes" data-testid="run-actor-lanes" data-validation={timeline.validation || undefined}>
-      {failed && <p className="helper-text" role="alert" data-testid="run-agent-lanes-failed">{t('runWorkspace.lanes.loadFailed')}</p>}
+      {failed && (
+        <p className="helper-text we-actor-lanes__failed" role="alert" data-testid="run-agent-lanes-failed">
+          {t('runWorkspace.lanes.loadFailed')}
+          <Button size="sm" variant="ghost" onClick={() => refreshRunMap(runId)}>{t('common.retry')}</Button>
+        </p>
+      )}
       {(sessions.length > 0 || timeline.validation) && (
         <div className="we-actor-lanes__head">
           {timeline.validation && (
@@ -158,14 +158,14 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
         <ol className="we-actor-lanes__list" aria-label={t('runWorkspace.lanes.aria')}>
           {timeline.lanes.map((lane, index) => (
             <li key={lane.key} className="we-actor-lane" data-kind={lane.kind} data-testid={`run-lane-${lane.key}`}>
-              <LaneWho lane={lane} names={names} />
+              <LaneWho lane={lane} names={names} title={title} />
               <ul className="we-actor-lane__track" ref={index === 0 ? trackRef : undefined}>
                 {(placed[index] ?? []).map(entry => (
                   <LaneItemView
                     key={entry.item.key}
                     entry={entry}
                     labels={labels}
-                    waitMeta={waitMeta}
+                    meta={metas.get(entry.item.key) ?? null}
                     id={entry.item.kind === 'wait' ? waitId(entry.item.key) : undefined}
                     waitId={entry.item.kind === 'asksWrite' && entry.item.waitKey ? waitId(waitPill(entry.item.waitKey)?.item.key ?? entry.item.waitKey) : undefined}
                     onOpenDecision={onOpenDecision}
@@ -208,12 +208,22 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
 
 type Names = ReturnType<typeof useActorNames>
 
-function laneActor(lane: ActorLane, names: Names, t: ReturnType<typeof useT>['t']): Actor {
+/** Who can decide a wait and how long is left, after its label. */
+function waitMetaText(item: LaneItem, now: number, t: Translate): string | null {
+  if (item.kind !== 'wait') return null
+  const parts = [
+    item.deciders !== null ? t('runWorkspace.lanes.canDecide', { count: item.deciders }) : null,
+    deadlineLeftLabel(item.deadlineAt, now, t),
+  ].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+function laneActor(lane: ActorLane, names: Names, t: Translate, title: StepTitle): Actor {
   switch (lane.kind) {
     case 'system': return { kind: 'system', name: null, monogram: null }
     case 'people': return { kind: 'person', name: t('runWorkspace.lanes.people'), monogram: null }
     case 'ai': return JANUSLY_AI
-    case 'agent_step': return agentActor(lane.name ?? lane.id)
+    case 'agent_step': return agentActor(lane.name ?? title(lane.id))
     case 'agent': {
       const actor = actorFromId(lane.id, names, t)
       return lane.name ? { ...actor, name: lane.name } : actor
@@ -221,21 +231,21 @@ function laneActor(lane: ActorLane, names: Names, t: ReturnType<typeof useT>['t'
   }
 }
 
-function LaneWho({ lane, names }: { lane: ActorLane; names: Names }) {
+function LaneWho({ lane, names, title }: { lane: ActorLane; names: Names; title: StepTitle }) {
   const { t } = useT()
   return (
     <div className="we-actor-lane__who">
-      <ActorGlyph actor={laneActor(lane, names, t)} withName />
+      <ActorGlyph actor={laneActor(lane, names, t, title)} withName />
       {lane.role && <small>{t(`runWorkspace.lanes.role.${lane.role}`)}</small>}
     </div>
   )
 }
 
-function itemText(item: LaneItem, lane: ActorLane['kind'], names: Names, t: ReturnType<typeof useT>['t']): string {
+function itemText(item: LaneItem, lane: ActorLane['kind'], names: Names, t: Translate, title: StepTitle): string {
   switch (item.kind) {
-    case 'step': return item.nodeId
+    case 'step': return title(item.nodeId)
     case 'trigger': return item.source === 'engine' ? t('runWorkspace.lanes.started') : item.source
-    case 'next': return t('runWorkspace.lanes.next', { steps: item.nodeIds.join(', ') })
+    case 'next': return t('runWorkspace.lanes.next', { steps: item.nodeIds.map(title).join(', ') })
     case 'plan': return item.reads > 0 ? t('runWorkspace.lanes.plan', { count: item.reads }) : t('runWorkspace.lanes.step.planned')
     case 'asksWrite': return t('runWorkspace.lanes.asksWrite')
     case 'writeAttempt': return t('runWorkspace.lanes.writeAttempt')
@@ -246,9 +256,9 @@ function itemText(item: LaneItem, lane: ActorLane['kind'], names: Names, t: Retu
     }
     case 'wouldAsk': return t('runWorkspace.lanes.wouldAsk')
     case 'act': return lane === 'people'
-      ? t(`runWorkspace.lanes.act.${item.act}By`, { nodeId: item.nodeId ?? '', name: actorName(actorFromId(item.actorId, names, t), t) })
-      : t(`runWorkspace.lanes.act.${item.act}`, { nodeId: item.nodeId ?? '' })
-    case 'call': return item.tool
+      ? t(`runWorkspace.lanes.act.${item.act}By`, { nodeId: item.nodeId ? title(item.nodeId) : '', name: actorName(actorFromId(item.actorId, names, t), t) })
+      : t(`runWorkspace.lanes.act.${item.act}`, { nodeId: item.nodeId ? title(item.nodeId) : '' })
+    case 'call': return READABLE_CALLS.has(item.tool) ? t(`runWorkspace.lanes.call.${item.tool}`) : item.tool
     case 'answer': {
       if (!item.askedBy) return t('runWorkspace.lanes.answered')
       const asker = actorFromView(item.askedBy, names.userId, t)
@@ -259,10 +269,10 @@ function itemText(item: LaneItem, lane: ActorLane['kind'], names: Names, t: Retu
   }
 }
 
-function LaneItemView({ entry, labels, waitMeta, id, waitId, onOpenDecision }: {
+function LaneItemView({ entry, labels, meta, id, waitId, onOpenDecision }: {
   entry: PlacedItem
   labels: ReadonlyMap<string, string>
-  waitMeta: boolean
+  meta: string | null
   id?: string
   waitId?: string
   onOpenDecision: () => void
@@ -278,7 +288,7 @@ function LaneItemView({ entry, labels, waitMeta, id, waitId, onOpenDecision }: {
   const style = { left: `${entry.left * 100}%`, width: `${entry.width * 100}%` }
   const tone = 'status' in item ? item.status : undefined
   const dot = item.kind === 'call' || item.kind === 'act' || entry.compact
-  const tool = item.kind === 'call' || item.kind === 'step'
+  const tool = item.kind === 'call' && !READABLE_CALLS.has(item.tool)
   const body = (
     <>
       {dot && <span className="we-lane-item__dot" aria-hidden="true" />}
@@ -292,9 +302,7 @@ function LaneItemView({ entry, labels, waitMeta, id, waitId, onOpenDecision }: {
       )}
       <span className={entry.compact ? 'we-sr-only' : 'we-lane-item__label'}>
         {tool ? <code>{label}</code> : item.kind === 'wait' ? <b>{label}</b> : label}
-        {waitMeta && item.kind === 'wait' && item.deciders !== null && (
-          <span className="we-lane-item__meta">{t('runWorkspace.lanes.canDecide', { count: item.deciders })}</span>
-        )}
+        {meta && <span className="we-lane-item__meta">{meta}</span>}
       </span>
     </>
   )

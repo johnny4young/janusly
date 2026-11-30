@@ -30,6 +30,8 @@ import type { RunInputPreset } from './components/RunInputDialog'
 import { useWorkflowStore } from './store'
 import { useAppStore } from './hooks/useAppStore'
 import { useRouteSync } from './hooks/useRouteSync'
+import { focusActivityFeed, useRunPageRoute } from './hooks/useRunPageRoute'
+import { writeRoute } from './lib/route'
 import { useAppCommands } from './hooks/useAppCommands'
 import { useIdentityBootstrap } from './hooks/useIdentityBootstrap'
 import { useRunEventStream } from './hooks/useRunEventStream'
@@ -475,6 +477,8 @@ export default function App() {
     openRecoveryQueue(deadLetterId)
   }, [initialRecoveryDeepLink, openRecoveryQueue, tenantPermissions, tenantReady])
 
+  useRunPageRoute({ ready: tenantReady, activeTab, runId, openRun, clearActiveRun })
+
   const draftRecoveryOffered = useRef(false)
   useEffect(() => {
     if (!tenantReady || draftRecoveryOffered.current) return
@@ -491,6 +495,11 @@ export default function App() {
       item.runId === failedRunId && item.nodeId === nodeId && item.status === 'open'
     ))?.id)
   }, [deadLetters, openRecoveryQueue])
+  const closeRunPage = useCallback(() => {
+    writeRoute({ tab: 'runs' })
+    clearActiveRun()
+    focusActivityFeed()
+  }, [clearActiveRun])
   const openDlqCount = useMemo(() => deadLetters.filter(dlq => dlq.status === 'open').length, [deadLetters])
   // Waiting is a run-level posture. Semantic quarantine deliberately leaves
   // its source node succeeded, so node-only counting would report all-clear
@@ -712,6 +721,7 @@ export default function App() {
       onOpenHelp={openShortcuts}
       onOpenRecovery={openRecoveryQueue}
       onRecoverRunNode={recoverRunNode}
+      onCloseRun={closeRunPage}
       onReadinessResult={handleReadinessResult}
       onOpenPalette={() => setPaletteOpen(true)}
       onCloseShortcuts={closeShortcuts}

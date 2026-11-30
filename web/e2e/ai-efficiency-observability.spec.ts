@@ -152,7 +152,7 @@ async function openRunFromHistory(page: Page, runId: string, locale: Locale): Pr
   const card = history.getByRole('article').filter({ hasText: prefix }).first()
   await expect(card).toBeVisible()
   await card.locator('button.list-card-row').click()
-  await expect(page.getByTestId('run-overview')).toContainText(runId.slice(0, 12))
+  await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
   await page.getByTestId('run-workspace-tab-events').click()
 }
 

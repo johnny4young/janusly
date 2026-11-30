@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import type { RunMap } from '../run-map'
-import { mapNode, waitingLease } from '../test/run-lanes-fixture'
+import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { RunStepsTable } from './RunStepsTable'
 
@@ -34,7 +34,7 @@ const nodes: RunNode[] = [
 ]
 
 const map: RunMap = {
-  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
   nodes: [
     mapNode('get_charge', 'transform'), mapNode('triage', 'agent'), mapNode('notify', 'transform', null, { attempts: 0 }),
     mapNode('refund', 'tool', waitingLease(3)),
@@ -54,21 +54,23 @@ beforeEach(() => {
 
 describe('<RunStepsTable />', () => {
   it('lists each step with who ran it, its attempts, how long it took and its status', async () => {
-    render(<RunStepsTable runId="run-1" run={run('running')} events={events} nodes={nodes} />)
+    const labelled = run('running', { inputJson: { workflow: { nodes: [{ id: 'get_charge', type: 'transform', label: 'Get charge' }] } } })
+    render(<RunStepsTable runId="run-1" run={labelled} events={events} nodes={nodes} />)
 
     const table = await screen.findByRole('table', { name: 'Steps of this run' })
     expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Step', 'Who', 'Attempts', 'Took', 'Status'])
     const charge = screen.getByTestId('run-step-get_charge')
-    expect(charge).toHaveTextContent('get_chargeSYSystem1118msDone')
+    expect(charge).toHaveTextContent('Get chargeSYSystem1118msDone')
+    expect(within(charge).getByTitle('get_charge')).toHaveTextContent('Get charge')
     expect(await screen.findByTestId('run-step-status-triage')).toHaveTextContent('Done · read-only')
     expect(screen.getByTestId('run-step-triage')).toHaveTextContent('triage-agent')
     const refund = screen.getByTestId('run-step-refund')
     expect(refund).toHaveAttribute('data-needs-person', 'true')
-    expect(refund).toHaveTextContent('refundwrite')
+    expect(refund).toHaveTextContent('Refundwrite')
     expect(refund).toHaveTextContent('waiting for a person')
     expect(refund).toHaveTextContent(/1m 5\ds|1m 52s|1m \d+s/)
     expect(screen.getByTestId('run-step-status-refund')).toHaveTextContent('Needs a person')
-    expect(screen.getByTestId('run-step-notify')).toHaveTextContent('notify')
+    expect(screen.getByTestId('run-step-notify')).toHaveTextContent('Notify')
     expect(screen.getByTestId('run-step-notify')).toHaveTextContent('—')
     expect(screen.queryByTestId('run-step-rerun-get_charge')).not.toBeInTheDocument()
   })

@@ -2,6 +2,9 @@ import type { RunMap } from '../run-map'
 
 type MapNode = RunMap['nodes'][number]
 
+/** Who started a fixture run and the version it runs, as the map reports them. */
+export const RUN_ORIGIN = { startedBy: { kind: 'system', id: 'system:engine', name: null }, triggerKind: null, version: null } satisfies Pick<RunMap['run'], 'startedBy' | 'triggerKind' | 'version'>
+
 /** A manifest-complete run map node from the fields a lanes or steps test cares about. */
 export function mapNode(nodeId: string, type: string, writeLease: MapNode['writeLease'] = null, patch: Partial<MapNode> = {}): MapNode {
   return {

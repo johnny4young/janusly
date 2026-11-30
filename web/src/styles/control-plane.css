@@ -574,28 +574,12 @@
   overflow-wrap: anywhere;
 }
 
-.we-run-overview__trace .ui-button--icon {
-  height: 24px;
-  min-height: 24px;
-  min-width: 24px;
-  padding: 4px;
-  width: 24px;
-}
-
 .we-run-overview__payload .code-field {
   margin: 8px 0 0;
   max-height: 220px;
   overflow: auto;
   padding: 8px;
 }
-
-.we-wait-card .we-pill {
-  background: var(--we-surface-glass);
-  border: 1px solid var(--we-warning-border-30);
-  color: var(--we-warning-text);
-}
-
-.we-wait-card .helper-text { margin: 3px 0 0; }
 
 .we-failed-node {
   display: grid;

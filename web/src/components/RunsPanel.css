@@ -10,7 +10,37 @@
   gap: 12px;
 }
 
-.we-run-overview__header { align-items: flex-start; }
+.we-run-overview__header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  justify-content: space-between;
+}
+
+.we-run-overview__title {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.we-run-overview__title h2 {
+  color: var(--we-ink);
+  font-size: 28px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.we-run-overview__id {
+  color: var(--we-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  white-space: nowrap;
+}
 
 .we-run-overview__actions,
 .we-run-overview__status {
@@ -20,10 +50,41 @@
   gap: 6px;
 }
 
-.we-run-overview__trace dd {
+.we-run-overview > .we-run-overview__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 0;
+}
+
+.we-run-overview > .we-run-overview__facts > div {
   align-items: center;
+  background: transparent;
+  border: 0;
   display: flex;
   gap: 5px;
+  padding: 0;
+}
+
+.we-run-overview > .we-run-overview__facts dt {
+  color: var(--we-ink-soft);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.we-run-overview > .we-run-overview__facts dd {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  gap: 4px;
+}
+
+.we-run-overview__copy {
+  cursor: copy;
 }
 
 .we-run-overview__payloads {
@@ -36,38 +97,6 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 700;
-}
-
-.we-wait-card {
-  background: var(--we-warning-soft);
-  border: 1px solid var(--we-warning-border-30);
-  border-radius: 10px;
-  display: grid;
-  gap: 8px;
-  padding: 10px;
-}
-
-.we-wait-card__head {
-  align-items: flex-start;
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-}
-
-.we-wait-card__head > div {
-  display: grid;
-  flex: 1;
-  gap: 8px;
-  min-width: 0;
-}
-
-.we-wait-card__timing {
-  color: var(--we-warning-text);
-  display: flex;
-  flex-wrap: wrap;
-  font-size: 11px;
-  font-weight: 650;
-  gap: 6px 12px;
 }
 
 .we-failed-node__id {

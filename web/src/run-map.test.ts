@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { agentStepName, formatRunCost, isAgentStepType, laneStepLabel, liveElapsedMs, projectAgentLanes, projectRunMapOverlays, type RunMap, type RunMapSnapshot } from './run-map'
 import type { RunNode } from './types'
+import { RUN_ORIGIN } from './test/run-lanes-fixture'
 
 type MapNode = RunMap['nodes'][number]
 
@@ -19,7 +20,7 @@ function snapshot(nodes: MapNode[], status: RunMap['run']['status'] = 'running',
     runId: 'run-1',
     receivedAt: 1_000,
     map: {
-      run: { id: 'run-1', status, workflowVersionId: 'v1', parentRunId: null },
+      run: { id: 'run-1', status, workflowVersionId: 'v1', parentRunId: null, ...RUN_ORIGIN },
       nodes, lanes, totals: { costUsd: 0, tokens: 0 }, sessions: [],
     },
   }
@@ -141,7 +142,7 @@ describe('agent step helpers', () => {
   it('knows agent steps and names a single agent from its lane', () => {
     expect([isAgentStepType('agent'), isAgentStepType('multi_agent'), isAgentStepType('tool'), isAgentStepType(undefined)]).toEqual([true, true, false, false])
     const map = {
-      run: { id: 'r', status: 'running', workflowVersionId: 'v', parentRunId: null }, nodes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+      run: { id: 'r', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN }, nodes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
       lanes: [
         { nodeId: 'triage', kind: 'agent', truncated: false, steps: [{ type: 'agent.step.started', at: null }, { type: 'agent.started', at: null, name: 'triage-agent' }] },
         { nodeId: 'crew', kind: 'multi_agent', truncated: false, steps: [{ type: 'multi_agent.agent.started', at: null, name: 'Analyst' }] },

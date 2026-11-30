@@ -33,6 +33,7 @@ const copy = {
     evidence: 'Failure evidence',
     recoverStep: 'Recover this step',
     reviewWait: 'Review waiting step',
+    recentActivity: 'Recent activity',
   },
   es: {
     activity: 'Actividad',
@@ -42,6 +43,7 @@ const copy = {
     evidence: 'Evidencia del fallo',
     recoverStep: 'Recuperar este paso',
     reviewWait: 'Revisar paso en espera',
+    recentActivity: 'Actividad reciente',
   },
 } as const
 
@@ -272,14 +274,18 @@ for (const locale of ['en', 'es'] as const) {
 
     await page.getByTestId('activity-filter-all').click()
     await selectActivityRow(page, 'run', seeded.failedRunId)
-    await expect(page.getByTestId('run-overview')).toContainText(seeded.failedRunId.slice(0, 12))
+    await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', seeded.failedRunId)
     await expect(page.getByText(copy[locale].askJanusly, { exact: true })).toHaveCount(0)
     await page.getByTestId('run-workspace-tab-ask').click()
     await expect(page.getByText(copy[locale].askJanusly, { exact: true })).toBeVisible()
-    await expect(feed).toBeVisible()
+    // A run opens as its own page in place of the list, and its breadcrumb leads back.
+    await expect(page.getByTestId('run-page')).toBeVisible()
+    await expect(feed).toBeHidden()
     await expectAccessible(page, `${locale} Activity run detail`)
-    await page.getByTestId('activity-detail').scrollIntoViewIfNeeded()
     await capture(shell, `web-${locale}-activity-run-detail`)
+    await page.getByTestId('workspace-breadcrumb-section').click()
+    await expect(feed).toBeVisible()
+    await expect(page.getByRole('heading', { name: copy[locale].recentActivity })).toBeFocused()
 
     await selectActivityRow(page, 'recovery', seeded.deadLetterId)
     const recoveryDetail = page.getByTestId('activity-recovery-detail')

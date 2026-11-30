@@ -235,3 +235,50 @@ func TestRunMapLaneReportsTruncation(t *testing.T) {
 		t.Fatalf("quiet lane: %v", quiet)
 	}
 }
+
+func TestRunMapNamesWhoStartedTheRunAndTheVersionItRuns(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	pool := testPool(t)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	starter, saver := "starter-"+suffix, "saver-"+suffix
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json, created_by) VALUES ($1, $2, $3, 7, '{}', $4)`,
+		"ver-"+suffix, h.org, "wf-"+suffix, saver)
+	ingested, manual, purged := "run-ingest-"+suffix, "run-manual-"+suffix, "run-purged-"+suffix
+	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, created_by, trigger_kind) VALUES
+		($1, $2, $3, $4, 'running', $5, 'webhook_received'), ($6, $2, 'ad-hoc', $4, 'running', $5, NULL),
+		($7, $2, 'ad-hoc', $4, 'running', $5, 'webhook_received')`,
+		ingested, h.org, "ver-"+suffix, "wf-"+suffix, starter, manual, purged)
+	exec(`INSERT INTO run_actors (run_id, node_id, role, actor) VALUES ($1, '', 'service', 'service-token:abcd1234')`, purged)
+	exec(`INSERT INTO run_events (id, run_id, org_id, type, payload, actor) VALUES ($1, $2, $3, 'run.started', '{}', 'service-token:abcd1234')`,
+		"start-"+suffix, ingested, h.org)
+
+	run := func(id string) map[string]any {
+		t.Helper()
+		res := h.call("GET", "/v1/runs/"+id+"/map", nil, "")
+		if res.status != 200 {
+			t.Fatalf("run map %s: %d %v", id, res.status, res.body)
+		}
+		return res.body["data"].(map[string]any)["run"].(map[string]any)
+	}
+	got := run(ingested)
+	if by := got["startedBy"].(map[string]any); by["kind"] != "system" || by["id"] != "service-token" || by["name"] != nil {
+		t.Fatalf("an ingest start shows the service token without its secret suffix: %v", by)
+	}
+	version, _ := got["version"].(map[string]any)
+	if got["triggerKind"] != "webhook_received" || version["number"] != 7.0 || version["savedBy"].(map[string]any)["id"] != saver {
+		t.Fatalf("trigger or version: %v", got)
+	}
+	got = run(manual)
+	if by := got["startedBy"].(map[string]any); by["kind"] != "person" || by["id"] != starter || got["version"] != nil || got["triggerKind"] != nil {
+		t.Fatalf("a run without a run.started event credits its creator and has no saved version: %v", got)
+	}
+	if by := run(purged)["startedBy"].(map[string]any); by["kind"] != "system" || by["id"] != "service-token" {
+		t.Fatalf("once retention purges run.started, a service token's run still names the token, not its caller: %v", by)
+	}
+}

@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import type { RunMap } from '../run-map'
-import { mapNode, waitingLease } from '../test/run-lanes-fixture'
+import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { RunActorLanes } from './RunActorLanes'
 
@@ -41,7 +41,7 @@ const nodes: RunNode[] = [
 
 function runMap(overrides: Partial<RunMap> = {}): RunMap {
   return {
-    run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+    run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
     nodes: [
       mapNode('get_charge', 'transform'), mapNode('triage', 'agent'), mapNode('notify', 'transform'),
       mapNode('refund', 'tool', waitingLease(3)),
@@ -64,7 +64,10 @@ const activity = {
   truncated: false,
 }
 
-const run = { id: 'run-1', status: 'running', createdAt: at(0), replayMode: null } as RunSummary
+const run = {
+  id: 'run-1', status: 'running', createdAt: at(0), replayMode: null,
+  inputJson: { workflow: { nodes: [{ id: 'get_charge', type: 'transform', label: 'Get charge' }] } },
+} as RunSummary
 
 function serve(map: RunMap | Error = runMap(), feed: unknown = activity) {
   vi.mocked(api).mockImplementation(async (path: string) => {
@@ -87,11 +90,14 @@ describe('<RunActorLanes />', () => {
     await screen.findByRole('list', { name: 'Actors in this run' })
     expect(await screen.findByTestId('run-lane-agent:agent:ops')).toHaveTextContent('ops-claudewatching')
     expect(screen.getByTestId('run-lane-system')).toHaveTextContent('webhook')
-    expect(screen.getByTestId('run-lane-system')).toHaveTextContent('get_charge')
-    expect(screen.getByTestId('run-lane-item-next')).toHaveTextContent('next: notify')
+    // Steps read by their label, or their id spelled as words; never the raw id.
+    expect(screen.getByTestId('run-lane-system')).toHaveTextContent('Get charge')
+    expect(screen.getByTestId('run-lane-system')).not.toHaveTextContent('get_charge')
+    expect(screen.getByTestId('run-lane-item-next')).toHaveTextContent('next: Notify')
     expect(screen.getByTestId('run-lane-step:triage')).toHaveTextContent('triage-agentin this run')
     expect(screen.getByTestId('run-lane-item-plan:triage')).toHaveTextContent('plan · 1 read')
-    expect(screen.getByTestId('run-lane-item-call:c1')).toHaveTextContent('runs.get')
+    expect(screen.getByTestId('run-lane-item-call:c1')).toHaveTextContent('read the run')
+    expect(screen.getByTestId('run-lane-item-call:c1').querySelector('code')).toBeNull()
     expect(screen.getByTestId('run-lane-ai')).toHaveTextContent('answered ana@example.com’s question')
     expect(screen.getByTestId('run-lanes-now')).toHaveTextContent(/^now \d\d:\d\d:\d\d$/)
     expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(['/v1/runs/run-1/map', '/v1/runs/run-1/activity']))
@@ -105,7 +111,7 @@ describe('<RunActorLanes />', () => {
     const asks = await screen.findByRole('button', { name: 'asks to write' })
     const wait = screen.getByTestId('run-lane-item-wait:refund:0')
     expect(asks).toHaveAttribute('aria-describedby', wait.id)
-    expect(wait).toHaveTextContent('Waiting for a person')
+    expect(wait).toHaveTextContent('Waiting for a person3 can decide · 19 minutes left')
     expect(within(wait).getByRole('img', { name: '19 minutes left' })).toBeInTheDocument()
     fireEvent.click(asks)
     expect(wait).toHaveFocus()
@@ -115,7 +121,7 @@ describe('<RunActorLanes />', () => {
 
   it('hatches a test run and says it would ask a person, in Spanish too', async () => {
     initI18n('es')
-    serve(runMap({ run: { id: 'run-1', status: 'succeeded', workflowVersionId: 'v', parentRunId: null } }), { entries: [], truncated: false })
+    serve(runMap({ run: { id: 'run-1', status: 'succeeded', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN } }), { entries: [], truncated: false })
     const done = nodes.map(node => node.nodeId === 'refund' ? { ...node, status: 'succeeded', stateJson: null, finishedAt: at(34) } : node)
     render(<RunActorLanes runId="run-1" run={{ ...run, status: 'succeeded', replayMode: 'validation' }} events={events} nodes={done} onOpenDecision={vi.fn()} />)
 
@@ -139,8 +145,13 @@ describe('<RunActorLanes />', () => {
   it('still draws the run when the map read fails', async () => {
     serve(new Error('forbidden'))
     render(<RunActorLanes runId="run-1" run={run} events={events} nodes={nodes} onOpenDecision={vi.fn()} />)
-    expect(await screen.findByTestId('run-agent-lanes-failed')).toBeVisible()
-    expect(screen.getByTestId('run-lane-system')).toHaveTextContent('get_charge')
+    expect(await screen.findByTestId('run-agent-lanes-failed')).toHaveTextContent("This run's map didn't load.")
+    expect(screen.getByTestId('run-lane-system')).toHaveTextContent('Get charge')
+
+    serve()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByTestId('run-agent-lanes-failed')).not.toBeInTheDocument())
+    expect(screen.getByTestId('run-lane-step:triage')).toHaveTextContent('triage-agent')
   })
 
   it('folds parallel waits into one pill and pages in older events', async () => {
