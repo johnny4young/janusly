@@ -121,9 +121,10 @@ test.describe('write keys', () => {
 
     const consent = mcp.getByTestId('write-keys-consent-mcp')
     await expect(consent).not.toBeChecked()
-    await consent.check({ force: true })
+    // The switch follows the saved value, so it flips only after the write lands.
+    await mcp.getByText('MCP write consent is off').click()
     await expect(consent).toBeChecked()
-    await expect(mcp).toContainText('MCP write consent')
+    await expect(mcp.getByText('MCP write consent is off')).toHaveCount(0)
     const keys = await (await request.get(`${API_URL}/v1/write-keys`, { headers })).json()
     expect(keys.data.mcp.consent).toEqual({ key: 'mcp.writeConsent', on: true })
 
