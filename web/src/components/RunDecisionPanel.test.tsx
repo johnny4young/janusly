@@ -6,6 +6,7 @@ import { initI18n } from '../i18n'
 import type { RunMap } from '../run-map'
 import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
 import type { RunNode } from '../types'
+import { useWorkflowStore } from '../store'
 import { RunDecisionPanel } from './RunDecisionPanel'
 
 vi.mock('../api', async () => {
@@ -102,6 +103,7 @@ describe('<RunDecisionPanel />', () => {
     expect(await within(block).findByText('How it got here')).toBeInTheDocument()
     expect(block).toHaveTextContent('This run is waiting at the Refund step')
     expect(screen.getByRole('heading', { name: 'Approve Refund?' })).toBeInTheDocument()
+    expect(screen.getByTestId('tool-approval-deny-refund')).toHaveClass('ui-button--danger-outline')
     expect(within(screen.getByTestId('waiting-deadline-refund')).getByRole('img', { name: '19 minutes left' })).toBeInTheDocument()
     expect(screen.getByTestId('waiting-deadline-sentence-refund')).toHaveTextContent(/^If nobody decides by .+, it is denied\.$/)
     expect(block).toHaveTextContent('triage-agent asked to run stripe.refund')
@@ -187,6 +189,33 @@ describe('<RunDecisionPanel />', () => {
     const waiting = node.stateJson?.waiting as Record<string, unknown>
     rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: 2 } } }]} />)
     await waitFor(() => expect(screen.queryByText('How it got here')).not.toBeInTheDocument())
+  })
+
+  it('names the action on Approve, shows the A and D keys only where the page owns them, and opens the inbox', async () => {
+    serve()
+    const setActiveTab = vi.spyOn(useWorkflowStore.getState(), 'setActiveTab').mockImplementation(() => undefined)
+    renderPanel({ shortcuts: true })
+    await screen.findByText('How it got here')
+
+    const approve = screen.getByTestId('tool-approval-approve-refund')
+    const deny = screen.getByTestId('tool-approval-deny-refund')
+    expect(approve).toHaveAccessibleName('Approve Refund')
+    expect(approve).toHaveAttribute('aria-keyshortcuts', 'a')
+    expect(within(approve).getByText('A')).toHaveAttribute('aria-hidden', 'true')
+    expect(deny).toHaveAttribute('aria-keyshortcuts', 'd')
+    expect(within(deny).getByText('D')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('run-decision-open-inbox'))
+    expect(setActiveTab).toHaveBeenCalledWith('home')
+    setActiveTab.mockRestore()
+  })
+
+  it('keeps the keys off when several steps wait or the panel is not on a run page', async () => {
+    serve()
+    renderPanel({ shortcuts: true, nodes: [node, { ...node, nodeId: 'refund_2' }] })
+    await screen.findAllByText('How it got here')
+    expect(screen.getByTestId('tool-approval-approve-refund')).not.toHaveAttribute('aria-keyshortcuts')
+    expect(document.querySelector('kbd')).toBeNull()
   })
 
   it('keeps two watching agents with the same name apart', async () => {

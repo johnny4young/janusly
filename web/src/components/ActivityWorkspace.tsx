@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import {
@@ -45,6 +46,7 @@ import {
   RECOVERY_QUEUE_FOCUS_EVENT,
   type RecoveryQueueFocusRequest,
 } from './recovery-queue-focus-bus'
+import { onRouteChange, readRoute } from '../lib/route'
 import type { RunWorkspaceProps } from './RunWorkspace'
 import './ActivityWorkspace.css'
 import { Button } from './ui/Button'
@@ -58,6 +60,8 @@ const ActivityRecoveryDetail = lazy(() => import('./ActivityRecoveryDetail').the
 
 const ACTIVITY_ROW_HEIGHT = 44
 const ACTIVITY_COLUMNS = ['kind', 'workflow', 'step', 'status', 'time', 'run', 'next'] as const
+
+const readRouteRunId = () => readRoute()?.runId ?? null
 
 type ActivitySelection =
   | { kind: 'run'; id: string }
@@ -181,10 +185,13 @@ export function ActivityWorkspace({
   const [showDetailedHistory, setShowDetailedHistory] = useState(false)
   const feedHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const detailRef = useRef<HTMLElement | null>(null)
+  const runPageRef = useRef<HTMLDivElement | null>(null)
   const reducedMotion = usePrefersReducedMotion()
   const { onOpenRun } = runWorkspaceProps
   const previousRunIdRef = useRef(runWorkspaceProps.activeRunId)
-  const selectedRunId = pendingRunId ?? runWorkspaceProps.activeRunId
+  // The URL names the run being opened (Back, Forward, a link); until it loads, the page waits rather than showing the last one.
+  const routeRunId = useSyncExternalStore(onRouteChange, readRouteRunId, readRouteRunId)
+  const selectedRunId = pendingRunId ?? routeRunId ?? runWorkspaceProps.activeRunId
   const selection: ActivitySelection | null = activeRecoveryId
     ? { kind: 'recovery', id: activeRecoveryId }
     : selectedRunId
@@ -221,6 +228,15 @@ export function ActivityWorkspace({
 
   useEffect(() => {
     if (!selectionKey) return
+    // A run's page replaces the list: it takes focus from the top, so its keys work at once.
+    if (runPageRef.current) {
+      const page = runPageRef.current
+      // The decision keys listen on the run workspace, so focus goes inside it once it renders.
+      const target = page.querySelector<HTMLElement>('[data-testid="run-workspace"]') ?? page
+      target.focus({ preventScroll: true })
+      page.scrollIntoView?.({ block: 'start' })
+      return
+    }
     const panel = detailRef.current
     if (!panel) return
     const bounds = panel.getBoundingClientRect()
@@ -256,13 +272,6 @@ export function ActivityWorkspace({
     onSelectRecovery(deadLetterId)
     onClearActiveRun()
   }, [onClearActiveRun, onSelectRecovery])
-
-  const closeRun = useCallback(() => {
-    setPendingRunId(null)
-    onClearActiveRun()
-    // Without a run the shell drops the snapshot and remounts this panel, so the ref is gone.
-    requestAnimationFrame(() => document.getElementById('activity-feed-heading')?.focus())
-  }, [onClearActiveRun])
 
   const adoptRecoveryRequest = useCallback((request: RecoveryQueueFocusRequest) => {
     setShowDetailedHistory(false)
@@ -340,6 +349,20 @@ export function ActivityWorkspace({
             <RunWorkspace {...runWorkspaceProps} />
           </Suspense>
         </div>
+      </div>
+    )
+  }
+
+  if (selection?.kind === 'run') {
+    return (
+      <div ref={runPageRef} tabIndex={-1} className="we-run-page" data-testid="run-page">
+        <Suspense fallback={<p className="helper-text">{t('common.working')}</p>}>
+          {runWorkspaceProps.activeRunId === selection.id ? (
+            <RunWorkspace {...runWorkspaceProps} runsPanelVariant="activity-detail" />
+          ) : (
+            <p className="we-card we-activity-detail__state" role="status">{t('activity.runDetail.loading')}</p>
+          )}
+        </Suspense>
       </div>
     )
   }
@@ -484,19 +507,7 @@ export function ActivityWorkspace({
             data-testid="activity-detail"
           >
             <Suspense fallback={<p className="helper-text">{t('common.working')}</p>}>
-              {selection.kind === 'run' ? (
-                runWorkspaceProps.activeRunId === selection.id ? (
-                  <RunWorkspace
-                    {...runWorkspaceProps}
-                    runsPanelVariant="activity-detail"
-                    onClose={closeRun}
-                  />
-                ) : (
-                  <p className="we-activity-detail__state" role="status">
-                    {t('activity.runDetail.loading')}
-                  </p>
-                )
-              ) : selectedRecovery ? (
+              {selectedRecovery ? (
                 <ActivityRecoveryDetail
                   deadLetter={selectedRecovery}
                   initialDetail={selectedRecovery === offListRecovery

@@ -1,4 +1,4 @@
-import { openTemplatePacks, openWorkspaceSection } from './_helpers/workspace-navigation'
+import { openTemplatePacks, openWorkspaceDestination } from './_helpers/workspace-navigation'
 import { mkdir } from 'node:fs/promises'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
@@ -112,8 +112,10 @@ test('Solution Packs install, sample-run, and recovery-drill flows work from the
   expect(sampleResponse.status()).toBe(200)
   const sampleBody = await sampleResponse.json() as { runId: string }
   await expect(page.getByText('Sample run started in the sandbox.')).toBeVisible()
-  await openWorkspaceSection(page, 'Activity', 'Runs')
-  await expect(page.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible()
+  // The sample run opens as its own page on Activity.
+  await openWorkspaceDestination(page, 'Activity')
+  await expect(page.getByTestId('run-page')).toBeVisible()
+  await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', sampleBody.runId)
   await expect(page.getByTestId('run-overview').locator('.status-pill[data-status]')).toBeVisible({ timeout: 30_000 })
   const sampleRun = await pollRun(request, orgId, sampleBody.runId)
   expect(sampleRun.run.status).toBe('succeeded')

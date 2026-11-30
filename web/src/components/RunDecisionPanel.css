@@ -1,8 +1,8 @@
 /* Styles for RunDecisionPanel.tsx. */
 
 .we-card.we-run-decision {
-  align-content: start;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 18px;
   min-width: 0;
   padding: 20px;
@@ -258,6 +258,14 @@
   background: var(--we-line-strong);
 }
 
+.we-run-decision__footer {
+  align-items: flex-start;
+  margin-top: auto;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
 .we-run-decision__watchers {
   align-items: flex-start;
   color: var(--we-ink-muted);
@@ -265,4 +273,21 @@
   font-size: 12.5px;
   gap: 8px;
   margin: 0;
+}
+
+.we-run-decision__footer .we-run-decision__inbox {
+  color: var(--we-primary-text);
+  flex-shrink: 0;
+  font-weight: 650;
+  margin-left: auto;
+}
+
+.we-run-decision__key {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.75;
+  padding: 2px 4px;
 }

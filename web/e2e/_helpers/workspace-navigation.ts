@@ -58,16 +58,29 @@ export async function openWorkspaceSection(
   destination: string,
   section: string,
 ): Promise<void> {
+  const activity = destination === 'Activity' || destination === 'Actividad'
+  const recover = section === 'Recover' || section === 'Recuperar'
+  const runPage = page.getByTestId('run-page')
   const sectionNav = page.getByTestId('workspace-section-nav')
   const sectionButton = sectionNav.getByRole('button', {
     name: section,
     exact: true,
   })
-  if (await sectionButton.count() === 0) {
-    await openWorkspaceDestination(page, destination)
-    await sectionNav.waitFor({ state: 'visible' })
+  if (await sectionButton.count() === 0) await openWorkspaceDestination(page, destination)
+  if (activity) {
+    // A run's page hides the section tabs. Recover lists the open run's waits, so it is
+    // reached by its route without closing the run; other sections start from the list.
+    await page.locator('[data-testid="run-page"]:visible, [data-testid="workspace-section-nav"]:visible').first().waitFor()
+    if (await runPage.isVisible()) {
+      if (recover) {
+        await page.evaluate(() => { window.location.hash = '#/recover' })
+        await page.getByTestId('recovery-queue').waitFor({ state: 'visible' })
+        return
+      }
+      await leaveRunPage(page)
+    }
   }
-  const activity = destination === 'Activity' || destination === 'Actividad'
+  await sectionNav.waitFor({ state: 'visible' })
   // Permissions can leave Activity with a single section and no tabs to click.
   if (
     (!activity || await sectionButton.count() > 0)
@@ -76,17 +89,27 @@ export async function openWorkspaceSection(
     await sectionButton.click()
   }
   if (!activity) return
-  if (section === 'Recover' || section === 'Recuperar') {
+  if (recover) {
     await page.getByTestId('recovery-queue').waitFor({ state: 'visible' })
   } else if (section === 'Runs' || section === 'Ejecuciones') {
     // Detailed run history is a disclosure inside the Runs tab, not its own tab.
     const runHistory = page.getByTestId('activity-run-history')
     if (await runHistory.isVisible().catch(() => false)) return
     // Reasoning also highlights Runs, so the click above may not have left it.
-    if (await sectionButton.count() > 0) await sectionButton.click()
+    if (await sectionButton.isVisible().catch(() => false)) await sectionButton.click()
+    // Runs with a run open shows that run's page.
+    await page.getByTestId('run-page').or(page.getByTestId('activity-workspace')).first().waitFor({ state: 'visible' })
+    await leaveRunPage(page)
     await page.getByTestId('activity-open-run-history').click()
     await runHistory.waitFor({ state: 'visible' })
   }
+}
+
+/** A run's page hides the section tabs; its breadcrumb leads back to the Activity list. */
+async function leaveRunPage(page: Page): Promise<void> {
+  if (!await page.getByTestId('run-page').isVisible().catch(() => false)) return
+  await page.getByTestId('workspace-breadcrumb-section').click()
+  await page.getByTestId('activity-workspace').waitFor({ state: 'visible' })
 }
 
 /** Solution packs live in the Packs view of the Templates section. */

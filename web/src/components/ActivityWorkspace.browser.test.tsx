@@ -53,7 +53,6 @@ function props(): ActivityWorkspaceProps {
     onRedriveNode: vi.fn(),
     onReplayDeadLetter: vi.fn(),
     onResolveDeadLetter: vi.fn(),
-    onOpenFullView: vi.fn(),
     onSelectRecovery: vi.fn(),
     onClearActiveRun: vi.fn(),
     onOpenRecoveryTools: vi.fn(),

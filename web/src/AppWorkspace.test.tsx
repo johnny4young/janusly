@@ -17,7 +17,7 @@ vi.mock('./components/UserMenu', () => ({ UserMenu: () => null }))
 vi.mock('./components/WorkflowHealthBadge', () => ({ WorkflowHealthBadge: () => null }))
 vi.mock('./components/WorkflowReadinessBadge', () => ({ WorkflowReadinessBadge: () => null }))
 
-function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn()) {
+function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn(), extra: Record<string, unknown> = {}) {
   const props = {
     activeTab,
     permissions: ['workflows.read', 'workflows.write'],
@@ -50,6 +50,7 @@ function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn()) {
     shortcutsOpen: false,
     snippetMenuOpen: false,
     onOpenTab,
+    ...extra,
   } as unknown as ComponentProps<typeof AppWorkspace>
   return render(<AppWorkspace {...props} />)
 }
@@ -78,6 +79,34 @@ describe('<AppWorkspace /> section navigation', () => {
     const banner = screen.getByRole('banner')
     expect(banner).not.toHaveClass('top-bar--authoring')
     expect(banner).not.toContainElement(nav)
+  })
+})
+
+describe('<AppWorkspace /> run page', () => {
+  it('shows an open run as a flat full-width page named last in the breadcrumb, leading back to Runs', async () => {
+    const onCloseRun = vi.fn()
+    const { container } = renderWorkspace('runs', vi.fn(), {
+      observedRun: { id: 'c3685b92-0b93-4dab-b752-d9bcc46d0a06', status: 'running' },
+      onCloseRun,
+    })
+
+    const crumb = screen.getByTestId('workspace-breadcrumb-run')
+    expect(crumb).toHaveTextContent('c3685b92')
+    expect(crumb).toHaveAttribute('aria-current', 'page')
+    expect(crumb).toHaveAttribute('title', 'c3685b92-0b93-4dab-b752-d9bcc46d0a06')
+    const page = container.querySelector('[data-layout="contextual"]')
+    expect(page).toHaveAttribute('data-page', 'run')
+    expect(page).toHaveAttribute('data-width', 'wide')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Runs' }))
+    expect(onCloseRun).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Runs a plain location while the list shows', () => {
+    const { container } = renderWorkspace('runs')
+    expect(screen.queryByTestId('workspace-breadcrumb-run')).not.toBeInTheDocument()
+    expect(screen.getByTestId('workspace-breadcrumb-section').tagName).toBe('B')
+    expect(container.querySelector('[data-page="run"]')).toBeNull()
   })
 })
 
