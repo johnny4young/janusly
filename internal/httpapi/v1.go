@@ -202,7 +202,7 @@ func newV1HandlerWithWorkOS(
 		server.limiter.SetNow(options.rateLimitNow)
 	}
 	server.queueCache = &queueHealthCache{read: server.readQueueSnapshot}
-	server.mcp = mcpclient.New(pool, server.limiter)
+	server.mcp = mcpclient.New(pool, server.limiter, server.audit)
 	// The hub reconnects on connection loss itself; supervision is what turns
 	// a panic into a logged restart instead of a silent degradation to the
 	// poll fallback, and what makes shutdown wait for the hijacked LISTEN

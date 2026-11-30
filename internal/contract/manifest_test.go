@@ -138,6 +138,7 @@ const workflowDocumentReason = "the domain workflow parser strips unknown keys, 
 var openSchemaAllowlist = map[string]string{
 	"GET /v1/agent-sessions/{sessionId}/map response#/properties/gates/items/properties/input":      "the captured input of a held tool call is whatever JSON that tool takes; it is shown, never interpreted",
 	"GET /v1/needs-you/tool-approvals/{approvalId} response#/properties/approval/properties/params": "the masked parameters of a tool call are whatever JSON that tool takes; they are shown, never interpreted",
+	"GET /v1/audit response#/properties/rows/items/properties/metadata/anyOf/0":                     "each audit action records its own metadata; only a refused write's key is a shared shape",
 	"workflowDoc#":                workflowDocumentReason,
 	"workflowNodeDoc#":            workflowDocumentReason,
 	"workflowEdgeDoc#":            workflowDocumentReason,

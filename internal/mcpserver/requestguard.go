@@ -91,8 +91,7 @@ func (server Deps) requestGuard(next mcp.MethodHandler) mcp.MethodHandler {
 				"MCP tool request did not pass the common authority envelope", "request_decode",
 				decodeFailureDetail(toolName, result, err))
 		}
-		d.auditToolDecision(ctx, decision.toolName, decision.permissions, decision.write,
-			decision.allowed, decision.reason, decision.phase)
+		d.auditToolDecision(ctx, *decision)
 		return withoutInternalError(d.logger(), toolName, result), err
 	}
 }
@@ -188,7 +187,7 @@ func (d Deps) rejectToolRequest(
 			reason, limited = err.Error(), true
 		}
 	}
-	d.auditToolDecision(ctx, toolName, []string{}, false, false, reason, phase)
+	d.auditToolDecision(ctx, toolInvocationDecision{toolName: toolName, reason: reason, phase: phase})
 	if detail != "" && !limited {
 		reason = detail
 	}

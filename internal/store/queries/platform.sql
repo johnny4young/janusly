@@ -72,18 +72,39 @@ SELECT count(*)::int AS rows_deleted FROM deleted_workflows;
 -- name: GetOrgConfigValue :one
 SELECT value_json FROM org_configs WHERE org_id = $1 AND key = $2;
 
--- Operator-facing audit-trail reader: org-scoped, optional action PREFIX
--- filter, `(created_at, id)` DESC keyset so history pages backward without
--- repeats or skips on shared timestamps. The caller over-fetches limit+1
--- to derive hasMore + the next cursor.
+-- Operator-facing audit-trail reader: org-scoped, optional action PREFIX,
+-- actor and since filters, `(created_at, id)` DESC keyset so history pages
+-- backward without repeats or skips on shared timestamps. The caller folds an
+-- upper time bound into the keyset and over-fetches limit+1 for hasMore.
 -- name: QueryAuditLogs :many
 SELECT * FROM audit_logs
 WHERE org_id = $1
   AND (sqlc.narg(action_prefix)::text IS NULL OR action LIKE sqlc.narg(action_prefix) || '%')
+  AND (sqlc.narg(actor)::text IS NULL OR user_id = sqlc.narg(actor))
+  AND (sqlc.narg(since)::timestamptz IS NULL OR created_at >= sqlc.narg(since))
   AND (created_at < @before_created_at
        OR (created_at = @before_created_at AND id < @before_id))
 ORDER BY created_at DESC, id DESC
 LIMIT @page_limit;
+
+-- An agent's MCP tool calls in a window, served by the actor index: every
+-- call, the writes it was allowed and the calls refused.
+-- name: CountAuditToolCalls :one
+SELECT count(*)::int AS calls,
+  count(*) FILTER (WHERE metadata->>'write' = 'true' AND metadata->>'allowed' = 'true')::int AS writes,
+  count(*) FILTER (WHERE metadata->>'allowed' = 'false')::int AS refused
+FROM audit_logs
+WHERE org_id = @org_id AND user_id = @actor::text AND action = 'mcp.tool.invoked'
+  AND created_at >= @since AND created_at < @until;
+
+-- Janusly AI's requests in a window. It only proposes, so it has no writes; a
+-- proposal the server guarded is a refusal, and a backoff row annotates a
+-- request already counted.
+-- name: CountAuditAICalls :one
+SELECT count(*) FILTER (WHERE action <> 'ai.generation.candidates_backoff')::int AS calls,
+  count(*) FILTER (WHERE action = 'ai.workflow.proposal_guarded')::int AS refused
+FROM audit_logs
+WHERE org_id = @org_id AND action LIKE @action_prefix::text || '%' AND created_at >= @since AND created_at < @until;
 
 -- Rate limiter: one O(1) UPSERT per request — the fixed window lives in
 -- the PK, so a fresh window is an insert and a repeat hit an increment.

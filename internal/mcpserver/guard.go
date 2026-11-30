@@ -62,6 +62,14 @@ func (d Deps) guardToolAny(
 	sort.Strings(required)
 	allowed := true
 	reason := ""
+	// refusedBy names the write key behind a refusal; a read refusal or a rate
+	// limit names none.
+	var refusedBy map[string]any
+	ceiling := func(key string) {
+		if write {
+			refusedBy = writegate.MCP.RefusedBy(writegate.BlockedByCeiling, key)
+		}
+	}
 	if d.OrgID == "" || d.UserID == "" {
 		allowed = false
 		reason = "MCP actor scope is unavailable."
@@ -69,6 +77,7 @@ func (d Deps) guardToolAny(
 	if principal := d.agent(); allowed && principal != nil && !principal.Tools[toolName] {
 		allowed = false
 		reason = "agent client lacks a capability that includes " + toolName + "; agent.info lists the tools it can call."
+		ceiling(writegate.CeilingCapabilities)
 	}
 	if allowed {
 		hasPermission := permissionlessTools[toolName] && len(required) == 0
@@ -87,12 +96,15 @@ func (d Deps) guardToolAny(
 			} else {
 				reason = "MCP actor lacks any required permission: " + strings.Join(required, ", ") + "."
 			}
+			ceiling(strings.Join(required, ","))
 		}
 	}
 	if allowed && write {
-		switch writegate.MCP.Check(func(key string) bool {
+		result := writegate.MCP.Check(func(key string) bool {
 			return d.Pool != nil && orgconfig.LoadBool(ctx, d.Pool, d.OrgID, key)
-		}) {
+		})
+		refusedBy = writegate.MCP.RefusedBy(result, "")
+		switch result {
 		case writegate.BlockedByServer:
 			allowed = false
 			reason = "MCP writes are disabled at the process level (" + writegate.MCP.Setting + " is not 'true')."
@@ -113,7 +125,7 @@ func (d Deps) guardToolAny(
 		if err := d.Limiter.Enforce(ctx, principal.ClientID, ratelimit.Options{
 			Name: "mcp.agent", Max: principal.RateLimitPerMinute, Window: time.Minute,
 		}); err != nil {
-			allowed, reason = false, err.Error()
+			allowed, reason, refusedBy = false, err.Error(), nil
 		}
 	}
 	if d.Limiter != nil && d.OrgID != "" && d.UserID != "" {
@@ -126,10 +138,13 @@ func (d Deps) guardToolAny(
 		if err := d.Limiter.Enforce(ctx, key, ratelimit.Options{
 			Name: bucket, Max: maxCalls, Window: time.Minute,
 		}); err != nil {
-			allowed, reason = false, err.Error()
+			allowed, reason, refusedBy = false, err.Error(), nil
 		}
 	}
-	d.recordToolDecision(ctx, toolName, required, write, allowed, reason, "guard")
+	d.recordToolDecision(ctx, toolInvocationDecision{
+		toolName: toolName, permissions: required, write: write, allowed: allowed,
+		reason: reason, refusedBy: refusedBy, phase: "guard",
+	})
 	return allowed, reason
 }
 
@@ -158,7 +173,10 @@ func (d Deps) requireAdditionalPermissions(
 	}
 	sort.Strings(missing)
 	reason := "MCP actor lacks candidate permission " + strings.Join(missing, ", ") + "."
-	d.recordToolDecision(ctx, toolName, missing, true, false, reason, "candidate_permissions")
+	d.recordToolDecision(ctx, toolInvocationDecision{
+		toolName: toolName, permissions: missing, write: true, reason: reason, phase: "candidate_permissions",
+		refusedBy: writegate.MCP.RefusedBy(writegate.BlockedByCeiling, strings.Join(missing, ",")),
+	})
 	return false, reason
 }
 
@@ -172,51 +190,39 @@ type toolInvocationDecision struct {
 	write       bool
 	allowed     bool
 	reason      string
+	refusedBy   map[string]any
 	phase       string
 	decided     bool
 }
 
 type toolInvocationDecisionKey struct{}
 
-func (d Deps) recordToolDecision(
-	ctx context.Context,
-	toolName string,
-	permissions []string,
-	write bool,
-	allowed bool,
-	reason string,
-	phase string,
-) {
-	if decision, ok := ctx.Value(toolInvocationDecisionKey{}).(*toolInvocationDecision); ok && decision != nil {
-		decision.toolName = toolName
-		decision.permissions = append([]string(nil), permissions...)
-		decision.write = write
-		decision.allowed = allowed
-		decision.reason = reason
-		decision.phase = phase
+func (d Deps) recordToolDecision(ctx context.Context, decision toolInvocationDecision) {
+	if pending, ok := ctx.Value(toolInvocationDecisionKey{}).(*toolInvocationDecision); ok && pending != nil {
+		decision.permissions = append([]string(nil), decision.permissions...)
 		decision.decided = true
+		*pending = decision
 		return
 	}
-	d.auditToolDecision(ctx, toolName, permissions, write, allowed, reason, phase)
+	d.auditToolDecision(ctx, decision)
 }
 
-func (d Deps) auditToolDecision(
-	ctx context.Context,
-	toolName string,
-	permissions []string,
-	write bool,
-	allowed bool,
-	reason string,
-	phase string,
-) {
+func (d Deps) auditToolDecision(ctx context.Context, decision toolInvocationDecision) {
 	// A nil pool is possible in schema-only unit tests. Never turn optional
 	// telemetry into a panic; production always supplies the runtime pool.
 	if d.Pool == nil {
 		return
 	}
+	permissions := decision.permissions
+	if permissions == nil {
+		permissions = []string{}
+	}
 	metadata := map[string]any{
-		"permissions": permissions, "write": write, "allowed": allowed,
-		"denial": reason, "phase": phase,
+		"permissions": permissions, "write": decision.write, "allowed": decision.allowed,
+		"denial": decision.reason, "phase": decision.phase,
+	}
+	if decision.refusedBy != nil {
+		metadata["refusedBy"] = decision.refusedBy
 	}
 	if d.Transport != "" {
 		metadata["transport"] = d.Transport
@@ -226,6 +232,6 @@ func (d Deps) auditToolDecision(
 		metadata["onBehalfOf"] = principal.CreatedBy
 	}
 	d.Audit.Write(ctx, d.Pool, d.auditContext(), "mcp.tool.invoked", audit.Options{
-		TargetType: "mcp_tool", TargetID: toolName, Metadata: metadata,
+		TargetType: "mcp_tool", TargetID: decision.toolName, Metadata: metadata,
 	})
 }

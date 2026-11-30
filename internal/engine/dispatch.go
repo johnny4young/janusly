@@ -20,6 +20,7 @@ import (
 	"github.com/johnny4young/janusly/internal/ai"
 	"github.com/johnny4young/janusly/internal/aibudget"
 	"github.com/johnny4young/janusly/internal/aiconfig"
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -139,7 +140,7 @@ func (e *Engine) NewDispatcher(opts grammar.RenderOptions) *Dispatcher {
 	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
 	return &Dispatcher{
 		engine: e, registry: executors.Registry(), renderOpts: opts,
-		mcp: mcpclient.New(e.pool, limiter), aiLimiter: limiter,
+		mcp: mcpclient.New(e.pool, limiter, e.audit), aiLimiter: limiter,
 	}
 }
 
@@ -284,6 +285,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		}
 	}
 	agentWritesAuthorized := false
+	var writeRefused func(tool string)
 	var agentAllowedHTTPRequests map[string]map[string]any
 	var agentAllowedHTTPRequestsByIndex []map[string]map[string]any
 	if node.Type == "agent" || node.Type == "multi_agent" {
@@ -292,8 +294,13 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		} else {
 			agentAllowedHTTPRequestsByIndex = literalMultiAgentHTTPRequests(config, renderedConfig)
 		}
-		agentWritesAuthorized = !dryRun && writegate.AgentStepWrites(wf, node) &&
-			writegate.Agent.Check(func(key string) bool { return d.engine.claimConfigBool(ctx, claim, key) }) == writegate.Allowed
+		// The first key that is off, in table order: server, organization, step.
+		ceiling := writegate.AgentStepCeiling(wf, node)
+		result := writegate.Agent.Check(func(key string) bool { return d.engine.claimConfigBool(ctx, claim, key) }).
+			WithCeiling(ceiling == "")
+		agentWritesAuthorized = !dryRun && result == writegate.Allowed
+		refusedBy := writegate.Agent.RefusedBy(result, ceiling)
+		writeRefused = func(tool string) { d.auditRefusedAgentWrite(ctx, claim, wf.ID, tool, refusedBy) }
 	}
 	// The org policy names tools by the call actually rendered, so no node id
 	// or document edit can move a listed call out of the gate.
@@ -346,6 +353,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RedactedValues: rendered.RedactedValues,
 		AI:             aiDeps, Memory: memoryDeps, Mcp: mcpDeps, Integrations: integrationDeps,
 		AgentWritesAuthorized:           agentWritesAuthorized,
+		WriteRefused:                    writeRefused,
 		AgentAllowedHTTPRequests:        agentAllowedHTTPRequests,
 		AgentAllowedHTTPRequestsByIndex: agentAllowedHTTPRequestsByIndex,
 		DryRun:                          dryRun,
@@ -568,4 +576,20 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 			return out
 		},
 	}
+}
+
+// AgentWriteRefusedAction records a write-side tool an agent step picked
+// without its write grant.
+const AgentWriteRefusedAction audit.Action = "agent.write.refused"
+
+func init() { audit.RegisterRuntimeAction(AgentWriteRefusedAction) }
+
+func (d *Dispatcher) auditRefusedAgentWrite(ctx context.Context, claim ClaimedNode, workflowID, tool string, refusedBy map[string]any) {
+	d.engine.audit.WriteAs(ctx, d.engine.pool, claim.OrgID, audit.EngineActor, AgentWriteRefusedAction, audit.Options{
+		TargetType: "tool", TargetID: tool,
+		Metadata: map[string]any{
+			"runId": claim.RunID, "workflowId": workflowID, "nodeId": claim.NodeID,
+			"write": true, "allowed": false, "refusedBy": refusedBy,
+		},
+	})
 }

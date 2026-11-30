@@ -40,6 +40,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/johnny4young/janusly/internal/aiguidance"
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/ratelimit"
@@ -68,6 +69,7 @@ const (
 // Client executes MCP tool calls for workflow runs.
 type Client struct {
 	pool    *pgxpool.Pool
+	audit   audit.Writer
 	limiter *ratelimit.Limiter
 	// httpOpts injects the SSRF seams (tests override Resolve).
 	httpOpts executors.HTTPOptions
@@ -76,9 +78,26 @@ type Client struct {
 	lifetimeOverride time.Duration
 }
 
-// New builds the client. limiter may be nil (tests).
-func New(pool *pgxpool.Pool, limiter *ratelimit.Limiter) *Client {
-	return &Client{pool: pool, limiter: limiter}
+// New builds the client. limiter may be nil (tests); auditor writes refused
+// writes with the process audit policy.
+func New(pool *pgxpool.Pool, limiter *ratelimit.Limiter, auditor audit.Writer) *Client {
+	return &Client{pool: pool, limiter: limiter, audit: auditor}
+}
+
+// RefusedWriteAction records a write-side call a gate key refused.
+const RefusedWriteAction audit.Action = "mcp.client.write_refused"
+
+func init() { audit.RegisterRuntimeAction(RefusedWriteAction) }
+
+func (c *Client) auditRefusedWrite(ctx context.Context, call Call, result writegate.Result) {
+	c.audit.WriteAs(ctx, c.pool, call.OrgID, audit.EngineActor, RefusedWriteAction, audit.Options{
+		TargetType: "mcp_tool", TargetID: call.ToolName,
+		Metadata: map[string]any{
+			"connectionAlias": call.ConnectionAlias, "runId": call.RunID, "workflowId": call.WorkflowID,
+			"nodeId": call.NodeID, "write": true, "allowed": false,
+			"refusedBy": writegate.Client.RefusedBy(result, ""),
+		},
+	})
 }
 
 // SetHTTPOptions overrides the SSRF seams (tests only).
@@ -174,7 +193,11 @@ func (c *Client) Execute(ctx context.Context, call Call) (envelope executors.Mcp
 
 	// Two-flag write consent (process + tenant). Either false → reject.
 	if descriptor.WriteSide {
-		switch writegate.Client.Check(func(key string) bool { return orgconfig.LoadBool(ctx, c.pool, call.OrgID, key) }) {
+		result := writegate.Client.Check(func(key string) bool { return orgconfig.LoadBool(ctx, c.pool, call.OrgID, key) })
+		if result != writegate.Allowed {
+			c.auditRefusedWrite(ctx, call, result)
+		}
+		switch result {
 		case writegate.BlockedByServer:
 			return fail("mcp_client_writes_disabled (process)")
 		case writegate.BlockedByConsent:

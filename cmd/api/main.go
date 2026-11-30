@@ -327,7 +327,7 @@ func run() error {
 		}
 		mcpHandler = mcpserver.NewHTTPHandler(mcpserver.Deps{
 			Audit: auditWriter, Engine: eng, Pool: pool, NewID: uuid.NewString,
-			CatalogSource: mcpclient.New(pool, mcpLimiter), Limiter: mcpLimiter,
+			CatalogSource: mcpclient.New(pool, mcpLimiter, auditWriter), Limiter: mcpLimiter,
 			WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"),
 		}, agentHTTP)
 		// The hooks bridge is the same remote agent surface: same switch,

@@ -58,6 +58,9 @@ type Input struct {
 	// executor still checks the selected tool's static write metadata at
 	// the last responsible moment. False is the fail-closed default.
 	AgentWritesAuthorized bool
+	// WriteRefused hears each write-side tool an agent picked without that
+	// grant, so the dispatcher can audit the key that refused it. Nil is fine.
+	WriteRefused func(tool string)
 	// AgentAllowedHTTPRequests maps each literal workflow-authored URL to the
 	// exact rendered HTTP request that may execute. The model may choose a
 	// request, but cannot manufacture its target, method, headers, or body.

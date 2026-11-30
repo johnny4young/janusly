@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The audit trail filters by actor and time window: `GET /audit` and the new
+  `GET /v1/audit` take `actor` (an agent client as `agent:<id>`, or
+  `ai:janusly` for Janusly AI), `since` and `until`. `GET /v1/audit/activity`
+  counts an agent's calls, allowed writes and refusals in the last 24 hours,
+  or Janusly AI's requests and guarded proposals. A refused write's audit row
+  now names the key that refused it, for MCP business writes, agent steps and
+  outbound MCP write tools.
+
 - Settings has an Agents & access area. Its write keys table shows, for MCP
   business writes, agent steps that write and outbound MCP write tools, the
   server operator's switch, your organization's consent, the agents or

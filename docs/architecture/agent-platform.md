@@ -62,8 +62,8 @@ detail (`GET /v1/agent-clients/{id}`): the tools each capability reaches and
 what its creator lost, its latest tool calls and its open publish requests.
 Calls come from the audit log, so only the client's creator and admins who
 read the audit trail see them, and only the tool and its outcome travel;
-requests show to people with `workflows.read`. A partial index on audit rows
-of `mcp.tool.invoked` by caller keeps that read bounded.
+requests show to people with `workflows.read`. An index on audit rows by
+actor keeps that read bounded.
 The token is shown once with paste-ready remote MCP setup for Claude Code and
 Codex; closing asks first and drops the only copy the page held, which never
 reaches the store, browser storage, the request cache or a clipboard
@@ -149,6 +149,16 @@ carry the same actor through the `auth.Context`, which gains a `ModeAgent`
 mode and an `AgentClientID` field. The client lifecycle writes
 `agent_client.created`, `.updated`, `.rotated` and `.revoked`. Token values,
 digests and request bodies never enter audit or logs.
+
+`GET /audit` and `GET /v1/audit` (admin, `org.config.write`) page the trail
+newest first by action prefix, `actor` and an RFC 3339 `since`/`until` window;
+a malformed bound is a 400 rather than a wider trail. `actor` is a stored actor
+id such as `agent:<clientId>`, or `ai:janusly` for Janusly AI, whose rows are
+written for the person who asked and are found by their `ai.` prefix.
+`GET /v1/audit/activity?actor=` counts the last 24 hours: for an agent its
+tool calls, the writes it was allowed and the calls refused; for Janusly AI
+its requests and the proposals the server guarded, with no writes since it
+only proposes.
 
 For tool approvals, the creator counts as a requester of every call their
 agent caused (a start, a redrive, a fix), so the person accountable for an

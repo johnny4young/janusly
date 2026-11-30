@@ -1195,6 +1195,46 @@ func TestMcpWriteConsentLadder(t *testing.T) {
 	if text != "MCP writes are not consented for this organization (mcp.writeConsent is false)." {
 		t.Fatalf("tenant message drifted: %q", text)
 	}
+	if got := latestRefusedBy(t, pool, orgID, "workflows.save"); got != `{"key": "JANUSLY_MCP_WRITES_ENABLED", "result": "blocked_by_server"}` {
+		t.Fatalf("server refusal must name its key: %s", got)
+	}
+	if got := latestRefusedBy(t, pool, orgID, "runs.start"); got != `{"key": "mcp.writeConsent", "result": "blocked_by_consent"}` {
+		t.Fatalf("consent refusal must name its key: %s", got)
+	}
+	if got := latestRefusedBy(t, pool, orgID, "workflows.list"); got != "" {
+		t.Fatalf("a read names no write key: %s", got)
+	}
+}
+
+// A write the actor's own ceiling lacks names the missing permission.
+func TestMcpCeilingRefusalNamesThePermission(t *testing.T) {
+	session, orgID := newMCPSessionWithPermissions(t, map[string]bool{"workflows.read": true, "runs.read": true})
+	doc := map[string]any{
+		"id":    fmt.Sprintf("mcp-ceiling-%d", time.Now().UnixNano()),
+		"nodes": []any{map[string]any{"id": "a", "type": "noop", "config": map[string]any{}}},
+		"edges": []any{},
+	}
+	res, _ := callTool(t, session, "runs.start", map[string]any{"workflow": doc})
+	if !res.IsError {
+		t.Fatal("ceiling denial expected")
+	}
+	if got := latestRefusedBy(t, poolForTest(t), orgID, "runs.start"); got != `{"key": "runs.start", "result": "blocked_by_ceiling"}` {
+		t.Fatalf("ceiling refusal must name the permission: %s", got)
+	}
+}
+
+func latestRefusedBy(t *testing.T, pool *pgxpool.Pool, orgID, tool string) string {
+	t.Helper()
+	var refusedBy *string
+	if err := pool.QueryRow(t.Context(), `SELECT (metadata->'refusedBy')::text FROM audit_logs
+		WHERE org_id = $1 AND action = 'mcp.tool.invoked' AND target_id = $2
+		ORDER BY created_at DESC, id DESC LIMIT 1`, orgID, tool).Scan(&refusedBy); err != nil {
+		t.Fatalf("audit row for %s: %v", tool, err)
+	}
+	if refusedBy == nil {
+		return ""
+	}
+	return *refusedBy
 }
 
 func poolForTest(t *testing.T) *pgxpool.Pool {

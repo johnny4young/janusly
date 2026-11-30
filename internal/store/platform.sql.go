@@ -199,6 +199,76 @@ func (q *Queries) CompleteWeeklyDigest(ctx context.Context, arg CompleteWeeklyDi
 	return result.RowsAffected(), nil
 }
 
+const countAuditAICalls = `-- name: CountAuditAICalls :one
+SELECT count(*) FILTER (WHERE action <> 'ai.generation.candidates_backoff')::int AS calls,
+  count(*) FILTER (WHERE action = 'ai.workflow.proposal_guarded')::int AS refused
+FROM audit_logs
+WHERE org_id = $1 AND action LIKE $2::text || '%' AND created_at >= $3 AND created_at < $4
+`
+
+type CountAuditAICallsParams struct {
+	OrgID        string
+	ActionPrefix string
+	Since        *time.Time
+	Until        *time.Time
+}
+
+type CountAuditAICallsRow struct {
+	Calls   int32
+	Refused int32
+}
+
+// Janusly AI's requests in a window. It only proposes, so it has no writes; a
+// proposal the server guarded is a refusal, and a backoff row annotates a
+// request already counted.
+func (q *Queries) CountAuditAICalls(ctx context.Context, arg CountAuditAICallsParams) (CountAuditAICallsRow, error) {
+	row := q.db.QueryRow(ctx, countAuditAICalls,
+		arg.OrgID,
+		arg.ActionPrefix,
+		arg.Since,
+		arg.Until,
+	)
+	var i CountAuditAICallsRow
+	err := row.Scan(&i.Calls, &i.Refused)
+	return i, err
+}
+
+const countAuditToolCalls = `-- name: CountAuditToolCalls :one
+SELECT count(*)::int AS calls,
+  count(*) FILTER (WHERE metadata->>'write' = 'true' AND metadata->>'allowed' = 'true')::int AS writes,
+  count(*) FILTER (WHERE metadata->>'allowed' = 'false')::int AS refused
+FROM audit_logs
+WHERE org_id = $1 AND user_id = $2::text AND action = 'mcp.tool.invoked'
+  AND created_at >= $3 AND created_at < $4
+`
+
+type CountAuditToolCallsParams struct {
+	OrgID string
+	Actor string
+	Since *time.Time
+	Until *time.Time
+}
+
+type CountAuditToolCallsRow struct {
+	Calls   int32
+	Writes  int32
+	Refused int32
+}
+
+// An agent's MCP tool calls in a window, served by the actor index: every
+// call, the writes it was allowed and the calls refused.
+func (q *Queries) CountAuditToolCalls(ctx context.Context, arg CountAuditToolCallsParams) (CountAuditToolCallsRow, error) {
+	row := q.db.QueryRow(ctx, countAuditToolCalls,
+		arg.OrgID,
+		arg.Actor,
+		arg.Since,
+		arg.Until,
+	)
+	var i CountAuditToolCallsRow
+	err := row.Scan(&i.Calls, &i.Writes, &i.Refused)
+	return i, err
+}
+
 const deleteAlertPolicy = `-- name: DeleteAlertPolicy :execrows
 DELETE FROM alert_policies WHERE org_id = $1 AND id = $2
 `
@@ -1235,28 +1305,34 @@ const queryAuditLogs = `-- name: QueryAuditLogs :many
 SELECT id, org_id, user_id, action, target_type, target_id, metadata, created_at, hold_until FROM audit_logs
 WHERE org_id = $1
   AND ($2::text IS NULL OR action LIKE $2 || '%')
-  AND (created_at < $3
-       OR (created_at = $3 AND id < $4))
+  AND ($3::text IS NULL OR user_id = $3)
+  AND ($4::timestamptz IS NULL OR created_at >= $4)
+  AND (created_at < $5
+       OR (created_at = $5 AND id < $6))
 ORDER BY created_at DESC, id DESC
-LIMIT $5
+LIMIT $7
 `
 
 type QueryAuditLogsParams struct {
 	OrgID           string
 	ActionPrefix    pgtype.Text
+	Actor           pgtype.Text
+	Since           *time.Time
 	BeforeCreatedAt *time.Time
 	BeforeID        string
 	PageLimit       int32
 }
 
-// Operator-facing audit-trail reader: org-scoped, optional action PREFIX
-// filter, `(created_at, id)` DESC keyset so history pages backward without
-// repeats or skips on shared timestamps. The caller over-fetches limit+1
-// to derive hasMore + the next cursor.
+// Operator-facing audit-trail reader: org-scoped, optional action PREFIX,
+// actor and since filters, `(created_at, id)` DESC keyset so history pages
+// backward without repeats or skips on shared timestamps. The caller folds an
+// upper time bound into the keyset and over-fetches limit+1 for hasMore.
 func (q *Queries) QueryAuditLogs(ctx context.Context, arg QueryAuditLogsParams) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, queryAuditLogs,
 		arg.OrgID,
 		arg.ActionPrefix,
+		arg.Actor,
+		arg.Since,
 		arg.BeforeCreatedAt,
 		arg.BeforeID,
 		arg.PageLimit,
