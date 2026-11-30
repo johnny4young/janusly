@@ -1,6 +1,6 @@
 ---
-import { SITE } from '~/lib/site';
-import { type Locale, t } from '~/lib/i18n';
+import { t, type Locale } from '../lib/i18n';
+import { SITE } from '../lib/site';
 
 interface Props {
   locale: Locale;
@@ -10,19 +10,48 @@ const { locale } = Astro.props;
 const copy = t(locale);
 ---
 
-<section id="access" class="section access">
-  <div class="container section-head">
-    <span class="kicker">{copy.access.kicker}</span>
-    <h2 class="h2">{copy.access.title}</h2>
-    <p>{copy.access.body}</p>
-    <a href={SITE.contactUrl} class="btn btn-primary" rel="external noopener">{copy.access.cta}</a>
+<section id="access" class="section split-section ground-surface" aria-labelledby="access-heading">
+  <div class="wrap">
+    <div class="grid split-grid">
+      <div class="split-copy span-5">
+        <h2 id="access-heading">{copy.access.title}</h2>
+        <p class="section-lead">{copy.access.body}</p>
+        <div class="btn-row">
+          <a class="btn btn--primary" href={SITE.contactUrl} target="_blank" rel="noopener noreferrer">
+            <span>{copy.access.cta}</span>
+            <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true">
+              <line class="m-arrow__stem" x1="1" y1="6" x2="9.5" y2="6" />
+              <path class="m-arrow__head" d="M5.5 2L9.5 6L5.5 10" />
+            </svg>
+          </a>
+        </div>
+        <div>
+          <a class="link" href={SITE.docsUrl} target="_blank" rel="noopener noreferrer">
+            {copy.common.readDocs}
+          </a>
+        </div>
+      </div>
+
+      <div class="span-6 start-7">
+        <div class="panel ui ui-contract spec-panel">
+          <div class="spec-panel__head">
+            <img class="ic ic-16" src="/assets/icons/ui-terminal.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+            <span>{copy.access.specTitle}</span>
+          </div>
+          <dl class="spec-list">
+            {copy.access.specs.map((row) => (
+              <div>
+                <dt>{row.key}</dt>
+                <dd>{row.value}</dd>
+              </div>
+            ))}
+          </dl>
+          <div class="spec-cli">
+            <span class="spec-cli__label">{copy.access.verifyLabel}</span>
+            <code class="spec-cli__cmd">{copy.access.verifyCmd}</code>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </section>
-
-<style>
-  .access {
-    background: var(--color-surface);
-    border-top: 1px solid var(--color-border);
-    border-bottom: 1px solid var(--color-border);
-  }
-</style>
