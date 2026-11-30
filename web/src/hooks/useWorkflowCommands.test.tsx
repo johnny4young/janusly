@@ -87,6 +87,8 @@ function validProposal(): WorkflowProposalResponse {
         edgesBefore: 0,
         edgesAfter: 0,
       },
+      authorityChange: { rows: [] },
+      changes: { entries: [], truncated: false },
       applicable: true,
     },
   }
@@ -364,6 +366,29 @@ describe('useWorkflowCommands save authority', () => {
     await expect(result.current.compileWorkflowBrief('Handle incidents')).rejects.toBe(transport)
   })
 
+  it('names an applied AI proposal on its next save, then the editor', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/validate') return { valid: true, issues: [] }
+      throw new Error(`unexpected API path: ${path}`)
+    })
+    let version = 0
+    vi.mocked(contractApi).mockImplementation(async (operation) => {
+      if (operation === 'POST /workflows/save') return { workflowId: 'proposal-workflow', versionId: `version-${++version}`, version } as never
+      return authoringCatalog as never
+    })
+    const { result } = renderHook(() => useWorkflowCommands(options()))
+    const savedSources = () => vi.mocked(contractApi).mock.calls
+      .filter(([operation]) => operation === 'POST /workflows/save')
+      .map(([, , body]) => (body as { source?: string }).source)
+
+    await act(async () => { await result.current.applyWorkflowProposal(validProposal()) })
+    expect(useWorkflowStore.getState().currentWorkflowSaveSource).toBe('ai_apply')
+    await act(async () => { await result.current.saveWorkflow() })
+    await act(async () => { await result.current.saveWorkflow() })
+
+    expect(savedSources()).toEqual(['ai_apply', 'editor'])
+  })
+
   it('does not mark later edits saved when an earlier save request returns', async () => {
     let resolveSave!: (value: { workflowId: string; versionId: string; version: number }) => void
     const pendingSave = new Promise<{ workflowId: string; versionId: string; version: number }>((resolve) => {
@@ -377,6 +402,7 @@ describe('useWorkflowCommands save authority', () => {
       if (operation === 'POST /workflows/save') return await pendingSave as never
       throw new Error(`unexpected operation: ${operation}`)
     })
+    useWorkflowStore.setState({ currentWorkflowSaveSource: 'ai_apply' })
     const { result } = renderHook(() => useWorkflowCommands(options()))
 
     let savePromise!: ReturnType<typeof result.current.saveWorkflow>
@@ -397,6 +423,8 @@ describe('useWorkflowCommands save authority', () => {
       workflowDirty: true,
     })
     expect(useWorkflowStore.getState().currentWorkflowVersion).toBeNull()
+    expect(vi.mocked(contractApi).mock.calls.at(-1)?.[2]).toMatchObject({ source: 'ai_apply' })
+    expect(useWorkflowStore.getState().currentWorkflowSaveSource).toBe('editor')
     expect(useWorkflowStore.getState().toasts.at(-1)).toMatchObject({
       message: 'toasts.savedVersion',
       tone: 'success',

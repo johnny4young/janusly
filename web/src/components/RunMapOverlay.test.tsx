@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { RunMap, RunMapNodeOverlay } from '../run-map'
 import { RunMapActionsContext, RunMapNodeFacts, RunMapNodeFlags, RunMapTotals, type RunMapActions } from './RunMapOverlay'
+import { RUN_ORIGIN } from '../test/run-lanes-fixture'
 
 function overlay(overrides: Partial<RunMapNodeOverlay> = {}): RunMapNodeOverlay {
   return {
@@ -77,7 +78,7 @@ describe('run map node overlay', () => {
 
   it('totals cost and tokens and counts what is stuck or waiting on the viewer', () => {
     const map: RunMap = {
-      run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+      run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
       nodes: [], lanes: [], totals: { costUsd: 1.5, tokens: 12_400 }, sessions: [],
     }
     const overlays = new Map([

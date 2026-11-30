@@ -109,7 +109,7 @@ WHERE dl.org_id = $1 AND dl.id = $2;
 -- name: GetRecoveryCaseWorkflowForOrg :one
 SELECT coalesce(workflow_id, '')::text FROM recovery_cases WHERE org_id = $1 AND id = $2;
 
--- Served by the partial tool-call index on (org_id, user_id).
+-- Served by the actor index on (org_id, user_id).
 -- name: ListAgentClientToolCalls :many
 SELECT target_id, metadata, created_at FROM audit_logs
 WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(actor)::text AND action = 'mcp.tool.invoked'
@@ -126,3 +126,10 @@ WHERE org_id = sqlc.arg(org_id) AND requested_by = sqlc.arg(actor)::text
   AND status = 'pending' AND expires_at > now()
 ORDER BY created_at DESC, id DESC
 LIMIT 20;
+
+-- Clients whose token still works, for the write keys read model.
+-- name: ListLiveAgentClientCeilings :many
+SELECT id, name, capabilities, created_by FROM agent_clients
+WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC, id DESC
+LIMIT 200;

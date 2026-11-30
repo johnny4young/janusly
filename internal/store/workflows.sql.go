@@ -575,7 +575,7 @@ func (q *Queries) GetLatestWorkflowSlo(ctx context.Context, arg GetLatestWorkflo
 }
 
 const getLatestWorkflowVersion = `-- name: GetLatestWorkflowVersion :one
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at
+SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
 ORDER BY version DESC
@@ -595,6 +595,7 @@ type GetLatestWorkflowVersionRow struct {
 	DagJson    json.RawMessage
 	CreatedBy  pgtype.Text
 	CreatedAt  *time.Time
+	Source     string
 }
 
 func (q *Queries) GetLatestWorkflowVersion(ctx context.Context, arg GetLatestWorkflowVersionParams) (GetLatestWorkflowVersionRow, error) {
@@ -608,6 +609,7 @@ func (q *Queries) GetLatestWorkflowVersion(ctx context.Context, arg GetLatestWor
 		&i.DagJson,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.Source,
 	)
 	return i, err
 }
@@ -1198,8 +1200,8 @@ func (q *Queries) InsertWorkflowRolloutOutcome(ctx context.Context, arg InsertWo
 
 const insertWorkflowVersion = `-- name: InsertWorkflowVersion :exec
 INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json, created_by,
-                               upstream_health_sources, slo_json)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                               upstream_health_sources, slo_json, source)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type InsertWorkflowVersionParams struct {
@@ -1211,6 +1213,7 @@ type InsertWorkflowVersionParams struct {
 	CreatedBy             pgtype.Text
 	UpstreamHealthSources json.RawMessage
 	SloJson               json.RawMessage
+	Source                string
 }
 
 func (q *Queries) InsertWorkflowVersion(ctx context.Context, arg InsertWorkflowVersionParams) error {
@@ -1223,6 +1226,7 @@ func (q *Queries) InsertWorkflowVersion(ctx context.Context, arg InsertWorkflowV
 		arg.CreatedBy,
 		arg.UpstreamHealthSources,
 		arg.SloJson,
+		arg.Source,
 	)
 	return err
 }
@@ -1455,6 +1459,49 @@ func (q *Queries) ListExternalWorkflows(ctx context.Context, orgID string) ([]Ex
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestAgentWriteWorkflows = `-- name: ListLatestAgentWriteWorkflows :many
+SELECT w.id AS workflow_id, w.name, latest.dag_json
+FROM workflows w
+CROSS JOIN LATERAL (
+  SELECT wv.dag_json FROM workflow_versions wv
+  WHERE wv.org_id = w.org_id AND wv.workflow_id = w.id
+  ORDER BY wv.version DESC
+  LIMIT 1
+) latest
+WHERE w.org_id = $1 AND w.deleted_at IS NULL
+  AND latest.dag_json @> '{"nodes":[{"config":{"allowWriteTools":true}}]}'
+ORDER BY w.name, w.id
+LIMIT 200
+`
+
+type ListLatestAgentWriteWorkflowsRow struct {
+	WorkflowID string
+	Name       string
+	DagJson    json.RawMessage
+}
+
+// Latest versions with an agent step that opts into write tools: one index
+// probe per live workflow instead of sorting the whole version history.
+func (q *Queries) ListLatestAgentWriteWorkflows(ctx context.Context, orgID string) ([]ListLatestAgentWriteWorkflowsRow, error) {
+	rows, err := q.db.Query(ctx, listLatestAgentWriteWorkflows, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestAgentWriteWorkflowsRow
+	for rows.Next() {
+		var i ListLatestAgentWriteWorkflowsRow
+		if err := rows.Scan(&i.WorkflowID, &i.Name, &i.DagJson); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1990,7 +2037,7 @@ func (q *Queries) ListWorkflowRows(ctx context.Context, arg ListWorkflowRowsPara
 }
 
 const listWorkflowVersions = `-- name: ListWorkflowVersions :many
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at
+SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
   AND ($3::int IS NULL OR version < $3::int)
@@ -2015,6 +2062,7 @@ type ListWorkflowVersionsRow struct {
 	DagJson    json.RawMessage
 	CreatedBy  pgtype.Text
 	CreatedAt  *time.Time
+	Source     string
 }
 
 // Keyset page over a workflow's history, newest first. dag_json stays in the
@@ -2043,6 +2091,7 @@ func (q *Queries) ListWorkflowVersions(ctx context.Context, arg ListWorkflowVers
 			&i.DagJson,
 			&i.CreatedBy,
 			&i.CreatedAt,
+			&i.Source,
 		); err != nil {
 			return nil, err
 		}

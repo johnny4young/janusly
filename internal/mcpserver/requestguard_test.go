@@ -57,3 +57,15 @@ func TestActorStoreErrorsNeverReachTheClient(t *testing.T) {
 		t.Fatalf("tools/call leaked or succeeded: %+v", res.Content)
 	}
 }
+
+func TestCallSubjectKeepsOnlyShortIDs(t *testing.T) {
+	got := callSubject([]byte(`{"workflowId":"wf-1","runId":"7f3a19c2-aa","caseId":"has space","draftId":42,"note":"free text","deadLetterId":"` + strings.Repeat("x", 129) + `"}`))
+	if len(got) != 2 || got["workflowId"] != "wf-1" || got["runId"] != "7f3a19c2-aa" {
+		t.Fatalf("subject = %v", got)
+	}
+	for _, raw := range []string{"", "null", "[1]", "not json"} {
+		if got := callSubject([]byte(raw)); len(got) != 0 {
+			t.Fatalf("callSubject(%q) = %v", raw, got)
+		}
+	}
+}

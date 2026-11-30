@@ -18,6 +18,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import {
   BrainCircuit,
+  Bot,
   Building2,
   ChartNoAxesCombined,
   LayoutGrid,
@@ -78,7 +79,7 @@ const RecentAlertsCard = lazy(() => import('./RecentAlertsCard').then(module => 
 const McpConnectionsPanel = lazy(() => import('./McpConnectionsPanel').then(module => ({ default: module.McpConnectionsPanel })))
 const SlackInteractionsPanel = lazy(() => import('./SlackInteractionsPanel').then(module => ({ default: module.SlackInteractionsPanel })))
 const ExternalRuntimePanel = lazy(() => import('./ExternalRuntimePanel').then(module => ({ default: module.ExternalRuntimePanel })))
-const AgentClientsPanel = lazy(() => import('./AgentClientsPanel').then(module => ({ default: module.AgentClientsPanel })))
+const AgentsAccessPanel = lazy(() => import('./AgentsAccessPanel').then(module => ({ default: module.AgentsAccessPanel })))
 
 /** Public ``/health`` rate-limiter payload — matches
  *  the public rate-limiter health response from ``internal/ratelimit``
@@ -358,6 +359,7 @@ export function OperationsPage({
               <ConnectionsSection permissions={permissions} onOpenTab={onOpenTab} />
             )}
             {effectiveSection === 'access' && <AccessSection permissions={permissions} />}
+            {effectiveSection === 'agents' && <AgentsSection permissions={permissions} />}
             {effectiveSection === 'ai' && <AiSection permissions={permissions} aiHealth={aiHealth} />}
             {effectiveSection === 'usage' && (
               <SettingsUsageSection
@@ -412,6 +414,7 @@ const RAIL_ITEMS: Array<{ section: OpsSection; icon: ReactNode }> = [
   { section: 'overview', icon: <LayoutGrid size={14} aria-hidden="true" /> },
   { section: 'organization', icon: <Building2 size={14} aria-hidden="true" /> },
   { section: 'access', icon: <ShieldCheck size={14} aria-hidden="true" /> },
+  { section: 'agents', icon: <Bot size={14} aria-hidden="true" /> },
   { section: 'integrations', icon: <Plug size={14} aria-hidden="true" /> },
   { section: 'ai', icon: <BrainCircuit size={14} aria-hidden="true" /> },
   { section: 'reliability', icon: <RefreshCw size={14} aria-hidden="true" /> },
@@ -496,7 +499,6 @@ function ReliabilitySection({ permissions }: { permissions?: readonly string[] }
 function AccessSection({ permissions }: { permissions?: readonly string[] }) {
   return (
     <>
-      {location.search.includes('oauth_request') && <OAuthConsentPanel />}
       {hasPermission(permissions, 'org.config.write') && <AuthPolicySettingsPanel />}
       {hasPermission(permissions, 'members.read') && (
         <ScimDirectorySettingsPanel
@@ -507,12 +509,23 @@ function AccessSection({ permissions }: { permissions?: readonly string[] }) {
       {hasPermission(permissions, 'members.read') && (
         <PermissionGrantsPanel canWrite={hasPermission(permissions, 'org.permissions.write')} />
       )}
-      {hasPermission(permissions, 'agents.read') && (
-        <AgentClientsPanel
-          canWrite={hasPermission(permissions, 'agents.write')}
-          canReadMembers={hasPermission(permissions, 'members.read')}
-        />
-      )}
+    </>
+  )
+}
+
+function AgentsSection({ permissions }: { permissions?: readonly string[] }) {
+  return (
+    <>
+      {location.search.includes('oauth_request') && <OAuthConsentPanel />}
+      <AgentsAccessPanel
+        permissions={{
+          readClients: hasPermission(permissions, 'agents.read'),
+          writeClients: hasPermission(permissions, 'agents.write'),
+          readMembers: hasPermission(permissions, 'members.read'),
+          readKeys: hasPermission(permissions, 'org.config.write'),
+          readConnections: hasPermission(permissions, 'mcp.connections.read'),
+        }}
+      />
     </>
   )
 }

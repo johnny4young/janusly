@@ -927,6 +927,7 @@ type RunEvent struct {
 	CreatedAt *time.Time
 	HoldUntil *time.Time
 	Seq       int64
+	Actor     string
 }
 
 type RunEventSequence struct {
@@ -1356,4 +1357,5 @@ type WorkflowVersion struct {
 	UpstreamHealthSources json.RawMessage
 	CreatedBy             pgtype.Text
 	CreatedAt             *time.Time
+	Source                string
 }

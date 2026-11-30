@@ -226,6 +226,10 @@ func TestAgentClientListAndDetailFollowTheCreator(t *testing.T) {
 		if entry["name"] == "read" && entry["grantable"] != true {
 			t.Fatalf("a viewer holds every read permission: %v", entry)
 		}
+		// Only capabilities that reach a business write say so; propose saves drafts.
+		if writes := entry["name"] == "operate" || entry["name"] == "publish"; entry["writes"] != writes {
+			t.Fatalf("capability write posture drifted: %v", entry)
+		}
 	}
 	states := map[string]string{}
 	for _, raw := range data["clients"].([]any) {
@@ -288,6 +292,9 @@ func TestAgentClientListAndDetailFollowTheCreator(t *testing.T) {
 		entry := raw.(map[string]any)
 		if entry["name"] == "propose" && fmt.Sprint(entry["missingPermissions"]) != "[workflows.write]" {
 			t.Fatalf("a reduced capability must name what the creator lost: %v", entry)
+		}
+		if entry["name"] == "propose" && fmt.Sprint(entry["writeTools"]) != "[]" {
+			t.Fatalf("saving drafts is not a business write: %v", entry)
 		}
 	}
 	if res := h.callWithHeaders("GET", "/v1/agent-clients/"+kept, nil, "other-org-"+h.org, nil); res.status != 404 {

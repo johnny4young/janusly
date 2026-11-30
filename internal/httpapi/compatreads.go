@@ -206,8 +206,18 @@ func (s *V1Server) mountF1SweepRoutes(mux *http.ServeMux) {
 				"statusReason": textOrNull(row.StatusReason), "exposeToAi": row.ExposeToAi,
 				"lastDiscoveryAt": row.LastDiscoveryAt, "createdAt": row.CreatedAt,
 				"toolCount": int(count.Total), "enabledToolCount": int(count.Enabled),
+				"shownToAiCount": shownToAI(row.Enabled && row.ExposeToAi, count.ShownToAi), "writeSideCount": int(count.WriteSide),
 			})
 		}
 		writeUnversioned(w, opOK(map[string]any{"connections": connections}))
 	})
+}
+
+// shownToAI counts the tools the AI sees: a connection that is disabled or
+// not exposed shows none, whatever its tools say.
+func shownToAI(exposed bool, tools int32) int {
+	if !exposed {
+		return 0
+	}
+	return int(tools)
 }

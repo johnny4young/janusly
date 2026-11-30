@@ -16,6 +16,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/agentclient"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
 )
@@ -41,7 +42,7 @@ func TestAgentCreatorCannotApproveTheAgentsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := mcpSemanticWorkflow(tenant.org + "-semantic")
-	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: tenant.org, UserID: tenant.creator, Workflow: wf, NewID: uuid.NewString,
 	})
 	if err != nil {

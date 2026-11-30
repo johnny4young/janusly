@@ -12,7 +12,7 @@
  */
 
 import type { Edge, Node } from '@xyflow/react'
-import type { ApiResponses, RecoveryActorKind, RecoveryArtifact, RecoveryCaseState, RecoveryCase as WireRecoveryCase } from './lib/api-types.generated'
+import type { ApiResponses, RecoveryActorKind, RecoveryArtifact, RecoveryCaseState, RecoveryCase as WireRecoveryCase, RunEvent as ApiRunEvent } from './lib/api-types.generated'
 import type { WorkflowRecovery } from './lib/recovery-contract'
 import type { AuthoringProblem } from './components/authoring-problems'
 import type { RunMapNodeOverlay } from './run-map'
@@ -29,7 +29,9 @@ export type RunNode = {
   startedAt?: string | null
   finishedAt?: string | null
 }
-export type RunEvent = { id: string; nodeId?: string | null; type: string; payload?: JsonObject | null; createdAt?: string | null }
+/** Who wrote a run event; absent on events built before the server named them. */
+export type RunEventActor = ApiRunEvent['actor']
+export type RunEvent = { id: string; nodeId?: string | null; type: string; payload?: JsonObject | null; createdAt?: string | null; actor?: RunEventActor }
 type WorkflowNodeData = {
   label: string
   type: string
@@ -44,6 +46,8 @@ type WorkflowNodeData = {
   problem?: AuthoringProblem
   /** Time, cost, stuck and needs-you from the run map while a run is shown. */
   runMap?: RunMapNodeOverlay
+  /** How an AI proposal drawn on the canvas would change this step. */
+  proposalMark?: ProposalMark
 }
 type WorkflowEdgeData = {
   condition?: string
@@ -52,7 +56,9 @@ type WorkflowEdgeData = {
    *  when historical documents contain duplicate ids, so keep contract
    *  identity separate from the canvas identity. */
   contractId?: string
+  proposalMark?: ProposalMark
 }
+export type ProposalMark = 'added' | 'changed' | 'removed'
 export type ValidationIssue = { code: string; message: string; nodeId?: string; edgeId?: string }
 export type ReadinessIssue = ValidationIssue & {
   severity: 'warn' | 'fail'
@@ -395,6 +401,8 @@ export type WorkflowProposalResponse = {
       edgesBefore: number
       edgesAfter: number
     }
+    authorityChange: import('./lib/api-types.generated').WorkflowAuthorityChange
+    changes: import('./lib/api-types.generated').WorkflowProposalChanges
     applicable: boolean
   }
 }

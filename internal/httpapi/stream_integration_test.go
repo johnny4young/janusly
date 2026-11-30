@@ -156,9 +156,15 @@ func TestStreamReplaysAndTailsLive(t *testing.T) {
 		}
 		if f.id != "" {
 			lastID = f.id
-			var event struct{ ID, CreatedAt string }
+			var event struct {
+				ID, CreatedAt string
+				Actor         struct{ Kind, ID string }
+			}
 			if err := json.Unmarshal([]byte(f.data), &event); err != nil {
 				t.Fatalf("decode frame: %v", err)
+			}
+			if event.Actor.Kind == "" || event.Actor.ID == "" {
+				t.Fatalf("every event frame names its actor: %s", f.data)
 			}
 			legacyCursor = event.CreatedAt + "|" + event.ID
 		}
@@ -295,7 +301,7 @@ func insertStreamEvent(ctx context.Context, tx pgx.Tx, org, runID, eventID strin
 	if err := store.New(tx).InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: eventID, RunID: runID, OrgID: org,
 		NodeID: pgtype.Text{String: "gate", Valid: true},
-		Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+		Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 	}); err != nil {
 		return err
 	}

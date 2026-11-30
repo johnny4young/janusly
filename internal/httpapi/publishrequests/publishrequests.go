@@ -8,8 +8,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -170,8 +168,6 @@ func shrinkView(shrink publishgate.Shrink) map[string]any {
 	}
 }
 
-var secretReference = regexp.MustCompile(`\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}`)
-
 // effects lists the steps that keep a draft from publishing on its receipt
 // alone: what each one may write, where it reaches and which credentials it
 // names. Only names travel; values never leave the credential store.
@@ -193,48 +189,18 @@ func effects(wf *domain.Workflow) []map[string]any {
 		}
 		tool, _ := node.Config["tool"].(string)
 		out = append(out, map[string]any{
-			"kind": "step", "nodeId": node.ID, "type": node.Type, "tool": tool, "target": target(node.Config),
-			"writes": engine.NodeMayHaveEffect(node), "credentials": credentialNames(node.Config),
+			"kind": "step", "nodeId": node.ID, "type": node.Type, "tool": tool, "target": domain.StepTarget(node.Config),
+			"writes": engine.NodeMayHaveEffect(node), "credentials": domain.CredentialNames(node.Config),
 		})
 	}
 	// Its own kind, never a node id, so a step cannot pass itself off as outputs.
 	if outputs {
 		out = append(out, map[string]any{
 			"kind": "outputs", "nodeId": "", "type": "", "tool": "", "target": "", "writes": false,
-			"credentials": credentialNames(map[string]any{"outputs": wf.Outputs}),
+			"credentials": domain.CredentialNames(map[string]any{"outputs": wf.Outputs}),
 		})
 	}
 	return out
-}
-
-// credentialNames lists the credentials a step names, directly, in its tool
-// input or as {{secret.NAME}}.
-func credentialNames(config map[string]any) []string {
-	names := map[string]bool{}
-	if name, ok := config["credential"].(string); ok && name != "" {
-		names[name] = true
-	}
-	if input, ok := config["input"].(map[string]any); ok {
-		if name, ok := input["credential"].(string); ok && name != "" {
-			names[name] = true
-		}
-	}
-	raw, _ := json.Marshal(config)
-	for _, match := range secretReference.FindAllStringSubmatch(string(raw), -1) {
-		names[match[1]] = true
-	}
-	return slices.Sorted(maps.Keys(names))
-}
-
-// target is the host a step calls, when its URL is literal, or the MCP
-// connection it uses.
-func target(config map[string]any) string {
-	raw, _ := config["url"].(string)
-	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil && parsed.Host != "" && !strings.Contains(raw, "{{") {
-		return parsed.Host
-	}
-	alias, _ := config["connectionAlias"].(string)
-	return strings.TrimSpace(alias)
 }
 
 // document decodes a stored workflow; a canonical document with no edges

@@ -30,7 +30,7 @@ const CLOSING_OUTCOME: Record<string, string> = {
   'node.completed': 'succeeded',
 }
 
-function toMs(value: string | null | undefined): number | null {
+export function toMs(value: string | null | undefined): number | null {
   const ms = value ? Date.parse(value) : Number.NaN
   return Number.isFinite(ms) ? ms : null
 }
@@ -71,6 +71,20 @@ function reconcileWithRow(step: RunStep, node: RunNode): void {
   last.error = errorMessage(node.errorJson) ?? last.error
 }
 
+/** Chronological copy; Array.sort is stable, so events sharing a millisecond keep their order. */
+export function byCreatedAt<T extends { createdAt?: string | null }>(events: readonly T[]): T[] {
+  return [...events].sort((a, b) => {
+    const left = a.createdAt ?? ''
+    const right = b.createdAt ?? ''
+    return left < right ? -1 : left > right ? 1 : 0
+  })
+}
+
+/** When the step's first attempt started, or null before it ran. */
+export function firstStart(step: RunStep): number | null {
+  return step.attempts.find(attempt => attempt.startedAt !== null)?.startedAt ?? null
+}
+
 export function projectRunSteps(events: readonly RunEvent[], nodes: readonly RunNode[]): RunStepProjection {
   const steps = new Map<string, RunStep>()
   const stepFor = (nodeId: string): RunStep => {
@@ -83,8 +97,7 @@ export function projectRunSteps(events: readonly RunEvent[], nodes: readonly Run
   }
   let lastEventMs: number | null = null
 
-  // Array.sort is stable, so events sharing a millisecond keep their order.
-  const chronological = [...events].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
+  const chronological = byCreatedAt(events)
   for (const event of chronological) {
     if (!event.nodeId) continue
     const step = stepFor(event.nodeId)
@@ -106,6 +119,11 @@ export function projectRunSteps(events: readonly RunEvent[], nodes: readonly Run
         last.error = errorMessage(event.payload?.error) ?? last.error
       }
     }
+  }
+  // Without a run_nodes row (an older page of events), the last attempt says where the step stands.
+  for (const step of steps.values()) {
+    const outcome = step.attempts.at(-1)?.outcome
+    if (outcome) step.status = outcome === 'retried' ? 'queued' : outcome
   }
   for (const node of nodes) reconcileWithRow(stepFor(node.nodeId), node)
 

@@ -49,7 +49,7 @@ func (b *agentWriteBudget) remainingActions() int {
 	if b == nil || b.used.Load() {
 		return 0
 	}
-	return 1
+	return WriteAttemptsPerExecution
 }
 
 func (b *agentWriteBudget) tryConsume() bool {
@@ -323,6 +323,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 			break
 		}
 		if writeSide && !in.AgentWritesAuthorized {
+			if in.WriteRefused != nil {
+				in.WriteRefused(plan.Tool)
+			}
 			result := map[string]any{
 				"ok": false, "tool": plan.Tool,
 				"error":  "agent_write_not_authorized",
@@ -355,6 +358,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 			lastResult = result
 			completionReason = "write attempt budget exhausted"
 			break
+		}
+		if writeSide {
+			emit(eventPrefix+".write.attempted", map[string]any{"agent": name, "iteration": i, "tool": plan.Tool})
 		}
 
 		emit(eventPrefix+".tool.started", map[string]any{

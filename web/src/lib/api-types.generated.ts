@@ -1101,6 +1101,10 @@ export type RolloutEnvelope = {
 }
 
 export type RunEvent = {
+  "actor": {
+    "id": string
+    "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+  }
   "createdAt": string | null
   "holdUntil": string | null
   "id": string
@@ -1120,7 +1124,17 @@ export type RunMap = {
   "run": {
     "id": string
     "parentRunId": string | null
+    "startedBy": {
+      "id": string | null
+      "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+      "name": string | null
+    }
     "status": RunStatus
+    "triggerKind": string | null
+    "version": {
+      "number": number
+      "savedBy": DecisionActor | null
+    } | null
     "workflowVersionId": string
   }
   "sessions": {
@@ -1164,6 +1178,14 @@ export type RunMapNode = {
   "tokens": number
   "type": string
   "waitingKind": string | null
+  "writeLease": {
+    "asksPerson": boolean
+    "attemptsAllowed": number
+    "attemptsLeft": number
+    "attemptsUsed": number
+    "deciders": number | null
+    "waitingForPerson": boolean
+  } | null
 }
 
 export type RunNode = {
@@ -1450,6 +1472,18 @@ export type ValidationIssue = {
   "nodeId"?: string
 }
 
+export type WorkflowAuthorityChange = {
+  "rows": ({
+    "added": string[]
+    "after": number
+    "before": number
+    "kept": string[]
+    "kind": "write_effects" | "approvals" | "credentials" | "agent_writes"
+    "reason": "none" | "unchanged" | "added" | "removed" | "replaced"
+    "removed": string[]
+  })[]
+}
+
 export type WorkflowBindingReport = {
   "catalogVersion": string
   "complete": boolean
@@ -1653,6 +1687,24 @@ export type WorkflowPositionDoc = {
   "y": number
 }
 
+export type WorkflowProposalChanges = {
+  "entries": ({
+    "fields": {
+      "after": string
+      "before": string
+      "masked": boolean
+      "path": string
+    }[]
+    "fieldsTruncated": boolean
+    "kind": "step_added" | "approval_added" | "step_changed" | "step_removed" | "approval_removed"
+    "label": string
+    "nodeId": string
+    "nodeType": string
+    "upstream": string[]
+  })[]
+  "truncated": boolean
+}
+
 export type WorkflowProposalResponse = {
   "aiError"?: string
   "bindings": WorkflowBindingReport
@@ -1667,6 +1719,8 @@ export type WorkflowProposalResponse = {
   "proposal": {
     "applicable": boolean
     "assumptions": string[]
+    "authorityChange": WorkflowAuthorityChange
+    "changes": WorkflowProposalChanges
     "diff": {
       "edgesAfter": number
       "edgesBefore": number
@@ -1735,6 +1789,7 @@ export type WorkflowSaveRequest = {
   "nodes": WorkflowNodeDoc[]
   "outputs"?: Record<string, string>
   "recovery"?: WorkflowParsedJSON
+  "source"?: "editor" | "ai_apply" | "recovery"
   "templatePolicy"?: string
   "ui"?: WorkflowUIDoc
   "upstreamHealthSources"?: string[]
@@ -1758,12 +1813,14 @@ export type WorkflowUIDoc = {
 }
 
 export type WorkflowVersion = {
+  "actor": DecisionActor
   "createdAt": string | null
   "createdBy": string | null
   "dagJson": WorkflowDoc
   "id": string
   "orgId": string
   "sloJson": StoredColumnJSON
+  "source": "editor" | "mcp" | "ai_apply" | "rollback" | "recovery"
   "upstreamHealthSources": StoredColumnJSON
   "version": number
   "workflowId": string
@@ -1776,6 +1833,66 @@ export type WorkflowVersionSnapshot = {
   "workflowId": string
 }
 
+export type WriteKeys = {
+  "agent": {
+    "consent": {
+      "key": "ai.agentWriteConsent"
+      "on": boolean
+    }
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_AGENT_WRITES_ENABLED"
+    }
+    "steps": ({
+      "approvalOnEveryPath": boolean
+      "label": string
+      "nodeId": string
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "workflowId": string
+      "workflowName": string
+    })[]
+  }
+  "approvalRequired": string[]
+  "client": {
+    "consent": {
+      "key": "mcp.clientWriteConsent"
+      "on": boolean
+    }
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_MCP_CLIENT_WRITES_ENABLED"
+    }
+    "tools": {
+      "connection": string
+      "tool": string
+    }[]
+  }
+  "mcp": {
+    "agents": ({
+      "id": string
+      "name": string
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "writeTools": string[]
+    })[]
+    "consent": {
+      "key": "mcp.writeConsent"
+      "on": boolean
+    }
+    "operator": {
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "setting"?: "JANUSLY_MCP_PERMISSIONS"
+      "writeTools": string[]
+    } | null
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_MCP_WRITES_ENABLED"
+    }
+  }
+}
+
 /** JSON request bodies by operation; bodyless operations resolve to undefined. */
 export interface ApiRequests {
   /** Agent clients of the organization, what the caller may grant and the issuing limits */
@@ -1786,6 +1903,10 @@ export interface ApiRequests {
   "GET /agent-sessions": undefined
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": undefined
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": undefined
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": undefined
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": undefined
   /** Bounded registered experience provenance for a saved workflow */
@@ -1828,6 +1949,8 @@ export interface ApiRequests {
   "GET /run/usage": undefined
   /** Keyset-paginated run list */
   "GET /runs": undefined
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": undefined
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": undefined
   /** Per-step state, time, cost, stuck signal and agent lanes of one run */
@@ -1858,6 +1981,8 @@ export interface ApiRequests {
   "GET /workflows/versions": undefined
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": undefined
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": undefined
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": {
     "capabilities"?: ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
@@ -2078,6 +2203,7 @@ export interface ApiResponses {
       "grantable": boolean
       "missingPermissions": string[]
       "name": "read" | "propose" | "test" | "publish" | "operate" | "report"
+      "writes": boolean
     })[]
     "clients": ({
       "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
@@ -2118,6 +2244,7 @@ export interface ApiResponses {
       "missingPermissions": string[]
       "name": "read" | "propose" | "test" | "publish" | "operate" | "report"
       "tools": string[]
+      "writeTools": string[]
     })[]
     "client": {
       "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
@@ -2164,6 +2291,35 @@ export interface ApiResponses {
   }
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": AgentSessionMap
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": {
+    "hasMore": boolean
+    "nextCursor": string | null
+    "rows": ({
+      "action": string
+      "createdAt": string | null
+      "id": string
+      "metadata": {
+        "refusedBy"?: {
+          "key": string
+          "result": "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+        }
+      } | null
+      "orgId": string
+      "targetId": string | null
+      "targetType": string | null
+      "userId": string | null
+    })[]
+  }
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": {
+    "actor": string
+    "calls": number
+    "refused": number
+    "since": string
+    "until": string
+    "writes": number
+  }
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": AuthoringCapabilities
   /** Bounded registered experience provenance for a saved workflow */
@@ -2298,6 +2454,25 @@ export interface ApiResponses {
   "GET /run/usage": RunUsage
   /** Keyset-paginated run list */
   "GET /runs": RunSummary[]
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": {
+    "entries": ({
+      "actor": {
+        "id": string | null
+        "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+        "name": string | null
+      }
+      "allowed": boolean | null
+      "askedBy": DecisionActor | null
+      "at": string | null
+      "id": string
+      "kind": "mcp_call" | "ask_answer"
+      "mode": "ai" | "fallback" | null
+      "tool": string | null
+      "write": boolean | null
+    })[]
+    "truncated": boolean
+  }
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": {
     "action": null | {
@@ -2465,6 +2640,8 @@ export interface ApiResponses {
   "GET /workflows/versions": WorkflowVersion[]
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": WorkflowVersionSnapshot
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": WriteKeys
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": {
     "client": {
@@ -2786,6 +2963,10 @@ export interface ApiSuccessStatuses {
   "GET /agent-sessions": 200
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": 200
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": 200
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": 200
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": 200
   /** Bounded registered experience provenance for a saved workflow */
@@ -2828,6 +3009,8 @@ export interface ApiSuccessStatuses {
   "GET /run/usage": 200
   /** Keyset-paginated run list */
   "GET /runs": 200
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": 200
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": 200
   /** Per-step state, time, cost, stuck signal and agent lanes of one run */
@@ -2858,6 +3041,8 @@ export interface ApiSuccessStatuses {
   "GET /workflows/versions": 200
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": 200
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": 200
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": 200
   /** Revoke an agent client */

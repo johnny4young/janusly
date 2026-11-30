@@ -88,7 +88,9 @@ SELECT * FROM mcp_tool_descriptors WHERE connection_id = $1 ORDER BY name LIMIT 
 -- name: CountMcpToolDescriptorsByConnection :many
 SELECT d.connection_id,
        count(*)::int AS total,
-       count(*) FILTER (WHERE d.enabled)::int AS enabled
+       count(*) FILTER (WHERE d.enabled)::int AS enabled,
+       count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY(sqlc.arg(connection_ids)::text[])
 GROUP BY d.connection_id;
@@ -323,3 +325,13 @@ RETURNING id;
 
 -- name: ListMcpConnections :many
 SELECT * FROM mcp_connections WHERE org_id = $1 ORDER BY alias ASC LIMIT 200;
+
+-- Write-side tools a workflow step can call: the MCP client refuses a
+-- disabled or inactive connection and a disabled tool.
+-- name: ListCallableWriteSideMcpTools :many
+SELECT c.alias, d.name
+FROM mcp_tool_descriptors d
+JOIN mcp_connections c ON c.id = d.connection_id
+WHERE c.org_id = $1 AND c.enabled AND c.status = 'active' AND d.enabled AND d.write_side
+ORDER BY c.alias, d.name
+LIMIT 200;

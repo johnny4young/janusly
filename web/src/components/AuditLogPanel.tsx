@@ -1,8 +1,9 @@
 /**
- * Audit-log viewer — mounted inside `OperationsPage` (Access section).
+ * Audit-log viewer — mounted inside `OperationsPage` (Organization section).
  *
  * Admin-only (the `GET /audit` route is `role: "admin"`). Lists the org's
- * audit trail newest-first with an action-prefix filter and cursor-based
+ * audit trail newest-first with an action-prefix filter, an optional actor
+ * filter handed over from Agents & access, and cursor-based
  * "Load more" paging. Read-only: it owns its own load/refresh and never
  * mutates server state, so no `bumpPlatformVersion`.
  *
@@ -11,12 +12,13 @@
 
 import React, { useEffect, useState } from "react";
 import { LoadingSkeleton } from "./LoadingSkeleton";
-import { ListChecks } from "lucide-react";
+import { ListChecks, X } from "lucide-react";
 
 import { api } from "../api";
 import { getResolvedLocale, useT } from "../i18n";
 import { Button } from '@/components/ui/Button'
 import { FormField } from '@/components/ui/Form'
+import { takeAuditActorFilter, type AuditActorFilter } from "./audit-filter-bus";
 import './AuditLogPanel.css'
 
 /** One audit row as returned by `GET /audit`. `action` is a stable technical
@@ -59,9 +61,10 @@ function closeReason(row: AuditLogRow): string | null {
   return typeof reason === "string" ? reason : null;
 }
 
-function buildAuditQuery(action: string, cursor: string | null): string {
+function buildAuditQuery(action: string, actor: string | null, cursor: string | null): string {
   const qs = new URLSearchParams();
   if (action) qs.set("action", action);
+  if (actor) qs.set("actor", actor);
   if (cursor) qs.set("cursor", cursor);
   const s = qs.toString();
   return s ? `/audit?${s}` : "/audit";
@@ -75,6 +78,8 @@ export function AuditLogPanel() {
   const [hasMore, setHasMore] = useState(false);
   const [filterInput, setFilterInput] = useState("");
   const [appliedAction, setAppliedAction] = useState("");
+  const [actorFilter, setActorFilter] = useState<AuditActorFilter | null>(takeAuditActorFilter);
+  const actor = actorFilter?.actor ?? null;
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +89,7 @@ export function AuditLogPanel() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    api(buildAuditQuery(appliedAction, null))
+    api(buildAuditQuery(appliedAction, actor, null))
       .then((data) => {
         if (cancelled) return;
         const page = (data ?? {}) as AuditLogPage;
@@ -101,14 +106,14 @@ export function AuditLogPanel() {
     return () => {
       cancelled = true;
     };
-  }, [appliedAction, t]);
+  }, [appliedAction, actor, t]);
 
   const loadMore = async () => {
     if (!cursor) return;
     setLoadingMore(true);
     setError(null);
     try {
-      const page = (await api(buildAuditQuery(appliedAction, cursor))) as AuditLogPage;
+      const page = (await api(buildAuditQuery(appliedAction, actor, cursor))) as AuditLogPage;
       setRows((prev) => [...prev, ...(Array.isArray(page.rows) ? page.rows : [])]);
       setCursor(page.nextCursor ?? null);
       setHasMore(Boolean(page.hasMore));
@@ -152,6 +157,19 @@ export function AuditLogPanel() {
         >
           {t("audit.presets.memory")}
         </button>
+        {actorFilter && (
+          <span className="we-pill we-list-row__tag" data-tone="primary" data-testid="audit-actor-filter">
+            {t("audit.filter.actor", { name: actorFilter.label })}
+            <button
+              type="button"
+              className="we-list-row__tag-remove"
+              aria-label={t("audit.filter.actorClear", { name: actorFilter.label })}
+              onClick={() => setActorFilter(null)}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </span>
+        )}
       </div>
 
       <form className="we-budget-settings__form" onSubmit={applyFilter} noValidate>

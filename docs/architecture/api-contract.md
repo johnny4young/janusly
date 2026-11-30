@@ -95,7 +95,10 @@ is the latest saved version, for the starts listed in
 newest first: `limit` (default 50, at most 200), `beforeVersion` as the
 cursor below the oldest row shown, and `version` to pin one exact row. Rows
 keep `dagJson`; the version panel restores, compares and diffs from the
-list, and the recovery delta card pins the two versions it compares.
+list, and the recovery delta card pins the two versions it compares. Each
+row, like `GET /v1/workflows/latest`, carries its `source` and an `actor`
+(`kind`, `id`, `name`) named as the decision inbox names people and agents:
+member emails need `members.read`, agent client names `agents.read`.
 
 Dynamic contracted reads participate in the same `/v1` lane. The browser path
 catalog matches `{parameter}` segments rather than only literal paths, and the
@@ -109,7 +112,11 @@ The optional `currentWorkflow` proposal field is a comparison snapshot, not an
 executable workflow submission. It requires `nodes` and `edges` arrays of
 objects because proposal diffing consumes node objects and edge cardinality;
 save, validation, and execution continue to use their independent full
-workflow contracts.
+workflow contracts. The snapshot is parsed like the proposal, so `diff`,
+`changes` and `authorityChange` compare two normalized graphs. A snapshot that
+fails the full contract (an unsaved canvas with an empty name) is compared by
+its nodes, edges and outputs alone; one whose graph cannot be read keeps the
+raw `diff` and leaves the other two empty.
 
 Proposal responses expose the canonical parsed workflow, not the raw provider
 document. This matches workflow save: unknown carrier fields are stripped and
@@ -125,6 +132,10 @@ the existing 500-row maximum; this does not impose a new graph-size limit.
 Extensible input/output/state/error/event JSON remains a JSON value rather than
 an invented closed business schema. Unit fixtures and actual PostgreSQL-backed
 responses (including pagination and tenancy errors) protect the wire shape.
+Every event, here and in the event stream's `run-event` frames, carries an
+`actor` with a `kind` (`person`, `agent`, `agent_step`, `ai` or `system`) and
+the stored `id`, except that a service token is shown as `service-token`
+without its suffix.
 
 The browser uses the generated pagination types and one validated run display
 projection for polling, history, Replay Lab and recovery validation. An unreadable,

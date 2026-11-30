@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -70,7 +71,7 @@ const backfillDoc = `{"id":"%s","name":"backfill","nodes":[
 func seedPausedWorkflowWithBuffer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org string, count int) string {
 	t.Helper()
 	workflowID := "wf-backfill-" + org
-	saved, err := eng.SaveWorkflowVersion(ctx, SaveWorkflowVersionInput{
+	saved, err := eng.SaveWorkflowVersion(ctx, SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: org, UserID: "user-1", Workflow: mustParse(t, fmt.Sprintf(backfillDoc, workflowID)),
 	})
 	if err != nil {
@@ -159,7 +160,7 @@ func TestBackfillSettlesAnEventThatCanNeverStart(t *testing.T) {
 	doc := fmt.Sprintf(`{"id":"%s","name":"backfill","nodes":[
 		{"id":"inbox","type":"webhook_received","config":{"endpointKey":"hook"}}
 	],"edges":[],"inputs":{"type":"object","properties":{"event":{"type":"object","required":["amount"]}}}}`, workflowID)
-	saved, err := eng.SaveWorkflowVersion(ctx, SaveWorkflowVersionInput{OrgID: org, UserID: "user-1", Workflow: mustParse(t, doc)})
+	saved, err := eng.SaveWorkflowVersion(ctx, SaveWorkflowVersionInput{Source: domain.VersionSourceEditor, OrgID: org, UserID: "user-1", Workflow: mustParse(t, doc)})
 	if err != nil {
 		t.Fatalf("save: %v", err)
 	}

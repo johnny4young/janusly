@@ -31,6 +31,7 @@ import type { Session, User } from '@supabase/auth-js'
 import type { ActiveTab, AiHealth, JsonObject, RunEvent, RunNode, RunSummary, WorkflowDefinition, WorkflowGraphEdge, WorkflowGraphNode } from './types'
 import type { OnboardingState } from '@/lib/onboarding'
 import type { SessionContext } from './identity-context'
+import type { WorkflowSaveRequest } from './lib/api-types.generated'
 import { getNodePreset } from './constants'
 import { t } from './i18n/runtime'
 import { isTerminalNodeStatus } from '@/lib/status'
@@ -168,6 +169,9 @@ export type WorkflowVersionIdentity = {
   version: number
 }
 
+/** The write paths a canvas save may name; the server sets MCP and rollback itself. */
+export type VersionSaveSource = NonNullable<WorkflowSaveRequest['source']>
+
 type WorkflowStore = {
   session: Session | null
   user: User | null
@@ -192,6 +196,10 @@ type WorkflowStore = {
    * visible while editing, but run start binds it only while workflowDirty is
    * false. Null means a template/proposal/ad-hoc document with no exact source. */
   currentWorkflowVersion: WorkflowVersionIdentity | null
+  /** How the unsaved canvas was made, recorded on its next saved version. */
+  currentWorkflowSaveSource: VersionSaveSource
+  /** The hydration that set the save source, so a late save receipt clears only its own. */
+  currentWorkflowSaveSourceRevision: number
   /**
    * Whether the canvas holds semantic edits not yet persisted as a workflow
    * version. False for the untouched blank draft and after hydrate/new/save;
@@ -266,7 +274,7 @@ type WorkflowStore = {
   duplicateNode: (nodeId: string) => void
   hydrateWorkflow: (
     workflow: WorkflowDefinition,
-    options?: { saved?: boolean; dirty?: boolean; version?: WorkflowVersionIdentity | null },
+    options?: { saved?: boolean; dirty?: boolean; version?: WorkflowVersionIdentity | null; saveSource?: VersionSaveSource },
   ) => void
   /** Set the localized starter name once React mounts after i18n bootstrap. */
   initializeWorkflowName: (name: string) => void
@@ -375,6 +383,8 @@ function clearedWorkflowProjection(workflowRevision: number) {
     currentWorkflowName: t('workflow.defaultName'),
     currentWorkflowSaved: false,
     currentWorkflowVersion: null,
+    currentWorkflowSaveSource: 'editor' as const,
+    currentWorkflowSaveSourceRevision: workflowRevision + 1,
     workflowDirty: false,
     workflowRevision: workflowRevision + 1,
     historyPast: [],
@@ -487,6 +497,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   currentWorkflowName: '',
   currentWorkflowSaved: false,
   currentWorkflowVersion: null,
+  currentWorkflowSaveSource: 'editor',
+  currentWorkflowSaveSourceRevision: 0,
   workflowDirty: false,
   canvasCovered: false,
   setCanvasCovered: (covered) => set({ canvasCovered: covered }),
@@ -618,6 +630,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       currentWorkflowName: workflow.name ?? workflow.id ?? (t('workflow.defaultName')),
       currentWorkflowSaved: saved,
       currentWorkflowVersion: options?.version ?? null,
+      currentWorkflowSaveSource: options?.saveSource ?? 'editor',
+      currentWorkflowSaveSourceRevision: state.workflowRevision + 1,
       workflowDirty: dirty,
       currentWorkflowInputs: workflow.inputs,
       currentWorkflowOutputs: workflow.outputs,
@@ -643,6 +657,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     currentWorkflowSaved: true,
     workflowDirty: false,
     currentWorkflowVersion: version ?? state.currentWorkflowVersion,
+    currentWorkflowSaveSource: 'editor',
   })),
 
   getWorkflowJson: () => {

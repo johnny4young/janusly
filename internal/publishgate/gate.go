@@ -86,7 +86,7 @@ func (g Gate) StartFixtureRuns(ctx context.Context, orgID, actor string, wf *dom
 			// No receipt will judge the runs already started, so stop them.
 			for _, run := range runs {
 				if run.RunID != "" {
-					_ = g.Engine.CancelRun(context.WithoutCancel(ctx), run.RunID, "fixture run abandoned")
+					_ = g.Engine.CancelRun(context.WithoutCancel(ctx), run.RunID, "", "fixture run abandoned")
 				}
 			}
 			return nil, err
@@ -154,7 +154,7 @@ func (g Gate) Settle(ctx context.Context, receipt store.DraftQualification, fixt
 	}
 	// A judged fixture run is evidence, not work: never leave it waiting.
 	for _, runID := range open {
-		if err := g.Engine.CancelRun(ctx, runID, "fixture judged"); err != nil && !errors.Is(err, engine.ErrRunAlreadyTerminal) {
+		if err := g.Engine.CancelRun(ctx, runID, "", "fixture judged"); err != nil && !errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			return receipt, err
 		}
 	}
@@ -309,7 +309,8 @@ type PublishInput struct {
 }
 
 // Publish appends the draft through the same canonical engine path as a
-// save, so it joins the one ordered history and reconciles schedules.
+// save, so it joins the one ordered history and reconciles schedules. Drafts
+// come from agents, so the version's source is mcp whoever approves it.
 func (g Gate) Publish(ctx context.Context, in PublishInput) (engine.SaveWorkflowVersionResult, error) {
 	wf, _, _, err := DraftWorkflow(in.Draft)
 	if err != nil {
@@ -327,6 +328,7 @@ func (g Gate) Publish(ctx context.Context, in PublishInput) (engine.SaveWorkflow
 	base := in.Draft.BaseVersionID.String
 	saved, err := g.Engine.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
 		OrgID: in.OrgID, UserID: in.Actor, Workflow: wf, NewID: g.NewID, ExpectedBaseVersionID: &base,
+		Source: domain.VersionSourceMCP,
 	})
 	if errors.Is(err, engine.ErrWorkflowSaveBaseMoved) {
 		return saved, ErrStaleBase

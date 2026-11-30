@@ -317,7 +317,7 @@ type ListAgentClientToolCallsRow struct {
 	CreatedAt *time.Time
 }
 
-// Served by the partial tool-call index on (org_id, user_id).
+// Served by the actor index on (org_id, user_id).
 func (q *Queries) ListAgentClientToolCalls(ctx context.Context, arg ListAgentClientToolCallsParams) ([]ListAgentClientToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listAgentClientToolCalls, arg.OrgID, arg.Actor)
 	if err != nil {
@@ -584,6 +584,46 @@ func (q *Queries) ListAgentScopedWorkflows(ctx context.Context, arg ListAgentSco
 			&i.CreatedAt,
 			&i.RunCount,
 			&i.LastRunStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveAgentClientCeilings = `-- name: ListLiveAgentClientCeilings :many
+SELECT id, name, capabilities, created_by FROM agent_clients
+WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC, id DESC
+LIMIT 200
+`
+
+type ListLiveAgentClientCeilingsRow struct {
+	ID           string
+	Name         string
+	Capabilities []string
+	CreatedBy    string
+}
+
+// Clients whose token still works, for the write keys read model.
+func (q *Queries) ListLiveAgentClientCeilings(ctx context.Context, orgID string) ([]ListLiveAgentClientCeilingsRow, error) {
+	rows, err := q.db.Query(ctx, listLiveAgentClientCeilings, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLiveAgentClientCeilingsRow
+	for rows.Next() {
+		var i ListLiveAgentClientCeilingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Capabilities,
+			&i.CreatedBy,
 		); err != nil {
 			return nil, err
 		}

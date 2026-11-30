@@ -7,17 +7,16 @@ const (
 	ActorPerson = "person"
 	ActorAgent  = "agent"
 	ActorSystem = "system"
-	ActorAI     = "ai"
 )
+
+// StdioOperatorActorID is the stdio MCP server's own principal.
+const StdioOperatorActorID = "mcp"
 
 // ActorKinds is the vocabulary of decision requesters.
 var ActorKinds = []string{ActorPerson, ActorAgent, ActorSystem, ActorAI}
 
-// Janusly's own AI authoring, as a stored actor id and its display name.
-const (
-	JanuslyAIActor = "ai:janusly"
-	JanuslyAIName  = "Janusly AI"
-)
+// JanuslyAIName is how JanuslyAIActorID is named to readers.
+const JanuslyAIName = "Janusly AI"
 
 // ActorKindOf classifies a stored actor id: `agent:<clientId>`, `ai:<name>`,
 // an automation id (`system:…`, `service-token:…`, empty) or a member's user id.
@@ -27,7 +26,7 @@ func ActorKindOf(id string) string {
 		return ActorAgent
 	case strings.HasPrefix(id, "ai:"):
 		return ActorAI
-	case id == "", strings.HasPrefix(id, "system:"), strings.HasPrefix(id, "service-token:"):
+	case id == "", id == StdioOperatorActorID, strings.HasPrefix(id, "system:"), strings.HasPrefix(id, "service-token:"):
 		return ActorSystem
 	}
 	return ActorPerson

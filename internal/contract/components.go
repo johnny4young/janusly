@@ -64,6 +64,7 @@ var Components = []Component{
 	{"NeedsYou", needsYou},
 	{"ToolApprovalDecision", toolApprovalDecision},
 	{"Handoff", handoff},
+	{"WriteKeys", writeKeys},
 
 	// Dead letters
 	{"DeadLetterStatus", deadLetterStatus},
@@ -126,6 +127,8 @@ var Components = []Component{
 	{"WorkflowBriefCompilation", workflowBriefCompilation},
 	{"WorkflowCapabilityBinding", workflowCapabilityBinding},
 	{"WorkflowBindingReport", workflowBindingReport},
+	{"WorkflowAuthorityChange", workflowAuthorityChange},
+	{"WorkflowProposalChanges", workflowProposalChanges},
 	{"WorkflowProposalResponse", workflowProposalResponse},
 	{"AuthoringMCPInputField", authoringMCPInputField},
 	{"AuthoringCapabilities", authoringCapabilities},

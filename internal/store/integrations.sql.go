@@ -89,7 +89,9 @@ func (q *Queries) CountBufferedTriggerEvents(ctx context.Context, arg CountBuffe
 const countMcpToolDescriptorsByConnection = `-- name: CountMcpToolDescriptorsByConnection :many
 SELECT d.connection_id,
        count(*)::int AS total,
-       count(*) FILTER (WHERE d.enabled)::int AS enabled
+       count(*) FILTER (WHERE d.enabled)::int AS enabled,
+       count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY($1::text[])
 GROUP BY d.connection_id
@@ -99,6 +101,8 @@ type CountMcpToolDescriptorsByConnectionRow struct {
 	ConnectionID string
 	Total        int32
 	Enabled      int32
+	ShownToAi    int32
+	WriteSide    int32
 }
 
 // The connections panel only needs counts, and fetching every descriptor
@@ -112,7 +116,13 @@ func (q *Queries) CountMcpToolDescriptorsByConnection(ctx context.Context, conne
 	var items []CountMcpToolDescriptorsByConnectionRow
 	for rows.Next() {
 		var i CountMcpToolDescriptorsByConnectionRow
-		if err := rows.Scan(&i.ConnectionID, &i.Total, &i.Enabled); err != nil {
+		if err := rows.Scan(
+			&i.ConnectionID,
+			&i.Total,
+			&i.Enabled,
+			&i.ShownToAi,
+			&i.WriteSide,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -945,6 +955,42 @@ func (q *Queries) ListAuthoringCredentialCapabilities(ctx context.Context, orgID
 			&i.ExpiresAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCallableWriteSideMcpTools = `-- name: ListCallableWriteSideMcpTools :many
+SELECT c.alias, d.name
+FROM mcp_tool_descriptors d
+JOIN mcp_connections c ON c.id = d.connection_id
+WHERE c.org_id = $1 AND c.enabled AND c.status = 'active' AND d.enabled AND d.write_side
+ORDER BY c.alias, d.name
+LIMIT 200
+`
+
+type ListCallableWriteSideMcpToolsRow struct {
+	Alias string
+	Name  string
+}
+
+// Write-side tools a workflow step can call: the MCP client refuses a
+// disabled or inactive connection and a disabled tool.
+func (q *Queries) ListCallableWriteSideMcpTools(ctx context.Context, orgID string) ([]ListCallableWriteSideMcpToolsRow, error) {
+	rows, err := q.db.Query(ctx, listCallableWriteSideMcpTools, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCallableWriteSideMcpToolsRow
+	for rows.Next() {
+		var i ListCallableWriteSideMcpToolsRow
+		if err := rows.Scan(&i.Alias, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

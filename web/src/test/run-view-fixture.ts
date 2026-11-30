@@ -25,7 +25,7 @@ export function runView(value: Row): Row {
       attempts: null, startedAt: null, finishedAt: null, ...node,
     })),
     events: ((value.events ?? []) as Row[]).map(event => ({
-      runId, nodeId: null, payload: null, createdAt: null, holdUntil: null, ...event,
+      runId, nodeId: null, payload: null, createdAt: null, holdUntil: null, actor: { kind: 'system', id: 'system:engine' }, ...event,
     })),
   }
 }
@@ -33,6 +33,7 @@ export function runView(value: Row): Row {
 /** Manifest-complete `GET /workflows/versions` rows from the fields a test cares about. */
 export function versionRows(rows: Row[]): Row[] {
   return rows.map(row => ({
-    orgId: 'org', createdAt: null, createdBy: null, sloJson: null, upstreamHealthSources: null, ...row,
+    orgId: 'org', createdAt: null, createdBy: null, sloJson: null, upstreamHealthSources: null,
+    source: 'editor', actor: { kind: 'system', id: null, name: null }, ...row,
   }))
 }

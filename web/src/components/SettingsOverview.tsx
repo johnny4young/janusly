@@ -66,6 +66,7 @@ export function SettingsOverview({
         ? null
         : t(counts.mfaRequired ? 'operations.status.mfaOn' : 'operations.status.mfaOff'),
     ]),
+    agents: null,
     integrations: joinStatus([counted('credentials'), counted('mcpConnections')]),
     reliability: joinStatus([counted('alertPolicies'), counted('failurePatterns')]),
   }

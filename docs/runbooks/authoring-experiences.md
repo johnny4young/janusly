@@ -48,7 +48,7 @@ the ordinary permissions, budget, provider and deterministic fallback path.
 3. For a name-only adaptation, edit **Optional copied workflow name** (at most
    **200 UTF-8 bytes**) and build another preview. Editing the field invalidates
    the previous proposal; it does not change a reviewed graph or submit work.
-4. Select **Apply proposal to draft** only after reviewing the graph and diff.
+4. Select **Apply to canvas** only after reviewing the graph and diff.
    Apply re-reads the catalog and revalidates the exact reviewed source/receipt.
    A revoked, deleted, expired, incompatible or changed source blocks copying;
    it does not substitute a newly generated proposal. Follow the confirmation

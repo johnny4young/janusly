@@ -42,14 +42,14 @@ func TestViewKeySetsPinned(t *testing.T) {
 	}{
 		{"runSnapshot", RunSnapshotView{}, "events,eventsCursor,eventsHasMore,nodes,run"},
 		{"runNode", RunNodeView{}, "attempts,errorJson,finishedAt,id,nodeId,runId,startedAt,stateJson,status"},
-		{"runEvent", RunEventView{}, "createdAt,holdUntil,id,nodeId,payload,runId,type"},
+		{"runEvent", RunEventView{}, "actor,createdAt,holdUntil,id,nodeId,payload,runId,type"},
 		{"run", RunView{}, "createdAt,createdBy,id,inputJson,orgId,outcomeStatus,outputJson,parentLinkKind,parentNodeId,parentNotificationAfter,parentRunId,recoveryPlaybookAppliedRecordedAt,recoveryPlaybookValidationRecordedAt,replayMode,semanticViolationCount,status,traceId,validationEvidenceLevel,workflowRolloutId,workflowRolloutVariant,workflowVersionId"},
 		{"runSummary", RunSummaryView{}, "createdAt,createdBy,cursor,hasWaitingNodes,id,orgId,outcomeStatus,outputJson,parentNodeId,parentRunId,replayMode,semanticViolationCount,status,traceId,validationEvidenceLevel,workflowId,workflowName,workflowVersionId"},
 		{"dlqSummary", DeadLetterSummaryView{}, "attempt,createdAt,errorJson,id,nodeId,nodeType,orgId,recovery,replayedAt,runId,status,workflowName"},
 		{"dlqDetail", DeadLetterDetailView{}, "attempt,createdAt,drill,drillOutcome,errorJson,id,nodeId,nodeJson,orgId,replayClaimedAt,replayedAt,runId,status,suspectVersion,workflowJson"},
 		{"recoveryOverlay", RecoveryOverlayView{}, "comments,id,lastOccurredAt,metadataWorkflowId,occurrenceCount,owner,resolutionReason,severity,slaTargetAt,status,workflowId"},
 		{"workflowListItem", WorkflowListItemView{}, "bufferedTriggerCount,createdAt,createdBy,currentVersion,deletedAt,folder,id,lastRunAt,lastRunStatus,name,openFailureCount,orgId,pausedReason,productionVersion,rollout,runCount,status,tags"},
-		{"version", VersionView{}, "createdAt,createdBy,dagJson,id,orgId,sloJson,upstreamHealthSources,version,workflowId"},
+		{"version", VersionView{}, "actor,createdAt,createdBy,dagJson,id,orgId,sloJson,source,upstreamHealthSources,version,workflowId"},
 	}
 	for _, tc := range cases {
 		got := strings.Join(viewKeys(t, tc.view), ",")

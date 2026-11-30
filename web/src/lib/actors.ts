@@ -1,5 +1,5 @@
 import type { Translate } from '../i18n/resources'
-import type { RecoveryActorKind } from './api-types.generated'
+import type { DecisionActor, RecoveryActorKind } from './api-types.generated'
 import { monogramOf } from './monogram'
 
 export type ActorKind = 'person' | 'agent' | 'ai' | 'system'
@@ -18,16 +18,23 @@ const SYSTEM_PREFIXES = ['system:', 'service-token:']
 
 /** A stored actor id: a member's user id, `agent:<clientId>`, `ai:<name>` or an automation id. */
 export function actorFromId(id: string, names: ActorNames, t: Translate): Actor {
-  if (id.startsWith('ai:')) return { kind: 'ai', name: null, monogram: null }
-  if (!id || SYSTEM_PREFIXES.some((prefix) => id.startsWith(prefix))) return { kind: 'system', name: null, monogram: null }
+  if (id.startsWith('ai:')) return JANUSLY_AI
+  if (!id || SYSTEM_PREFIXES.some((prefix) => id.startsWith(prefix))) return SYSTEM_ACTOR
   if (id.startsWith(AGENT_PREFIX)) {
     const clientId = id.slice(AGENT_PREFIX.length)
-    return agentActor(names.agents?.get(clientId) ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+    return clientActor(clientId, names.agents?.get(clientId), t)
   }
-  const email = names.emails.get(id)
+  return personActor(id, names.emails.get(id), names.userId, t)
+}
+
+function clientActor(clientId: string, name: string | null | undefined, t: Translate): Actor {
+  return agentActor(name ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+}
+
+function personActor(id: string, email: string | null | undefined, userId: string | null, t: Translate): Actor {
   return {
     kind: 'person',
-    name: id === names.userId ? t('runExplain.you') : email ?? id,
+    name: id === userId ? t('runExplain.you') : email ?? id,
     monogram: email ? monogramOf(email) : null,
   }
 }
@@ -40,6 +47,13 @@ export function requesterActor(
 ): Actor {
   const actor = actorFromId(request.requestedBy, names, t)
   return request.requesterName ? { ...actor, name: request.requesterName } : actor
+}
+
+/** An actor the server already named; the viewer reads as "You". */
+export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
+  if (view.kind === 'system' || view.kind === 'ai' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
+  if (view.kind === 'agent') return clientActor(view.id.slice(AGENT_PREFIX.length), view.name, t)
+  return personActor(view.id, view.name, userId, t)
 }
 
 /** An agent known only by its display name, such as an observed session's client. */
@@ -65,4 +79,28 @@ export function actorName(actor: Actor, t: Translate): string {
 /** A stored actor id, named for display. */
 export function actorLabel(id: string, names: ActorNames, t: Translate): string {
   return actorName(actorFromId(id, names, t), t)
+}
+
+export const JANUSLY_AI: Actor = { kind: 'ai', name: null, monogram: null }
+export const SYSTEM_ACTOR: Actor = { kind: 'system', name: null, monogram: null }
+export const PERSON_ACTOR: Actor = { kind: 'person', name: null, monogram: null }
+
+/** A run event or run activity actor as the server names it. */
+export type RunActorView = { kind: 'person' | 'agent' | 'agent_step' | 'ai' | 'system'; id: string | null; name: string | null }
+
+/**
+ * A run event actor: an agent step takes `stepName` when its agent is known,
+ * and a system actor its own id ("scheduler"), never the engine's.
+ */
+export function actorFromRunView(view: RunActorView, userId: string | null, t: Translate, stepName?: string | null): Actor {
+  switch (view.kind) {
+    case 'ai': return JANUSLY_AI
+    case 'agent_step': return agentActor(stepName ?? view.id?.replace(/^agent-step:/, '') ?? null)
+    case 'system': {
+      const name = view.id === 'service-token' ? t('actor.serviceToken')
+        : view.id && view.id !== 'system:engine' ? view.id.replace(/^system:/, '') : null
+      return { ...SYSTEM_ACTOR, name }
+    }
+    default: return actorFromView({ kind: view.kind, id: view.id, name: view.name }, userId, t)
+  }
 }

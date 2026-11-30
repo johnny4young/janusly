@@ -1,11 +1,11 @@
 import type { Edge, Node } from '@xyflow/react'
-import { projectVisibleEdges, workflowToGraph } from '../canvas-projections'
+import { placeRemoved, projectVisibleEdges, workflowToGraph } from '../canvas-projections'
 import { scrubOperatorGuidanceSecrets } from '../lib/operator-guidance'
 import { SENSITIVE_KEY_PATTERN } from '../lib/sensitive-keys'
 import { computeWorkflowDiff, edgeKeyFor, SECRET_TEMPLATE_PATTERN } from '../lib/workflow-diff'
-import type { WorkflowDefinition, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
+import type { ProposalMark, WorkflowDefinition, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
 
-export type CompareMark = 'added' | 'changed' | 'removed'
+export type CompareMark = ProposalMark
 export type CompareGraphNode = Node<WorkflowGraphNode['data'] & { compareMark?: CompareMark }>
 export type CompareGraphEdge = Edge<NonNullable<WorkflowGraphEdge['data']> & { compareMark?: CompareMark }>
 export type CompareChange = {
@@ -20,7 +20,6 @@ export type CompareChange = {
 }
 
 const REDACTED = '[redacted]'
-const NODE_FOOTPRINT = { width: 260, height: 170 }
 
 /** Saved versions may hold literal credentials, so the JSON view masks like the field diff does. */
 function maskSecrets(value: unknown, key = ''): unknown {
@@ -34,15 +33,6 @@ function maskSecrets(value: unknown, key = ''): unknown {
 }
 
 const maskedJson = (value: unknown) => JSON.stringify(maskSecrets(value), null, 2)
-
-/** A deleted step keeps its old position unless a step of the newer side now sits there. */
-function placeRemoved(position: { x: number; y: number }, placed: { x: number; y: number }[]) {
-  const next = { ...position }
-  while (placed.some(other => Math.abs(other.x - next.x) < NODE_FOOTPRINT.width && Math.abs(other.y - next.y) < NODE_FOOTPRINT.height)) {
-    next.x += NODE_FOOTPRINT.width
-  }
-  return next
-}
 
 /** Merge both sides into one graph: the newer side plus what it deleted, each element marked. */
 export function buildVersionCompare(before: WorkflowDefinition, after: WorkflowDefinition) {

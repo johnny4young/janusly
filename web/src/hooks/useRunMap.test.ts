@@ -5,6 +5,7 @@ import { api } from '../api'
 import type { RunMap } from '../run-map'
 import { useWorkflowStore } from '../store'
 import { RUN_MAP_SETTLE_MS, RUN_MAP_TICK_MS, refreshRunMap, useRunMap } from './useRunMap'
+import { RUN_ORIGIN } from '../test/run-lanes-fixture'
 
 vi.mock('../api', async () => {
   const { contractApiOver } = await import('../test/contract-api-mock')
@@ -14,7 +15,7 @@ vi.mock('../api', async () => {
 
 function runMap(runId: string, status: RunMap['run']['status'] = 'running'): RunMap {
   return {
-    run: { id: runId, status, workflowVersionId: 'v1', parentRunId: null },
+    run: { id: runId, status, workflowVersionId: 'v1', parentRunId: null, ...RUN_ORIGIN },
     nodes: [],
     lanes: [],
     totals: { costUsd: 0.5, tokens: 10 }, sessions: [],

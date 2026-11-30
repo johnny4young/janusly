@@ -4811,6 +4811,29 @@
       "RunEvent": {
         "additionalProperties": false,
         "properties": {
+          "actor": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "agent_step",
+                  "ai",
+                  "system"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
           "createdAt": {
             "type": [
               "string",
@@ -4849,7 +4872,8 @@
           "type",
           "payload",
           "createdAt",
-          "holdUntil"
+          "holdUntil",
+          "actor"
         ],
         "type": "object"
       },
@@ -4882,8 +4906,78 @@
                   "null"
                 ]
               },
+              "startedBy": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "person",
+                      "agent",
+                      "agent_step",
+                      "ai",
+                      "system"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name"
+                ],
+                "type": "object"
+              },
               "status": {
                 "$ref": "#/components/schemas/RunStatus"
+              },
+              "triggerKind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "number": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "savedBy": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/DecisionActor"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "number",
+                      "savedBy"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "workflowVersionId": {
                 "type": "string"
@@ -4893,7 +4987,10 @@
               "id",
               "status",
               "workflowVersionId",
-              "parentRunId"
+              "parentRunId",
+              "startedBy",
+              "triggerKind",
+              "version"
             ],
             "type": "object"
           },
@@ -5079,6 +5176,52 @@
               "string",
               "null"
             ]
+          },
+          "writeLease": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "asksPerson": {
+                    "type": "boolean"
+                  },
+                  "attemptsAllowed": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "attemptsLeft": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "attemptsUsed": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "deciders": {
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "waitingForPerson": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attemptsAllowed",
+                  "attemptsUsed",
+                  "attemptsLeft",
+                  "waitingForPerson",
+                  "asksPerson",
+                  "deciders"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -5094,7 +5237,8 @@
           "stuck",
           "needsYou",
           "waitingKind",
-          "childRunId"
+          "childRunId",
+          "writeLease"
         ],
         "type": "object"
       },
@@ -6487,6 +6631,82 @@
         ],
         "type": "object"
       },
+      "WorkflowAuthorityChange": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "added": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                },
+                "after": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "before": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kept": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                },
+                "kind": {
+                  "enum": [
+                    "write_effects",
+                    "approvals",
+                    "credentials",
+                    "agent_writes"
+                  ],
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "none",
+                    "unchanged",
+                    "added",
+                    "removed",
+                    "replaced"
+                  ],
+                  "type": "string"
+                },
+                "removed": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 25,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "before",
+                "after",
+                "added",
+                "removed",
+                "kept",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      },
       "WorkflowBindingReport": {
         "additionalProperties": false,
         "properties": {
@@ -7374,6 +7594,94 @@
         ],
         "type": "object"
       },
+      "WorkflowProposalChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "fields": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "masked": {
+                        "type": "boolean"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "before",
+                      "after",
+                      "masked"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "fieldsTruncated": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "enum": [
+                    "step_added",
+                    "approval_added",
+                    "step_changed",
+                    "step_removed",
+                    "approval_removed"
+                  ],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "nodeType": {
+                  "type": "string"
+                },
+                "upstream": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "nodeId",
+                "nodeType",
+                "label",
+                "upstream",
+                "fields",
+                "fieldsTruncated"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "WorkflowProposalResponse": {
         "additionalProperties": false,
         "properties": {
@@ -7432,6 +7740,12 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "authorityChange": {
+                "$ref": "#/components/schemas/WorkflowAuthorityChange"
+              },
+              "changes": {
+                "$ref": "#/components/schemas/WorkflowProposalChanges"
               },
               "diff": {
                 "additionalProperties": false,
@@ -7523,6 +7837,8 @@
               "risks",
               "readiness",
               "diff",
+              "authorityChange",
+              "changes",
               "applicable"
             ],
             "type": "object"
@@ -7737,6 +8053,14 @@
           "recovery": {
             "$ref": "#/components/schemas/WorkflowParsedJSON"
           },
+          "source": {
+            "enum": [
+              "editor",
+              "ai_apply",
+              "recovery"
+            ],
+            "type": "string"
+          },
           "templatePolicy": {
             "type": "string"
           },
@@ -7825,6 +8149,9 @@
       "WorkflowVersion": {
         "additionalProperties": false,
         "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/DecisionActor"
+          },
           "createdAt": {
             "type": [
               "string",
@@ -7849,6 +8176,16 @@
           "sloJson": {
             "$ref": "#/components/schemas/StoredColumnJSON"
           },
+          "source": {
+            "enum": [
+              "editor",
+              "mcp",
+              "ai_apply",
+              "rollback",
+              "recovery"
+            ],
+            "type": "string"
+          },
           "upstreamHealthSources": {
             "$ref": "#/components/schemas/StoredColumnJSON"
           },
@@ -7869,7 +8206,9 @@
           "sloJson",
           "upstreamHealthSources",
           "createdBy",
-          "createdAt"
+          "createdAt",
+          "source",
+          "actor"
         ],
         "type": "object"
       },
@@ -7895,6 +8234,333 @@
           "workflowId",
           "version",
           "dagJson"
+        ],
+        "type": "object"
+      },
+      "WriteKeys": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": false,
+            "properties": {
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "ai.agentWriteConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_AGENT_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              },
+              "steps": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "approvalOnEveryPath": {
+                      "type": "boolean"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "nodeId": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "allowed",
+                        "blocked_by_server",
+                        "blocked_by_consent",
+                        "blocked_by_ceiling"
+                      ],
+                      "type": "string"
+                    },
+                    "workflowId": {
+                      "type": "string"
+                    },
+                    "workflowName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "workflowId",
+                    "workflowName",
+                    "nodeId",
+                    "label",
+                    "approvalOnEveryPath",
+                    "result"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "steps",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          },
+          "approvalRequired": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "client": {
+            "additionalProperties": false,
+            "properties": {
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "mcp.clientWriteConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_MCP_CLIENT_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              },
+              "tools": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "tool"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tools",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          },
+          "mcp": {
+            "additionalProperties": false,
+            "properties": {
+              "agents": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "allowed",
+                        "blocked_by_server",
+                        "blocked_by_consent",
+                        "blocked_by_ceiling"
+                      ],
+                      "type": "string"
+                    },
+                    "writeTools": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "writeTools",
+                    "result"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "mcp.writeConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "operator": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "result": {
+                        "enum": [
+                          "allowed",
+                          "blocked_by_server",
+                          "blocked_by_consent",
+                          "blocked_by_ceiling"
+                        ],
+                        "type": "string"
+                      },
+                      "setting": {
+                        "enum": [
+                          "JANUSLY_MCP_PERMISSIONS"
+                        ],
+                        "type": "string"
+                      },
+                      "writeTools": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "writeTools",
+                      "result"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_MCP_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "agents",
+              "operator",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "mcp",
+          "agent",
+          "client",
+          "approvalRequired"
         ],
         "type": "object"
       }
@@ -7947,11 +8613,15 @@
                                       "report"
                                     ],
                                     "type": "string"
+                                  },
+                                  "writes": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
                                   "name",
                                   "grantable",
+                                  "writes",
                                   "missingPermissions"
                                 ],
                                 "type": "object"
@@ -8474,11 +9144,18 @@
                                       "type": "string"
                                     },
                                     "type": "array"
+                                  },
+                                  "writeTools": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
                                   }
                                 },
                                 "required": [
                                   "name",
                                   "tools",
+                                  "writeTools",
                                   "missingPermissions"
                                 ],
                                 "type": "object"
@@ -9684,6 +10361,220 @@
           }
         },
         "summary": "Build a capability-bound workflow proposal without applying it"
+      }
+    },
+    "/audit": {
+      "get": {
+        "operationId": "get_v1_audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "hasMore": {
+                              "type": "boolean"
+                            },
+                            "nextCursor": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "rows": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "action": {
+                                    "type": "string"
+                                  },
+                                  "createdAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "metadata": {
+                                    "anyOf": [
+                                      {
+                                        "properties": {
+                                          "refusedBy": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "key": {
+                                                "type": "string"
+                                              },
+                                              "result": {
+                                                "enum": [
+                                                  "blocked_by_server",
+                                                  "blocked_by_consent",
+                                                  "blocked_by_ceiling"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "result",
+                                              "key"
+                                            ],
+                                            "type": "object"
+                                          }
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "orgId": {
+                                    "type": "string"
+                                  },
+                                  "targetId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "targetType": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "userId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "orgId",
+                                  "userId",
+                                  "action",
+                                  "targetType",
+                                  "targetId",
+                                  "metadata",
+                                  "createdAt"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "rows",
+                            "nextCursor",
+                            "hasMore"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "One page of the organization's audit trail, newest first, by action prefix, actor and time window"
+      }
+    },
+    "/audit/activity": {
+      "get": {
+        "operationId": "get_v1_audit_activity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "actor": {
+                              "type": "string"
+                            },
+                            "calls": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "refused": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "since": {
+                              "type": "string"
+                            },
+                            "until": {
+                              "type": "string"
+                            },
+                            "writes": {
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "actor",
+                            "since",
+                            "until",
+                            "calls",
+                            "writes",
+                            "refused"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours"
       }
     },
     "/authoring/capabilities": {
@@ -12760,6 +13651,165 @@
         "summary": "Search consented run-summary memory"
       }
     },
+    "/runs/{runId}/activity": {
+      "get": {
+        "operationId": "get_v1_runs_runId_activity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "entries": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "actor": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "kind": {
+                                        "enum": [
+                                          "person",
+                                          "agent",
+                                          "agent_step",
+                                          "ai",
+                                          "system"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "name": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "name"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "allowed": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "askedBy": {
+                                    "anyOf": [
+                                      {
+                                        "$ref": "#/components/schemas/DecisionActor"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "kind": {
+                                    "enum": [
+                                      "mcp_call",
+                                      "ask_answer"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "enum": [
+                                      "ai",
+                                      "fallback",
+                                      null
+                                    ],
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "tool": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "write": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "at",
+                                  "kind",
+                                  "actor",
+                                  "tool",
+                                  "write",
+                                  "allowed",
+                                  "askedBy",
+                                  "mode"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 100,
+                              "type": "array"
+                            },
+                            "truncated": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "entries",
+                            "truncated"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "MCP calls that named one run and Ask answers about it, newest first"
+      }
+    },
     "/runs/{runId}/investigation": {
       "get": {
         "operationId": "get_v1_runs_runId_investigation",
@@ -14665,6 +15715,46 @@
           }
         },
         "summary": "Promote or roll back an active rollout"
+      }
+    },
+    "/write-keys": {
+      "get": {
+        "operationId": "get_v1_write-keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/WriteKeys"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Every key a write needs, per kind of write, and whether it is allowed or which key blocks it"
       }
     }
   },

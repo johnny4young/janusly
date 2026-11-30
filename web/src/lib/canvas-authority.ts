@@ -29,6 +29,12 @@ export function currentSavedHistoryAuthority(state = useWorkflowStore.getState()
     ...AUTHORING_PERMISSIONS.map(permission => sessionCan(state.identityContext, permission))])
 }
 
+/** Like saved history, but it survives navigation, for a surface that stays mounted with the canvas. */
+export function currentSavedWorkflowAuthority(state = useWorkflowStore.getState()): string {
+  return JSON.stringify([state.orgId, state.userId, state.currentWorkflowId, state.currentWorkflowSaved,
+    ...AUTHORING_PERMISSIONS.map(permission => sessionCan(state.identityContext, permission))])
+}
+
 export type CanvasAuthoritySelector = (state: ReturnType<typeof useWorkflowStore.getState>) => string
 
 /** An ownership lease ends at the first context change, even if React batches a return to the old context. */
@@ -45,4 +51,9 @@ export function ownCanvas(
   })
   controller.signal.addEventListener('abort', unsubscribe, { once: true })
   return controller
+}
+
+/** Whether an owned request is live and its scope unchanged. */
+export function ownsScope(request: AbortController | null, authority: CanvasAuthoritySelector, scope: string): request is AbortController {
+  return request !== null && !request.signal.aborted && authority(useWorkflowStore.getState()) === scope
 }

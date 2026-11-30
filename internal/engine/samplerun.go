@@ -106,7 +106,7 @@ func (e *Engine) StartSandboxRun(ctx context.Context, in SandboxRunInput) (strin
 		"workflowVersionId": runID,
 		"source":            in.Source,
 	}, e.persistence.MaxBytes())
-	events.add(newEventID(), runID, "", "run.started.sandbox", startedPayload, startedAt)
+	events.addAs(in.CreatedBy, newEventID(), runID, "", "run.started.sandbox", startedPayload, startedAt)
 
 	rootIndex := 0
 	for _, node := range in.Workflow.Nodes {

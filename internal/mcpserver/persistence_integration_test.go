@@ -29,7 +29,9 @@ func TestInvocationAuditUsesInjectedPolicy(t *testing.T) {
 	}
 	deps := Deps{Pool: pool, Audit: audit.NewWriter(policy), OrgID: fmt.Sprintf("mcp-policy-%d", time.Now().UnixNano()), UserID: "mcp-user"}
 	t.Setenv("JANUSLY_PERSIST_MAX_BYTES", "900000")
-	deps.auditToolDecision(t.Context(), "probe", []string{"runs.read"}, false, false, "permission_denied", "guard")
+	deps.auditToolDecision(t.Context(), toolInvocationDecision{
+		toolName: "probe", permissions: []string{"runs.read"}, reason: "permission_denied", phase: "guard",
+	})
 	var raw string
 	if err := pool.QueryRow(t.Context(), `SELECT metadata::text FROM audit_logs WHERE org_id=$1 AND action='mcp.tool.invoked'`, deps.OrgID).Scan(&raw); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,18 @@
+/* Shared by Version History rows and the canvas version ribbon. */
+
+.version-saved-by {
+  align-items: center;
+  display: inline-flex;
+  font-weight: 400;
+  gap: 4px;
+  min-width: 0;
+}
+
+.version-saved-by .ui-actor {
+  font-weight: 400;
+}
+
+.version-saved-by__note {
+  color: var(--we-muted);
+  white-space: nowrap;
+}

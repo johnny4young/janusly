@@ -22,20 +22,18 @@ import type { WorkflowDefinition } from '../types'
 import { RollbackConfirmDialog } from './RollbackConfirmDialog'
 import { WorkflowDiffView } from './WorkflowDiffView'
 import { EmptyState } from './EmptyState'
-import { useConfirm } from './ConfirmDialog'
 import { getResolvedLocale, useT } from '../i18n'
 import { t as runtimeT } from '../i18n/runtime'
 import { sessionCan } from '../identity-context'
-import { currentSavedHistoryAuthority, ownCanvas } from '../lib/canvas-authority'
+import { currentSavedHistoryAuthority, ownCanvas, ownsScope } from '../lib/canvas-authority'
 import './VersionHistoryPanel.css'
-import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
+import { useResourceRefresh } from '../lib/query-cache'
 import { Button } from './ui/Button'
 import { loadVersionCanvasCompare } from './version-compare-loader'
+import { togglePick, useCanvasCompare, useOpenVersion, VERSION_TAGS, VersionSavedBy, versionActor } from './version-canvas'
 
 const AuthoringExperienceRegistry = lazy(() => import('./AuthoringExperienceRegistry'))
 const VersionCanvasCompare = lazy(loadVersionCanvasCompare)
-
-const VERSION_HISTORY_TAGS = [PLATFORM_TAG, 'workflows', 'versions', 'rollouts'] as const
 
 type VersionRow = WorkflowVersionRow
 
@@ -94,10 +92,10 @@ const historyScope = currentSavedHistoryAuthority
 
 function ScopedVersionHistory({ scope }: { scope: string }) {
   const { t } = useT()
-  const confirm = useConfirm()
+  const openVersion = useOpenVersion()
   // The keyed wrapper subscribes to every contextual value used here.
-  const { currentWorkflowId, currentWorkflowSaved, identityContext, hydrateWorkflow, addToast } = useWorkflowStore.getState()
-  const [refreshNonce, refresh] = useResourceRefresh(VERSION_HISTORY_TAGS)
+  const { currentWorkflowId, currentWorkflowSaved, identityContext, addToast } = useWorkflowStore.getState()
+  const [refreshNonce, refresh] = useResourceRefresh(VERSION_TAGS)
   const [versions, setVersions] = useState<VersionRow[]>([])
   const [hasMoreVersions, setHasMoreVersions] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -106,13 +104,14 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
   // Retain the exact diff the operator opened; refresh clears this pair.
   const [rollbackPair, setRollbackPair] = useState<{ current: VersionRow; target: VersionRow } | null>(null)
   const [improvement, setImprovement] = useState<ImprovementState>({ kind: 'idle' })
-  const [canvasOpen, setCanvasOpen] = useState(false)
+  const [canvasOpen, setCanvasOpen] = useCanvasCompare('history')
+  const currentVersionId = useWorkflowStore(state => state.currentWorkflowVersion?.id)
   const workflowDirty = useWorkflowStore(state => state.workflowDirty)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const owner = useRef<AbortController | null>(null)
   const suggestion = useRef<AbortController | null>(null)
   const current = useCallback((request: AbortController | null): request is AbortController =>
-    request !== null && !request.signal.aborted && historyScope(useWorkflowStore.getState()) === scope, [scope])
+    ownsScope(request, historyScope, scope), [scope])
 
   useEffect(() => {
     // Expire at the first change, including a batched return before React paints.
@@ -159,39 +158,16 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
     .sort((left, right) => left.version - right.version)
   const comparePair = selectedVersions.length === 2 ? selectedVersions as [VersionRow, VersionRow] : null
 
-  const onRowClick = async (version: VersionRow) => {
+  const onRowClick = (version: VersionRow) => {
     if (compareMode) {
       toggleSelected(version.id)
       return
     }
     const request = owner.current
-    const revision = useWorkflowStore.getState().workflowRevision
-    if (!current(request)) return
-    // Loading an old version replaces the canvas — same unsaved-work guard
-    // as the App-level hydrate paths.
-    if (useWorkflowStore.getState().workflowDirty) {
-      const proceed = await confirm({
-        title: t('unsavedGuard.title'),
-        body: t('unsavedGuard.body'),
-        confirmLabel: t('unsavedGuard.discard'),
-        tone: 'danger',
-      })
-      if (!proceed) return
-    }
-    if (!current(request) || useWorkflowStore.getState().workflowRevision !== revision) return
-    hydrateWorkflow({ ...version.dagJson, id: currentWorkflowId }, { version: { id: version.id, version: version.version } })
-    addToast(t('versionHistory.loaded', { version: version.version }), 'success')
+    void openVersion(version, () => current(request))
   }
 
-  const toggleSelected = (id: string) => {
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((existing) => existing !== id)
-      // Cap at 2 — drop the oldest selection so the operator's most recent
-      // two clicks are the ones that count.
-      const next = [...prev, id]
-      return next.length <= 2 ? next : next.slice(-2)
-    })
-  }
+  const toggleSelected = (id: string) => setSelectedIds(prev => togglePick(prev, id))
 
   const onLoadMoreVersions = async () => {
     const request = owner.current
@@ -307,6 +283,7 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
       {versions.map((version, index) => {
         const isSelected = selectedIds.includes(version.id)
         const isLatest = index === 0
+        const isCurrent = version.id === currentVersionId
         // Rolling back to the latest version is a no-op; in compare-mode the
         // row's checkbox owns the click. Hide the Rollback button in both
         // cases. With only one version there's nothing to roll back to.
@@ -322,15 +299,24 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
               onClick={() => onRowClick(version)}
               className={`version-button${compareMode && isSelected ? ' version-button--selected' : ''}`}
               aria-pressed={compareMode ? isSelected : undefined}
+              aria-current={isCurrent ? 'true' : undefined}
             >
-              {compareMode && (
-                <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
-                  {isSelected ? '✓' : ''}
-                </span>
-              )}
-              <span>v{version.version}</span>
-              {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
-              <span>{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>
+              <span className="version-button__line">
+                {compareMode && (
+                  <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
+                    {isSelected ? '✓' : ''}
+                  </span>
+                )}
+                <b>v{version.version}</b>
+                {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
+                <span className="version-button__time">{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>
+              </span>
+              <VersionSavedBy
+                actor={versionActor(version, t)}
+                note={t(`versionHistory.source.${version.source}`)}
+                source={version.source}
+                testId="version-row-saved-by"
+              />
             </button>
             {showRollback && (
               <Button size="icon" variant="ghost"

@@ -217,7 +217,7 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 			ID: newEventID(), RunID: row.RunID, OrgID: row.OrgID,
 			NodeID: pgtype.Text{String: row.NodeID, Valid: true},
 			Type:   "node.running", Payload: attemptPayload,
-			CreatedAt: &runningAt,
+			CreatedAt: &runningAt, Actor: domain.EngineActorID,
 		}); err != nil && ctx.Err() == nil {
 			slog.Warn("node.running event insert failed", "runId", row.RunID, "nodeId", row.NodeID, "error", err)
 		}

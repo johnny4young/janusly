@@ -449,7 +449,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 
 	ingestStart := engine.StartInput{
 		OrgID: in.orgID, Workflow: wf, WorkflowVersionID: effectiveVersionID,
-		CreatedBy: in.createdBy, TriggerEventID: triggerEventID,
+		CreatedBy: in.createdBy, StartedBy: engine.ApprovalActorID(in.authContext), TriggerEventID: triggerEventID,
 		Input: map[string]any{
 			"triggeredBy": in.triggerType, "triggerEventId": triggerEventID,
 			"event": eventPayload,

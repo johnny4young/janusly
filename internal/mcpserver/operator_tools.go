@@ -115,7 +115,7 @@ func registerOperatorTools(server *mcp.Server, deps Deps) {
 func (d Deps) operationsBrief(ctx context.Context) (*mcp.CallToolResult, any, error) {
 	if allowed, message := d.guardToolAny(ctx, "operations.brief", []string{
 		"recovery.read", "runs.read", "dlq.read",
-	}, false); !allowed {
+	}); !allowed {
 		return expected(message)
 	}
 	if d.scoped() {
@@ -128,7 +128,7 @@ func (d Deps) operationsBrief(ctx context.Context) (*mcp.CallToolResult, any, er
 }
 
 func (d Deps) proposeWorkflow(ctx context.Context, args mcpWorkflowProposalArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.propose", "ai.write", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "workflows.propose", "ai.write"); !allowed {
 		return expected(message)
 	}
 	if raw, err := json.Marshal(args); err != nil || len(raw) > maxMCPRequestBytes {
@@ -337,7 +337,7 @@ func mcpReadinessIssueViews(issues []domain.ReadinessIssue) []map[string]any {
 }
 
 func (d Deps) inspectRecoveryCase(ctx context.Context, caseID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "recovery.cases.inspect", "recovery.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "recovery.cases.inspect", "recovery.read"); !allowed {
 		return expected(message)
 	}
 	if !validMCPCaseID(caseID) {
@@ -396,7 +396,7 @@ func (d Deps) optionalRecoveryDiagnosisEnrichment(
 }
 
 func (d Deps) diagnoseRecoveryCase(ctx context.Context, args mcpRecoveryDiagnoseArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "recovery.cases.diagnose", "recovery.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "recovery.cases.diagnose"); !allowed {
 		return expected(message)
 	}
 	if !validMCPCaseID(args.CaseID) || args.ExpectedRevision < 1 {
@@ -467,7 +467,7 @@ func (d Deps) diagnoseRecoveryCase(ctx context.Context, args mcpRecoveryDiagnose
 }
 
 func (d Deps) validateRecoveryCase(ctx context.Context, args mcpRecoveryValidateArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "recovery.cases.validate", "recovery.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "recovery.cases.validate"); !allowed {
 		return expected(message)
 	}
 	if !validMCPCaseID(args.CaseID) || args.ExpectedRevision < 1 || !validMCPArtifactID(args.CandidateArtifactID) {
@@ -491,7 +491,7 @@ func (d Deps) validateRecoveryCase(ctx context.Context, args mcpRecoveryValidate
 }
 
 func (d Deps) applyRecoveryCase(ctx context.Context, args mcpRecoveryApplyArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "recovery.cases.apply", "recovery.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "recovery.cases.apply"); !allowed {
 		return expected(message)
 	}
 	if !validMCPCaseID(args.CaseID) || args.ExpectedRevision < 1 ||

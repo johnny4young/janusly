@@ -156,7 +156,7 @@ func (e *Engine) ReplayDeadLetterAsValidationWithPlaybook(
 	})
 	if err := txq.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID,
-		Type: "run.started.validation", Payload: payload, CreatedAt: &startedAt,
+		Type: "run.started.validation", Payload: payload, CreatedAt: &startedAt, Actor: domain.RunEventActorID(createdBy),
 	}); err != nil {
 		return "", fmt.Errorf("insert run.started.validation: %w", err)
 	}

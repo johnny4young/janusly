@@ -66,7 +66,7 @@ func TestSemanticResolutionSerializesWithCancel(t *testing.T) {
 				pauseErr = fmt.Errorf("resolver pid: %w", err)
 				return
 			}
-			go func() { cancelDone <- eng.CancelRun(ctx, runID, map[string]any{"reason": "lock order"}) }()
+			go func() { cancelDone <- eng.CancelRun(ctx, runID, "", map[string]any{"reason": "lock order"}) }()
 			pauseErr = waitUntilBlockedBy(ctx, pool, resolverPID, cancelDone)
 		}}
 	}

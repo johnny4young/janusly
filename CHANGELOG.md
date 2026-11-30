@@ -10,6 +10,115 @@
   question or storing the finished proposal for the requester to read with
   `GET /v1/handoffs/{handoffId}`. Answers count in the day's decisions.
 
+- A waiting run asks its question beside its tabs, the way the inbox does: the
+  step, the question, the deadline ring, Approve and Deny right under it and
+  what happens if nobody decides. A tool approval also shows how the run got
+  there (who asked, why the call was held, who may decide and who may not),
+  the exact call with hidden values marked, the write attempts left and the
+  agents that only read the run. The run header shows "Waiting on a person",
+  who started the run, the version and who saved it, the mode, elapsed time
+  and trace; Export is a labelled action and Cancel run reads as destructive.
+  `GET /v1/runs/{runId}/map` returns `startedBy`, `triggerKind` and `version`
+  for the run.
+
+- A run's Timeline draws one lane per actor on a time axis: the system, each
+  agent step, People, agents watching through MCP and Janusly AI, with a
+  labelled now-line on a live run. A write step that waits for a person shows
+  an amber "asks to write" that links to the waiting pill and its deadline
+  ring in the People lane; the pill opens the decision. Test and validation
+  runs are hatched and say "would ask a person" for each write a person
+  approves first. The Agents tab folds into these lanes, and a new Steps tab
+  lists each step with who ran it, its attempts, how long it took and its
+  status.
+
+- Each write step of `GET /v1/runs/{runId}/map` says in `writeLease.asksPerson`
+  whether a person decides its write first: it waits for one now, or the
+  org's approval policy lists its tool.
+
+- Every run event names who wrote it: the person who started, answered,
+  decided, cancelled or redrove the run, the agent client or service token
+  behind an API or MCP call, the agent step for its own events, or the system.
+  `GET /v1/run`, `/v1/status` and the event stream return it as `actor`.
+
+- `GET /v1/runs/{runId}/activity` lists the MCP calls that named a run and the
+  Ask answers about it, and each step of `GET /v1/runs/{runId}/map` that can
+  write once per execution says how many write attempts it has left, whether
+  it waits for a person and how many people can decide.
+
+- Agents & access lists every actor that is not a person: agent clients and
+  the stdio server operator, Janusly AI with its monthly spend, agent steps
+  that ask for writes, and outbound MCP servers with their tools, how many the
+  AI sees and how many write. Selecting one shows what it may touch in words
+  (what it can read, what it can change only when every write key is on, what
+  it was not granted), the write keys table scoped to it, and, for admins,
+  what it did in the last 24 hours with a link to the audit log filtered to
+  it. Rotate token and Revoke sit on the selected agent client.
+
+- `GET /v1/agent-clients` says which capabilities reach a business write
+  (`writes`), and `GET /v1/agent-clients/{id}` lists each capability's
+  `writeTools`, so a client is read-only or read + write as the server
+  classifies it.
+
+- An agent's `mcp.tool.invoked` audit row names the workflow, run, case,
+  draft or dead letter the call was about (ids only), and a call refused by a
+  rate limit says so in its `phase`. `GET /mcp/connections` counts each
+  connection's tools shown to the AI and its enabled write-side tools.
+
+- The audit trail filters by actor and time window: `GET /audit` and the new
+  `GET /v1/audit` take `actor` (an agent client as `agent:<id>`, or
+  `ai:janusly` for Janusly AI), `since` and `until`. `GET /v1/audit/activity`
+  counts an agent's calls, allowed writes and refusals in the last 24 hours,
+  or Janusly AI's requests and guarded proposals. A refused write's audit row
+  now names the key that refused it, for MCP business writes, agent steps and
+  outbound MCP write tools.
+
+- Settings has an Agents & access area. Its write keys table shows, for MCP
+  business writes, agent steps that write and outbound MCP write tools, the
+  server operator's switch, your organization's consent, the agents or
+  workflows that could write and the result, so an admin can see why an agent
+  write was refused. Admins turn the consents on in place and edit the tools
+  that always ask a person first. Agent clients and the consent screen for
+  connecting an agent moved here from Access. In the dark theme, switch knobs
+  stay light, so a switch that is off stays visible.
+
+- `GET /v1/write-keys` tells an admin why an agent write was refused. For MCP
+  business writes, agent steps that write and outbound MCP write tools it
+  shows the server switch (naming the setting only when it is off), the
+  organization's consent, each agent client's, step's or tool's ceiling, and
+  whether the write is allowed or blocked by the server, the consent or the
+  ceiling, as the runtime decides it. It also lists the tools that always
+  need a person's approval.
+
+- The workflow canvas shows its saved versions along the bottom: each with who
+  saved it and how, the version on the canvas outlined and an unsaved draft
+  dashed. Click a version to open it, or pick any two, the draft included, to
+  compare them on the canvas. Version History outlines the version on the
+  canvas too.
+
+- Version History names who saved each version and how: a person or agent
+  client, then editor, MCP save, AI apply, rollback or recovery patch.
+  `GET /v1/workflows/versions` and `GET /v1/workflows/latest` return the
+  version's `source` and an `actor` named with your member and agent read
+  permissions, and `POST /v1/workflows/save` accepts an optional `source`
+  (`editor`, `ai_apply` or `recovery`). MCP saves, agent publications and
+  rollbacks record their own source.
+
+- AI Studio proposals are drawn on the workflow canvas before you apply them:
+  new steps are dashed and tagged "+ new", changed steps "~ changed", and
+  removed ones "− removed", under a banner you can hide with G. The review panel
+  quotes your request, shows what authority changes (write effects, approvals,
+  credentials and agent writes, before → after), lists each change with its
+  masked diff, and has one Apply to canvas, Ask for a revision and Discard.
+
+- Workflow proposals now say what authority applying them would change. Each
+  proposal from `POST /v1/ai/workflow-proposals` carries `authorityChange`:
+  before and after counts of write effects, approval steps, credentials and
+  write-enabled agents against the current canvas, with what was added,
+  removed or kept and why. `changes` lists each added step or approval,
+  changed step and removed step, with a field-level diff of what changed in
+  which credentials stay masked. The diff's added, changed and removed steps
+  now compare the canvas and the proposal after the same normalization.
+
 - `GET /v1/needs-you` now gives each waiting decision a title from the
   workflow, the workflow's name, who asked (a person, an agent client or the
   system), since when and when it closes and what happens then, sorted by

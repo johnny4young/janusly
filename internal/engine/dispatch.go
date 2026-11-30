@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"strings"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/johnny4young/janusly/internal/ai"
 	"github.com/johnny4young/janusly/internal/aibudget"
 	"github.com/johnny4young/janusly/internal/aiconfig"
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -31,6 +31,7 @@ import (
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 // Dispatcher resolves and executes one claimed node at a time.
@@ -50,8 +51,6 @@ type RouterExecution struct {
 	Candidates   []domain.DecisionCandidate
 	SuccessorIDs map[string]bool
 }
-
-const agentWritesEnabledEnv = "JANUSLY_AGENT_WRITES_ENABLED"
 
 // literalAgentHTTPRequests binds agent egress to exact request templates with
 // literal workflow-authored targets. A URL that contains any template is
@@ -130,15 +129,6 @@ func valueAt(values []any, index int) any {
 	return values[index]
 }
 
-// authoredAgentWritesOptIn reads the workflow author's immutable policy, not
-// the rendered config. A template in allowWriteTools may resolve from trigger
-// input to a native boolean; runtime data must never be able to mint one of the
-// independent grants required for a write-capable agent.
-func authoredAgentWritesOptIn(config map[string]any) bool {
-	allowed, _ := config["allowWriteTools"].(bool)
-	return allowed
-}
-
 // NewDispatcher wires the executor registry over this engine. Env access
 // defaults to the process environment filtered through the credential policy;
 // secrets default to the claim organization's template_secret credentials. Callers
@@ -150,7 +140,7 @@ func (e *Engine) NewDispatcher(opts grammar.RenderOptions) *Dispatcher {
 	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
 	return &Dispatcher{
 		engine: e, registry: executors.Registry(), renderOpts: opts,
-		mcp: mcpclient.New(e.pool, limiter), aiLimiter: limiter,
+		mcp: mcpclient.New(e.pool, limiter, e.audit), aiLimiter: limiter,
 	}
 }
 
@@ -295,6 +285,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		}
 	}
 	agentWritesAuthorized := false
+	var writeRefused func(tool string)
 	var agentAllowedHTTPRequests map[string]map[string]any
 	var agentAllowedHTTPRequestsByIndex []map[string]map[string]any
 	if node.Type == "agent" || node.Type == "multi_agent" {
@@ -303,17 +294,20 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		} else {
 			agentAllowedHTTPRequestsByIndex = literalMultiAgentHTTPRequests(config, renderedConfig)
 		}
-		agentWritesAuthorized = !dryRun && authoredAgentWritesOptIn(config) &&
-			os.Getenv(agentWritesEnabledEnv) == "true" &&
-			d.engine.claimConfigBool(ctx, claim, "ai.agentWriteConsent") &&
-			domain.HasApprovalAncestorIn(wf, node.ID)
+		// The first key that is off, in table order: server, organization, step.
+		ceiling := writegate.AgentStepCeiling(wf, node)
+		result := writegate.Agent.Check(func(key string) bool { return d.engine.claimConfigBool(ctx, claim, key) }).
+			WithCeiling(ceiling == "")
+		agentWritesAuthorized = !dryRun && result == writegate.Allowed
+		refusedBy := writegate.Agent.RefusedBy(result, ceiling)
+		writeRefused = func(tool string) { d.auditRefusedAgentWrite(ctx, claim, wf.ID, tool, refusedBy) }
 	}
 	// The org policy names tools by the call actually rendered, so no node id
 	// or document edit can move a listed call out of the gate.
 	var approvalRequired func(string) bool
 	approvedTool := ""
 	if node.Type == "tool" || node.Type == "http" || node.Type == "loop" || node.Type == "agent" || node.Type == "multi_agent" {
-		policy, err := d.engine.toolApprovalPolicy(ctx, claim.OrgID)
+		policy, err := d.engine.ToolApprovalPolicy(ctx, claim.OrgID)
 		if err != nil {
 			return nil, err
 		}
@@ -353,12 +347,15 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 			}
 		}
 	}
+	stepActor := stepEventActor(node)
+	d.recordWriteAttempt(ctx, q, claim, node, renderedConfig, dryRun)
 	output, execErr := execute(ctx, executors.Input{
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: rendered.RedactedValues,
 		AI:             aiDeps, Memory: memoryDeps, Mcp: mcpDeps, Integrations: integrationDeps,
 		AgentWritesAuthorized:           agentWritesAuthorized,
+		WriteRefused:                    writeRefused,
 		AgentAllowedHTTPRequests:        agentAllowedHTTPRequests,
 		AgentAllowedHTTPRequestsByIndex: agentAllowedHTTPRequestsByIndex,
 		DryRun:                          dryRun,
@@ -373,7 +370,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 			if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 				ID: eventID, RunID: claim.RunID, OrgID: claim.OrgID,
 				NodeID: pgtype.Text{String: claim.NodeID, Valid: true},
-				Type:   eventType, Payload: raw, CreatedAt: &eventAt,
+				Type:   eventType, Payload: raw, CreatedAt: &eventAt, Actor: stepActor,
 			}); err != nil && ctx.Err() == nil {
 				// Mirrors claimBatch: an executor timeline that silently
 				// stops recording is worse than a warning per lost event.
@@ -452,7 +449,7 @@ func (d *Dispatcher) recordUnresolvedPaths(ctx context.Context, q *store.Queries
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: claim.RunID, OrgID: claim.OrgID,
 		NodeID: pgtype.Text{String: claim.NodeID, Valid: true},
-		Type:   "template.unresolved_path", Payload: payload, CreatedAt: &eventAt,
+		Type:   "template.unresolved_path", Payload: payload, CreatedAt: &eventAt, Actor: domain.EngineActorID,
 	}); err != nil {
 		return fmt.Errorf("insert template.unresolved_path: %w", err)
 	}
@@ -581,4 +578,20 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 			return out
 		},
 	}
+}
+
+// AgentWriteRefusedAction records a write-side tool an agent step picked
+// without its write grant.
+const AgentWriteRefusedAction audit.Action = "agent.write.refused"
+
+func init() { audit.RegisterRuntimeAction(AgentWriteRefusedAction) }
+
+func (d *Dispatcher) auditRefusedAgentWrite(ctx context.Context, claim ClaimedNode, workflowID, tool string, refusedBy map[string]any) {
+	d.engine.audit.WriteAs(ctx, d.engine.pool, claim.OrgID, audit.EngineActor, AgentWriteRefusedAction, audit.Options{
+		TargetType: "tool", TargetID: tool,
+		Metadata: map[string]any{
+			"runId": claim.RunID, "workflowId": workflowID, "nodeId": claim.NodeID,
+			"write": true, "allowed": false, "refusedBy": refusedBy,
+		},
+	})
 }

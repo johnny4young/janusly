@@ -44,6 +44,58 @@ Consent never grants a permission missing from the service-account ceiling.
 Long-running operations return durable run IDs that clients poll; the server
 does not maintain another task store.
 
+## Write keys
+
+Three kinds of write each need every key in their row, and
+`internal/writegate` is the one place that names and checks them. The MCP
+guard, the engine's agent dispatch and the MCP client call it, and so does the
+read model below.
+
+| Kind | Server operator | Organization | Actor ceiling |
+|---|---|---|---|
+| Business writes over MCP | `JANUSLY_MCP_WRITES_ENABLED` | `mcp.writeConsent` | the agent client's capabilities, or the stdio `JANUSLY_MCP_PERMISSIONS` |
+| Agent steps that write | `JANUSLY_AGENT_WRITES_ENABLED` | `ai.agentWriteConsent` | `allowWriteTools` authored on the step, with an approval on every path into it |
+| Outbound MCP write tools | `JANUSLY_MCP_CLIENT_WRITES_ENABLED` | `mcp.clientWriteConsent` | write-side tools enabled on an active connection |
+
+The MCP business writes and the permission each needs are listed in
+`writegate`; a guarded tool is a write exactly when it is listed there.
+Validation runs suppress every write whatever the keys say, and the
+organization's tool approval policy holds a listed tool for a person in any
+run.
+
+`GET /v1/write-keys` (admin, `org.config.write`) returns, per kind, whether the
+server switch is on (naming its setting only when off), the consent key and
+its value, the result (`allowed`, `blocked_by_server`, `blocked_by_consent` or
+`blocked_by_ceiling`, the first key that is off in that order) and the
+ceiling: each live agent client's write tools, narrowed to what its creator
+still holds; the stdio ceiling as this process reads it, only for the
+`JANUSLY_ORG` organization and only without `JANUSLY_AGENT_TOKEN` (an invalid
+ceiling reads as no writes, though the stdio server refuses to start); each
+opted-in agent step of a workflow's latest version, while a run in flight keeps
+the version it started on; or each callable write-side tool. Each list stops
+at 200 rows. `approvalRequired` lists the tools the policy
+holds for a person. Settings are named, never their values, and no credential
+or token field appears.
+
+A refused write names the key that refused it in its audit row, as
+`refusedBy: {result, key}`: the setting, the consent key, or the actor's own
+key (`capabilities` for an agent client, the missing permission for the stdio
+ceiling, `allowWriteTools` or `approvalOnEveryPath` for an agent step). MCP
+calls carry it on `mcp.tool.invoked`, naming the check that fired in guard
+order; a read or rate-limit refusal names none. Agent steps write
+`agent.write.refused` and outbound tools `mcp.client.write_refused`, both with
+the run, workflow and step, and both name the first key that is off in table
+order.
+
+Settings > Agents & access draws this as a table: one row per kind, the keys
+numbered 1 to 3 in the order above, then the result, and a fourth row for the
+tools that always ask a person first. An admin turns the organization consents
+on or off and edits that list in place; the server keys are read-only there.
+The table sits under the selected actor, and that actor's row speaks for it
+alone: an agent client or the stdio operator by its own write tools and result,
+an outbound server by its own write-side tools (not granted when it has none
+and the first two keys are on).
+
 ## Agent clients
 
 An agent client is an organization's credential for one external agent,

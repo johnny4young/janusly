@@ -5,9 +5,11 @@ import type * as Api from "../../api-types.generated"
 import { arrayOf, isAny, isBoolean, isInteger, isShape, isString, literal, recordOf, shape } from "../../guards"
 import { isAuthoringExperienceDecision } from "./AuthoringExperienceDecision"
 import { isReadinessResult } from "./ReadinessResult"
+import { isWorkflowAuthorityChange } from "./WorkflowAuthorityChange"
 import { isWorkflowBindingReport } from "./WorkflowBindingReport"
 import { isWorkflowDoc } from "./WorkflowDoc"
 import { isWorkflowIntentBrief } from "./WorkflowIntentBrief"
+import { isWorkflowProposalChanges } from "./WorkflowProposalChanges"
 
 export function isWorkflowProposalResponse(value: unknown): value is Api.WorkflowProposalResponse {
   return isShape(value, {
@@ -18,6 +20,8 @@ export function isWorkflowProposalResponse(value: unknown): value is Api.Workflo
     proposal: shape({
       applicable: isBoolean,
       assumptions: arrayOf(isString),
+      authorityChange: isWorkflowAuthorityChange,
+      changes: isWorkflowProposalChanges,
       diff: shape({
         edgesAfter: isInteger,
         edgesBefore: isInteger,

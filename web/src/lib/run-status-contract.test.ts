@@ -14,7 +14,7 @@ const node = {
 }
 const event = {
   id: 'event-a', runId: 'run-a', nodeId: 'work', type: 'node.running', payload: {},
-  createdAt: '2026-09-21T00:00:00.000Z', holdUntil: null,
+  createdAt: '2026-09-21T00:00:00.000Z', holdUntil: null, actor: { kind: 'person', id: 'user-a' },
 }
 const snapshot = () => ({ run, nodes: [node], events: [event], eventsCursor: null, eventsHasMore: false })
 

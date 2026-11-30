@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/operations"
 	"github.com/johnny4young/janusly/internal/signature"
 )
@@ -35,6 +36,36 @@ var workflowBindingReport = closedObj(map[string]any{
 	"missing": arr(workflowCapabilityBinding), "complete": boolT(),
 }, "catalogVersion", "resolved", "missing", "complete")
 
+func cappedArr(items any, maxItems int) map[string]any {
+	return map[string]any{"type": "array", "items": items, "maxItems": maxItems}
+}
+
+// Rows follow domain.AuthorityKinds; none when the proposal or the current
+// canvas does not parse. Identity lists are capped, counts are exact.
+var workflowAuthorityChange = closedObj(map[string]any{
+	"rows": cappedArr(closedObj(map[string]any{
+		"kind": strEnum(domain.AuthorityKinds), "before": countT(), "after": countT(),
+		"added":   cappedArr(str(), domain.AuthorityIdentityCap),
+		"removed": cappedArr(str(), domain.AuthorityIdentityCap),
+		"kept":    cappedArr(str(), domain.AuthorityIdentityCap),
+		"reason":  strEnum(domain.AuthorityReasons),
+	}, "kind", "before", "after", "added", "removed", "kept", "reason"), len(domain.AuthorityKinds)),
+}, "rows")
+
+// Field values are JSON text, empty when absent on that side; a masked value
+// is the redaction marker.
+var workflowProposalChanges = closedObj(map[string]any{
+	"entries": cappedArr(closedObj(map[string]any{
+		"kind": strEnum(domain.ProposalChangeKinds), "nodeId": str(), "nodeType": str(), "label": str(),
+		"upstream": arr(str()),
+		"fields": cappedArr(closedObj(map[string]any{
+			"path": str(), "before": str(), "after": str(), "masked": boolT(),
+		}, "path", "before", "after", "masked"), domain.ProposalFieldCap),
+		"fieldsTruncated": boolT(),
+	}, "kind", "nodeId", "nodeType", "label", "upstream", "fields", "fieldsTruncated"), domain.ProposalChangeCap),
+	"truncated": boolT(),
+}, "entries", "truncated")
+
 // proposal.workflow is the canonical parsed graph, except when the draft does
 // not parse: the unparsed document is then returned with Apply closed, so the
 // property keeps the request-side workflow shape.
@@ -64,8 +95,11 @@ var workflowProposalResponse = closedObj(map[string]any{
 			"nodesAdded": arr(str()), "nodesRemoved": arr(str()), "nodesChanged": arr(str()),
 			"edgesBefore": countT(), "edgesAfter": countT(),
 		}, "nodesAdded", "nodesRemoved", "nodesChanged", "edgesBefore", "edgesAfter"),
-		"applicable": boolT(),
-	}, "workflow", "intentContract", "recoveryContract", "qualification", "assumptions", "risks", "readiness", "diff", "applicable"),
+		"authorityChange": workflowAuthorityChange,
+		"changes":         workflowProposalChanges,
+		"applicable":      boolT(),
+	}, "workflow", "intentContract", "recoveryContract", "qualification", "assumptions", "risks", "readiness", "diff",
+		"authorityChange", "changes", "applicable"),
 }, "mode", "brief", "clarifyingQuestions", "bindings", "proposal")
 
 var authoringMCPInputField = closedObj(map[string]any{

@@ -141,7 +141,7 @@ async function openRunFromHistory(page: Page, locale: keyof typeof locales, runI
   const prefix = `${runId.slice(0, 8)}…`
   await expect.poll(async () => history.getByRole('article').filter({ hasText: prefix }).count()).toBeGreaterThan(0)
   await history.getByRole('article').filter({ hasText: prefix }).first().locator('button.list-card-row').click()
-  await expect(page.getByTestId('run-overview')).toContainText(runId.slice(0, 12))
+  await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
   await expect(page.locator('.we-run-stream-chip--live')).toBeVisible()
   await openWorkspaceSection(
     page,

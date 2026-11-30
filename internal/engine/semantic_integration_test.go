@@ -655,7 +655,7 @@ func assertSemanticRecoveryTerminalRecurred(t *testing.T, terminalStatus string)
 	}
 
 	if terminalStatus == "cancelled" {
-		if err := eng.CancelRun(ctx, runID, map[string]any{"reason": "semantic test"}); err != nil {
+		if err := eng.CancelRun(ctx, runID, "", map[string]any{"reason": "semantic test"}); err != nil {
 			t.Fatalf("cancel monitoring run: %v", err)
 		}
 	} else {

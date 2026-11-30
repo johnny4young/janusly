@@ -375,7 +375,7 @@ func (e *Engine) ResumeRunAs(ctx context.Context, runID, nodeID string, input ma
 		if target.Type == "human_form" || target.Type == "webhook" {
 			eventPayload = safePersist(map[string]any{"output": output}, e.persistence.MaxBytes())
 		}
-		events.add(newEventID(), runID, nodeID, "node.resumed", eventPayload, finishedAt)
+		events.addAs(actor, newEventID(), runID, nodeID, "node.resumed", eventPayload, finishedAt)
 		_, err = e.scheduleDownstream(ctx, q, events, ClaimedNode{RunID: runID, NodeID: nodeID}, finishedAt)
 		return err
 	})

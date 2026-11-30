@@ -239,7 +239,7 @@ func TestStartStatusRunAndListShapes(t *testing.T) {
 			"startedAt", "stateJson", "status")
 		events := payload["events"].([]any)
 		requireKeys(t, events[0].(map[string]any),
-			"createdAt", "holdUntil", "id", "nodeId", "payload", "runId", "type")
+			"actor", "createdAt", "holdUntil", "id", "nodeId", "payload", "runId", "type")
 	}
 
 	list := h.call("GET", "/v1/runs?limit=5", nil, "")
@@ -650,7 +650,7 @@ func TestWorkflowReadSurfaces(t *testing.T) {
 	version := latest.body["data"].(map[string]any)
 	requireKeys(t, version,
 		"id", "orgId", "workflowId", "version", "dagJson", "sloJson",
-		"upstreamHealthSources", "createdBy", "createdAt")
+		"upstreamHealthSources", "createdBy", "createdAt", "source", "actor")
 	if version["version"] != float64(2) {
 		t.Fatalf("latest must be version 2 after two saves: %v", version["version"])
 	}

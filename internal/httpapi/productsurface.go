@@ -518,7 +518,7 @@ func (s *V1Server) installPackWorkflow(r *http.Request, rc v1Request, pack *pack
 		wf.Name = workflowID
 	}
 	committed, rejection := s.persistWorkflowVersion(
-		r.Context(), rc, wf, nil, false,
+		r.Context(), rc, wf, nil, false, domain.VersionSourceEditor,
 	)
 	if rejection != nil {
 		return "", "", fmt.Errorf("pack workflow persistence rejected: %s", rejection.code)

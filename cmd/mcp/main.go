@@ -23,6 +23,7 @@ import (
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/boot"
 	"github.com/johnny4young/janusly/internal/config"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/mcpclient"
@@ -30,6 +31,7 @@ import (
 	"github.com/johnny4young/janusly/internal/migrate"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 func main() {
@@ -46,7 +48,7 @@ func run() error {
 		return err
 	}
 	// Reject invalid authority before opening pools or starting workers.
-	permissions, err := mcpserver.ParsePermissionCeiling(os.Getenv("JANUSLY_MCP_PERMISSIONS"))
+	permissions, err := writegate.ParsePermissionCeiling(os.Getenv(writegate.MCPCeilingSetting))
 	if err != nil {
 		return err
 	}
@@ -96,18 +98,15 @@ func run() error {
 	})
 	defer func() { stopWorkers(); background.Wait() }()
 
-	org := os.Getenv("JANUSLY_ORG")
-	if org == "" {
-		org = "default"
-	}
+	org := writegate.StdioOrg()
 	tracker := ratelimit.NewTracker(pool, auditWriter)
 	limiter := ratelimit.New(pool, ratelimit.Hooks{
 		OnError: tracker.RecordError, OnSuccess: tracker.RecordRecovery,
 	})
 	deps := mcpserver.Deps{
 		Audit:  auditWriter,
-		Engine: eng, Pool: pool, OrgID: org, UserID: "mcp", NewID: uuid.NewString,
-		Permissions: permissions, CatalogSource: mcpclient.New(pool, limiter), Limiter: limiter,
+		Engine: eng, Pool: pool, OrgID: org, UserID: domain.StdioOperatorActorID, NewID: uuid.NewString,
+		Permissions: permissions, CatalogSource: mcpclient.New(pool, limiter, auditWriter), Limiter: limiter,
 		Transport: "stdio", WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"), Logger: logger,
 	}
 	if token := os.Getenv("JANUSLY_AGENT_TOKEN"); token != "" {

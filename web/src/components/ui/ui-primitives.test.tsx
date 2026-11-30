@@ -114,5 +114,11 @@ describe('semantic UI primitives', () => {
     fireEvent.click(control)
     expect(onChange).toHaveBeenCalledOnce()
     expect(control.getAttribute('aria-describedby')).toBeTruthy()
+    expect(control.closest('label')).not.toHaveClass('ui-switch-field--inline')
+  })
+
+  it('offers an inline switch for table cells', () => {
+    render(<SwitchField inline label="Consent" />)
+    expect(screen.getByRole('checkbox', { name: 'Consent' }).closest('label')).toHaveClass('ui-switch-field', 'ui-switch-field--inline')
   })
 })

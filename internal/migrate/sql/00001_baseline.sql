@@ -1070,7 +1070,9 @@ CREATE TABLE public.run_events (
     payload jsonb,
     created_at timestamp with time zone DEFAULT now(),
     hold_until timestamp with time zone,
-    seq bigint NOT NULL
+    seq bigint NOT NULL,
+    actor text DEFAULT 'system:engine' NOT NULL,
+    CONSTRAINT run_events_actor_check CHECK (actor <> '')
 );
 
 
@@ -1598,7 +1600,9 @@ CREATE TABLE public.workflow_versions (
     slo_json jsonb,
     upstream_health_sources jsonb,
     created_by text,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    source text DEFAULT 'editor'::text NOT NULL,
+    CONSTRAINT workflow_versions_source_check CHECK ((source = ANY (ARRAY['editor'::text, 'mcp'::text, 'ai_apply'::text, 'rollback'::text, 'recovery'::text])))
 );
 
 
@@ -2309,17 +2313,17 @@ CREATE INDEX audit_logs_org_created_id_idx ON public.audit_logs USING btree (org
 
 
 --
+-- Name: audit_logs_org_actor_created_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX audit_logs_org_actor_created_id_idx ON public.audit_logs USING btree (org_id, user_id, created_at DESC, id DESC);
+
+
+--
 -- Name: audit_logs_org_target_created_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX audit_logs_org_target_created_id_idx ON public.audit_logs USING btree (org_id, target_id, created_at DESC, id DESC);
-
-
---
--- Name: audit_logs_org_tool_caller_created_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX audit_logs_org_tool_caller_created_id_idx ON public.audit_logs USING btree (org_id, user_id, created_at DESC, id DESC) WHERE (action = 'mcp.tool.invoked'::text);
 
 
 --
@@ -3894,6 +3898,12 @@ CREATE INDEX publish_requests_org_decided_idx ON public.publish_requests (org_id
 CREATE INDEX agent_session_gates_org_decided_idx ON public.agent_session_gates (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
 CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants (org_id, created_at) INCLUDE (case_id, case_revision, granted_by);
 
+-- A run's claims and write attempts, for the run map's write leases.
+CREATE INDEX run_events_write_attempts_idx ON public.run_events (run_id, node_id, seq)
+    WHERE type = 'node.running' OR type LIKE '%.write.attempted';
+-- MCP calls that named a run, for the run's own activity read.
+CREATE INDEX audit_logs_org_mcp_run_idx ON public.audit_logs (org_id, (metadata #>> '{subject,runId}'), created_at DESC, id DESC)
+    WHERE action = 'mcp.tool.invoked' AND (metadata #>> '{subject,runId}') IS NOT NULL;
 
 -- Questions Janusly AI asks a person when it cannot finish a draft alone. An
 -- answer resumes the draft; the requester reads the outcome.

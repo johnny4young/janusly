@@ -1,0 +1,268 @@
+/* Styles for RunDecisionPanel.tsx. */
+
+.we-card.we-run-decision {
+  align-content: start;
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  padding: 20px;
+}
+
+.we-run-decision:focus-visible {
+  box-shadow: 0 0 0 3px var(--we-primary-ring);
+  outline: none;
+}
+
+.we-run-decision__block {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.we-run-decision__block + .we-run-decision__block {
+  border-top: 1px solid var(--we-line);
+  padding-top: 18px;
+}
+
+.we-run-decision__head {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.we-run-decision__head > div {
+  min-width: 0;
+}
+
+.we-run-decision__kicker {
+  color: var(--we-ink-muted);
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.we-run-decision .we-run-decision__question {
+  color: var(--we-ink);
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.we-run-decision__description {
+  color: var(--we-ink-soft);
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+
+.we-run-decision__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.we-run-decision__actions .ui-button {
+  border-radius: 12px;
+  font-size: 15px;
+  min-height: 46px;
+  padding-inline: 16px;
+}
+
+.we-run-decision__approve {
+  flex: 1;
+}
+
+.we-run-decision__note,
+.we-run-decision__timing {
+  color: var(--we-ink-muted);
+  font-size: 12.5px;
+  margin: 0;
+}
+
+.we-run-decision__timing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: -4px;
+}
+
+.we-run-decision__trail {
+  border-top: 1px solid var(--we-line);
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+}
+
+.we-run-decision__trail h4 {
+  color: var(--we-ink-muted);
+  font-size: 12.5px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.we-run-decision__trail ol {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.we-run-decision__step {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  padding-bottom: 12px;
+  position: relative;
+}
+
+.we-run-decision__step:not(:last-child)::before {
+  border-left: 1.5px solid var(--we-line-strong);
+  bottom: 2px;
+  content: "";
+  left: 7px;
+  position: absolute;
+  top: 20px;
+}
+
+.we-run-decision__step > .ui-actor-glyph {
+  margin-top: 1px;
+}
+
+.we-run-decision__step p {
+  color: var(--we-ink);
+  font-size: 13px;
+  font-weight: 650;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.we-run-decision__step small {
+  color: var(--we-ink-muted);
+  display: block;
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+
+.we-run-decision__step[data-next] p {
+  color: var(--we-ink-muted);
+}
+
+.we-run-decision__step[data-next] > .ui-actor-glyph {
+  opacity: 0.6;
+}
+
+.we-run-decision__step code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.we-run-decision__agent {
+  color: var(--we-agent-text);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.we-run-decision__call {
+  border: 1px solid var(--we-navy-line-strong);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+  overflow-x: auto;
+  padding: 12px 14px;
+  white-space: pre;
+}
+
+.we-run-decision__mask {
+  background: var(--we-navy-raised);
+  border-radius: 4px;
+  color: var(--we-on-navy-muted);
+  padding: 1px 5px;
+}
+
+.we-run-decision__lease {
+  border: 1px solid var(--we-line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.we-run-decision__lease summary {
+  align-items: center;
+  list-style: none;
+  color: var(--we-ink-soft);
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+}
+
+.we-run-decision__lease summary::-webkit-details-marker {
+  display: none;
+}
+
+.we-run-decision__lease summary > svg {
+  color: var(--we-ink-muted);
+  flex: none;
+}
+
+.we-run-decision__lease[open] summary > svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .we-run-decision__lease summary > svg {
+    transition: transform 120ms ease;
+  }
+}
+
+.we-run-decision__lease summary b {
+  color: var(--we-ink);
+  font-weight: 650;
+}
+
+.we-run-decision__lease summary span {
+  color: var(--we-ink-muted);
+  font-size: 12px;
+  margin-left: auto;
+  text-align: end;
+}
+
+.we-run-decision__lease-body {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.we-run-decision__lease-body p {
+  color: var(--we-ink-muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.we-run-decision__lease-bars {
+  display: flex;
+  gap: 4px;
+}
+
+.we-run-decision__lease-bars > span {
+  background: var(--we-success);
+  border-radius: 4px;
+  flex: 1;
+  height: 8px;
+}
+
+.we-run-decision__lease-bars > span[data-used] {
+  background: var(--we-line-strong);
+}
+
+.we-run-decision__watchers {
+  align-items: flex-start;
+  color: var(--we-ink-muted);
+  display: flex;
+  font-size: 12.5px;
+  gap: 8px;
+  margin: 0;
+}

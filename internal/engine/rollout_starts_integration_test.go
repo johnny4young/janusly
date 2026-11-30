@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -21,7 +22,7 @@ func seedRolloutPair(t *testing.T, ctx context.Context, q *store.Queries, org, w
 	t.Helper()
 	v1 := saveWorkflowVersion(t, ctx, q, org, workflowID, v1Doc)
 	v2 := workflowID + "-v2"
-	if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{
+	if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{Source: domain.VersionSourceEditor,
 		ID: v2, OrgID: org, WorkflowID: workflowID, Version: 2, DagJson: json.RawMessage(v2Doc),
 	}); err != nil {
 		t.Fatalf("insert v2: %v", err)
@@ -391,7 +392,7 @@ func TestScheduleSweepUnderARolloutLoadsOnlyTheAssignedVersions(t *testing.T) {
 	latest := baseline
 	for version := int32(2); version <= 40; version++ {
 		latest = fmt.Sprintf("%s-v%d", workflowID, version)
-		if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{
+		if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{Source: domain.VersionSourceEditor,
 			ID: latest, OrgID: org, WorkflowID: workflowID, Version: version, DagJson: json.RawMessage(doc),
 		}); err != nil {
 			t.Fatal(err)

@@ -22,7 +22,7 @@ func registerAgentTools(server *mcp.Server, deps Deps) {
 func (d Deps) agentInfo(ctx context.Context) (*mcp.CallToolResult, any, error) {
 	// No business permission: an agent whose creator was demoted must still
 	// learn why its calls fail.
-	if allowed, message := d.guardToolAny(ctx, "agent.info", nil, false); !allowed {
+	if allowed, message := d.guardToolAny(ctx, "agent.info", nil); !allowed {
 		return expected(message)
 	}
 	principal := d.agent()

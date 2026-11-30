@@ -6,7 +6,11 @@
 // contract/openapi.json and fails on any diff.
 package contract
 
-import "maps"
+import (
+	"maps"
+
+	"github.com/johnny4young/janusly/internal/domain"
+)
 
 // Schema is a loose JSON-Schema fragment (the generator emits it as-is).
 type Schema map[string]any
@@ -37,6 +41,9 @@ func closedObj(props map[string]any, required ...string) Schema {
 func str() map[string]any   { return map[string]any{"type": "string"} }
 func num() map[string]any   { return map[string]any{"type": "number"} }
 func boolT() map[string]any { return map[string]any{"type": "boolean"} }
+func nullableBool() map[string]any {
+	return map[string]any{"type": []any{"boolean", "null"}}
+}
 
 // strEnum declares a vocabulary whose single source is a Go list.
 func strEnum(values []string) map[string]any {
@@ -56,6 +63,9 @@ func nullableStrEnum(values []string) map[string]any {
 
 func intT() map[string]any   { return map[string]any{"type": "integer"} }
 func countT() map[string]any { return map[string]any{"type": "integer", "minimum": 0} }
+func nullableCountT() map[string]any {
+	return map[string]any{"type": []any{"integer", "null"}, "minimum": 0}
+}
 func nullableNum() map[string]any {
 	return map[string]any{"type": []any{"number", "null"}}
 }
@@ -75,6 +85,7 @@ func workflowSaveSchema() Schema {
 		"type": "array", "maxItems": 50,
 		"items": map[string]any{"type": "string", "minLength": 1, "maxLength": 80},
 	}
+	properties["source"] = strEnum(domain.VersionSaveSources)
 	return Schema{
 		"type": "object", "properties": properties,
 		"required": []string{"nodes", "edges"}, "additionalProperties": false,
@@ -357,6 +368,8 @@ var Routes = []Route{
 		Response: runInvestigation},
 	{Method: "GET", Path: "/v1/runs/{runId}/map", Summary: "Per-step state, time, cost, stuck signal and agent lanes of one run",
 		Response: runMap},
+	{Method: "GET", Path: "/v1/runs/{runId}/activity", Summary: "MCP calls that named one run and Ask answers about it, newest first",
+		Response: runActivity},
 	{Method: "GET", Path: "/v1/agent-sessions", Summary: "External agent sessions observed through the hooks bridge, newest first",
 		Response: agentSessionList},
 	{Method: "GET", Path: "/v1/agent-sessions/{sessionId}/map", Summary: "Agent lanes, totals and Janusly references of one observed session",
@@ -374,6 +387,12 @@ var Routes = []Route{
 		Response: handoffEnvelope},
 	{Method: "POST", Path: "/v1/handoffs/{handoffId}/answer", Summary: "Answer Janusly AI's question and resume the draft; the first answer wins",
 		Request: closedObj(map[string]any{"answer": str()}, "answer"), Response: handoffEnvelope},
+	{Method: "GET", Path: "/v1/audit", Summary: "One page of the organization's audit trail, newest first, by action prefix, actor and time window",
+		Response: auditPage},
+	{Method: "GET", Path: "/v1/audit/activity", Summary: "An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours",
+		Response: auditActivity},
+	{Method: "GET", Path: "/v1/write-keys", Summary: "Every key a write needs, per kind of write, and whether it is allowed or which key blocks it",
+		Response: writeKeys},
 	{Method: "GET", Path: "/v1/publish-requests", Summary: "The organization's latest agent publish requests, each with whether the caller may decide it",
 		Response: closedObj(map[string]any{"requests": arr(publishRequest)}, "requests")},
 	{Method: "GET", Path: "/v1/publish-requests/{id}", Summary: "One publish request in decision order: effects, reasons, changes, documents and qualification",

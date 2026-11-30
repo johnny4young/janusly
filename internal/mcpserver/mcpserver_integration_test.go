@@ -26,6 +26,7 @@ import (
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/packs"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 // An SDK client drives the failure→redrive cycle through the in-process
@@ -152,7 +153,7 @@ func waitMCPRunStatus(t *testing.T, pool *pgxpool.Pool, runID, want string) {
 }
 
 func TestMcpPermissionCeilingKeepsViewerReadOnlyAndTenantScoped(t *testing.T) {
-	permissions, err := ParsePermissionCeiling("")
+	permissions, err := writegate.ParsePermissionCeiling("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +218,7 @@ func TestMcpGovernedSemanticRecoveryRequiresIndependentApproval(t *testing.T) {
 	pool := poolForTest(t)
 	eng := engine.New(pool)
 	wf := mcpSemanticWorkflow("mcp-governed-" + uuid.NewString())
-	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: orgID, UserID: "mcp-test", Workflow: wf, NewID: uuid.NewString,
 	})
 	if err != nil {
@@ -672,16 +673,19 @@ func TestMcpWorkflowSaveUsesCanonicalAtomicEngineOperation(t *testing.T) {
 		}
 	}
 
-	var parentName, versionID string
+	var parentName, versionID, source string
 	var dagJSON []byte
 	if err := pool.QueryRow(t.Context(), `
-		SELECT w.name, wv.id, wv.dag_json
+		SELECT w.name, wv.id, wv.dag_json, wv.source
 		FROM workflows w
 		JOIN workflow_versions wv ON wv.org_id=w.org_id AND wv.workflow_id=w.id
 		WHERE w.org_id=$1 AND w.id=$2
 		ORDER BY wv.version DESC LIMIT 1`, orgID, workflowID).
-		Scan(&parentName, &versionID, &dagJSON); err != nil {
+		Scan(&parentName, &versionID, &dagJSON, &source); err != nil {
 		t.Fatal(err)
+	}
+	if source != domain.VersionSourceMCP {
+		t.Fatalf("an MCP save must record source mcp, got %q", source)
 	}
 	var canonical map[string]any
 	if json.Unmarshal(dagJSON, &canonical) != nil || canonical["id"] != workflowID || canonical["name"] != workflowID {
@@ -1191,6 +1195,61 @@ func TestMcpWriteConsentLadder(t *testing.T) {
 	if text != "MCP writes are not consented for this organization (mcp.writeConsent is false)." {
 		t.Fatalf("tenant message drifted: %q", text)
 	}
+	if got := latestRefusedBy(t, pool, orgID, "workflows.save"); got != `{"key": "JANUSLY_MCP_WRITES_ENABLED", "result": "blocked_by_server"}` {
+		t.Fatalf("server refusal must name its key: %s", got)
+	}
+	if got := latestRefusedBy(t, pool, orgID, "runs.start"); got != `{"key": "mcp.writeConsent", "result": "blocked_by_consent"}` {
+		t.Fatalf("consent refusal must name its key: %s", got)
+	}
+	if got := latestRefusedBy(t, pool, orgID, "workflows.list"); got != "" {
+		t.Fatalf("a read names no write key: %s", got)
+	}
+}
+
+// A write the actor's own ceiling lacks names the missing permission.
+func TestMcpCeilingRefusalNamesThePermission(t *testing.T) {
+	session, orgID := newMCPSessionWithPermissions(t, map[string]bool{"workflows.read": true, "runs.read": true})
+	doc := map[string]any{
+		"id":    fmt.Sprintf("mcp-ceiling-%d", time.Now().UnixNano()),
+		"nodes": []any{map[string]any{"id": "a", "type": "noop", "config": map[string]any{}}},
+		"edges": []any{},
+	}
+	res, _ := callTool(t, session, "runs.start", map[string]any{"workflow": doc})
+	if !res.IsError {
+		t.Fatal("ceiling denial expected")
+	}
+	if got := latestRefusedBy(t, poolForTest(t), orgID, "runs.start"); got != `{"key": "runs.start", "result": "blocked_by_ceiling"}` {
+		t.Fatalf("ceiling refusal must name the permission: %s", got)
+	}
+}
+
+// A call's audit row names the ids it was about, never its other arguments.
+func TestMcpToolAuditNamesTheCallSubject(t *testing.T) {
+	session, orgID := newMCPSession(t)
+	callTool(t, session, "runs.status", map[string]any{"runId": "run-subject-1"})
+	var subject *string
+	if err := poolForTest(t).QueryRow(t.Context(), `SELECT (metadata->'subject')::text FROM audit_logs
+		WHERE org_id = $1 AND action = 'mcp.tool.invoked' AND target_id = 'runs.status'
+		ORDER BY created_at DESC, id DESC LIMIT 1`, orgID).Scan(&subject); err != nil {
+		t.Fatalf("audit row: %v", err)
+	}
+	if subject == nil || *subject != `{"runId": "run-subject-1"}` {
+		t.Fatalf("subject not recorded: %v", subject)
+	}
+}
+
+func latestRefusedBy(t *testing.T, pool *pgxpool.Pool, orgID, tool string) string {
+	t.Helper()
+	var refusedBy *string
+	if err := pool.QueryRow(t.Context(), `SELECT (metadata->'refusedBy')::text FROM audit_logs
+		WHERE org_id = $1 AND action = 'mcp.tool.invoked' AND target_id = $2
+		ORDER BY created_at DESC, id DESC LIMIT 1`, orgID, tool).Scan(&refusedBy); err != nil {
+		t.Fatalf("audit row for %s: %v", tool, err)
+	}
+	if refusedBy == nil {
+		return ""
+	}
+	return *refusedBy
 }
 
 func poolForTest(t *testing.T) *pgxpool.Pool {

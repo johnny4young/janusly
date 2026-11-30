@@ -132,13 +132,13 @@ func TestMcpPermissionDenialsCannotConsumeAuthorizedToolBucket(t *testing.T) {
 	}
 
 	for range 60 {
-		allowed, message := deps.guardTool(ctx, "workflows.save", "workflows.write", true)
+		allowed, message := deps.guardWrite(ctx, "workflows.save")
 		if allowed || message != "MCP actor lacks permission workflows.write." {
 			t.Fatalf("permission denial drifted: allowed=%v message=%q", allowed, message)
 		}
 	}
 	permissions["workflows.write"] = true
-	allowed, message := deps.guardTool(ctx, "workflows.save", "workflows.write", true)
+	allowed, message := deps.guardWrite(ctx, "workflows.save")
 	if !allowed || message != "" {
 		t.Fatalf("denied calls consumed authorized capacity: allowed=%v message=%q", allowed, message)
 	}

@@ -186,8 +186,8 @@ func (s *service) authorize(w http.ResponseWriter, r *http.Request) {
 			fail("server_error", "the request could not be stored")
 			return
 		}
-		// The consent lives in the signed-in web app, under Settings → Access.
-		http.Redirect(w, r, s.issuer+"/?oauth_request="+url.QueryEscape(request.ID)+"#/operations/access", http.StatusFound)
+		// The consent lives in the signed-in web app, under Settings → Agents & access.
+		http.Redirect(w, r, s.issuer+"/?oauth_request="+url.QueryEscape(request.ID)+"#/operations/agents", http.StatusFound)
 	}
 }
 

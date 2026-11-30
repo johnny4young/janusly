@@ -1,6 +1,6 @@
 /**
  * Cross-component bus for the Operations sub-section
- * (overview plus seven focused settings areas), spelled as the route
+ * (overview plus eight focused settings areas), spelled as the route
  * `#/operations/<section>`.
  *
  * Lives in its own tiny module so deep-linkers (BudgetBlockedBanner,
@@ -24,6 +24,7 @@ export const OPERATIONS_SUB_SECTIONS = [
   'reliability',
   'integrations',
   'access',
+  'agents',
   'ai',
   'usage',
   'infrastructure',

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
 )
 
@@ -144,6 +145,16 @@ func (w Writer) SystemWriteInTx(ctx context.Context, tx TxExecer, orgID, actor s
 		return err
 	}, orgID, "", action, opts, nil)
 }
+
+// EngineActor writes the audit rows a run causes without a person.
+const EngineActor = domain.EngineActorID
+
+// JanuslyAIActor names Janusly AI in audit filters. Its rows are written for
+// the person who asked, so it is found by its action prefix.
+const (
+	JanuslyAIActor        = domain.JanuslyAIActorID
+	JanuslyAIActionPrefix = "ai."
+)
 
 // TxAudit is the tx-bound audit function handed to WithAuditTx handlers.
 type TxAudit func(action Action, opts Options) error

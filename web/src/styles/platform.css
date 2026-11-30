@@ -2912,9 +2912,7 @@ button.we-home-today__cell:focus-visible {
 
 .ai-authoring-stage,
 .ai-brief-summary,
-.ai-binding-report,
-.ai-proposal,
-.ai-value-preview {
+.ai-binding-report {
   display: grid;
   gap: 12px;
 }
@@ -3060,17 +3058,6 @@ button.we-home-today__cell:focus-visible {
 .ai-proposal-apply {
   border-color: color-mix(in srgb, var(--we-primary) 28%, var(--we-line));
   background: color-mix(in srgb, var(--we-primary) 4%, var(--we-surface));
-}
-
-.ai-value-preview {
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--we-primary) 22%, var(--we-line));
-  border-radius: var(--we-radius-sm);
-  background: color-mix(in srgb, var(--we-primary) 3%, var(--we-surface-2));
-}
-
-.ai-value-preview > .helper-text {
-  margin: 0;
 }
 
 .ai-proposal-inputs .helper-text {

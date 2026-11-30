@@ -100,8 +100,22 @@ A picked pair of versions, or the draft against its source version, opens over t
 author canvas as a read-only merged graph (`VersionCanvasCompare`, loaded on demand).
 It reuses `computeWorkflowDiff`, marks steps and paths as new, modified or deleted,
 and masks secrets in the before and after JSON as the field diff does. The history
-panel owns it through a portal, so leaving the workflow or tab closes it, and
-`canvasCovered` turns off the covered editor's keyboard edits while it is open.
+panel or the version ribbon owns it through a portal, so leaving the workflow closes
+it (the panel also closes it on leaving the tab), and `canvasCovered` turns off the
+covered editor's keyboard edits while it is open. One comparison covers the canvas at a time: `useCanvasCompareOwner`
+hands it to whichever surface opened it last.
+
+The version ribbon along the bottom of the author canvas (`VersionRibbon`) reads
+the latest three saved versions, plus the version on the canvas when it is older.
+It follows the panel's ownership except navigation, since it stays mounted with the
+canvas, and it reads nothing while the canvas is hidden. Each chip names who saved it
+and how; the version on the canvas is outlined and an unsaved draft, or an AI
+proposal drawn on the canvas, is dashed cyan. A chip opens its version through the
+panel's unsaved-work guard (`useOpenVersion`); "Compare any two" picks two chips,
+the draft included, and opens `VersionCanvasCompare`. A failed read hides the
+ribbon; Version History reports it. The canvas places a footer through
+`WorkflowCanvas`'s `footer` slot, which lifts React Flow's bottom controls by the
+footer's height.
 
 The authoring controller and source Apply lose ownership on the first identity,
 organization, canvas, navigation or grant change, even if the store returns to
@@ -328,15 +342,53 @@ rendered. Below a feed width of 960 px the row folds into two lines and the
 column headers stay available only to assistive technology.
 
 Opening a run shows one run sheet (`RunWorkspace`). `RunsPanel` owns the header
-(identity, actions, data row) and its dialogs, so they stay available on every
-tab; `RunWorkspace` owns the tabs Overview, Timeline, Events, Agents and Ask and
-lays both out through `renderSheet`. Timeline (`RunStepTimeline`, a lazy chunk)
-projects the loaded events and `run_nodes` rows with `projectRunSteps`: attempts
-grouped by step on one scale, with the row as the authority for the attempt in
-progress. No tab adds a fetch, and changing the run returns to Overview.
-Timeline offers Rerun from this step on finished production runs. `RunWorkspace`
-injects `RerunStepDialog`, which ships with the `RunsPanel` chunk, so the lazy
-timeline does not preload what the panel needs; see `run-model.md`.
+(`RunSheetHeader`) and its dialogs, so they stay available on every tab;
+`RunWorkspace` owns the tabs Overview, Timeline, Steps, Events and Ask and
+lays both out through `renderSheet`, and changing the run returns to Overview.
+The header reads the shared run map feed for who started the run (a system
+start is named after its trigger), the version it runs and who saved it; it
+shows the status as "Waiting on a person" while a step waits for one, the mode,
+elapsed time and trace.
+
+A waiting run's decision (`RunDecisionPanel`) sits beside every tab once the
+sheet is at least 1040 px wide and above the tab content below that, which is
+always the case in the Activity rail. It asks the same question as the inbox:
+the step, the question, the deadline ring, Approve and Deny right under it and
+what the deadline does. A tool approval adds "How it got here" from
+`GET /v1/needs-you/tool-approvals/{approvalId}` (who asked, why the workflow
+held the call, who may decide and who may not, and what follows), the exact
+call in mono on navy with hidden values marked in place, the step's write
+attempts from the map, and the agents that only read the run. The decision is
+bound to the digest of the read that rendered the parameters; until the read
+answers, the run row's requesters keep the viewer from deciding their own
+request. Other waits keep their resume, form or automatic action. Recover lists
+the same blocks.
+
+Timeline (`RunActorLanes`, a lazy chunk) draws one lane per actor on a shared
+time axis, projected purely by `src/run-actor-lanes.ts` from the loaded events,
+the `run_nodes` rows, the run map and `GET /v1/runs/{runId}/activity`: the
+system (trigger, steps it ran, and the next pending steps past the now-line),
+each agent step, People, every agent client that acted or watched through MCP,
+and Janusly AI. A live run gets a labelled now-line. A step that waits for a
+person leaves the system lane at its wait: the wait sits in the People lane
+with its deadline ring and decider count and moves focus to the decision; a write step's amber "asks to write" pill links to it with a
+dotted line and moves focus to it. Pills that overlap at the current scale
+move right while they fit, then share one pill; a wait, a write request and
+the next steps keep their own, and waits at the same time share one pill. A
+wait still open when the run was cancelled ends there as "Not decided". Test
+and validation runs are hatched and say "would ask a person" for each write
+the map's `asksPerson` marks. Agent steps' tool calls stay behind a disclosure
+under the lanes, observed agent sessions link from the top, and both tabs page
+in older events. Below a 480 px container each lane's name sits above its
+track.
+
+Steps (`RunStepsTable`) lists each step with who ran it, its attempts, how long
+it took (to now while it runs or waits) and its status, from `projectRunSteps`
+with the row as the authority for the attempt in progress; a retried step lists
+every attempt with its outcome, time and error. It offers Rerun from
+a step on finished production runs. `RunWorkspace` injects `RerunStepDialog`,
+which ships with the `RunsPanel` chunk, so the lazy table does not preload what
+the panel needs; see `run-model.md`.
 
 The Inspector's Test data section (`NodeTestData`, in the authoring chunk) lists
 the output of the selected step and of every step it reads from, taken from the
@@ -384,10 +436,11 @@ only the failed area. Full-screen boot UI is reserved for application bootstrap,
 not route-level loading.
 
 Settings keeps one workspace destination and a permission-aware focused-area
-rail. The configuration-first order is Organization, Access, Connections and
-AI configuration, followed by Reliability, Usage and Infrastructure. Organization
-owns workspace-wide data governance and audit history; Access owns membership,
-roles, authentication, SSO, SCIM and agent clients. Its permission matrix holds unsaved grants
+rail. The configuration-first order is Organization, Access, Agents & access,
+Connections and AI configuration, followed by Reliability, Usage and
+Infrastructure. Organization owns workspace-wide data governance and audit
+history; Access owns membership, roles, authentication, SSO and SCIM; Agents &
+access owns the actors that are not people. Access's permission matrix holds unsaved grants
 per role apart from server state and drops a draft once it matches that state,
 so a refetch keeps edits and untouched roles follow the server. Drafts belong
 to one organization. Save posts only edited roles, one request per role with
@@ -399,9 +452,23 @@ authority. Connections is the stable
 user-facing name for credentials and external services, while the existing `integrations` route
 identifier remains compatible with saved deep links. The canonical Connections
 inventory stays list-first with a separate add dialog; Settings links to it
-rather than duplicating the secret form. Access mounts `AgentClientsPanel`
-behind `agents.read`, lazy from `OperationsPage`; its create, token and detail
-views live in a second chunk that loads when one opens. An issued token stays
+rather than duplicating the secret form. Agents & access mounts
+`AgentsAccessPanel` lazily from `OperationsPage`: a roster of every actor that
+is not a person (agent clients and the stdio operator behind `agents.read`,
+Janusly AI, agent steps behind `org.config.write`, outbound MCP servers behind
+`mcp.connections.read`) beside the selected actor's detail in
+`AgentsAccessDetail`. The detail says what the actor may touch in words, mounts
+`WriteKeysPanel` with a `focus` that scopes the actor's row to it, and, for an
+admin, reads its last 24 hours from `GET /v1/audit/activity` and `GET /v1/audit`;
+"Open the audit log" hands the actor to `AuditLogPanel` through
+`audit-filter-bus`. The area widens the content measure while it is open, and the
+write keys table stacks by container width. The write keys table reads
+`GET /v1/write-keys` and refreshes on organization config, agent client, MCP and
+workflow changes; an organization consent switch posts to `/org/config`, and
+the always-ask-a-person row edits the tool approval policy one tool at a time
+through `/org/tool-approval-policy`. Server keys stay read-only. The agent
+client create and token dialogs live in a second chunk that loads when one
+opens. An issued token stays
 in the panel's state while its dialog is open and is copied only through the
 Clipboard API; the issuing requests carry a private abort signal so request
 dedup never holds their response. Focused areas expose their own heading,
@@ -481,7 +548,19 @@ has one primary assisted start and keeps Add step as the manual, provider-free
 path. The teaching overlay still passes palette drops through outside its action.
 
 The AI Studio header marks the current stage as the first incomplete one, with
-`aria-current="step"`. Each Solution Pack lists its required credentials and
+`aria-current="step"`. A proposal under review replaces the stages with one
+review step: the request as asked, the server's `authorityChange` rows (before
+→ after counts with the identities added, removed or kept), each entry of
+`changes` with its masked field diff behind Show, a catalog check line, and one
+primary Apply. Ask for a revision returns to the request with its brief; Discard
+also drops the brief. While the review is open, the editor canvas draws the
+proposal in place of the live graph (`proposal-preview.ts` holds it,
+`buildProposalPreview` lays it out as Apply would and marks steps and paths new,
+changed or removed from the proposal's complete `diff` lists): new steps are
+dashed cyan, and the canvas is read-only with live problems hidden. G or the
+banner's Hide shows the live graph again; a canvas edit expires the proposal as
+before. Applying or dropping it clears the drawing, and Save and Run stay
+separate. Each Solution Pack lists its required credentials and
 organization settings in a Before installing checklist. A role with
 `credentials.write` connects a missing credential in place, through the create
 dialog with its name and kind locked, because readiness compares both. A row is
@@ -594,11 +673,12 @@ measured operator need.
 
 ## Run map
 
-The run canvas and the Agents tab read `GET /v1/runs/{runId}/map` through
+The run canvas and the Timeline and Steps tabs read `GET /v1/runs/{runId}/map` through
 `contractApi` and its generated guard, sharing one feed per run
 (`src/hooks/useRunMap.ts`; the refetch rules are in
 `docs/architecture/agent-platform.md`). `src/run-map.ts` projects it purely:
-node facts and the decision a step offers, and the agent lanes. Facts render
+node facts and the decision a step offers, and the agent lanes;
+`src/run-actor-lanes.ts` builds the Timeline's actor lanes on top of it. Facts render
 inside `WorkflowStepNode`, so the editor shows them too; actions come from
 `RunMapActionsContext`, which only `RunObservationWorkspace` provides. Each
 action button is named after its step, and focusing one pans an off-screen

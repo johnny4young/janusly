@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isAny, isShape, isString, recordOf } from "../../guards"
+import { arrayOf, isAny, isShape, isString, literal, recordOf } from "../../guards"
 import { isWorkflowEdgeDoc } from "./WorkflowEdgeDoc"
 import { isWorkflowMetadataDoc } from "./WorkflowMetadataDoc"
 import { isWorkflowNodeDoc } from "./WorkflowNodeDoc"
@@ -20,6 +20,7 @@ export function isWorkflowSaveRequest(value: unknown): value is Api.WorkflowSave
     name: isString,
     outputs: recordOf(isString),
     recovery: isAny,
+    source: literal("editor", "ai_apply", "recovery"),
     templatePolicy: isString,
     ui: isWorkflowUIDoc,
     upstreamHealthSources: arrayOf(isString),

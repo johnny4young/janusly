@@ -51,19 +51,26 @@ it is refused with `agent_client_expired`, and the person creates a new
 client. Only the creator rotates: the new token acts with
 the creator's authority, so nobody else may hold it.
 
-Settings > Access lists the clients with their capabilities, scope, expiry,
-creator and one state, in text and an icon: active, expires soon (seven days
-or less), expired, revoked, no owner (the creator left, so the token is
-refused) or reduced permissions (the creator lost a permission a capability
-relies on, so the server narrows it). The list route reports, for the caller,
-which capabilities they may grant and the permissions they lack for the rest,
-plus the issuing limits; the form copies no policy. A row opens the client's
-detail (`GET /v1/agent-clients/{id}`): the tools each capability reaches and
-what its creator lost, its latest tool calls and its open publish requests.
-Calls come from the audit log, so only the client's creator and admins who
-read the audit trail see them, and only the tool and its outcome travel;
-requests show to people with `workflows.read`. A partial index on audit rows
-of `mcp.tool.invoked` by caller keeps that read bounded.
+Settings > Agents & access lists the clients in a roster with whether they
+read or write, their last call and one badge: a state when it stops or limits
+the client (expires soon, expired, revoked, no owner because the creator left,
+or reduced permissions because the creator lost a permission a capability
+relies on), otherwise whether the write keys let it write. The list route
+reports, for the caller, which capabilities they may grant, the permissions
+they lack for the rest and whether each reaches a business write, plus the
+issuing limits; the form copies no policy.
+Selecting a client opens its detail (`GET /v1/agent-clients/{id}`): kind,
+token ending, owner, scope, expiry and rate, then what it may touch in words.
+Its tools are split into what it can read (named by area) and what it can
+change only when every write key is on: the write keys' list when the viewer
+can read `GET /v1/write-keys`, else each capability's `writeTools`; capabilities it
+was not given and what its creator lost follow, then its open publish requests
+(people with `workflows.read`). For admins the detail adds the last 24 hours
+from the audit trail: the counts, the latest five tool calls with what each was
+about and why a refused one was refused, and a link to the audit log filtered
+to the client; the creator who is not an admin sees the client's latest calls
+instead. A revoked or expired client changes nothing, so its write tools are not
+listed. An index on audit rows by actor keeps that read bounded.
 The token is shown once with paste-ready remote MCP setup for Claude Code and
 Codex; closing asks first and drops the only copy the page held, which never
 reaches the store, browser storage, the request cache or a clipboard
@@ -120,7 +127,8 @@ On every call, before any business query:
    never admit a tool, because capabilities share permissions.
 5. The tool's guard checks the effective set, the scope, the per-client rate
    limit, the existing per-organization per-tool limits, and, for business
-   writes, `JANUSLY_MCP_WRITES_ENABLED` plus tenant `mcp.writeConsent`.
+   writes, `JANUSLY_MCP_WRITES_ENABLED` plus tenant `mcp.writeConsent`;
+   `GET /v1/write-keys` shows each key and the result (see `mcp-server.md`).
 
 The same `guardTool` envelope serves stdio and HTTP. The actor travels in the
 request (`req.Extra.TokenInfo` for HTTP, a fixed stdio actor otherwise), not
@@ -142,12 +150,25 @@ workflow receives the first tag, so it stays in scope.
 Every tool call writes one `mcp.tool.invoked` row in the client's
 organization, allowed or denied. The actor is `agent:<clientId>`; metadata adds
 the client name, the creator (`onBehalfOf`), the transport (`stdio` or
-`http`), the effective permissions checked and the decision. Rows written by
+`http`), the effective permissions checked and the decision. `subject` names
+the workflow, run, case, draft or dead letter the call was about, ids only and
+only short identifier strings from the top-level arguments; a call refused by
+a rate limit has `phase: rate_limit`. Rows written by
 the work the call causes (a saved version, a started run, a publish request)
 carry the same actor through the `auth.Context`, which gains a `ModeAgent`
 mode and an `AgentClientID` field. The client lifecycle writes
 `agent_client.created`, `.updated`, `.rotated` and `.revoked`. Token values,
 digests and request bodies never enter audit or logs.
+
+`GET /audit` and `GET /v1/audit` (admin, `org.config.write`) page the trail
+newest first by action prefix, `actor` and an RFC 3339 `since`/`until` window;
+a malformed bound is a 400 rather than a wider trail. `actor` is a stored actor
+id such as `agent:<clientId>`, or `ai:janusly` for Janusly AI, whose rows are
+written for the person who asked and are found by their `ai.` prefix.
+`GET /v1/audit/activity?actor=` counts the last 24 hours: for an agent its
+tool calls, the writes it was allowed and the calls refused; for Janusly AI
+its requests and the proposals the server guarded, with no writes since it
+only proposes.
 
 For tool approvals, the creator counts as a requester of every call their
 agent caused (a start, a redrive, a fix), so the person accountable for an
@@ -337,7 +358,7 @@ authorization flow. It exists only with `JANUSLY_MCP_HTTP_ENABLED=true` and a
 3. `POST /oauth/register` (RFC 7591): public clients only, no secret.
 4. `GET /oauth/authorize` with `code_challenge` (`S256`), `state`, `scope` and
    `resource`. It stores the request and sends the browser to the web app.
-5. **Consent**, in Settings → Access of the signed-in app. Anyone can
+5. **Consent**, in Settings → Agents & access of the signed-in app. Anyone can
    register a client under any name and send a person the consent link, so
    the screen is the defence: the name is plain ASCII and marked unverified,
    the address the code goes to is shown (with a warning when it is not this
@@ -489,8 +510,9 @@ What exists: `RunObservationWorkspace` overlays the run map on a read-only
 canvas built from the run's snapshot; the editor canvas shows the same facts,
 without actions, for the open run of the workflow on screen; the run stream
 (`GET /runs/{runId}/stream`) pages by commit-ordered sequence with
-`Last-Event-ID` resume and LISTEN/NOTIFY wake-ups; the Agents tab draws a lane
-per `agent` and `multi_agent` step from the map; cost lives in `usage_events`
+`Last-Event-ID` resume and LISTEN/NOTIFY wake-ups; the run's Timeline tab draws a lane
+per `agent` and `multi_agent` step from the map, beside the system, people,
+watching agents and Janusly AI; cost lives in `usage_events`
 with the node id in metadata.
 
 ### Run map
@@ -506,6 +528,11 @@ workflow's last 200 runs, never under 30 seconds, or ten minutes without
 history) and `needsYou` (a person step or a tool approval a person with
 editor rank may decide, never one they caused),
 plus agent lanes from `agent.*` and `multi_agent.*` events and run totals.
+Its `run` names who started it (`startedBy`, the `run.started` actor, or once
+retention purges it the run's service principal or creator, named like run activity; a service token reads only as
+`service-token`), the `triggerKind` an ingest or schedule recorded, and the
+`version` it runs with its number and the person who saved it (null for an
+ad-hoc run).
 `GET /needs-you` lists, for the signed-in person, tool approvals they did not
 cause, approval and form steps (both with `runs.start` and `runs.read`), agent publish
 requests (with `workflows.write`, and not to the people a second-person rule
@@ -538,7 +565,26 @@ the versioned contract (`/v1/runs/{runId}/map`, `/v1/needs-you`,
 `/v1/needs-you/tool-approvals/{approvalId}`, `/v1/handoffs/{handoffId}`). A lane step carries only its type, time and the string or
 integer fields `tool`, `status`, `agent` (a crew agent's `name`) and
 `iteration`. A lane keeps its latest 200 events; `truncated` says it dropped
-older ones, and the Agents tab says so.
+older ones, and the Timeline's agent activity says so.
+
+Each map node carries a `writeLease` when the step can write once per
+execution (a write-side `tool` or `http` step, an `mcp_tool` step, or an agent
+or crew with `allowWriteTools`; a `for_each` loop has none): one attempt
+allowed, the attempts spent since the step's latest claim (none while it is
+queued for its next one), the attempts left (none once the step finished),
+whether it waits for a person, `asksPerson` (it waits for one now, or the
+org's approval policy lists its written tool, an `http` step counting as
+`http.request`), and `deciders`, how many people can decide its live tool
+approval. A spent attempt is a
+`node.write.attempted` event the dispatcher writes right before a write
+step's call, or the `*.write.attempted` event an agent writes when it takes
+its lease.
+
+`GET /v1/runs/{runId}/activity` (`runs.read`, also unversioned) lists, newest
+first and at most 100, the `mcp.tool.invoked` audit rows whose subject names
+the run (`tool`, `write`, `allowed`) and the Ask answers about it
+(`ai.run.explained`, with `askedBy` and `mode`). Actors are named as in the
+decision inbox.
 
 The canvas reads the map through one shared feed per run
 (`web/src/hooks/useRunMap.ts`): it refetches 400 ms after the run projection
@@ -556,10 +602,10 @@ approval step resumes through `POST /resume` (there is no reject route for an
 approval step), and a form opens the existing form dialog bound to the
 step's resume token: the dialog closes when the step stops waiting or its
 token changes, and never reopens by itself. Rerun uses the
-existing preview and side-effect acknowledgement. The Agents tab reads the
-same feed. Not built yet: expanding a child run inline (the node links to
-it), the MCP activity lane, and recovery approvals and publish requests on
-the canvas.
+existing preview and side-effect acknowledgement. The Timeline tab reads the
+same feed and draws a lane per agent client from the run activity. Not built
+yet: expanding a child run inline (the node links to it), and recovery
+approvals and publish requests on the canvas.
 
 - **Agent and subworkflow lanes.** An `agent` or `multi_agent` node expands
   into a lane of its steps and tool calls from its `agent.*` events. A

@@ -161,7 +161,7 @@ func (s *V1Server) openHandoff(r *http.Request, tx pgx.Tx, txAudit audit.TxAudit
 		return store.Handoff{}, err
 	}
 	row, err := q.InsertHandoff(ctx, store.InsertHandoffParams{
-		ID: s.newID(), OrgID: orgID, Kind: domain.HandoffAuthoringQuestion, FromActor: domain.JanuslyAIActor,
+		ID: s.newID(), OrgID: orgID, Kind: domain.HandoffAuthoringQuestion, FromActor: domain.JanuslyAIActorID,
 		RequestedBy: requester, Question: truncateMemoryText(draft.Questions[0], 300), Context: raw, ContextDigest: digest,
 		WorkflowID: workflowID, DraftName: draftName,
 	})

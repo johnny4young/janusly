@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isBoolean, isFiniteNumber, isInteger, isShape, isString, literal, nullable } from "../../guards"
+import { isBoolean, isFiniteNumber, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
 
 export function isRunMapNode(value: unknown): value is Api.RunMapNode {
   return isShape(value, {
@@ -19,5 +19,13 @@ export function isRunMapNode(value: unknown): value is Api.RunMapNode {
     tokens: isInteger,
     type: isString,
     waitingKind: nullable(isString),
+    writeLease: nullable(shape({
+      asksPerson: isBoolean,
+      attemptsAllowed: isInteger,
+      attemptsLeft: isInteger,
+      attemptsUsed: isInteger,
+      deciders: nullable(isInteger),
+      waitingForPerson: isBoolean,
+    })),
   })
 }

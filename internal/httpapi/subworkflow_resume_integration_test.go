@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -39,7 +40,7 @@ func TestSubworkflowParentSettlesWhenAHumanStepEndsTheChild(t *testing.T) {
 			if err := q.InsertWorkflow(ctx, store.InsertWorkflowParams{ID: childID, OrgID: h.org, Name: childID}); err != nil {
 				t.Fatalf("insert workflow: %v", err)
 			}
-			if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{
+			if err := q.InsertWorkflowVersion(ctx, store.InsertWorkflowVersionParams{Source: domain.VersionSourceEditor,
 				ID: childID + "-v1", OrgID: h.org, WorkflowID: childID, Version: 1, DagJson: json.RawMessage(childDoc),
 			}); err != nil {
 				t.Fatalf("insert version: %v", err)

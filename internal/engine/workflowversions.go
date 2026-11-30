@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -39,6 +41,8 @@ type SaveWorkflowVersionInput struct {
 	// ErrWorkflowSaveBaseMoved unless the latest version is still this one
 	// ("" means none), checked under the workflow lock.
 	ExpectedBaseVersionID *string
+	// Source names the write path; one of domain.VersionSources.
+	Source string
 }
 
 // ErrWorkflowSaveBaseMoved rejects a save built on a version that is no
@@ -60,6 +64,9 @@ func (e *Engine) SaveWorkflowVersion(
 ) (SaveWorkflowVersionResult, error) {
 	if e == nil || e.pool == nil || input.Workflow == nil || input.OrgID == "" || input.Workflow.ID == "" {
 		return SaveWorkflowVersionResult{}, errors.New("workflow save dependencies are unavailable")
+	}
+	if !slices.Contains(domain.VersionSources, input.Source) {
+		return SaveWorkflowVersionResult{}, fmt.Errorf("unknown workflow version source %q", input.Source)
 	}
 	dagJSON, err := domain.CanonicalWorkflowDocument(input.Workflow)
 	if err != nil {
@@ -183,6 +190,7 @@ func (e *Engine) saveWorkflowVersionAttempt(
 		CreatedBy:             pgtype.Text{String: input.UserID, Valid: input.UserID != ""},
 		UpstreamHealthSources: resolvedUpstream,
 		SloJson:               resolvedSLO,
+		Source:                input.Source,
 	}); err != nil {
 		return SaveWorkflowVersionResult{}, err
 	}

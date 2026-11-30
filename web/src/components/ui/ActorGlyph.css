@@ -12,6 +12,7 @@
 
 .ui-actor-glyph[data-size="sm"] { --ui-actor-size: 16px; }
 .ui-actor-glyph[data-size="lg"] { --ui-actor-size: 34px; }
+.ui-actor-glyph[data-size="xl"] { --ui-actor-size: 48px; }
 
 .ui-actor-glyph svg {
   width: 56%;

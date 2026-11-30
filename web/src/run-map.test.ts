@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatRunCost, laneStepLabel, liveElapsedMs, projectAgentLanes, projectRunMapOverlays, type RunMap, type RunMapSnapshot } from './run-map'
+import { agentStepName, formatRunCost, isAgentStepType, laneStepLabel, liveElapsedMs, projectAgentLanes, projectRunMapOverlays, type RunMap, type RunMapSnapshot } from './run-map'
 import type { RunNode } from './types'
+import { RUN_ORIGIN } from './test/run-lanes-fixture'
 
 type MapNode = RunMap['nodes'][number]
 
@@ -9,7 +10,7 @@ function mapNode(nodeId: string, overrides: Partial<MapNode> = {}): MapNode {
   return {
     nodeId, type: 'http', status: 'succeeded', attempts: 1,
     startedAt: '2026-11-07T10:00:00Z', finishedAt: '2026-11-07T10:00:05Z', elapsedMs: 5_000,
-    costUsd: 0, tokens: 0, stuck: false, needsYou: false, waitingKind: null, childRunId: null,
+    costUsd: 0, tokens: 0, stuck: false, needsYou: false, waitingKind: null, childRunId: null, writeLease: null,
     ...overrides,
   }
 }
@@ -19,7 +20,7 @@ function snapshot(nodes: MapNode[], status: RunMap['run']['status'] = 'running',
     runId: 'run-1',
     receivedAt: 1_000,
     map: {
-      run: { id: 'run-1', status, workflowVersionId: 'v1', parentRunId: null },
+      run: { id: 'run-1', status, workflowVersionId: 'v1', parentRunId: null, ...RUN_ORIGIN },
       nodes, lanes, totals: { costUsd: 0, tokens: 0 }, sessions: [],
     },
   }
@@ -134,5 +135,21 @@ describe('formatRunCost', () => {
   it('keeps two significant digits for small costs without rounding away dollars', () => {
     expect(formatRunCost(0.0125, 'en')).toBe('$0.013')
     expect(formatRunCost(1234.56, 'en')).toBe('$1,234.56')
+  })
+})
+
+describe('agent step helpers', () => {
+  it('knows agent steps and names a single agent from its lane', () => {
+    expect([isAgentStepType('agent'), isAgentStepType('multi_agent'), isAgentStepType('tool'), isAgentStepType(undefined)]).toEqual([true, true, false, false])
+    const map = {
+      run: { id: 'r', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN }, nodes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+      lanes: [
+        { nodeId: 'triage', kind: 'agent', truncated: false, steps: [{ type: 'agent.step.started', at: null }, { type: 'agent.started', at: null, name: 'triage-agent' }] },
+        { nodeId: 'crew', kind: 'multi_agent', truncated: false, steps: [{ type: 'multi_agent.agent.started', at: null, name: 'Analyst' }] },
+      ],
+    } satisfies RunMap
+    expect(agentStepName(map, 'triage')).toBe('triage-agent')
+    expect(agentStepName(map, 'crew')).toBeNull()
+    expect(agentStepName(null, 'triage')).toBeNull()
   })
 })

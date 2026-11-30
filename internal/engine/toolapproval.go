@@ -293,7 +293,7 @@ func (e *Engine) DecideToolApproval(ctx context.Context, in ToolApprovalDecision
 		if decided == 0 {
 			return ErrToolApprovalConflict
 		}
-		return e.requeueToolApproval(ctx, q, events, row, "tool_approval."+in.Status)
+		return e.requeueToolApproval(ctx, q, events, row, "tool_approval."+in.Status, in.Actor)
 	})
 	return row, replayed, err
 }
@@ -314,7 +314,7 @@ func (e *Engine) expireToolApproval(ctx context.Context, runID, nodeID string) (
 			}
 			return errSkipCommit
 		}
-		if err := e.requeueToolApproval(ctx, q, events, live, "tool_approval.expired"); errors.Is(err, ErrToolApprovalConflict) {
+		if err := e.requeueToolApproval(ctx, q, events, live, "tool_approval.expired", ""); errors.Is(err, ErrToolApprovalConflict) {
 			return errSkipCommit
 		} else if err != nil {
 			return err
@@ -323,7 +323,7 @@ func (e *Engine) expireToolApproval(ctx context.Context, runID, nodeID string) (
 	})
 }
 
-func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, events *runEventBuffer, row store.ToolApprovalRequest, eventType string) error {
+func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, events *runEventBuffer, row store.ToolApprovalRequest, eventType, actor string) error {
 	rowID, err := q.RequeueToolApprovalNode(ctx, store.RequeueToolApprovalNodeParams{
 		RunID: row.RunID, NodeID: row.NodeID, ApprovalID: row.ID,
 	})
@@ -336,7 +336,7 @@ func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, even
 		return fmt.Errorf("clear tool approval wakeup: %w", err)
 	}
 	events.scope(row.OrgID)
-	events.add(newEventID(), row.RunID, row.NodeID, eventType,
+	events.addAs(actor, newEventID(), row.RunID, row.NodeID, eventType,
 		safePersist(map[string]any{"approvalId": row.ID, "tool": row.Tool}, e.persistence.MaxBytes()), e.eventNow())
 	if err := q.NotifyWake(ctx, store.NotifyWakeParams{RunID: row.RunID, Ready: 1}); err != nil {
 		return fmt.Errorf("notify tool approval wake: %w", err)
@@ -344,20 +344,10 @@ func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, even
 	return nil
 }
 
-// toolApprovalPolicy reads the org's listed tools. Unlike ordinary settings
+// ToolApprovalPolicy reads the org's listed tools. Unlike ordinary settings
 // it fails closed: an unreadable or malformed policy stops the step.
-func (e *Engine) toolApprovalPolicy(ctx context.Context, orgID string) (map[string]bool, error) {
-	raw, err := store.New(e.pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: orgconfig.ToolApprovalPolicyKey})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("read tool approval policy: %w", err)
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, fmt.Errorf("tool approval policy is not a string")
-	}
-	return orgconfig.ParseToolApprovalPolicy(text)
+func (e *Engine) ToolApprovalPolicy(ctx context.Context, orgID string) (map[string]bool, error) {
+	return orgconfig.LoadToolApprovalPolicy(ctx, e.pool, orgID)
 }
 
 // ApprovalActorID is who acted, for tool-approval purposes. A service token's
@@ -370,6 +360,15 @@ func ApprovalActorID(actor *auth.Context) string {
 		return "service-token:" + actor.ServiceTokenSuffix
 	}
 	return actor.UserID
+}
+
+// runEventActorOf is who a run event credits: a service token without a
+// suffix is a server-side principal named by its user id, like stdio MCP.
+func runEventActorOf(actor *auth.Context) string {
+	if actor != nil && actor.Mode == auth.ModeServiceToken && actor.ServiceTokenSuffix == "" {
+		return actor.UserID
+	}
+	return ApprovalActorID(actor)
 }
 
 // recordRunActor bars actor from approving the calls their action affects.

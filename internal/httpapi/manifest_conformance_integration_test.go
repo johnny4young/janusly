@@ -81,7 +81,8 @@ func conformanceRunMapFixture(t *testing.T, h *apiHarness) (string, string) {
 	}
 	doc, _ := json.Marshal(map[string]any{"workflow": map[string]any{"id": runID, "nodes": []any{
 		map[string]any{"id": "crew", "type": "multi_agent"}, map[string]any{"id": "think", "type": "agent"},
-		map[string]any{"id": "slow", "type": "http"}, map[string]any{"id": "gate", "type": "tool"},
+		map[string]any{"id": "slow", "type": "http"},
+		map[string]any{"id": "gate", "type": "tool", "config": map[string]any{"tool": "http.request", "input": map[string]any{"method": "POST"}}},
 		map[string]any{"id": "sign", "type": "approval"},
 	}}})
 	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, input_json) VALUES ($1, $2, 'v', $1, 'running', $3)`,
@@ -92,8 +93,11 @@ func conformanceRunMapFixture(t *testing.T, h *apiHarness) (string, string) {
 		($1 || '-slow', $1, $2, 'slow', 'running', 1, now() - interval '20 minutes', NULL, '{}'),
 		($1 || '-gate', $1, $2, 'gate', 'waiting', 1, now(), NULL, '{"waiting":{"kind":"tool_approval"}}'),
 		($1 || '-sign', $1, $2, 'sign', 'waiting', 1, now(), NULL, '{"waiting":{"kind":"approval"}}')`, runID, h.org)
-	exec(`INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, expires_at)
-		VALUES ($1 || '-ta', $2, $1, 'gate', 'http.request', '{}', 'digest', ARRAY[$3], now() + interval '30 minutes')`, runID, h.org, requester)
+	exec(`INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, expires_at, eligible_approvers)
+		VALUES ($1 || '-ta', $2, $1, 'gate', 'http.request', '{}', 'digest', ARRAY[$3], now() + interval '30 minutes', 1)`, runID, h.org, requester)
+	exec(`INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata) VALUES
+		($1 || '-mcp', $2, 'agent:ops', 'mcp.tool.invoked', 'mcp_tool', 'get_run', jsonb_build_object('subject', jsonb_build_object('runId', $1::text), 'write', false, 'allowed', true)),
+		($1 || '-ask', $2, $3, 'ai.run.explained', 'run', $1, '{"mode":"fallback"}')`, runID, h.org, requester)
 	exec(`INSERT INTO usage_events (id, org_id, run_id, metric, quantity, metadata) VALUES
 		($1 || '-u', $2, $1, 'llm.completion', 900, '{"nodeId":"think","costUsd":0.004}')`, runID, h.org)
 	exec(`INSERT INTO run_events (id, run_id, org_id, node_id, type, payload) VALUES
@@ -186,6 +190,11 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 		t.Fatalf("run map lanes: %+v", runMap["lanes"])
 	}
 	rec.record("GET /v1/runs/{runId}/map", h.call("GET", "/v1/runs/"+runID+"/map", nil, ""), http.StatusOK)
+	activity := rec.record("GET /v1/runs/{runId}/activity", h.call("GET", "/v1/runs/"+mapRun+"/activity", nil, ""), http.StatusOK)
+	if entries, _ := activity["entries"].([]any); len(entries) != 2 {
+		t.Fatalf("run activity: %+v", activity)
+	}
+	rec.record("GET /v1/runs/{runId}/activity", h.call("GET", "/v1/runs/"+runID+"/activity", nil, ""), http.StatusOK)
 	observed := seedAgentSession(t, h.org, runID)
 	linked := rec.record("GET /v1/runs/{runId}/map", h.call("GET", "/v1/runs/"+runID+"/map", nil, ""), http.StatusOK)
 	if sessions, _ := linked["sessions"].([]any); len(sessions) != 1 {
@@ -215,6 +224,9 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	rec.record("GET /v1/needs-you/tool-approvals/{approvalId}", h.callWithHeaders("GET",
 		"/v1/needs-you/tool-approvals/"+mapRun+"-ta", nil, "", asDecider), http.StatusOK)
 	rec.record("GET /v1/needs-you", h.call("GET", "/v1/needs-you", nil, ""), http.StatusOK)
+	rec.record("GET /v1/write-keys", h.call("GET", "/v1/write-keys", nil, ""), http.StatusOK)
+	rec.record("GET /v1/audit", h.call("GET", "/v1/audit?limit=200", nil, ""), http.StatusOK)
+	rec.record("GET /v1/audit/activity", h.call("GET", "/v1/audit/activity?actor=ai:janusly", nil, ""), http.StatusOK)
 	rec.record("POST /v1/ai/patch-workflow", h.call("POST", "/v1/ai/patch-workflow",
 		map[string]any{"deadLetterId": failed["patch"]}, ""), http.StatusOK)
 	rec.record("POST /v1/dlq/redrive", h.call("POST", "/v1/dlq/redrive",

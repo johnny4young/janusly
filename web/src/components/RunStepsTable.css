@@ -1,0 +1,176 @@
+/* Styles for RunStepsTable.tsx: shipped with the lazy chunk that renders it. */
+
+.we-run-steps {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 14px;
+}
+
+.we-run-steps table {
+  border: 1px solid var(--we-line);
+  border-collapse: separate;
+  border-radius: 12px;
+  border-spacing: 0;
+  font-size: 12.5px;
+  overflow: hidden;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.we-run-steps th:nth-child(1) { width: 22%; }
+.we-run-steps th:nth-child(2) { width: 27%; }
+.we-run-steps th:nth-child(3) { width: 11%; }
+.we-run-steps th:nth-child(4) { width: 13%; }
+.we-run-steps th:nth-child(6) { width: 40px; }
+
+.we-run-steps th,
+.we-run-steps td {
+  border-bottom: 1px solid var(--we-line);
+  padding: 7px 10px;
+  text-align: start;
+  vertical-align: middle;
+}
+
+.we-run-steps tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.we-run-steps thead th {
+  background: var(--we-surface-2);
+  color: var(--we-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.we-run-steps tbody th {
+  font-weight: 650;
+  min-width: 0;
+}
+
+.we-run-steps tbody th code {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.we-run-steps tr[data-needs-person] > * {
+  background: var(--we-warning-soft);
+}
+
+.we-run-steps__write {
+  color: var(--we-warning-text);
+  font: 700 10px / 1 var(--font-mono);
+  margin-inline-start: 6px;
+}
+
+.we-run-steps__error {
+  color: var(--we-danger-text);
+  font-size: 11px;
+  font-weight: 500;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.we-run-steps .status-pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.we-run-steps__history {
+  color: var(--we-ink-soft);
+  font-size: 11px;
+  font-weight: 500;
+  margin-top: 4px;
+}
+
+.we-run-steps__history summary {
+  cursor: pointer;
+}
+
+.we-run-steps__history ol {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.we-run-steps__history p {
+  color: var(--we-danger-text);
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.we-run-steps__took {
+  color: var(--we-ink-soft);
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.we-run-steps .ui-actor {
+  font-size: 12.5px;
+  max-width: 100%;
+}
+
+.we-run-steps .ui-actor__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 480px) {
+  .we-run-steps {
+    padding: 8px;
+  }
+
+  .we-run-steps th,
+  .we-run-steps td {
+    font-size: 11.5px;
+    padding: 7px 5px;
+  }
+
+  .we-run-steps th:nth-child(1) { width: 32%; }
+  .we-run-steps th:nth-child(2) { width: 15%; }
+  .we-run-steps th:nth-child(4) { width: 19%; }
+
+  /* Attempts gives way to the status on a phone. */
+  .we-run-steps th:nth-child(3),
+  .we-run-steps td:nth-child(3) {
+    display: none;
+  }
+
+  .we-run-steps .status-pill {
+  display: inline-block;
+    white-space: normal;
+  }
+
+  .we-run-steps thead th {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Only the glyph shows; its name stays for assistive technology (as .we-sr-only). */
+  .we-run-steps .ui-actor__name {
+    border: 0;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    padding: 0;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+}

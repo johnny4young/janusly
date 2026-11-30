@@ -5,8 +5,9 @@
  * - `ActivityWorkspace.tsx` for the run detail and the detailed run history.
  *
  * Invariants:
- * - Every tab reuses the loaded run projections, except Agents, which reads
- *   the run map feed the canvas shares; there is no second authority path.
+ * - A waiting run's decision sits beside every tab, before the tab's content.
+ * - Every tab reuses the loaded run projections; Timeline and Steps also read
+ *   the run map feed the canvas shares, and Timeline reads the run activity.
  * - The legacy Reasoning and Multi-agent tabs remain directly reachable from
  *   the command palette and the explicit "full view" action.
  * - Changing the active run resets to Overview so controls for a prior run
@@ -32,10 +33,10 @@ import './RunWorkspace.css'
 import { Button } from './ui/Button'
 
 const ReasoningPanel = lazy(() => import('./ReasoningPanel').then(module => ({ default: module.ReasoningPanel })))
-const RunAgentLanes = lazy(() => import('./RunAgentLanes').then(module => ({ default: module.RunAgentLanes })))
-const RunStepTimeline = lazy(() => import('./RunStepTimeline').then(module => ({ default: module.RunStepTimeline })))
+const RunActorLanes = lazy(() => import('./RunActorLanes').then(module => ({ default: module.RunActorLanes })))
+const RunStepsTable = lazy(() => import('./RunStepsTable').then(module => ({ default: module.RunStepsTable })))
 
-export type RunWorkspaceView = 'overview' | 'timeline' | 'events' | 'agents' | 'ask'
+export type RunWorkspaceView = 'overview' | 'timeline' | 'steps' | 'events' | 'ask'
 
 type LoadRunUsage = (runId: string, signal: AbortSignal) => Promise<unknown>
 type ReplayDecision = (eventId: string, nodeId: string, signal: AbortSignal) => Promise<unknown>
@@ -52,7 +53,7 @@ export type RunWorkspaceProps = Omit<
   runsPanelVariant?: RunsPanelProps['variant']
 }
 
-const VIEW_ORDER: readonly RunWorkspaceView[] = ['overview', 'timeline', 'events', 'agents', 'ask']
+const VIEW_ORDER: readonly RunWorkspaceView[] = ['overview', 'timeline', 'steps', 'events', 'ask']
 const EMPTY_RUN_EVENTS: RunEvent[] = []
 
 function countAgentEvents(events: RunEvent[]): number {
@@ -103,13 +104,12 @@ export function RunWorkspaceNavigation({
   }
 
   const counts: Partial<Record<RunWorkspaceView, number>> = {
-    timeline: stepCount,
+    steps: stepCount,
     events: eventCount,
-    agents: agentEventCount,
   }
-  const fullView = activeView === 'agents'
+  const fullView = activeView === 'timeline' && agentEventCount > 0
     ? 'multiAgent'
-    : activeView === 'timeline' || activeView === 'events' ? 'reasoning' : null
+    : activeView === 'timeline' || activeView === 'steps' || activeView === 'events' ? 'reasoning' : null
   const fullViewLabel = t(fullView === 'multiAgent' ? 'runWorkspace.openFullAgents' : 'runWorkspace.openFullTimeline')
 
   return (
@@ -182,6 +182,7 @@ export function RunWorkspace({
     ...events.flatMap(event => event.nodeId ?? []),
   ]).size, [events, runsProps.runNodes])
   const hasActiveRun = Boolean(activeRunId)
+  const activeRun = runsProps.runs.find(run => run.id === activeRunId)
   const currentSelection = hasActiveRun && selection.runId === activeRunId ? selection : null
   const effectiveView = currentSelection?.view ?? 'overview'
 
@@ -197,6 +198,15 @@ export function RunWorkspace({
       view: nextView,
       askOpened: nextView === 'ask' || current.askOpened,
     }))
+  }
+
+  // The wait pill moves focus to the decision beside the tabs; without one it opens Overview.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const openDecision = () => {
+    const decision = bodyRef.current?.querySelector<HTMLElement>('.we-run-decision')
+    if (!decision) return selectView('overview')
+    decision.scrollIntoView({ block: 'nearest' })
+    decision.focus()
   }
 
   const panelProps = (view: RunWorkspaceView) => ({
@@ -223,14 +233,30 @@ export function RunWorkspace({
   const panels = (
     <>
       <section {...panelProps('timeline')}>
-        {effectiveView === 'timeline' && (
+        {effectiveView === 'timeline' && activeRunId && (
           <Suspense fallback={fallback}>
-            <RunStepTimeline
+            <RunActorLanes
+              runId={activeRunId}
+              run={activeRun}
               events={events}
               nodes={runsProps.runNodes}
               eventsHasMore={eventsHasMore}
               onLoadOlderEvents={onLoadOlderEvents}
-              run={runsProps.runs.find(run => run.id === activeRunId)}
+              onOpenDecision={openDecision}
+            />
+          </Suspense>
+        )}
+      </section>
+      <section {...panelProps('steps')}>
+        {effectiveView === 'steps' && activeRunId && (
+          <Suspense fallback={fallback}>
+            <RunStepsTable
+              runId={activeRunId}
+              events={events}
+              nodes={runsProps.runNodes}
+              eventsHasMore={eventsHasMore}
+              onLoadOlderEvents={onLoadOlderEvents}
+              run={activeRun}
               RerunDialog={runsProps.canStartRuns === false ? undefined : RerunStepDialog}
             />
           </Suspense>
@@ -255,18 +281,6 @@ export function RunWorkspace({
           </Suspense>
         )}
       </section>
-      <section {...panelProps('agents')}>
-        {effectiveView === 'agents' && activeRunId && (
-          <Suspense fallback={fallback}>
-            <PanelChrome
-              title={t('rightPanel.multiAgent.title')}
-              description={t('rightPanel.multiAgent.description')}
-            >
-              <RunAgentLanes runId={activeRunId} />
-            </PanelChrome>
-          </Suspense>
-        )}
-      </section>
       {/* Stays mounted once opened: the conversation survives a look at another tab. */}
       <section {...panelProps('ask')}>
         {currentSelection?.askOpened && <RunExplainChat runId={activeRunId} />}
@@ -279,16 +293,21 @@ export function RunWorkspace({
       <RunsPanel
         {...runsProps}
         variant={runsPanelVariant}
-        renderSheet={({ header, overview }) => (
+        renderSheet={({ header, overview, decision }) => (
           <>
             <header className="we-card we-run-sheet">
               {header}
               {navigation}
             </header>
-            <section {...panelProps('overview')}>
-              {effectiveView === 'overview' && overview}
-            </section>
-            {panels}
+            <div ref={bodyRef} className="we-run-workspace__body" data-decision={decision ? '' : undefined}>
+              {decision}
+              <div className="we-run-workspace__view">
+                <section {...panelProps('overview')}>
+                  {effectiveView === 'overview' && overview}
+                </section>
+                {panels}
+              </div>
+            </div>
           </>
         )}
       />

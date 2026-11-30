@@ -6,6 +6,7 @@ import type { WorkflowDefinition } from '../types'
 import { ConfirmProvider } from './ConfirmDialog'
 import { PLATFORM_TAG, invalidateTags } from '../lib/query-cache'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
+import { setCanvasCompareOpen, useCanvasCompareOwner } from './version-canvas'
 
 vi.mock('../api', async importOriginal => {
   const actual = await importOriginal<typeof import('../api')>()
@@ -36,6 +37,8 @@ vi.mock('./VersionCanvasCompare', () => ({
 
 const initialState = useWorkflowStore.getState()
 
+const SAVED_BY = { source: 'editor' as const, actor: { kind: 'person' as const, id: 'ana', name: 'ana.ruiz@example.com' } }
+
 function makeWorkflow(url: string): WorkflowDefinition {
   return {
     id: 'wf_compare',
@@ -46,7 +49,7 @@ function makeWorkflow(url: string): WorkflowDefinition {
 }
 
 function mockVersionHistoryApi(
-  versionsByWorkflow: Record<string, Array<{ id: string; version: number; workflowId: string; createdAt: null; dagJson: WorkflowDefinition }>>,
+  versionsByWorkflow: Record<string, Array<{ id: string; version: number; workflowId: string; createdAt: null; dagJson: WorkflowDefinition } & typeof SAVED_BY>>,
 ) {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.startsWith('/workflows/versions')) {
@@ -99,7 +102,7 @@ describe('<VersionHistoryPanel />', () => {
     let finish: (value: unknown) => void = () => { throw new Error('not requested') }
     const pending = new Promise(resolve => { finish = resolve })
     const first = Array.from({ length: 50 }, (_, index) => ({
-      workflowId: 'wf_compare', createdAt: null, id: `version_${60 - index}`, version: 60 - index,
+      workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `version_${60 - index}`, version: 60 - index,
       dagJson: makeWorkflow(`https://initial.test/${index}`),
     }))
     let switched = false
@@ -125,7 +128,7 @@ describe('<VersionHistoryPanel />', () => {
   })
 
   it.each(['workflow', 'organization', 'user', 'refresh', 'unmount', 'edit', 'permissions'] as const)('does not hydrate an old confirmation after %s changes', async change => {
-    mockVersionHistoryApi({ wf_compare: [{ workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://old.test') }] })
+    mockVersionHistoryApi({ wf_compare: [{ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://old.test') }] })
     useWorkflowStore.setState({ workflowDirty: true })
     const view = render(<ConfirmProvider><VersionHistoryPanel /></ConfirmProvider>)
     fireEvent.click(await screen.findByRole('button', { name: /v1/i }))
@@ -152,7 +155,7 @@ describe('<VersionHistoryPanel />', () => {
     const pending = new Promise((resolve, reject) => { finish = resolve; fail = reject })
     let posts = 0
     vi.mocked(api).mockImplementation(async path => {
-      if (path.startsWith('/workflows/versions')) return [3, 2, 1].map(version => ({ workflowId: 'wf_compare', createdAt: null, id: `version_${version}`, version, dagJson: makeWorkflow(`https://v${version}.test`) }))
+      if (path.startsWith('/workflows/versions')) return [3, 2, 1].map(version => ({ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `version_${version}`, version, dagJson: makeWorkflow(`https://v${version}.test`) }))
       return ++posts === 1 ? pending : { mode: 'fallback', aiError: 'NEW comparison' }
     })
     render(<VersionHistoryPanel />)
@@ -173,10 +176,44 @@ describe('<VersionHistoryPanel />', () => {
   })
 
   it('pins the immutable version when hydrating the history canvas', async () => {
-    mockVersionHistoryApi({ wf_compare: [{ workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://old.test') }] })
+    mockVersionHistoryApi({ wf_compare: [{ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://old.test') }] })
     render(<VersionHistoryPanel />)
-    fireEvent.click(await screen.findByRole('button', { name: /v1/i }))
+    const row = await screen.findByRole('button', { name: /v1/i })
+    expect(row).not.toHaveAttribute('aria-current')
+    fireEvent.click(row)
     expect(useWorkflowStore.getState().currentWorkflowVersion).toEqual({ id: 'version_1', version: 1 })
+    expect(row).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('gives the canvas comparison to whichever surface opened it last', async () => {
+    mockVersionHistoryApi({ wf_compare: [] })
+    useWorkflowStore.setState({ workflowDirty: true })
+    const view = render(<VersionHistoryPanel />)
+    await screen.findByTestId('version-history-empty')
+    act(() => setCanvasCompareOpen('history', true))
+    act(() => setCanvasCompareOpen('ribbon', true))
+    expect(useCanvasCompareOwner.getState().owner).toBe('ribbon')
+    act(() => setCanvasCompareOpen('history', false))
+    expect(useCanvasCompareOwner.getState().owner).toBe('ribbon')
+    act(() => setCanvasCompareOpen('history', true))
+    view.unmount()
+    expect(useCanvasCompareOwner.getState().owner).toBeNull()
+  })
+
+  it('names who saved each version and how', async () => {
+    const row = { workflowId: 'wf_compare', createdAt: null, dagJson: makeWorkflow('https://saved.test') }
+    mockVersionHistoryApi({ wf_compare: [
+      { ...row, id: 'version_3', version: 3, source: 'mcp', actor: { kind: 'agent', id: 'agent:c-1', name: 'ops-claude' } },
+      { ...row, id: 'version_2', version: 2, source: 'rollback', actor: { kind: 'person', id: 'dev-user', name: 'dev@example.com' } },
+      { ...row, ...SAVED_BY, id: 'version_1', version: 1 },
+    ] as never })
+    useWorkflowStore.setState({ userId: 'dev-user' })
+    render(<VersionHistoryPanel />)
+    await screen.findByText('v3')
+    const savedBy = screen.getAllByTestId('version-row-saved-by').map(line => [
+      line.querySelector('.ui-actor__name')?.textContent, line.querySelector('[data-source]')?.textContent,
+    ])
+    expect(savedBy).toEqual([['ops-claude', '· MCP save'], ['You', '· rollback'], ['ana.ruiz@example.com', '· editor']])
   })
 
   it('distinguishes initial loading and failed reads from empty history and retries freshly', async () => {
@@ -202,7 +239,7 @@ describe('<VersionHistoryPanel />', () => {
 
   it('aborts pagination and suppresses its late error after unmount', async () => {
     let reject: (reason: Error) => void = () => { throw new Error('not requested') }
-    const first = Array.from({ length: 50 }, (_, index) => ({ workflowId: 'wf_compare', createdAt: null, id: `v${60 - index}`, version: 60 - index, dagJson: makeWorkflow('https://test.local') }))
+    const first = Array.from({ length: 50 }, (_, index) => ({ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `v${60 - index}`, version: 60 - index, dagJson: makeWorkflow('https://test.local') }))
     vi.mocked(api).mockResolvedValueOnce(first).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
     const view = render(<VersionHistoryPanel />)
     await screen.findByText('v60')
@@ -218,8 +255,8 @@ describe('<VersionHistoryPanel />', () => {
   it.each([[2, 1], [1, 2]])('renders a chronological diff after selection %j', async (first, second) => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
       ],
     })
 
@@ -242,7 +279,7 @@ describe('<VersionHistoryPanel />', () => {
   it('loads older versions below the oldest row shown', async () => {
     const page = (from: number, count: number) =>
       Array.from({ length: count }, (_, index) => ({
-        workflowId: 'wf_compare', createdAt: null, id: `v${from - index}`, version: from - index, dagJson: makeWorkflow(`https://example.test/${from - index}`),
+        workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `v${from - index}`, version: from - index, dagJson: makeWorkflow(`https://example.test/${from - index}`),
       }))
     vi.mocked(api).mockImplementation(async (path) => {
       const url = new URL(path, 'http://localhost')
@@ -264,7 +301,7 @@ describe('<VersionHistoryPanel />', () => {
   })
 
   it('does not hydrate or enable comparison from a malformed version page', async () => {
-    vi.mocked(api).mockResolvedValue([{ workflowId: 'other', createdAt: null, id: 'foreign', version: 2, dagJson: makeWorkflow('https://foreign.test') }])
+    vi.mocked(api).mockResolvedValue([{ workflowId: 'other', createdAt: null, ...SAVED_BY, id: 'foreign', version: 2, dagJson: makeWorkflow('https://foreign.test') }])
     render(<VersionHistoryPanel />)
     await waitFor(() => expect(useWorkflowStore.getState().toasts).toHaveLength(1))
     expect(screen.queryByRole('button', { name: /v2/i })).toBeNull()
@@ -273,7 +310,7 @@ describe('<VersionHistoryPanel />', () => {
   })
 
   it('retains loaded versions and the cursor after rejecting an invalid older page', async () => {
-    const firstPage = Array.from({ length: 50 }, (_, i) => ({ workflowId: 'wf_compare', createdAt: null, id: `v${60 - i}`, version: 60 - i, dagJson: makeWorkflow('https://example.test') }))
+    const firstPage = Array.from({ length: 50 }, (_, i) => ({ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `v${60 - i}`, version: 60 - i, dagJson: makeWorkflow('https://example.test') }))
     const pages = [firstPage, [{ ...firstPage[0], id: 'bad-cursor', version: 11 }], [{ ...firstPage[0], id: 'v10', version: 10 }]]
     vi.mocked(api).mockImplementation(async path => {
       if (path === '/org/config') return { config: [] }
@@ -313,7 +350,7 @@ describe('<VersionHistoryPanel />', () => {
   it('hides the Rollback button when only one version exists', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
 
@@ -326,9 +363,9 @@ describe('<VersionHistoryPanel />', () => {
   it('shows the Rollback button on older versions but not the latest', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
 
@@ -343,8 +380,8 @@ describe('<VersionHistoryPanel />', () => {
   it('hides Rollback buttons for viewers', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
     setPermissions(['workflows.read'], 'viewer', 'viewer')
@@ -360,8 +397,8 @@ describe('<VersionHistoryPanel />', () => {
   it('does not infer write access from an admin-rank custom role', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
     setPermissions(['workflows.read'], 'billing-admin', 'admin')
@@ -375,8 +412,8 @@ describe('<VersionHistoryPanel />', () => {
   it('honors an explicit write grant on a viewer-rank custom role', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
     setPermissions(['workflows.read', 'workflows.write'], 'workflow-operator', 'viewer')
@@ -389,8 +426,8 @@ describe('<VersionHistoryPanel />', () => {
   it('hides Rollback buttons in compare mode (the row checkbox owns the click)', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
 
@@ -405,8 +442,8 @@ describe('<VersionHistoryPanel />', () => {
   it.each(['refresh', 'workflow', 'organization', 'user', 'permissions'] as const)('owns the exact rollback preview until %s changes', async change => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
 
@@ -431,7 +468,7 @@ describe('<VersionHistoryPanel />', () => {
   it('previews rollback from the latest version to the clicked row and keeps that pair while older pages load', async () => {
     const page = (from: number, count: number) =>
       Array.from({ length: count }, (_, index) => ({
-        workflowId: 'wf_compare', createdAt: null, id: `version_${from - index}`, version: from - index, dagJson: makeWorkflow(`https://example.test/${from - index}`),
+        workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: `version_${from - index}`, version: from - index, dagJson: makeWorkflow(`https://example.test/${from - index}`),
       }))
     vi.mocked(api).mockImplementation(async (path) => {
       const url = new URL(path, 'http://localhost')
@@ -457,8 +494,8 @@ describe('<VersionHistoryPanel />', () => {
   it('exposes the Suggest improvement button only in compare mode with two versions selected and editor role', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
 
@@ -482,8 +519,8 @@ describe('<VersionHistoryPanel />', () => {
   it('hides the Suggest improvement button for viewers', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
       ],
     })
     setPermissions(['workflows.read'], 'viewer', 'viewer')
@@ -529,8 +566,8 @@ describe('<VersionHistoryPanel />', () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/workflows/versions')) {
         return [
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
         ]
       }
       if (path === '/ai/suggest-improvement') return aiResponse
@@ -561,8 +598,8 @@ describe('<VersionHistoryPanel />', () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/workflows/versions')) {
         return [
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
         ]
       }
       if (path === '/ai/suggest-improvement') {
@@ -599,8 +636,8 @@ describe('<VersionHistoryPanel />', () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/workflows/versions')) {
         return [
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
         ]
       }
       if (path === '/ai/suggest-improvement') {
@@ -632,9 +669,9 @@ describe('<VersionHistoryPanel />', () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/workflows/versions')) {
         return [
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
         ]
       }
       if (path === '/ai/suggest-improvement') {
@@ -677,9 +714,9 @@ describe('<VersionHistoryPanel />', () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/workflows/versions')) {
         return [
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
-          { workflowId: 'wf_compare', createdAt: null, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_3', version: 3, dagJson: makeWorkflow('https://api.c') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_2', version: 2, dagJson: makeWorkflow('https://api.b') },
+          { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://api.a') },
         ]
       }
       if (path === '/ai/suggest-improvement') {
@@ -723,11 +760,11 @@ describe('<VersionHistoryPanel />', () => {
   it('clears compare state when the active workflow changes', async () => {
     mockVersionHistoryApi({
       wf_compare: [
-        { workflowId: 'wf_compare', createdAt: null, id: 'old_1', version: 7, dagJson: makeWorkflow('https://old.a') },
-        { workflowId: 'wf_compare', createdAt: null, id: 'old_2', version: 8, dagJson: makeWorkflow('https://old.b') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'old_1', version: 7, dagJson: makeWorkflow('https://old.a') },
+        { workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'old_2', version: 8, dagJson: makeWorkflow('https://old.b') },
       ],
       wf_new: [
-        { workflowId: 'wf_new', createdAt: null, id: 'new_1', version: 1, dagJson: { ...makeWorkflow('https://new.a'), id: 'wf_new' } },
+        { workflowId: 'wf_new', createdAt: null, ...SAVED_BY, id: 'new_1', version: 1, dagJson: { ...makeWorkflow('https://new.a'), id: 'wf_new' } },
       ],
     })
 
@@ -757,7 +794,7 @@ describe('<VersionHistoryPanel />', () => {
       selectionRequired: false, needsOrganization: false, truncated: false, invitationsTruncated: false,
     } })
     vi.mocked(api).mockImplementation(async (path) => path.startsWith('/workflows/versions')
-      ? [2, 1].map(version => ({ id: `v${version}`, version, workflowId: 'wf_compare', createdAt: null, dagJson: makeWorkflow(`https://example.com/${version}`) }))
+      ? [2, 1].map(version => ({ id: `v${version}`, version, workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, dagJson: makeWorkflow(`https://example.com/${version}`) }))
       : { mode: 'ai', suggestions: [{ workflow: makeWorkflow('https://example.com/new'), rationale: 'r', approachLabel: 'custom_angle', confidence: 0.5 }] })
     render(<VersionHistoryPanel />)
     fireEvent.click(await screen.findByRole('button', { name: 'Compare' }))
@@ -769,7 +806,7 @@ describe('<VersionHistoryPanel />', () => {
 
   describe('canvas compare', () => {
     const history = () => [2, 1].map(version => ({
-      id: `v${version}`, version, workflowId: 'wf_compare', createdAt: null, dagJson: makeWorkflow(`https://example.com/${version}`),
+      id: `v${version}`, version, workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, dagJson: makeWorkflow(`https://example.com/${version}`),
     }))
     const mountHistory = async (rows: ReturnType<typeof history>) => {
       mockVersionHistoryApi({ wf_compare: rows })

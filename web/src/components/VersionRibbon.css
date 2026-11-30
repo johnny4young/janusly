@@ -1,0 +1,109 @@
+.version-ribbon {
+  align-items: center;
+  background: var(--we-surface);
+  border: 1px solid var(--we-line);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px -18px var(--we-shadow-ink-35);
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.version-ribbon__label {
+  color: var(--we-muted);
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  margin-right: 4px;
+}
+
+.version-ribbon__list {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.version-ribbon__list > li {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.version-ribbon__list > li[data-gap-before]::before {
+  color: var(--we-muted);
+  content: '…';
+}
+
+.version-ribbon__chip {
+  align-items: center;
+  background: var(--we-surface);
+  border: 1px solid var(--we-line);
+  border-radius: 9px;
+  color: var(--we-ink);
+  display: inline-flex;
+  font: inherit;
+  font-size: 12px;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+button.version-ribbon__chip {
+  cursor: pointer;
+}
+
+button.version-ribbon__chip:hover {
+  border-color: var(--we-primary);
+}
+
+.version-ribbon__chip > b {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.version-ribbon__chip .version-saved-by {
+  gap: 8px;
+}
+
+.version-ribbon__chip[aria-current="true"] {
+  border-color: var(--we-ink);
+}
+
+.version-ribbon__chip[data-draft] {
+  background: var(--we-agent-soft);
+  border: 1.5px dashed var(--we-agent);
+}
+
+.version-ribbon__chip[data-draft] .version-saved-by__note {
+  color: var(--we-agent-text);
+}
+
+.version-ribbon__chip[aria-pressed="true"] {
+  background: var(--we-primary-soft);
+  border-color: var(--we-primary);
+}
+
+.version-ribbon__compare {
+  flex: none;
+  margin-left: auto;
+}
+
+@container (max-width: 760px) {
+  .version-ribbon__chip .version-saved-by__note {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .version-ribbon__label,
+  .version-ribbon__chip .ui-actor__name {
+    display: none;
+  }
+}

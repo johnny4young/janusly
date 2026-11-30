@@ -27,6 +27,7 @@ import { CanvasProblemsBand, CanvasProblemsChip } from './CanvasProblems'
 import { CanvasStepPicker } from './CanvasStepPicker'
 import '@xyflow/react/dist/style.css'
 import { Button } from '@/components/ui/Button'
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
 import './WorkflowCanvas.css'
 
 type WorkflowCanvasProps = {
@@ -57,9 +58,16 @@ type WorkflowCanvasProps = {
   aiReviewIssues?: AiReviewIssue[]
   /** Run totals for the toolbar while observing a run. */
   summary?: ReactNode
+  /** A banner over the canvas, such as an AI proposal drawn on it. */
+  notice?: ReactNode
+  /** Pinned along the bottom of the canvas, above the flow. */
+  footer?: ReactNode
+  /** Fits the view again whenever this changes to a defined value. */
+  refitKey?: string
 }
 
 const NO_ISSUES: never[] = []
+const FIT_VIEW_OPTIONS = { padding: 0.22 }
 const DEFAULT_WORKFLOW_NODE_SCREEN_SIZE = { width: 238, height: 96 }
 export const MINIMAP_NODE_THRESHOLD = 6
 
@@ -71,7 +79,10 @@ function acceptsCanvasDrop(target: EventTarget | null): boolean {
 /** Render the workflow editor canvas with React Flow + custom step nodes.
  *  Memoized so it only re-renders when its (stable) graph + handler props
  *  actually change, not on every unrelated store tick from the App root. */
-export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary }: WorkflowCanvasProps) {
+// The footer's bottom inset plus React Flow's own panel margin.
+const FOOTER_GAP = 31
+
+export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, footer, refitKey }: WorkflowCanvasProps) {
   const { t } = useT()
   const confirmDialog = useConfirm()
   const observing = mode === 'observe'
@@ -98,7 +109,36 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [editing, undoCanvas, redoCanvas])
   const frameRef = useRef<HTMLDivElement | null>(null)
-  const { getZoom, screenToFlowPosition } = useReactFlow<WorkflowGraphNode, WorkflowGraphEdge>()
+  const footerRef = useRef<HTMLDivElement | null>(null)
+  const hasFooter = footer != null
+  // React Flow's bottom panels clear the footer however tall it wraps.
+  useEffect(() => {
+    const node = footerRef.current
+    const frame = frameRef.current
+    if (!node || !frame || typeof ResizeObserver === 'undefined') return
+    let last = 0
+    const observer = new ResizeObserver(() => {
+      if (node.offsetHeight === last) return
+      last = node.offsetHeight
+      if (last > 0) frame.style.setProperty('--canvas-footer-clearance', `${last + FOOTER_GAP}px`)
+      else frame.style.removeProperty('--canvas-footer-clearance')
+    })
+    observer.observe(node)
+    return () => {
+      observer.disconnect()
+      frame.style.removeProperty('--canvas-footer-clearance')
+    }
+  }, [hasFooter])
+  const { fitView, getZoom, screenToFlowPosition } = useReactFlow<WorkflowGraphNode, WorkflowGraphEdge>()
+  const reduceMotion = usePrefersReducedMotion()
+  useEffect(() => {
+    if (refitKey === undefined) return
+    // Keep the fitted graph clear of the banner and toolbar floating over the canvas.
+    const frame = frameRef.current
+    const chrome = frame?.querySelector('.canvas-chrome')?.getBoundingClientRect()
+    const top = frame && chrome ? Math.max(0, chrome.bottom - frame.getBoundingClientRect().top) + 16 : 0
+    void fitView({ padding: { top: `${top}px`, right: '6%', bottom: '6%', left: '6%' }, duration: reduceMotion ? 0 : 240 })
+  }, [fitView, reduceMotion, refitKey])
   const resolveNodeTopLeft = useCallback((screenPoint: { x: number; y: number }) => {
     const frame = frameRef.current
     if (!frame) return null
@@ -162,6 +202,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
           status: formatStatusLabel(node.data.status ?? 'pending'),
         })
         const flags = [
+          node.data.proposalMark && t(`canvas.proposal.markAria.${node.data.proposalMark}`),
           node.data.runMap?.stuck && t('canvas.runMap.stuck'),
           node.data.runMap?.needsYou && t('canvas.runMap.needsYou'),
         ].filter(Boolean)
@@ -274,6 +315,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
       aria-label={observing ? undefined : t('canvas.flowMapSummary')}
     >
       <div className="canvas-chrome">
+        {notice}
         <div className="canvas-toolbar" aria-label={t(observing ? 'canvas.runMap' : 'canvas.flowMapSummary')}>
           <div>
             <div className="section-kicker">{t(observing ? 'canvas.runMap' : 'canvas.flowMap')}</div>
@@ -329,7 +371,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
             onEdgeClick={onEdgeClick}
             onBeforeDelete={onBeforeDelete}
             fitView={!restoredViewport}
-            fitViewOptions={{ padding: 0.22 }}
+            fitViewOptions={FIT_VIEW_OPTIONS}
             defaultViewport={restoredViewport ?? undefined}
             onMove={handleMove}
             onMoveEnd={handleMoveEnd}
@@ -365,6 +407,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
           </ReactFlow>
         </ErrorBoundary>
       </div>
+      {hasFooter && <div ref={footerRef} className="canvas-footer">{footer}</div>}
       {nodes.length === 0 && (
         // Teaching overlay for a blank canvas — pointer-events stay off the
         // backdrop so the palette/canvas underneath remain interactive.

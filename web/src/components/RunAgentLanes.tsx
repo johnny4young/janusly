@@ -1,13 +1,9 @@
-import { useId, useMemo } from 'react'
-import { Activity, Bot, CheckCircle2, CircleX, Wrench } from 'lucide-react'
+import { useId } from 'react'
+import { Activity, CheckCircle2, CircleX, Wrench } from 'lucide-react'
 
 import { formatCompactDuration } from '../constants'
-import { useRunMap, useRunMapFailed } from '../hooks/useRunMap'
 import { useT } from '../i18n'
-import { runtimeLabel } from '../lib/agent-sessions'
-import { writeRoute } from '../lib/route'
-import { projectAgentLanes, type AgentLaneView, type LaneStepView } from '../run-map'
-import { Button } from './ui/Button'
+import type { AgentLaneView, LaneStepView } from '../run-map'
 import './RunAgentLanes.css'
 
 const TONE_ICON = { tool: Wrench, success: CheckCircle2, error: CircleX, info: Activity } as const
@@ -15,38 +11,6 @@ const TONE_ICON = { tool: Wrench, success: CheckCircle2, error: CircleX, info: A
 function offsetMs(view: LaneStepView, startMs: number): number | null {
   const at = view.step.at ? Date.parse(view.step.at) : Number.NaN
   return Number.isFinite(at) && Number.isFinite(startMs) ? Math.max(0, at - startMs) : null
-}
-
-/** The Agents tab: each agent step's lane of steps and tool calls, from the run map. */
-export function RunAgentLanes({ runId }: { runId: string }) {
-  const { t } = useT()
-  const snapshot = useRunMap(runId)
-  const failed = useRunMapFailed(runId)
-  const lanes = useMemo(() => projectAgentLanes(snapshot?.map.lanes ?? []), [snapshot])
-
-  if (!snapshot) {
-    return failed
-      ? <p className="we-card helper-text" role="alert" data-testid="run-agent-lanes-failed">{t('runWorkspace.lanes.loadFailed')}</p>
-      : <p className="helper-text">{t('common.loading')}</p>
-  }
-  const sessions = snapshot.map.sessions
-  return (
-    <>
-      {sessions.length > 0 && (
-        <nav className="we-run-lanes__sessions" aria-label={t('agentSessions.observedIn')} data-testid="run-agent-sessions">
-          {sessions.map(session => (
-            <Button key={session.id} size="sm" variant="ghost" leadingIcon={<Bot size={14} aria-hidden="true" />}
-              onClick={() => writeRoute({ tab: 'multiAgent', agentSessions: true, agentSessionId: session.id })}>
-              {t('agentSessions.openSession', { client: session.agentClientName || runtimeLabel(session.runtime) })}
-            </Button>
-          ))}
-        </nav>
-      )}
-      {lanes.length === 0
-        ? <p className="we-card helper-text" data-testid="run-agent-lanes-empty">{t('runWorkspace.lanes.empty')}</p>
-        : <AgentLanes lanes={lanes} testId="run-agent-lanes" />}
-    </>
-  )
 }
 
 /** Lanes of agent steps, nested under their parent lane; shared by runs and observed sessions. */

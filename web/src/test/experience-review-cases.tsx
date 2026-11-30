@@ -10,11 +10,11 @@ import { deferred } from './deferred'
 
 const initial = useWorkflowStore.getState()
 const copy = {
-  en: { compile: 'Compile intent brief', build: 'Build proposal', apply: 'Apply proposal to draft', name: 'Optional copied workflow name',
+  en: { compile: 'Compile intent brief', build: 'Build proposal', apply: 'Apply to canvas', revise: 'Ask for a revision', name: 'Optional copied workflow name',
     modes: { REUSE: 'Reuse saved version', ADAPT: 'Adapt saved version name', GENERATE: 'Generate a new proposal', ESCALATE: 'More review needed' },
     unknown: 'Outcome evidence is unknown. Registration grants no approval and does not save or run a workflow.',
     reasons: { REUSE: 'Exact compatible example', ADAPT: 'Name-only adaptation', GENERATE: 'No exact example', ESCALATE: 'Ambiguous examples' } },
-  es: { compile: 'Compilar brief de intención', build: 'Construir propuesta', apply: 'Aplicar propuesta al borrador', name: 'Nombre opcional del workflow copiado',
+  es: { compile: 'Compilar brief de intención', build: 'Construir propuesta', apply: 'Aplicar al canvas', revise: 'Pedir una revisión', name: 'Nombre opcional del workflow copiado',
     modes: { REUSE: 'Reutilizar versión guardada', ADAPT: 'Adaptar nombre de versión guardada', GENERATE: 'Generar una propuesta nueva', ESCALATE: 'Se necesita más revisión' },
     unknown: 'La evidencia del resultado es desconocida. Registrar no otorga aprobación ni guarda o ejecuta un workflow.',
     reasons: { REUSE: 'Ejemplo compatible exacto', ADAPT: 'Adaptación solo del nombre', GENERATE: 'Sin ejemplo exacto', ESCALATE: 'Ejemplos ambiguos' } },
@@ -95,9 +95,11 @@ export function registerExperienceReviewCases() {
         const { props } = renderPanel({ onProposeWorkflow })
         await propose(locale)
         const originalCalls = onProposeWorkflow.mock.calls.length
+        screen.getByLabelText(copy[locale].name).focus()
         fireEvent.change(screen.getByLabelText(copy[locale].name), { target: { value: '  Explicit reviewed name  ' } })
         expect(screen.queryByTestId('workflow-proposal')).not.toBeInTheDocument()
-        expect(screen.getByRole('button', { name: copy[locale].apply })).toBeDisabled()
+        expect(screen.queryByRole('button', { name: copy[locale].apply })).not.toBeInTheDocument()
+        expect(screen.getByLabelText(copy[locale].name)).toHaveFocus()
         expect(onProposeWorkflow).toHaveBeenCalledTimes(originalCalls)
         fireEvent.click(screen.getByRole('button', { name: copy[locale].build }))
         await screen.findByTestId('experience-review')
@@ -155,6 +157,7 @@ export function registerExperienceReviewCases() {
           await act(async () => { next.resolve(response('ADAPT', 'Current name')) })
           await screen.findByTestId('experience-review')
           expect(screen.getByLabelText(copy[locale].name)).toHaveValue('Current name')
+          fireEvent.click(screen.getByRole('button', { name: copy[locale].revise }))
           expect(screen.getByLabelText(locale === 'en' ? 'Business intent' : 'Intención de negocio')).toBeEnabled()
           expect(onProposeWorkflow).toHaveBeenCalledTimes(3)
         })

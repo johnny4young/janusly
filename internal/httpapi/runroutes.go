@@ -243,6 +243,7 @@ func (s *V1Server) getRunCore(r *http.Request, rc v1Request) opResult {
 		eventViews = append(eventViews, RunEventView{
 			ID: event.ID, RunID: event.RunID, NodeID: nullableTextValue(event.NodeID),
 			Type: event.Type, Payload: normalizedRaw(event.Payload), CreatedAt: nullableTimeValue(event.CreatedAt),
+			Actor: runEventActor(event.Actor),
 		})
 	}
 	return opOK(RunSnapshotView{
@@ -390,7 +391,7 @@ func (s *V1Server) cancelCore(r *http.Request, rc v1Request) opResult {
 			"Run is already {{status}}; cannot cancel",
 			map[string]any{"status": owner.Status})
 	}
-	if err := s.engine.CancelRun(r.Context(), body.RunID, reason); err != nil {
+	if err := s.engine.CancelRun(r.Context(), body.RunID, engine.ApprovalActorID(rc.authContext), reason); err != nil {
 		if errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			// The pre-read above races the completion lock; the CAS is
 			// authoritative. Re-read for an honest status in the message.

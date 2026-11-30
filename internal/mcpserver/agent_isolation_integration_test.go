@@ -61,7 +61,7 @@ func seedAgentTenant(t *testing.T, pool *pgxpool.Pool, eng *engine.Engine, label
 		VALUES ($1, $2, 'mcp.writeConsent', 'true', 'mcp', 'test consent', 'boolean')`, uuid.NewString(), tenant.org)
 	save := func(id string) string {
 		t.Helper()
-		saved, err := eng.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
+		saved, err := eng.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 			OrgID: tenant.org, UserID: tenant.creator, NewID: uuid.NewString,
 			Workflow: &domain.Workflow{ID: id, Name: label + " " + id, DSLVersion: "1.0",
 				Nodes: []domain.Node{{ID: "only", Type: "noop", Config: map[string]any{}}}, Edges: []domain.Edge{}},
@@ -499,7 +499,7 @@ func TestAgentClientScopeAuditAndRateLimit(t *testing.T) {
 	}
 
 	_, before := callTool(t, session, "catalog.describe", map[string]any{})
-	if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+	if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: tenant.org, UserID: tenant.creator, NewID: uuid.NewString,
 		Workflow: &domain.Workflow{ID: tenant.org + "-later", Name: "later", DSLVersion: "1.0",
 			Nodes: []domain.Node{{ID: "only", Type: "noop", Config: map[string]any{}}}, Edges: []domain.Edge{}},
@@ -520,6 +520,12 @@ func TestAgentClientScopeAuditAndRateLimit(t *testing.T) {
 	}
 	if res, _ := callTool(t, limitedSession, "agent.info", map[string]any{}); !res.IsError || !strings.Contains(resultText(res), "Rate limit exceeded for mcp.agent") {
 		t.Fatalf("per-client rate limit not applied: %q", resultText(res))
+	}
+	var phase string
+	if err := pool.QueryRow(t.Context(), `SELECT metadata->>'phase' FROM audit_logs
+		WHERE org_id = $1 AND user_id = $2 AND action = 'mcp.tool.invoked' AND metadata->>'allowed' = 'false'
+		ORDER BY created_at DESC, id DESC LIMIT 1`, tenant.org, "agent:"+limited.Client.ID).Scan(&phase); err != nil || phase != "rate_limit" {
+		t.Fatalf("a rate-limited call must say so in its audit row: phase=%q err=%v", phase, err)
 	}
 }
 

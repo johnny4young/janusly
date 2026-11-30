@@ -91,8 +91,10 @@ func (server Deps) requestGuard(next mcp.MethodHandler) mcp.MethodHandler {
 				"MCP tool request did not pass the common authority envelope", "request_decode",
 				decodeFailureDetail(toolName, result, err))
 		}
-		d.auditToolDecision(ctx, decision.toolName, decision.permissions, decision.write,
-			decision.allowed, decision.reason, decision.phase)
+		if d.Pool != nil {
+			decision.subject = callSubject(params.Arguments)
+		}
+		d.auditToolDecision(ctx, *decision)
 		return withoutInternalError(d.logger(), toolName, result), err
 	}
 }
@@ -161,6 +163,48 @@ func (d Deps) visibleTools(result mcp.Result) mcp.Result {
 	return &filtered
 }
 
+// callSubject keeps the ids a call names in its top-level arguments (never
+// other content) when each is a short identifier string.
+func callSubject(arguments json.RawMessage) map[string]string {
+	var ids struct {
+		WorkflowID   any `json:"workflowId"`
+		RunID        any `json:"runId"`
+		CaseID       any `json:"caseId"`
+		DraftID      any `json:"draftId"`
+		DeadLetterID any `json:"deadLetterId"`
+	}
+	if len(arguments) == 0 || json.Unmarshal(arguments, &ids) != nil {
+		return nil
+	}
+	var subject map[string]string
+	for key, value := range map[string]any{
+		"workflowId": ids.WorkflowID, "runId": ids.RunID, "caseId": ids.CaseID,
+		"draftId": ids.DraftID, "deadLetterId": ids.DeadLetterID,
+	} {
+		if id, ok := value.(string); ok && isSubjectID(id) {
+			if subject == nil {
+				subject = map[string]string{}
+			}
+			subject[key] = id
+		}
+	}
+	return subject
+}
+
+func isSubjectID(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r == '-', r == '_', r == '.', r == ':', '0' <= r && r <= '9', 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func auditToolName(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -188,7 +232,7 @@ func (d Deps) rejectToolRequest(
 			reason, limited = err.Error(), true
 		}
 	}
-	d.auditToolDecision(ctx, toolName, []string{}, false, false, reason, phase)
+	d.auditToolDecision(ctx, toolInvocationDecision{toolName: toolName, reason: reason, phase: phase})
 	if detail != "" && !limited {
 		reason = detail
 	}

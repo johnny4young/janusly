@@ -37,7 +37,7 @@ function proposal(): WorkflowProposalResponse {
       intentContract: {}, recoveryContract: null,
       qualification: { intent: false, recovery: false, semantic: false },
       assumptions: [], risks: [], readiness: { status: 'pass', issues: [] },
-      diff: { nodesAdded: ['done'], nodesRemoved: [], nodesChanged: [], edgesBefore: 0, edgesAfter: 0 }, applicable: true,
+      diff: { nodesAdded: ['done'], nodesRemoved: [], nodesChanged: [], edgesBefore: 0, edgesAfter: 0 }, authorityChange: { rows: [] }, changes: { entries: [], truncated: false }, applicable: true,
     },
     experienceDecision: {
       provider: 'rules', mode: 'REUSE', reason: 'exact_match', policyVersion: 'authoring-experience-v1',

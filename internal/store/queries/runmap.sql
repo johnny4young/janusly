@@ -86,7 +86,7 @@ ORDER BY nullif(CASE WHEN rn.state_json->'waiting'->>'kind' = 'human_form' THEN 
 LIMIT 50;
 
 -- name: ListPendingToolApprovalRequesters :many
-SELECT node_id, requester_ids FROM tool_approval_requests
+SELECT node_id, requester_ids, eligible_approvers FROM tool_approval_requests
 WHERE org_id = $1 AND run_id = $2 AND status = 'pending' AND consumed_at IS NULL AND expires_at > now();
 
 -- Recovery patches a person must approve: validated, awaiting approval, and
@@ -202,3 +202,49 @@ FROM publish_requests pr
 LEFT JOIN workflows w ON w.org_id = pr.org_id AND w.id = pr.workflow_id
 LEFT JOIN workflow_drafts d ON w.id IS NULL AND d.org_id = pr.org_id AND d.id = pr.draft_id
 WHERE pr.org_id = sqlc.arg(org_id) AND pr.id = ANY(sqlc.arg(ids)::text[]);
+
+-- name: ListRunActivity :many
+SELECT id, user_id, action, target_id, metadata, created_at FROM (
+  (SELECT a.id, coalesce(a.user_id, '')::text AS user_id, a.action, coalesce(a.target_id, '')::text AS target_id, a.metadata, a.created_at
+   FROM audit_logs a
+   WHERE sqlc.arg(include_mcp)::bool AND a.org_id = sqlc.arg(org_id) AND a.action = 'mcp.tool.invoked'
+     AND (a.metadata #>> '{subject,runId}') = sqlc.arg(run_id)::text
+   ORDER BY a.created_at DESC, a.id DESC
+   LIMIT sqlc.arg(page_limit))
+  UNION ALL
+  (SELECT a.id, coalesce(a.user_id, '')::text AS user_id, a.action, coalesce(a.target_id, '')::text AS target_id, a.metadata, a.created_at
+   FROM audit_logs a
+   WHERE a.org_id = sqlc.arg(org_id) AND a.target_id = sqlc.arg(run_id)::text AND a.action = 'ai.run.explained'
+   ORDER BY a.created_at DESC, a.id DESC
+   LIMIT sqlc.arg(page_limit))
+) activity
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- The write attempts each step spent after its latest claim, in one pass
+-- over the run's claim and attempt events.
+-- name: ListRunWriteAttempts :many
+SELECT node_id, count(*)::int AS attempts FROM (
+  SELECT coalesce(e.node_id, '')::text AS node_id, e.type, e.seq,
+         max(e.seq) FILTER (WHERE e.type = 'node.running') OVER (PARTITION BY e.node_id) AS claimed
+  FROM run_events e
+  WHERE e.org_id = sqlc.arg(org_id) AND e.run_id = sqlc.arg(run_id)
+    AND (e.type = 'node.running' OR e.type LIKE '%.write.attempted')
+) marks
+WHERE type LIKE '%.write.attempted' AND seq > coalesce(claimed, 0)
+GROUP BY node_id;
+
+-- Who started a run, how it was triggered and the version it runs. The
+-- run.started actor is the run's first event until retention purges it; then
+-- the run's service principal or creator stands in, as for decisions.
+-- name: GetRunOrigin :one
+SELECT
+  coalesce((SELECT CASE WHEN first.type = 'run.started' THEN first.actor END
+            FROM (SELECT e.type, e.actor FROM run_events e WHERE e.run_id = r.id AND e.org_id = r.org_id ORDER BY e.seq LIMIT 1) first),
+           (SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1),
+           r.created_by, '')::text AS started_by,
+  coalesce(r.trigger_kind, '')::text AS trigger_kind,
+  coalesce(v.version, 0)::int AS version, coalesce(v.created_by, '')::text AS version_saved_by
+FROM runs r
+LEFT JOIN workflow_versions v ON v.org_id = r.org_id AND v.id = r.workflow_version_id
+WHERE r.org_id = sqlc.arg(org_id) AND r.id = sqlc.arg(run_id);

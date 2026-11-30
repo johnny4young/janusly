@@ -589,14 +589,6 @@
   padding: 8px;
 }
 
-.we-wait-card .we-pill {
-  background: var(--we-surface-glass);
-  border: 1px solid var(--we-warning-border-30);
-  color: var(--we-warning-text);
-}
-
-.we-wait-card .helper-text { margin: 3px 0 0; }
-
 .we-failed-node {
   display: grid;
   gap: 6px;

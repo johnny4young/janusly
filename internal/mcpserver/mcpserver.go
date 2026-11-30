@@ -212,7 +212,7 @@ func expected(message string) (*mcp.CallToolResult, any, error) {
 }
 
 func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.save", "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "workflows.save"); !allowed {
 		return expected(message)
 	}
 	raw, err := json.Marshal(document)
@@ -246,7 +246,7 @@ func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.C
 	wf.ID = workflowID
 	wf.Name = name
 	committed, err := d.Engine.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
-		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID,
+		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID, Source: domain.VersionSourceMCP,
 	})
 	switch {
 	case err == nil:
@@ -263,7 +263,7 @@ func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.C
 	}
 	d.Audit.Write(ctx, d.Pool, d.auditContext(), "workflow.saved", audit.Options{
 		TargetType: "workflow", TargetID: workflowID,
-		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts},
+		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts, "versionSource": domain.VersionSourceMCP},
 	})
 	return ok(map[string]any{
 		"workflowId": workflowID, "versionId": committed.VersionID, "version": committed.Version,
@@ -279,7 +279,7 @@ type startArgs struct {
 }
 
 func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.start", "runs.start", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "runs.start"); !allowed {
 		return expected(message)
 	}
 	document, input := args.Workflow, args.Input
@@ -425,7 +425,7 @@ func (d Deps) latestWorkflowDocument(ctx context.Context, workflowID string) (la
 }
 
 func (d Deps) runStatus(ctx context.Context, runID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.status", "runs.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "runs.status", "runs.read"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(runID) {
@@ -461,7 +461,7 @@ func (d Deps) runStatus(ctx context.Context, runID string) (*mcp.CallToolResult,
 }
 
 func (d Deps) runInspect(ctx context.Context, runID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.inspect", "runs.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "runs.inspect", "runs.read"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(runID) {
@@ -518,7 +518,7 @@ func (d Deps) runInspect(ctx context.Context, runID string) (*mcp.CallToolResult
 }
 
 func (d Deps) dlqList(ctx context.Context, limit int, cursor string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "dlq.list", "dlq.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "dlq.list", "dlq.read"); !allowed {
 		return expected(message)
 	}
 	if !validOptionalMCPCursor(cursor) {
@@ -561,7 +561,7 @@ func (d Deps) dlqList(ctx context.Context, limit int, cursor string) (*mcp.CallT
 }
 
 func (d Deps) redrive(ctx context.Context, deadLetterID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "dlq.redrive", "dlq.replay", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "dlq.redrive"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(deadLetterID) {
@@ -661,7 +661,7 @@ func pageBounds(limit int, cursor string) (pageWindow, string) {
 }
 
 func (d Deps) runsList(ctx context.Context, limit int, cursor, workflowID, status string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.list", "runs.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "runs.list", "runs.read"); !allowed {
 		return expected(message)
 	}
 	if !validOptionalMCPCursor(cursor) || !validOptionalMCPIdentifier(workflowID) {
@@ -710,7 +710,7 @@ func (d Deps) runsList(ctx context.Context, limit int, cursor, workflowID, statu
 }
 
 func (d Deps) workflowsList(ctx context.Context, limit int, cursor string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.list", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "workflows.list", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	if !validOptionalMCPCursor(cursor) {

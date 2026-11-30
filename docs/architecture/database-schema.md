@@ -36,6 +36,14 @@ The admin SLO mutation takes the same parent lock before reading and updating
 the latest version, so a concurrent save or rollback cannot strand a newly
 declared policy on the version that just stopped being latest.
 
+Each version records its `source`, checked against the write paths:
+`editor` for a canvas save or pack import, `ai_apply` for a save of an applied
+AI proposal or suggestion, `recovery` for a recovery patch, `mcp` for an MCP
+save or a published agent draft, and `rollback`. A save request may name only
+`editor`, `ai_apply` or `recovery`; the engine refuses an append without a
+known source. `created_by` stays the saving principal: a person, or
+`agent:<client id>` for an agent's own save or publication.
+
 The durable workflow queue uses PostgreSQL rows plus `janusly_wake` and
 `janusly_run_events` notifications. Notifications reduce latency but do not
 replace polling or durable state.
@@ -74,6 +82,17 @@ reports, comparisons, the event stream, the MCP server) use the `ForOrg` query
 variants that scope by the row's own `org_id`: a run id alone, however it was
 obtained, never returns another organization's rows. Engine-internal reads
 stay run-scoped because the claim already carries the tenant.
+
+Every run event stores its `actor`, with the ids the rest of the schema uses:
+a member's user id, `agent:<clientId>`, `service-token:<suffix>`,
+`agent-step:<nodeId>` for an agent or crew step's own events, `ai:janusly`,
+or an automation id such as `system:engine` or `system:scheduler`. The engine
+writes it on every insert: who started, resumed, decided, cancelled or redrove
+the run, the step for agent events, and `system:engine` for everything it does
+on its own. A service token is credited as `service-token:<suffix>` even when
+its caller names a user id, and the stdio MCP server's own principal (`mcp`)
+counts as the system. The column defaults to `system:engine` for raw inserts,
+refuses an empty actor, and archived events keep it.
 
 History pages order run events by `(created_at, id)`, and `created_at` has
 millisecond precision. Event ids are UUIDv7, which ascend in generation

@@ -94,7 +94,7 @@ LIMIT sqlc.arg(page_limit);
 -- row: the version panel restores, compares and diffs from this list. An
 -- exact version pins one row for callers that know which one they need.
 -- name: ListWorkflowVersions :many
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at
+SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
   AND (sqlc.narg(before_version)::int IS NULL OR version < sqlc.narg(before_version)::int)
@@ -154,8 +154,8 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: InsertWorkflowVersion :exec
 INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json, created_by,
-                               upstream_health_sources, slo_json)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+                               upstream_health_sources, slo_json, source)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: GetWorkflowVersionByID :one
 SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at
@@ -169,7 +169,7 @@ ORDER BY version DESC
 LIMIT 1;
 
 -- name: GetLatestWorkflowVersion :one
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at
+SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
 ORDER BY version DESC
@@ -346,6 +346,22 @@ JOIN workflows w ON w.id = wv.workflow_id AND w.org_id = wv.org_id
 WHERE wv.org_id = $1 AND w.deleted_at IS NULL
 ORDER BY wv.workflow_id, wv.version DESC
 LIMIT 1000;
+
+-- Latest versions with an agent step that opts into write tools: one index
+-- probe per live workflow instead of sorting the whole version history.
+-- name: ListLatestAgentWriteWorkflows :many
+SELECT w.id AS workflow_id, w.name, latest.dag_json
+FROM workflows w
+CROSS JOIN LATERAL (
+  SELECT wv.dag_json FROM workflow_versions wv
+  WHERE wv.org_id = w.org_id AND wv.workflow_id = w.id
+  ORDER BY wv.version DESC
+  LIMIT 1
+) latest
+WHERE w.org_id = $1 AND w.deleted_at IS NULL
+  AND latest.dag_json @> '{"nodes":[{"config":{"allowWriteTools":true}}]}'
+ORDER BY w.name, w.id
+LIMIT 200;
 
 -- Exact saved workflows eligible for subworkflow authoring. Unsaved,
 -- deleted and versionless workflows cannot be bound by a proposal.
