@@ -32,6 +32,9 @@ import { projectRunMapOverlays, type RunMapNodeOverlay } from '../run-map'
 import { getRunWaitingInfo, getRunWorkflowIdentity, getToolApprovalRequest, readHumanFormWaiting } from '../run-observability'
 import { useConfirm } from './ConfirmDialog'
 import { useAliveRef } from '../hooks/useAliveRef'
+import { useProposalPreview } from './proposal-preview'
+import { buildProposalPreview } from './proposal-canvas'
+import { ProposalCanvasBanner } from './ProposalCanvasBanner'
 import { useT } from '../i18n'
 import type { RunNode, RunSummary, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
 
@@ -48,6 +51,7 @@ registerFlowOps({ applyNodeChanges, applyEdgeChanges, addEdge })
 
 const NO_OVERLAYS: ReadonlyMap<string, RunMapNodeOverlay> = new Map()
 const NO_PERMISSIONS: readonly string[] = []
+const NO_STATUS: ReadonlyMap<string, RunNode['status']> = new Map()
 
 function withOverlays(nodes: WorkflowGraphNode[], overlays: ReadonlyMap<string, RunMapNodeOverlay>): WorkflowGraphNode[] {
   if (overlays.size === 0) return nodes
@@ -73,13 +77,41 @@ function useEditorRunMapNodes(nodes: WorkflowGraphNode[], active: boolean): Work
   return useMemo(() => withOverlays(nodes, overlays), [nodes, overlays])
 }
 
+/** The proposal AI Studio is reviewing, drawn in place of the live graph unless hidden. */
+function useProposalCanvas() {
+  const proposal = useProposalPreview(state => state.proposal)
+  const hidden = useProposalPreview(state => state.hidden)
+  const getWorkflowJson = useWorkflowStore(state => state.getWorkflowJson)
+  // A canvas edit expires the proposal, so the live graph is read once per proposal.
+  const graph = useMemo(() => {
+    if (!proposal) return null
+    const preview = buildProposalPreview(getWorkflowJson(), proposal.proposal)
+    return {
+      nodes: projectVisibleNodes(preview.nodes, NO_STATUS, [], null),
+      edges: projectVisibleEdges(preview.edges, null),
+    }
+  }, [getWorkflowJson, proposal])
+  return { proposal, shown: hidden ? null : graph }
+}
+
 /** Wrap the editor canvas in its React Flow provider; props pass straight
- *  through to `WorkflowCanvas`. */
+ *  through to `WorkflowCanvas`. A proposal under review replaces the graph
+ *  and keeps the editor read-only until it is applied or dropped. */
 export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
-  const nodes = useEditorRunMapNodes(props.nodes, props.active !== false)
+  const active = props.active !== false
+  const nodes = useEditorRunMapNodes(props.nodes, active)
+  const { proposal, shown } = useProposalCanvas()
+  const banner = useMemo(() => <ProposalCanvasBanner active={active} />, [active])
   return (
     <ReactFlowProvider>
-      <WorkflowCanvas {...props} nodes={nodes} />
+      <WorkflowCanvas
+        {...props}
+        nodes={nodes}
+        {...(shown && { ...PROPOSAL_REVIEW, nodes: shown.nodes, edges: shown.edges })}
+        readOnly={props.readOnly || shown !== null}
+        refitKey={proposal ? String(shown !== null) : undefined}
+        notice={proposal ? banner : null}
+      />
     </ReactFlowProvider>
   )
 }
@@ -89,6 +121,8 @@ const ignoreEdgeChanges: OnEdgesChange<WorkflowGraphEdge> = () => undefined
 const ignoreConnect: OnConnect = () => undefined
 const ignoreNodeClick: NodeMouseHandler<WorkflowGraphNode> = () => undefined
 const ignoreEdgeClick: EdgeMouseHandler<WorkflowGraphEdge> = () => undefined
+// A drawn proposal is not the live graph: no selection, and live problems stay hidden.
+const PROPOSAL_REVIEW = { onNodeClick: ignoreNodeClick, onEdgeClick: ignoreEdgeClick, validationIssues: [], readiness: null, aiReviewIssues: [] }
 
 /**
  * Immutable companion canvas for a persisted run snapshot. This uses a

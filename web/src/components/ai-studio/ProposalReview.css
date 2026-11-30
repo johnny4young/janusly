@@ -1,0 +1,306 @@
+.proposal-review {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.proposal-review > * {
+  min-width: 0;
+}
+
+.proposal-review__header {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+}
+
+.proposal-review__header h2:focus { outline: none; }
+
+.proposal-review__header h2 {
+  color: var(--we-ink);
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.proposal-review__progress {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.proposal-review__progress span {
+  background: var(--we-line);
+  border-radius: 999px;
+  height: 4px;
+}
+
+.proposal-review__progress span[data-state="done"] { background: var(--we-success); }
+.proposal-review__progress span[data-state="current"] { background: var(--we-primary); }
+
+.proposal-review__step {
+  color: var(--we-muted);
+  font-size: 13px;
+  margin: -6px 0 0;
+}
+
+.proposal-review__step strong {
+  color: var(--we-primary-text);
+  font-weight: 600;
+}
+
+.proposal-review__request {
+  background: var(--we-surface-muted);
+  border: 1px solid var(--we-line);
+  border-radius: 10px;
+  margin: 0;
+  padding: 12px 14px;
+}
+
+.proposal-review__request figcaption {
+  color: var(--we-ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.proposal-review__request blockquote {
+  color: var(--we-ink);
+  font-size: 14px;
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+  quotes: "\201C" "\201D";
+}
+
+.proposal-review__request blockquote::before { content: open-quote; }
+.proposal-review__request blockquote::after { content: close-quote; }
+
+.proposal-review__section {
+  display: grid;
+  gap: 10px;
+}
+
+.proposal-review__section h3 {
+  align-items: baseline;
+  color: var(--we-ink);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 16px;
+  font-weight: 650;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.proposal-review__section h3 span {
+  color: var(--we-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.proposal-authority {
+  border: 1px solid var(--we-line);
+  border-radius: 10px;
+  column-gap: 12px;
+  display: grid;
+  grid-template-columns: fit-content(130px) auto minmax(0, 1fr);
+  margin: 0;
+}
+
+.proposal-authority__row {
+  align-items: center;
+  display: grid;
+  column-gap: 12px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  padding: 12px 14px;
+}
+
+.proposal-authority__row + .proposal-authority__row {
+  border-top: 1px solid var(--we-line);
+}
+
+.proposal-authority dt {
+  color: var(--we-ink-soft);
+  font-size: 13px;
+}
+
+.proposal-authority dd {
+  margin: 0;
+}
+
+.proposal-authority__count {
+  align-items: center;
+  color: var(--we-ink);
+  display: inline-flex;
+  font-family: var(--font-numeral);
+  font-size: 22px;
+  font-weight: 600;
+  gap: 4px;
+}
+
+.proposal-authority__count svg {
+  color: var(--we-faint);
+}
+
+.proposal-authority__count[data-changed] span:last-child {
+  color: var(--we-primary-text);
+}
+
+.proposal-authority__effect strong {
+  font-weight: 600;
+}
+
+.proposal-authority__effect {
+  color: var(--we-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.proposal-authority__effect code {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  margin-right: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.proposal-changes {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.proposal-changes > li {
+  min-width: 0;
+}
+
+.proposal-changes > li + li {
+  border-top: 1px solid var(--we-line);
+}
+
+.proposal-change {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  padding: 10px 0;
+}
+
+.proposal-change p {
+  color: var(--we-ink);
+  font-size: 14px;
+  line-height: 1.4;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.proposal-change__mark {
+  align-items: center;
+  background: var(--we-agent);
+  border: 1px solid var(--we-agent);
+  border-radius: 5px;
+  color: var(--we-brand-glyph);
+  display: inline-flex;
+  font: 700 12px/1 var(--font-mono);
+  height: 20px;
+  justify-content: center;
+  width: 20px;
+}
+
+.proposal-change__mark[data-mark="changed"] {
+  background: var(--we-surface);
+  border-color: var(--we-accent);
+  color: var(--we-agent-text);
+}
+
+.proposal-change__mark[data-mark="removed"] {
+  background: var(--we-danger-soft);
+  border-color: var(--we-danger);
+  color: var(--we-danger-text);
+}
+
+.proposal-diff {
+  background: var(--we-navy);
+  border-radius: 8px;
+  color: var(--we-on-navy-soft);
+  font: 12px/1.6 var(--font-mono);
+  margin: 0 0 10px;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 10px 12px;
+  white-space: pre;
+}
+
+.proposal-diff [data-side="before"] { color: color-mix(in srgb, var(--we-danger) 50%, var(--we-on-navy)); }
+.proposal-diff [data-side="after"] { color: var(--we-on-navy-success); }
+
+.proposal-review__note {
+  color: var(--we-muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.proposal-review__check {
+  background: var(--we-success-soft);
+  border: 1px solid var(--we-success-border-30);
+  border-radius: 10px;
+  color: var(--we-success-text);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 10px 14px;
+}
+
+.proposal-review__check svg {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.proposal-review__check[data-tone="warning"] {
+  background: var(--we-warning-soft);
+  border-color: var(--we-warning-border-30);
+  color: var(--we-warning-text);
+}
+
+.proposal-review__footer {
+  display: grid;
+  gap: 8px;
+}
+
+/* Beside the canvas the actions stay in view; stacked on a narrow screen they flow. */
+@media (min-width: 1024px) {
+  .proposal-review__footer {
+    background: var(--we-surface);
+    border-top: 1px solid var(--we-line);
+    bottom: 0;
+    margin: 0 -14px -14px;
+    padding: 12px 14px 14px;
+    position: sticky;
+    z-index: 1;
+  }
+}
+
+.proposal-review__actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.proposal-review__actions > .ui-button--primary {
+  flex: 1 1 180px;
+}
+
+.proposal-review__discard {
+  color: var(--we-ink-soft);
+}

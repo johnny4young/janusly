@@ -101,12 +101,6 @@ export function totalCatalogCapabilities(catalog: AuthoringCapabilityCatalog): n
     + catalog.primitives.length
 }
 
-export function formatAuthoringDuration(milliseconds: number | null): string {
-  if (milliseconds === null) return '—'
-  if (milliseconds < 100) return '< 0.1 s'
-  return `${(milliseconds / 1000).toFixed(1)} s`
-}
-
 export function formatWorkflowInputDefault(value: unknown): string {
   let formatted: string
   if (typeof value === 'string') {

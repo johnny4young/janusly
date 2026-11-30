@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AuthoringCapabilityCatalog, WorkflowProposalResponse } from '../../types'
 import { useT } from '../../i18n'
 import { useWorkflowStore } from '../../store'
+import { setProposalPreview } from '../proposal-preview'
 import {
   MAX_AUTHORING_PROMPT_CHARS,
   composeAuthoringPrompt,
@@ -67,11 +68,12 @@ export function useAiStudioController({
   const [catalogEpoch, setCatalogEpoch] = useState(0)
   const [authoringLoading, setAuthoringLoading] = useState<AuthoringLoading | null>(null)
   const [applied, setApplied] = useState(false)
-  const [briefCompileMs, setBriefCompileMs] = useState<number | null>(null)
-  const [proposalBuildMs, setProposalBuildMs] = useState<number | null>(null)
   const [currentLoading, setCurrentLoading] = useState<CurrentWorkflowLoading | null>(null)
   const [result, setResult] = useState<ResultState | null>(null)
+  const [promptFocusEpoch, setPromptFocusEpoch] = useState(0)
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
+  const experienceNameRef = useRef<HTMLInputElement | null>(null)
+  const pendingNameFocusRef = useRef(false)
   const pendingPromptFocusRef = useRef(false)
   const starterPromptsRef = useRef(starterPrompts)
   const authoringRequestRef = useRef(0)
@@ -113,21 +115,42 @@ export function useAiStudioController({
     setBriefCompilation(null)
     setClarificationAnswers({})
     setProposal(null)
-    setBriefCompileMs(null)
-    setProposalBuildMs(null)
     setApplied(false)
     setAuthoringError(null)
   }
 
   const replaceExperienceName = (next: string) => {
+    // Editing the name ends the review, which moves the field: keep typing in it.
+    pendingNameFocusRef.current = experienceNameRef.current === document.activeElement
     authoringRequestRef.current += 1
     setAuthoringLoading(loading => loading === 'apply' ? loading : null)
     setExperienceName(next)
     setProposal(null)
     proposalSourceRef.current = null
-    setProposalBuildMs(null)
     setApplied(false)
     setAuthoringError(null)
+  }
+
+  // Dropping a proposal keeps the request and its brief, so a new one is one step away.
+  const dropProposal = () => {
+    authoringRequestRef.current += 1
+    proposalSourceRef.current = null
+    setProposal(null)
+    setExperienceAvailable(false)
+    setExperienceName('')
+    setAuthoringError(null)
+  }
+
+  // Revise returns to the request with its brief; Discard also drops the brief.
+  const leaveReview = (keepBrief: boolean) => {
+    if (authoringLoading === 'apply') return
+    dropProposal()
+    if (!keepBrief) {
+      setBriefCompilation(null)
+      setClarificationAnswers({})
+    }
+    pendingPromptFocusRef.current = true
+    setPromptFocusEpoch(epoch => epoch + 1)
   }
 
   const answerClarification = (index: number, value: string) => {
@@ -142,7 +165,6 @@ export function useAiStudioController({
       proposalSourceRef.current = null
       proposalRef.current = null
       setProposalState(null)
-      setProposalBuildMs(null)
       setExperienceAvailable(false)
       setExperienceName('')
       setAuthoringError(null)
@@ -182,7 +204,6 @@ export function useAiStudioController({
         // Prose and capability identities may not cross tenant/grant boundaries.
         setPrompt(primaryStarterPromptRef.current)
         setBriefCompilation(null)
-        setBriefCompileMs(null)
         reloadCatalog()
       }
     })
@@ -246,7 +267,20 @@ export function useAiStudioController({
     if (authoringLoading !== null || !pendingPromptFocusRef.current) return
     pendingPromptFocusRef.current = false
     promptRef.current?.focus()
-  }, [authoringLoading, prompt])
+  }, [authoringLoading, prompt, promptFocusEpoch])
+
+  useLayoutEffect(() => {
+    if (!pendingNameFocusRef.current) return
+    pendingNameFocusRef.current = false
+    const input = experienceNameRef.current
+    input?.focus()
+    input?.setSelectionRange(input.value.length, input.value.length)
+  }, [experienceName])
+
+  // The canvas draws the proposal under review; an applied or dropped one leaves it.
+  const reviewing = proposal !== null && !applied
+  useEffect(() => { setProposalPreview(reviewing ? proposal : null) }, [proposal, reviewing])
+  useEffect(() => () => setProposalPreview(null), [])
 
   const compileBrief = async () => {
     const questions = briefCompilation?.clarifyingQuestions.slice(0, 3) ?? []
@@ -256,7 +290,6 @@ export function useAiStudioController({
       setAuthoringError(t('aiStudio.brief.tooLong', { max: MAX_AUTHORING_PROMPT_CHARS }))
       return
     }
-    const startedAt = performance.now()
     // Keep every submitted clarification visible and cumulative, even if this
     // request fails or the compiler needs another round of missing details.
     replacePrompt(trimmed)
@@ -266,7 +299,6 @@ export function useAiStudioController({
       const compiled = await onCompileWorkflowBrief(trimmed)
       if (authoringRequestRef.current !== requestID) return
       setBriefCompilation({ ...compiled, sourcePrompt: trimmed })
-      setBriefCompileMs(Math.max(0, Math.round(performance.now() - startedAt)))
     } catch (error) {
       if (authoringRequestRef.current !== requestID) return
       setAuthoringError(error instanceof Error ? error.message : t('aiStudio.brief.failed'))
@@ -281,11 +313,9 @@ export function useAiStudioController({
     const sourceWorkflow = { workflowId: source.currentWorkflowId, revision: source.workflowRevision }
     const requestID = ++authoringRequestRef.current
     proposalRequestRef.current = requestID
-    const startedAt = performance.now()
     setAuthoringLoading('propose')
     setAuthoringError(null)
     setProposal(null)
-    setProposalBuildMs(null)
     setApplied(false)
     try {
       const args = [briefCompilation.brief, catalog.version, briefCompilation.sourcePrompt] as const
@@ -300,7 +330,6 @@ export function useAiStudioController({
       proposalSourceRef.current = sourceWorkflow
       setProposal(nextProposal)
       setExperienceAvailable(nextProposal.experienceDecision?.mode === 'REUSE' || nextProposal.experienceDecision?.mode === 'ADAPT')
-      setProposalBuildMs(Math.max(0, Math.round(performance.now() - startedAt)))
     } catch (error) {
       if (authoringRequestRef.current !== requestID) return
       setAuthoringError(error instanceof Error ? error.message : t('aiStudio.proposal.failed'))
@@ -428,12 +457,18 @@ export function useAiStudioController({
     if (actionRequest.action === 'generate') {
       const prefill = actionRequest.prompt?.trim()
       if (prefill) replacePrompt(prefill.slice(0, MAX_AUTHORING_PROMPT_CHARS))
-      if (promptRef.current?.disabled) pendingPromptFocusRef.current = true
-      else promptRef.current?.focus()
+      // The prompt is disabled while busy and unmounted during review.
+      if (!promptRef.current || promptRef.current.disabled) {
+        pendingPromptFocusRef.current = true
+        setPromptFocusEpoch(epoch => epoch + 1)
+      } else promptRef.current.focus()
       return
     }
     void requestedActionHandlersRef.current?.[actionRequest.action]()
   }, [actionRequest])
+
+  const proposalCatalogCurrent = Boolean(proposal && catalog && proposal.bindings.catalogVersion === catalog.version)
+  const proposalApplicable = Boolean(proposal?.proposal.applicable && proposal.bindings.complete && proposalCatalogCurrent)
 
   return {
     health,
@@ -457,6 +492,10 @@ export function useAiStudioController({
     experienceName,
     experienceNameValid,
     replaceExperienceName,
+    experienceNameRef,
+    proposalCatalogCurrent,
+    proposalApplicable,
+    reviewing,
     authoringError,
     authoringLoading,
     applied,
@@ -465,10 +504,10 @@ export function useAiStudioController({
     compileBrief,
     buildProposal,
     applyProposal,
+    discardProposal: () => leaveReview(false),
+    reviseProposal: () => leaveReview(true),
     explain,
     review,
     fix,
-    briefCompileMs,
-    proposalBuildMs,
   }
 }

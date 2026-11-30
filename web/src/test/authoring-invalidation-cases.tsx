@@ -9,8 +9,8 @@ import { deferred } from './deferred'
 
 const initialState = useWorkflowStore.getState()
 const copy = {
-  en: { input: 'Business intent', compile: 'Compile intent brief', propose: 'Build proposal', apply: 'Apply proposal to draft' },
-  es: { input: 'Intención de negocio', compile: 'Compilar brief de intención', propose: 'Construir propuesta', apply: 'Aplicar propuesta al borrador' },
+  en: { input: 'Business intent', compile: 'Compile intent brief', propose: 'Build proposal', apply: 'Apply to canvas' },
+  es: { input: 'Intención de negocio', compile: 'Compilar brief de intención', propose: 'Construir propuesta', apply: 'Aplicar al canvas' },
 } as const
 
 function testProps(): Parameters<typeof AiStudioPanel>[0] {

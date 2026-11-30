@@ -189,6 +189,17 @@ export function workflowToGraph(workflow: WorkflowDefinition): {
   return { nodes, edges }
 }
 
+const NODE_FOOTPRINT = { width: 260, height: 170 }
+
+/** A deleted step keeps its old position unless a step of the newer side now sits there. */
+export function placeRemoved(position: { x: number; y: number }, placed: { x: number; y: number }[]) {
+  const next = { ...position }
+  while (placed.some(other => Math.abs(other.x - next.x) < NODE_FOOTPRINT.width && Math.abs(other.y - next.y) < NODE_FOOTPRINT.height)) {
+    next.x += NODE_FOOTPRINT.width
+  }
+  return next
+}
+
 /**
  * Project the raw workflow edges into the React-Flow shape. The
  * returned objects carry `type: 'workflowEdge'` so React Flow routes

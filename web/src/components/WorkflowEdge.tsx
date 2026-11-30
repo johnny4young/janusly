@@ -71,6 +71,7 @@ export function WorkflowEdge(props: EdgeProps<WorkflowGraphEdge>) {
         className="we-edge"
         data-selected={selected ? 'true' : 'false'}
         data-on-error={hasOnError ? 'true' : 'false'}
+        data-proposal={data?.proposalMark}
         markerEnd={markerEnd}
         aria-label={connectionLabel}
         role="img"

@@ -158,8 +158,9 @@ describe('<AiStudioPanel /> provider guidance (browser)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Build proposal/i }))
     await screen.findByTestId('workflow-proposal')
-    expect(current()).toHaveTextContent('Apply')
-    expect(screen.getByTestId('ai-authoring-steps').querySelectorAll('[data-complete]')).toHaveLength(3)
+    // The review replaces the stages and names its own step.
+    expect(screen.queryByTestId('ai-authoring-steps')).toBeNull()
+    expect(screen.getByText(/^Step 3 of 4/)).toHaveTextContent('Step 3 of 4 · Review the proposal, then apply')
   })
 
   it('renders visible Best-of-N backoff with accessible AI status contrast', async () => {
@@ -190,12 +191,8 @@ describe('<AiStudioPanel /> provider guidance (browser)', () => {
     expect(getComputedStyle(notice).display).not.toBe('none')
     expect(notice).toHaveTextContent('evaluated 1 of 4 candidates')
 
-    const pill = document
-      .querySelector<HTMLElement>('[data-testid="workflow-proposal"]')
-      ?.closest('.ai-authoring-stage')
-      ?.querySelector<HTMLElement>('.mode-pill-ai') ?? null
-    expect(pill).not.toBeNull()
-    const styles = getComputedStyle(pill!)
-    expect(contrastRatio(styles.color, styles.backgroundColor)).toBeGreaterThanOrEqual(4.5)
+    const status = notice.querySelector<HTMLElement>('.ui-status-summary')!
+    const title = getComputedStyle(notice.querySelector<HTMLElement>('.ui-status-summary__title')!)
+    expect(contrastRatio(title.color, getComputedStyle(status).backgroundColor)).toBeGreaterThanOrEqual(4.5)
   })
 })

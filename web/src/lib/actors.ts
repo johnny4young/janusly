@@ -63,3 +63,5 @@ export function actorName(actor: Actor, t: Translate): string {
 export function actorLabel(id: string, names: ActorNames, t: Translate): string {
   return actorName(actorFromId(id, names, t), t)
 }
+
+export const JANUSLY_AI: Actor = { kind: 'ai', name: null, monogram: null }

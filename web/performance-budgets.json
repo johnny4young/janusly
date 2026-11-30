@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 673.3,
+  "artifactGzipKiB": 677.4,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 623.9
+    "maxGzipKiB": 627.6
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -93,8 +93,8 @@
     "AuditLogPanel.css": 0.43,
     "AuditLogPanel.js": 1.46,
     "authoring-contract.js": 1.9,
-    "authoring-workspace.css": 0.63,
-    "authoring-workspace.js": 34.55,
+    "authoring-workspace.css": 2.02,
+    "authoring-workspace.js": 38.99,
     "AuthoringExperienceRegistry.js": 2.04,
     "AuthPolicySettingsPanel.js": 1.73,
     "AutoHealingPendingCard.css": 0.81,

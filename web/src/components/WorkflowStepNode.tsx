@@ -18,6 +18,8 @@ import type { WorkflowGraphNode } from '../types'
 import { useTestDataPins } from '../lib/test-data'
 import { useWorkflowStore } from '../store'
 import { RunMapNodeFacts, RunMapNodeFlags } from './RunMapOverlay'
+import { JANUSLY_AI } from '../lib/actors'
+import { ActorGlyph } from './ui/ActorGlyph'
 
 /** Render one workflow step on the canvas with icon, label, summary, and status pill. */
 export function WorkflowStepNode({ id, data, selected }: NodeProps<WorkflowGraphNode>) {
@@ -38,6 +40,7 @@ export function WorkflowStepNode({ id, data, selected }: NodeProps<WorkflowGraph
   const workflowId = useWorkflowStore(state => state.currentWorkflowId)
   const standIn = useTestDataPins(workflowId)?.[id]?.kind
   const runMap = data.runMap
+  const proposalMark = data.proposalMark
 
   return (
     <div
@@ -46,6 +49,7 @@ export function WorkflowStepNode({ id, data, selected }: NodeProps<WorkflowGraph
       data-selected={selected ? 'true' : 'false'}
       data-stuck={runMap?.stuck ? 'true' : undefined}
       data-needs-you={runMap?.needsYou ? 'true' : undefined}
+      data-proposal={proposalMark}
     >
       <Handle className="workflow-handle workflow-handle-target" type="target" position={Position.Top} />
       {problem && (
@@ -62,10 +66,15 @@ export function WorkflowStepNode({ id, data, selected }: NodeProps<WorkflowGraph
           }}
         />
       )}
+      {proposalMark && (
+        <span className="workflow-node-proposal-tag" data-mark={proposalMark} aria-hidden="true">
+          {t(`canvas.proposal.mark.${proposalMark}`)}
+        </span>
+      )}
       <div className="workflow-node-head">
         <span className="workflow-node-icon">{workflowNodeIcon(type)}</span>
         <span className="workflow-node-title">{title}</span>
-        <span className="status-pill workflow-node-status" data-status={tone}>{formatStatusLabel(status)}</span>
+        {!proposalMark && <span className="status-pill workflow-node-status" data-status={tone}>{formatStatusLabel(status)}</span>}
       </div>
       {runMap && <RunMapNodeFlags overlay={runMap} />}
       <p>{helper}</p>
@@ -74,6 +83,12 @@ export function WorkflowStepNode({ id, data, selected }: NodeProps<WorkflowGraph
         ? <div className="workflow-node-summary workflow-node-error" data-testid="workflow-node-error">{data.errorSummary}</div>
         : <div className="workflow-node-summary">{summary}</div>}
       {runMap && <RunMapNodeFacts nodeId={id} title={title} overlay={runMap} />}
+      {proposalMark === 'added' && (
+        <span className="workflow-node-proposed-by" data-testid="workflow-node-proposed-by">
+          <span aria-hidden="true"><ActorGlyph actor={JANUSLY_AI} size="sm" /></span>
+          {t('canvas.proposal.proposedBy')}
+        </span>
+      )}
       {data.onRecover && (
         <Button
           size="sm"

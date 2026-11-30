@@ -247,7 +247,7 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
     workflowProposal.getByRole('status').filter({ hasText: 'Deterministic local proposal' }),
   ).toBeVisible()
 
-  await page.getByRole('button', { name: 'Apply proposal to draft', exact: true }).click()
+  await page.getByRole('button', { name: 'Apply to canvas', exact: true }).click()
   const discard = page.getByRole('button', { name: 'Discard changes', exact: true })
   const replaceConfirmationVisible = await discard
     .waitFor({ state: 'visible', timeout: 1_500 })
