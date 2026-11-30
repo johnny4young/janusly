@@ -62,6 +62,57 @@
 .workflow-node-problem[data-severity="warn"]::before { background: var(--we-warning); }
 .workflow-node-problem[data-severity="fail"]::before { background: var(--we-danger); }
 
+/* An AI proposal drawn on the canvas: dashed cyan until it is applied. */
+.workflow-node[data-proposal="added"] {
+  background: var(--we-agent-soft);
+  border: 1.5px dashed var(--we-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--we-accent) 14%, transparent);
+}
+
+.workflow-node[data-proposal="changed"] {
+  border-color: var(--we-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--we-accent) 22%, transparent);
+}
+
+.workflow-node[data-proposal="removed"] {
+  border: 1.5px dashed var(--we-danger);
+  opacity: 0.72;
+}
+
+.workflow-node-proposal-tag {
+  background: var(--we-agent);
+  border: 1px solid var(--we-agent);
+  border-radius: 4px;
+  color: var(--we-brand-glyph);
+  font: 600 10px/1 var(--font-mono);
+  padding: 3px 6px;
+  position: absolute;
+  right: 16px;
+  top: -9px;
+}
+
+.workflow-node-proposal-tag[data-mark="changed"] {
+  background: var(--we-surface);
+  border-color: var(--we-accent);
+  color: var(--we-agent-text);
+}
+
+.workflow-node-proposal-tag[data-mark="removed"] {
+  background: var(--we-danger-soft);
+  border-color: var(--we-danger);
+  color: var(--we-danger-text);
+}
+
+.workflow-node-proposed-by {
+  align-items: center;
+  color: var(--we-agent-text);
+  display: flex;
+  font-size: 11px;
+  font-weight: 500;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .workflow-node[data-selected="true"] {
   border-color: var(--we-primary);
   box-shadow: 0 0 0 4px var(--we-primary-ring), 0 22px 42px -28px var(--we-primary-shadow);
@@ -213,6 +264,15 @@ path.react-flow__edge-path.we-edge[data-on-error="true"] {
 }
 path.react-flow__edge-path.we-edge[data-on-error="true"][data-selected="true"] {
   stroke: var(--we-danger);
+}
+path.react-flow__edge-path.we-edge[data-proposal="added"] {
+  stroke: var(--we-accent);
+  stroke-dasharray: 5 4;
+}
+path.react-flow__edge-path.we-edge[data-proposal="removed"] {
+  stroke: var(--we-danger);
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
 }
 .we-edge-label[data-kind="error"] {
   border-color: var(--we-danger);

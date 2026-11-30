@@ -481,7 +481,19 @@ has one primary assisted start and keeps Add step as the manual, provider-free
 path. The teaching overlay still passes palette drops through outside its action.
 
 The AI Studio header marks the current stage as the first incomplete one, with
-`aria-current="step"`. Each Solution Pack lists its required credentials and
+`aria-current="step"`. A proposal under review replaces the stages with one
+review step: the request as asked, the server's `authorityChange` rows (before
+→ after counts with the identities added, removed or kept), each entry of
+`changes` with its masked field diff behind Show, a catalog check line, and one
+primary Apply. Ask for a revision returns to the request with its brief; Discard
+also drops the brief. While the review is open, the editor canvas draws the
+proposal in place of the live graph (`proposal-preview.ts` holds it,
+`buildProposalPreview` lays it out as Apply would and marks steps and paths new,
+changed or removed from the proposal's complete `diff` lists): new steps are
+dashed cyan, and the canvas is read-only with live problems hidden. G or the
+banner's Hide shows the live graph again; a canvas edit expires the proposal as
+before. Applying or dropping it clears the drawing, and Save and Run stay
+separate. Each Solution Pack lists its required credentials and
 organization settings in a Before installing checklist. A role with
 `credentials.write` connects a missing credential in place, through the create
 dialog with its name and kind locked, because readiness compares both. A row is

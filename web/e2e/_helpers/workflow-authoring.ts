@@ -7,12 +7,12 @@ const labels = {
   en: {
     compile: 'Compile intent brief',
     build: 'Build proposal',
-    apply: 'Apply proposal to draft',
+    apply: 'Apply to canvas',
   },
   es: {
     compile: 'Compilar brief de intención',
     build: 'Construir propuesta',
-    apply: 'Aplicar propuesta al borrador',
+    apply: 'Aplicar al canvas',
   },
 } as const
 

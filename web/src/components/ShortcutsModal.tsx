@@ -70,6 +70,12 @@ export function ShortcutsModal({ open, onClose, permissions }: {
       ],
     },
     {
+      title: t('shortcuts.group.canvas'),
+      items: [
+        { keys: ['G'], description: t('shortcuts.proposalToggle'), permission: 'ai.write' },
+      ],
+    },
+    {
       title: t('shortcuts.group.recovery'),
       items: [
         { keys: ['J', 'K'], description: t('shortcuts.recoveryMove'), permission: 'recovery.read' },

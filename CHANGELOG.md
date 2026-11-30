@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- AI Studio proposals are drawn on the workflow canvas before you apply them:
+  new steps are dashed and tagged "+ new", changed steps "~ changed", and
+  removed ones "− removed", under a banner you can hide with G. The review panel
+  quotes your request, shows what authority changes (write effects, approvals,
+  credentials and agent writes, before → after), lists each change with its
+  masked diff, and has one Apply to canvas, Ask for a revision and Discard.
+
 - Workflow proposals now say what authority applying them would change. Each
   proposal from `POST /v1/ai/workflow-proposals` carries `authorityChange`:
   before and after counts of write effects, approval steps, credentials and

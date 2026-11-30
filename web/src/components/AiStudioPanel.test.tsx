@@ -11,6 +11,7 @@ import type {
 import { changeAppLanguage } from '../i18n'
 import { useWorkflowStore } from '../store'
 import { AiStudioPanel } from './AiStudioPanel'
+import { useProposalPreview } from './proposal-preview'
 import { catalog, compilation, workflowProposal } from '../test/ai-studio-fixtures'
 
 const initialState = useWorkflowStore.getState()
@@ -74,7 +75,7 @@ describe('<AiStudioPanel />', () => {
     expect(onProposeWorkflow).toHaveBeenCalledWith(compilation.brief, catalog.version, sourcePrompt)
     expect(onApplyWorkflowProposal).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: /Apply proposal to draft/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Apply to canvas/i }))
     await waitFor(() => expect(onApplyWorkflowProposal).toHaveBeenCalledOnce())
     expect(screen.getByText('Proposal copied to the draft')).toBeInTheDocument()
     expect(onViewCanvas).not.toHaveBeenCalled()
@@ -109,7 +110,8 @@ describe('<AiStudioPanel />', () => {
     expect(screen.getByText(/Available alternatives: http.request/)).toBeInTheDocument()
     expect(screen.getByText(/Add the missing details to the business intent/i)).toBeInTheDocument()
     expect(screen.getByText('Apply is blocked')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Apply proposal to draft/i })).toBeDisabled()
+    expect(screen.getByTestId('proposal-catalog-check')).toHaveTextContent('1 blocking')
+    expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeDisabled()
     expect(onApplyWorkflowProposal).not.toHaveBeenCalled()
   })
 
@@ -126,11 +128,12 @@ describe('<AiStudioPanel />', () => {
     renderPanel({ onLoadAuthoringCapabilities, onApplyWorkflowProposal })
 
     await compileAndPropose()
-    fireEvent.click(screen.getByRole('button', { name: /Apply proposal to draft/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Apply to canvas/i }))
 
     expect(await screen.findByText('Apply is blocked')).toBeInTheDocument()
     expect(screen.getByText(/compile it again/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Apply proposal to draft/i })).toBeDisabled()
+    expect(screen.getByTestId('proposal-catalog-check')).toHaveAttribute('data-tone', 'warning')
+    expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeDisabled()
     expect(onLoadAuthoringCapabilities).toHaveBeenCalledOnce()
     expect(onApplyWorkflowProposal).toHaveBeenCalledOnce()
   })
@@ -146,21 +149,87 @@ describe('<AiStudioPanel />', () => {
     await compileAndPropose()
     expect(screen.getByText('Deterministic local proposal')).toBeInTheDocument()
     expect(screen.getByText(/Anthropic account has no available credits/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Apply proposal to draft/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeEnabled()
   })
 
-  it('shows bounded local time-to-value evidence without claiming execution', async () => {
-    renderPanel({
-      onProposeWorkflow: vi.fn(async () => workflowProposal({ mode: 'fallback' })),
-    })
+  it('reviews the request, the authority it changes and each change before Apply', async () => {
+    const reviewed = workflowProposal()
+    reviewed.proposal.authorityChange = { rows: [
+      { kind: 'write_effects', before: 1, after: 1, reason: 'unchanged', added: [], removed: [], kept: ['stripe.refund'] },
+      { kind: 'approvals', before: 1, after: 2, reason: 'added', added: ['ask_finance'], removed: [], kept: ['legal'] },
+    ] }
+    reviewed.proposal.diff = { nodesAdded: ['ask_finance'], nodesChanged: ['check'], nodesRemoved: [], edgesBefore: 0, edgesAfter: 1 }
+    reviewed.proposal.workflow.nodes = [
+      { id: 'check', type: 'tool', label: 'Refund', config: { tool: 'http.request' } },
+      { id: 'ask_finance', type: 'approval', label: 'Ask finance', config: {} },
+    ] as WorkflowDefinition['nodes']
+    reviewed.proposal.changes = { truncated: false, entries: [
+      { kind: 'approval_added', nodeId: 'ask_finance', nodeType: 'approval', label: 'Ask finance', upstream: ['check'], fields: [], fieldsTruncated: false },
+      { kind: 'step_changed', nodeId: 'check', nodeType: 'tool', label: 'Refund', upstream: [], fieldsTruncated: false, fields: [
+        { path: 'config.input.amount', before: '{{input.amount}}', after: '{{steps.get.output.captured}}', masked: false },
+      ] },
+    ] }
+    renderPanel({ onProposeWorkflow: vi.fn(async () => reviewed) })
 
+    const review = await compileAndPropose()
+    expect(screen.getByRole('heading', { name: 'Review proposal' })).toHaveFocus()
+    expect(screen.getByTestId('proposal-review-request')).toHaveTextContent('You asked')
+    expect(screen.getByTestId('proposal-authority-write_effects')).toHaveTextContent(/No change:\s*stripe\.refund/)
+    expect(screen.getByLabelText('1 before, 2 after')).toBeInTheDocument()
+    expect(screen.getByTestId('proposal-authority-approvals')).toHaveTextContent(/Adds\s*ask_finance/)
+    expect(screen.getByText('The 2 changes')).toBeInTheDocument()
+    expect(screen.getByTestId('proposal-change-ask_finance')).toHaveTextContent('Ask finance approval after Refund')
+    expect(screen.getByTestId('proposal-change-check')).toHaveTextContent('Refund changes 1 field')
+    expect(screen.getByTestId('proposal-catalog-check')).toHaveTextContent('Checked against your tools · catalog catalog-v1 · 0 blocking · 0 warnings')
+
+    const show = screen.getByRole('button', { name: 'Show what changes in Refund' })
+    expect(show).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(show)
+    expect(screen.getByTestId('proposal-diff-check')).toHaveTextContent('- "config.input.amount": {{input.amount}} + "config.input.amount": {{steps.get.output.captured}}')
+    expect(screen.getByText('Secrets stay masked in the diff.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide what changes in Refund' }))
+    expect(screen.queryByTestId('proposal-diff-check')).toBeNull()
+
+    expect(review.querySelectorAll('.ui-button--primary')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Apply to canvas' })).toBeEnabled()
+    expect(useProposalPreview.getState().proposal).toBe(reviewed)
+  })
+
+  it('returns to the request on Revise or Discard and takes the proposal off the canvas', async () => {
+    renderPanel()
     await compileAndPropose()
-    const preview = screen.getByTestId('authoring-value-preview')
-    expect(preview).toHaveTextContent('Controlled evidence')
-    expect(preview).toHaveTextContent('Deterministic local proposal')
-    expect(preview).toHaveTextContent('Executable assurance:')
-    expect(preview).toHaveTextContent('3/3')
-    expect(preview).toHaveTextContent(/still unsaved and has not been validated or executed/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(screen.queryByTestId('workflow-proposal')).toBeNull()
+    expect(useProposalPreview.getState().proposal).toBeNull()
+    expect(screen.getByLabelText('Business intent')).toHaveFocus()
+    expect(screen.getByTestId('intent-brief')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Build proposal/i }))
+    await screen.findByTestId('workflow-proposal')
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByTestId('workflow-proposal')).toBeNull()
+    expect(screen.queryByTestId('intent-brief')).toBeNull()
+    expect(screen.getByLabelText('Business intent')).toHaveFocus()
+  })
+
+  it('leaves the review for a new request, even without a prefill', async () => {
+    const { props, rerender } = renderPanel()
+    await compileAndPropose()
+    rerender(<AiStudioPanel {...props} actionRequest={{ id: 41, action: 'generate' }} />)
+    expect(screen.queryByTestId('workflow-proposal')).toBeNull()
+    expect(screen.getByLabelText('Business intent')).toHaveFocus()
+    expect(useProposalPreview.getState().proposal).toBeNull()
+  })
+
+  it('says a cut-short field diff changes at least what it shows', async () => {
+    const truncated = workflowProposal()
+    truncated.proposal.changes = { truncated: false, entries: [{
+      kind: 'step_changed', nodeId: 'check', nodeType: 'tool', label: 'Refund', upstream: [], fieldsTruncated: true,
+      fields: [{ path: 'config.tool', before: 'a', after: 'b', masked: false }],
+    }] }
+    renderPanel({ onProposeWorkflow: vi.fn(async () => truncated) })
+    await compileAndPropose()
+    expect(screen.getByTestId('proposal-change-check')).toHaveTextContent('changes at least 1 field')
   })
 
   it('shows exact configured defaults before the proposal touches the canvas', async () => {
@@ -192,37 +261,6 @@ describe('<AiStudioPanel />', () => {
     expect(screen.getByText('2026-09-08T10:04:05-05:00')).toBeVisible()
     expect(screen.getByText('Exclusive end of the finite automation campaign.')).toBeVisible()
     expect(screen.queryByText('operatorNote')).toBeNull()
-  })
-
-  it('counts exact built-in, MCP, and HTTP writes in the operational preview', async () => {
-    const writeCatalog: AuthoringCapabilityCatalog = {
-      ...catalog,
-      builtinTools: [
-        ...catalog.builtinTools,
-        {
-          name: 'slack.post', description: 'Post to Slack', inputFields: [],
-          required: ['credential'], optional: [], writeSide: true,
-        },
-      ],
-      mcpTools: [{
-        connectionAlias: 'crm', toolName: 'contacts.update', description: 'Update a contact',
-        inputFields: [], writeSide: true,
-      }],
-    }
-    const writeProposal = workflowProposal({ mode: 'fallback' })
-    writeProposal.proposal.workflow.nodes = [
-      { id: 'slack', type: 'tool', config: { tool: 'slack.post' } },
-      { id: 'crm', type: 'mcp_tool', config: { connectionAlias: 'crm', toolName: 'contacts.update' } },
-      { id: 'post', type: 'http', config: { url: 'https://example.test', method: 'POST' } },
-      { id: 'read', type: 'http', config: { url: 'https://example.test', method: 'GET' } },
-    ] as WorkflowDefinition['nodes']
-    renderPanel({
-      onLoadAuthoringCapabilities: vi.fn(async () => writeCatalog),
-      onProposeWorkflow: vi.fn(async () => writeProposal),
-    })
-
-    await compileAndPropose()
-    expect(screen.getByTestId('authoring-value-preview')).toHaveTextContent(/External effects\s*3/)
   })
 
   it('opens with the flagship PagerDuty assurance example', async () => {
@@ -299,7 +337,7 @@ describe('<AiStudioPanel />', () => {
     expect(screen.queryByText('No external AI call was required.')).not.toBeInTheDocument()
     fireEvent.click(screen.getByText('Assumptions and risks'))
     expect(screen.getByText(/provider graph was discarded because it contained a tool/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Apply proposal to draft/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeDisabled()
   })
 
   it('renders no more than three clarifying questions', async () => {
@@ -485,7 +523,7 @@ describe('<AiStudioPanel />', () => {
     renderPanel({ onApplyWorkflowProposal })
     await compileAndPropose()
 
-    fireEvent.click(screen.getByRole('button', { name: /Apply proposal to draft/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Apply to canvas/i }))
     await waitFor(() => expect(onApplyWorkflowProposal).toHaveBeenCalledOnce())
     act(() => { useWorkflowStore.setState({ currentWorkflowId: 'wf_2' }) })
     await act(async () => { resolveApply?.({ status: 'applied' }) })
@@ -502,7 +540,7 @@ describe('<AiStudioPanel />', () => {
     renderPanel({ onApplyWorkflowProposal })
     await compileAndPropose()
 
-    fireEvent.click(screen.getByRole('button', { name: /Apply proposal to draft/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Apply to canvas/i }))
 
     expect(await screen.findByText('Proposal copied to the draft')).toBeInTheDocument()
     expect(useWorkflowStore.getState()).toMatchObject({

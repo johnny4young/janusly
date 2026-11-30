@@ -44,6 +44,8 @@ type WorkflowNodeData = {
   problem?: AuthoringProblem
   /** Time, cost, stuck and needs-you from the run map while a run is shown. */
   runMap?: RunMapNodeOverlay
+  /** How an AI proposal drawn on the canvas would change this step. */
+  proposalMark?: ProposalMark
 }
 type WorkflowEdgeData = {
   condition?: string
@@ -52,7 +54,9 @@ type WorkflowEdgeData = {
    *  when historical documents contain duplicate ids, so keep contract
    *  identity separate from the canvas identity. */
   contractId?: string
+  proposalMark?: ProposalMark
 }
+export type ProposalMark = 'added' | 'changed' | 'removed'
 export type ValidationIssue = { code: string; message: string; nodeId?: string; edgeId?: string }
 export type ReadinessIssue = ValidationIssue & {
   severity: 'warn' | 'fail'
