@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "postbuild": "node scripts/apply-csp-hashes.mjs",
+    "postbuild": "node scripts/build-screens.mjs && node scripts/apply-csp-hashes.mjs",
     "preview": "astro preview",
     "test": "node --no-warnings --experimental-strip-types --test tests/*.test.mts",
     "check": "npm test && astro check"

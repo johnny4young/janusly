@@ -19,6 +19,8 @@ export const es: Dictionary = {
     seeRecoveryCenter: 'Ver el Recovery Center',
     readDocs: 'Leer la documentación',
     talkToUs: 'Hablemos',
+    copyCommand: 'Copiar comando',
+    copiedCommand: 'Copiado',
   },
   nav: {
     why: 'Por qué Janusly',
@@ -33,10 +35,12 @@ export const es: Dictionary = {
     lede:
       'Janusly convierte la intención en un workflow revisable, comprueba los resultados de negocio declarados y lleva los fallos a una recuperación gobernada. Completar una ejecución no equivale a verificar su resultado. Un binario en Go, en tu infraestructura.',
     note: 'Imagen Docker o un solo binario. PostgreSQL 18. Sin plano de control que alquilar.',
+    statusBadge: '2 abiertos',
     screenshotAlt: 'Cola de recuperación de Janusly con dos fallos abiertos y uno seleccionado',
     caption: 'La cola de recuperación: cada paso fallido, agrupado por causa, con la evidencia para una decisión gobernada.',
   },
   trust: {
+    ariaLabel: 'Datos de la plataforma',
     binary: 'Un ejecutable en Go',
     postgres: 'PostgreSQL como cola durable',
     mcp: 'Cliente y servidor MCP',
@@ -52,39 +56,48 @@ export const es: Dictionary = {
       title: 'Diseñar',
       body:
         'Describe el resultado. AI Studio compila un brief de intención en un workflow legible, con cada herramienta, credencial y aprobación nombrada antes de que algo corra.',
+      tag: 'Brief de intención -> grafo',
     },
     run: {
       title: 'Ejecutar',
       body:
-        'Cada paso es una fila en tu PostgreSQL. Arranques idempotentes, workers acotados, despertares por LISTEN/NOTIFY y polling como respaldo: nada depende de un broker que haya que cuidar.',
+        'Cada paso es una fila en tu PostgreSQL. Arranques idempotentes, workers acotados, despertares por LISTEN/NOTIFY y polling como respaldo, sin un broker aparte que cuidar.',
+      tag: 'Cola durable en PostgreSQL',
     },
     recover: {
       title: 'Recuperar',
       body:
-        'Los fallos se agrupan por causa. Reintenta uno, lanza una campaña sobre el grupo o deja que auto-healing proponga un arreglo validado primero en una muestra, con las escrituras externas suprimidas. Los contratos de recuperación traen fixtures que deben pasar antes de un rollout.',
+        'Los fallos se agrupan por causa. Reintenta uno, lanza una campaña sobre el grupo o valida un borrador de auto-healing sobre un fixture con las escrituras externas suprimidas.',
+      tag: 'Fixtures · sin escrituras',
     },
     operate: {
       title: 'Operar',
       body:
-        'Presupuestos de IA por workflow, políticas de alertas, un circuit breaker que pausa cada punto de entrada hasta que reanudes, páginas de estado públicas, y métricas y trazas de serie.',
+        'Presupuestos de IA por workflow, políticas de alertas, un circuit breaker global que pausa cada punto de entrada hasta reanudar, páginas de estado públicas y métricas OpenTelemetry de serie.',
+      tag: 'Presupuestos · circuit breaker',
     },
   },
   product: {
     kicker: 'Producto',
     title: 'Lo que ve un operador en una mala mañana.',
     lede: 'Tres superficies, un runtime, sin diagramas: cada pantalla es el producto sobre una organización de demostración.',
+    zoomLabel: 'Ampliar',
+    closeLightbox: 'Cerrar vista previa',
     screens: {
       recovery: {
+        route: '#/recover',
         title: 'Recovery Center',
         caption: 'La cola de pasos fallidos, el grupo al que pertenecen, las campañas de reintento y las propuestas de auto-healing que esperan una decisión.',
         alt: 'Recovery Center de Janusly: la cola de fallos con el panel de automatización abierto',
       },
       studio: {
+        route: '#/ai-studio',
         title: 'AI Studio',
         caption: 'Un brief de intención compilado desde una frase, las capacidades a las que se enlaza y una propuesta que lees antes de que sea un borrador.',
         alt: 'AI Studio de Janusly: un brief compilado y una propuesta de workflow',
       },
       home: {
+        route: '#/home',
         title: 'Inicio',
         caption: 'La página de entrada del operador: postura del resultado, la caída más larga todavía contando y la siguiente acción, calculadas desde tus ejecuciones.',
         alt: 'Inicio de Janusly: el Recovery Center con anillo de salud y siguientes acciones',
@@ -94,12 +107,22 @@ export const es: Dictionary = {
   access: {
     kicker: 'Acceso',
     title: 'Evalúa Janusly en tu infraestructura.',
-    body: 'Revisa primero el producto y su evidencia. El uso requiere permiso previo por escrito; consulta al titular sobre la licencia y el despliegue.',
+    body: 'Revisa primero el producto, las pruebas y su evidencia. La evaluación o el despliegue requieren permiso previo por escrito; consulta al titular sobre la licencia.',
     cta: 'Consultar acceso en GitHub',
+    cardTitle: 'Ruta de evaluación',
+    steps: [
+      'Revisa el runtime en Go, el esquema de PostgreSQL 18 y la suite de pruebas en GitHub.',
+      'Solicita permiso previo por escrito al titular para evaluación o despliegue.',
+      'Con autorización, ejecuta en local el recorrido de PagerDuty sin proveedores reales antes de conectar credenciales.',
+    ],
+    verifyLabel: 'Recorrido local sin proveedores reales',
+    verifyCmd: 'make frontend-install && make qualify-pagerduty CONFIRM=reset',
   },
   faq: {
     kicker: 'Preguntas',
     title: 'Lo primero que preguntan los operadores.',
+    lede: 'Huella de despliegue, custodia de datos, respaldos deterministas, interoperabilidad MCP e idiomas.',
+    securityLink: 'Ver postura de seguridad',
     items: [
       {
         q: '¿Necesito Kubernetes?',
@@ -128,6 +151,7 @@ export const es: Dictionary = {
     body: 'Revisa el recorrido sin proveedores reales y sus límites de evidencia antes de autorizar acciones sobre un servicio real.',
   },
   footer: {
+    navAria: 'Navegación del pie de página',
     rights: '© 2026 Janusly · janusly.app',
     docs: 'Docs',
     github: 'GitHub',

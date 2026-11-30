@@ -10,7 +10,7 @@ const { locale, currentPath } = Astro.props;
 const copy = t(locale);
 ---
 
-<nav class="language-select" aria-label={copy.common.languageSelect}>
+<div class="language-select" role="group" aria-label={copy.common.languageSelect}>
   {
     LOCALES.map((item) => (
       <a
@@ -18,13 +18,13 @@ const copy = t(locale);
         hreflang={item.htmlLang}
         lang={item.htmlLang}
         class:list={['language-option', item.code === locale && 'is-current']}
-        aria-current={item.code === locale ? 'true' : undefined}
+        aria-current={item.code === locale ? 'page' : undefined}
       >
         {item.shortLabel}
       </a>
     ))
   }
-</nav>
+</div>
 
 <style>
   .language-select {
@@ -39,12 +39,15 @@ const copy = t(locale);
   .language-option {
     display: inline-flex;
     align-items: center;
-    min-height: 28px;
+    justify-content: center;
+    min-height: 30px;
+    min-width: 38px;
     padding: 0 0.75rem;
     border-radius: var(--radius-pill);
     color: var(--color-ink-soft);
-    font-size: var(--text-small);
+    font-size: 0.8125rem;
     font-weight: 600;
+    transition: background-color 140ms ease, color 140ms ease;
   }
   .language-option:hover {
     color: var(--color-ink);
@@ -54,5 +57,11 @@ const copy = t(locale);
     background: var(--color-ink);
     color: #ffffff;
     font-weight: 700;
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .language-option {
+      min-height: 38px;
+      min-width: 44px;
+    }
   }
 </style>

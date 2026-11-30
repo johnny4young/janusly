@@ -14,10 +14,10 @@ const copy = t(locale);
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-brand">
-      <img src="/logomark.svg" alt="" width="24" height="24" />
+      <img src="/logomark.svg" alt="" width="24" height="24" loading="lazy" />
       <span>{copy.footer.rights}</span>
     </div>
-    <nav class="footer-links" aria-label="Footer">
+    <nav class="footer-links" aria-label={copy.footer.navAria}>
       <a href={SITE.docsUrl} rel="external noopener">{copy.footer.docs}</a>
       <a href={SITE.social.githubUrl} rel="external noopener">{copy.footer.github}</a>
       <a href={SITE.securityUrl} rel="external noopener">{copy.footer.security}</a>
@@ -29,7 +29,7 @@ const copy = t(locale);
 
 <style>
   .site-footer {
-    padding: 2.5rem 0;
+    padding: 2.25rem 0;
     border-top: 1px solid var(--color-border);
     background: var(--color-surface);
   }
@@ -38,7 +38,7 @@ const copy = t(locale);
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 1.5rem 2rem;
+    gap: 1.25rem 2rem;
   }
   .footer-brand {
     display: flex;
@@ -51,13 +51,24 @@ const copy = t(locale);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 1.5rem;
+    gap: 0.375rem 1.25rem;
   }
   .footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 0.25rem;
     font-size: 0.875rem;
+    font-weight: 500;
     color: var(--color-muted);
+    transition: color 140ms ease;
   }
   .footer-links a:hover {
     color: var(--color-ink);
+  }
+  @media (pointer: coarse), (max-width: 640px) {
+    .footer-links a {
+      min-height: 44px;
+    }
   }
 </style>

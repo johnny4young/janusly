@@ -1,4 +1,5 @@
 ---
+import { Icon } from 'astro-icon/components';
 import { SITE } from '~/lib/site';
 import { type Locale, t } from '~/lib/i18n';
 
@@ -17,7 +18,10 @@ const copy = t(locale);
       <p>{copy.finalCta.body}</p>
     </div>
     <div class="final-actions">
-      <a href={SITE.contactUrl} class="btn final-primary" rel="external noopener">{copy.common.requestAccess}</a>
+      <a href={SITE.contactUrl} class="btn final-primary" rel="external noopener">
+        <span>{copy.common.requestAccess}</span>
+        <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+      </a>
       <a href={SITE.docsUrl} class="btn final-secondary" rel="external noopener">{copy.common.readDocs}</a>
     </div>
   </div>
@@ -28,34 +32,42 @@ const copy = t(locale);
     padding: 0 0 var(--space-section);
   }
   .final-inner {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 3rem;
-    padding: clamp(2rem, 4vw, 3.5rem) clamp(1.5rem, 4vw, 4rem);
-    border-radius: var(--radius-lg);
-    background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-accent) 100%);
+    gap: 2.5rem;
+    padding: clamp(2.25rem, 4.5vw, 3.75rem) clamp(1.5rem, 4.5vw, 4rem);
+    border-radius: 20px;
+    background:
+      radial-gradient(65% 110% at 92% 10%, rgba(103, 232, 249, 0.22) 0%, rgba(103, 232, 249, 0) 60%),
+      linear-gradient(135deg, var(--color-primary-strong) 0%, var(--color-primary) 50%, #0891b2 100%);
     color: #ffffff;
-    box-shadow: 0 24px 48px rgba(36, 91, 255, 0.24);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 24px 52px -12px rgba(36, 91, 255, 0.32);
   }
   .final-copy {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 0.625rem;
+    gap: 0.75rem;
     max-width: 40rem;
   }
   .final-copy h2 {
-    font-size: clamp(1.75rem, 3vw, 2.25rem);
-    line-height: 1.1;
+    font-size: clamp(1.75rem, 3vw, 2.375rem);
+    line-height: 1.08;
     letter-spacing: var(--tracking-tight);
     font-weight: 800;
   }
   .final-copy p {
     font-size: 1.0625rem;
-    line-height: 1.5;
-    color: rgba(255, 255, 255, 0.86);
+    line-height: 1.55;
+    color: rgba(255, 255, 255, 0.9);
   }
   .final-actions {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -66,21 +78,38 @@ const copy = t(locale);
     border-color: #ffffff;
     background: #ffffff;
     color: var(--color-ink);
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16);
+  }
+  .final-primary:hover {
+    background: #f8fafc;
+    border-color: #ffffff;
+    color: var(--color-ink);
+    box-shadow: 0 12px 26px rgba(15, 23, 42, 0.22);
   }
   .final-secondary {
-    border-color: rgba(255, 255, 255, 0.5);
-    background: transparent;
+    border-color: rgba(255, 255, 255, 0.76);
+    background: rgba(15, 23, 42, 0.3);
     color: #ffffff;
     box-shadow: none;
   }
   .final-secondary:hover {
-    background: rgba(255, 255, 255, 0.12);
+    border-color: #ffffff;
+    background: rgba(15, 23, 42, 0.44);
     color: #ffffff;
   }
   @media (max-width: 900px) {
     .final-inner {
       flex-direction: column;
       align-items: flex-start;
+      gap: 1.75rem;
+    }
+  }
+  @media (max-width: 560px) {
+    .final-actions {
+      width: 100%;
+    }
+    .final-actions .btn {
+      flex: 1 1 100%;
     }
   }
 </style>

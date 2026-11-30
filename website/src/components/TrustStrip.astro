@@ -17,12 +17,14 @@ const items = [
 ];
 ---
 
-<section class="trust" aria-label="Platform facts">
+<section class="trust" aria-label={copy.trust.ariaLabel}>
   <ul class="container trust-list">
     {
       items.map((item) => (
         <li>
-          <Icon name={item.icon} class="trust-icon" />
+          <span class="trust-badge" aria-hidden="true">
+            <Icon name={item.icon} class="trust-icon" />
+          </span>
           <span>{item.label}</span>
         </li>
       ))
@@ -32,7 +34,7 @@ const items = [
 
 <style>
   .trust {
-    padding: 2rem 0;
+    padding: 1.625rem 0;
     border-top: 1px solid var(--color-border);
     border-bottom: 1px solid var(--color-border);
     background: var(--color-surface);
@@ -41,23 +43,45 @@ const items = [
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
-    gap: 1rem 3rem;
+    justify-content: space-between;
+    gap: 1rem 1.75rem;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .trust-list li {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 0.625rem;
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
     font-weight: 600;
-    color: var(--color-ink-soft);
+    color: var(--color-ink);
+  }
+  .trust-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+    flex-shrink: 0;
   }
   .trust-icon {
-    width: 20px;
-    height: 20px;
-    color: var(--color-primary);
+    width: 17px;
+    height: 17px;
+  }
+  @media (max-width: 1100px) {
+    .trust-list {
+      justify-content: center;
+    }
+  }
+  @media (max-width: 600px) {
+    .trust-list {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.75rem;
+    }
   }
 </style>

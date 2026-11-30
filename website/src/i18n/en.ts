@@ -17,6 +17,8 @@ export const en = {
     seeRecoveryCenter: 'See the Recovery Center',
     readDocs: 'Read the docs',
     talkToUs: 'Talk to us',
+    copyCommand: 'Copy command',
+    copiedCommand: 'Copied',
   },
   nav: {
     why: 'Why Janusly',
@@ -31,10 +33,12 @@ export const en = {
     lede:
       'Janusly turns intent into a reviewable workflow, checks declared business outcomes, and brings failures into governed recovery. Technical completion is not the same as a verified result. One Go binary, on your infrastructure.',
     note: 'Docker image or a single binary. PostgreSQL 18. No control plane to rent.',
+    statusBadge: '2 open',
     screenshotAlt: 'Janusly Recovery queue with two open failures and one selected',
     caption: 'The Recovery queue: every failed step, clustered by cause, with the evidence for a governed decision.',
   },
   trust: {
+    ariaLabel: 'Platform facts',
     binary: 'One Go executable',
     postgres: 'PostgreSQL as the durable queue',
     mcp: 'MCP client and server',
@@ -50,39 +54,48 @@ export const en = {
       title: 'Design',
       body:
         'Describe the outcome. AI Studio compiles an intent brief into a workflow you can read, with every tool, credential and approval named before anything runs.',
+      tag: 'Intent brief -> graph',
     },
     run: {
       title: 'Run',
       body:
-        'Every step is a row in your PostgreSQL. Idempotent starts, bounded workers, LISTEN/NOTIFY wake-ups and polling as the fallback, so nothing depends on a broker you have to babysit.',
+        'Every step is a row in your PostgreSQL. Idempotent starts, bounded workers, LISTEN/NOTIFY wake-ups and polling as the fallback, with no separate broker to babysit.',
+      tag: 'PostgreSQL durable queue',
     },
     recover: {
       title: 'Recover',
       body:
-        'Failures are clustered by cause. Replay one, run a campaign over the cluster, or let auto-healing propose a fix that is validated on one sample first, with external writes suppressed. Recovery contracts carry fixtures that must pass before a rollout.',
+        'Failures cluster by cause. Replay one, run a campaign over the cluster, or validate an auto-healing draft on a fixture first with external writes suppressed.',
+      tag: 'Fixtures · writes off',
     },
     operate: {
       title: 'Operate',
       body:
-        'AI spend budgets per workflow, alert policies, a circuit breaker that pauses every entry point until you resume, public status pages, and metrics and traces out of the box.',
+        'AI spend budgets per workflow, alert policies, a global circuit breaker that pauses every entry point until you resume, public status pages, and OTel metrics out of the box.',
+      tag: 'Budgets · circuit breaker',
     },
   },
   product: {
     kicker: 'Product',
     title: 'What an operator sees on a bad morning.',
     lede: 'Three surfaces, one runtime, no diagrams: every screen below is the product over a seeded organization.',
+    zoomLabel: 'Expand',
+    closeLightbox: 'Close preview',
     screens: {
       recovery: {
+        route: '#/recover',
         title: 'Recovery Center',
         caption: 'The queue of failed steps, the cluster they belong to, replay campaigns and the auto-healing proposals waiting for a decision.',
         alt: 'Janusly Recovery Center: the failure queue with the automation panel open',
       },
       studio: {
+        route: '#/ai-studio',
         title: 'AI Studio',
         caption: 'An intent brief compiled from a sentence, the capabilities it binds to, and a proposal you read before it becomes a draft.',
         alt: 'Janusly AI Studio: a compiled intent brief and a workflow proposal',
       },
       home: {
+        route: '#/home',
         title: 'Home',
         caption: 'The operator landing: outcome posture, the longest downtime still counting, and the next action, computed from your runs.',
         alt: 'Janusly Home: the Recovery Center landing with health ring and next actions',
@@ -92,12 +105,22 @@ export const en = {
   access: {
     kicker: 'Access',
     title: 'Evaluate Janusly on your infrastructure.',
-    body: 'Review the product and its evidence first. Use requires prior written permission; contact the copyright holder about licensing and deployment.',
+    body: 'Review the product, test suite and evidence first. Evaluation or deployment requires prior written permission; contact the copyright holder about licensing.',
     cta: 'Discuss access on GitHub',
+    cardTitle: 'Evaluation path',
+    steps: [
+      'Inspect the Go runtime, PostgreSQL 18 schema and test suite on GitHub.',
+      'Request prior written evaluation or deployment permission from the copyright holder.',
+      'Once authorized, run the provider-free PagerDuty walkthrough locally before wiring real credentials.',
+    ],
+    verifyLabel: 'Provider-free local walkthrough',
+    verifyCmd: 'make frontend-install && make qualify-pagerduty CONFIRM=reset',
   },
   faq: {
     kicker: 'FAQ',
     title: 'Questions operators ask first.',
+    lede: 'Deployment footprint, data custody, deterministic fallbacks, MCP interoperability and localization.',
+    securityLink: 'Read security posture',
     items: [
       {
         q: 'Do I need Kubernetes?',
@@ -126,6 +149,7 @@ export const en = {
     body: 'Review the provider-free walkthrough and its evidence limits before authorizing actions against a real service.',
   },
   footer: {
+    navAria: 'Footer navigation',
     rights: '© 2026 Janusly · janusly.app',
     docs: 'Docs',
     github: 'GitHub',
