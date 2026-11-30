@@ -695,6 +695,11 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
   width: 100%;
 }
 
+/* A roster beside a detail with a five-column table (Agents & access). */
+.workspace-main > [data-layout="contextual"][data-width="wide"] {
+  max-width: 1680px;
+}
+
 /* Workspace chunks and the secondary locale namespace load inside the stable
    shell. Reserve the same content measure as contextual panels instead of
    replacing navigation and status chrome with a full-screen boot surface. */

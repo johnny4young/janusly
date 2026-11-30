@@ -27,7 +27,9 @@ name or its value.
 Discovery does not make a tool visible to AI by itself. A connection must be
 enabled and opted into `exposeToAi`; each descriptor must independently be
 enabled and opted in too. Workflow generation receives only that tenant-scoped
-intersection, in stable alias/name order.
+intersection, in stable alias/name order. `GET /mcp/connections` counts, per
+connection, its tools, the enabled ones, the enabled ones shown to the AI (none
+when the connection is not exposed) and the enabled write-side ones.
 
 The prompt projection is deliberately smaller than the stored MCP descriptor:
 

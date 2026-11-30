@@ -121,11 +121,12 @@ func (d Deps) guardToolAny(
 	if write {
 		maxCalls = 60
 	}
+	phase := "guard"
 	if principal := d.agent(); principal != nil && d.Limiter != nil {
 		if err := d.Limiter.Enforce(ctx, principal.ClientID, ratelimit.Options{
 			Name: "mcp.agent", Max: principal.RateLimitPerMinute, Window: time.Minute,
 		}); err != nil {
-			allowed, reason, refusedBy = false, err.Error(), nil
+			allowed, reason, refusedBy, phase = false, err.Error(), nil, "rate_limit"
 		}
 	}
 	if d.Limiter != nil && d.OrgID != "" && d.UserID != "" {
@@ -138,12 +139,12 @@ func (d Deps) guardToolAny(
 		if err := d.Limiter.Enforce(ctx, key, ratelimit.Options{
 			Name: bucket, Max: maxCalls, Window: time.Minute,
 		}); err != nil {
-			allowed, reason, refusedBy = false, err.Error(), nil
+			allowed, reason, refusedBy, phase = false, err.Error(), nil, "rate_limit"
 		}
 	}
 	d.recordToolDecision(ctx, toolInvocationDecision{
 		toolName: toolName, permissions: required, write: write, allowed: allowed,
-		reason: reason, refusedBy: refusedBy, phase: "guard",
+		reason: reason, refusedBy: refusedBy, phase: phase,
 	})
 	return allowed, reason
 }
@@ -192,6 +193,7 @@ type toolInvocationDecision struct {
 	reason      string
 	refusedBy   map[string]any
 	phase       string
+	subject     map[string]string
 	decided     bool
 }
 
@@ -223,6 +225,9 @@ func (d Deps) auditToolDecision(ctx context.Context, decision toolInvocationDeci
 	}
 	if decision.refusedBy != nil {
 		metadata["refusedBy"] = decision.refusedBy
+	}
+	if len(decision.subject) > 0 {
+		metadata["subject"] = decision.subject
 	}
 	if d.Transport != "" {
 		metadata["transport"] = d.Transport

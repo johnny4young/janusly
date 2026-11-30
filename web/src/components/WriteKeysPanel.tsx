@@ -2,12 +2,13 @@
  * Settings > Agents & access: every key a kind of write needs, who holds it,
  * and the result the runtime reaches. Organization keys and the
  * always-ask-a-person list are edited in place; server keys are read-only.
+ * A focus scopes the selected actor's row to that actor.
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { CircleCheck, CircleX, X } from 'lucide-react'
 
-import { api, contractApi, isForbiddenApiError } from '../api'
+import { api, contractApi } from '../api'
 import { tApiError, useT } from '../i18n'
 import type { Translate } from '../i18n/resources'
 import { sessionCan } from '../identity-context'
@@ -15,7 +16,8 @@ import type { ApiResponse } from '../lib/api-types.generated'
 import { isGetWriteKeysResponse } from '../lib/api-guards/operations/GetWriteKeys'
 import { formatList } from '../lib/format-list'
 import { readToolCatalog } from '../lib/list-contract'
-import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
+import { PLATFORM_TAG } from '../lib/query-cache'
+import { useRead, type Read } from '../lib/use-read'
 import { setToolApprovalRequired } from '../lib/tool-approval-policy'
 import { useWorkflowStore } from '../store'
 import { LoadingSkeleton } from './LoadingSkeleton'
@@ -27,8 +29,13 @@ import './WriteKeysPanel.css'
 
 type WriteKeys = ApiResponse<'GET /write-keys'>
 type Result = WriteKeys['mcp']['result']
-type Load = { kind: 'loading' } | { kind: 'forbidden' } | { kind: 'error'; message: string } | { kind: 'ready'; data: WriteKeys }
 type KeyState = { on: boolean; label: string; detail?: ReactNode }
+
+/** The actor the table speaks about: one agent client, the stdio operator, agent steps or one outbound server. */
+export type WriteKeysFocus =
+  | { kind: 'mcp'; agent?: { id: string; name: string } }
+  | { kind: 'agent' }
+  | { kind: 'client'; connection: string }
 
 const KINDS = ['mcp', 'agent', 'client'] as const
 type Kind = typeof KINDS[number]
@@ -70,6 +77,41 @@ function Setting({ name }: { name: string }) {
 function listed(names: readonly string[], t: Translate): string {
   const shown = formatList(names.slice(0, LISTED), 'unit')
   return names.length > LISTED ? `${shown} ${t('writeKeys.more', { count: names.length - LISTED })}` : shown
+}
+
+type Scoped = { key: KeyState; result: Result }
+
+/** The result for an actor with no write tool: a server or organization key that is off comes first. */
+function keyFirst(kindResult: Result): Result {
+  return kindResult === 'blocked_by_server' || kindResult === 'blocked_by_consent' ? kindResult : 'blocked_by_ceiling'
+}
+
+/** Key 3 and the result for the focused actor alone; null when the focus is not on this row. */
+function scopedKey(data: WriteKeys, kind: Kind, focus: WriteKeysFocus | undefined, t: Translate): Scoped | null {
+  if (!focus || focus.kind !== kind) return null
+  if (focus.kind === 'mcp') {
+    const agent = focus.agent
+    const gate = agent ? data.mcp.agents.find(candidate => candidate.id === agent.id) : data.mcp.operator
+    const tools = gate?.writeTools ?? []
+    return {
+      key: tools.length > 0
+        ? { on: true, label: t('writeKeys.actor.mcp.inCeiling'), detail: t('writeKeys.actor.mcp.writeTools', { count: tools.length }) }
+        : { on: false, label: t('writeKeys.actor.mcp.readOnlyOne') },
+      // A client the keys do not list (revoked or expired) writes nothing; the first two keys still name their own refusal.
+      result: gate?.result ?? keyFirst(data.mcp.result),
+    }
+  }
+  if (focus.kind === 'client') {
+    const tools = data.client.tools.filter(tool => tool.connection === focus.connection).map(tool => tool.tool)
+    const result = tools.length > 0 ? data.client.result : keyFirst(data.client.result)
+    return {
+      key: tools.length > 0
+        ? { on: true, label: t('writeKeys.actor.client.on', { count: tools.length }) }
+        : { on: false, label: t('writeKeys.actor.client.off') },
+      result,
+    }
+  }
+  return null
 }
 
 /** Key 3: whether any actor of this kind would write once keys 1 and 2 are on. */
@@ -114,25 +156,20 @@ function actorKey(data: WriteKeys, kind: Kind, t: Translate): KeyState {
   return { on: true, label: t('writeKeys.actor.client.on', { count: tools.length }), detail: listed([...new Set(tools.map(tool => tool.connection))], t) }
 }
 
-export function WriteKeysPanel() {
+const readWriteKeys = () => contractApi('GET /write-keys', '/v1/write-keys', undefined, { guard: isGetWriteKeysResponse })
+
+/** The keys every write needs, read once for the roster and the table. */
+export function useWriteKeys(enabled: boolean): Read<WriteKeys> {
+  return useRead(enabled ? readWriteKeys : null, WRITE_KEY_TAGS, 'writeKeys.error.load')
+}
+
+export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?: WriteKeysFocus }) {
   const { t } = useT()
   const canEdit = useWorkflowStore(state => sessionCan(state.identityContext, 'org.config.write'))
   const addToast = useWorkflowStore(state => state.addToast)
   const bumpPlatformVersion = useWorkflowStore(state => state.bumpPlatformVersion)
-  const [nonce, reload] = useResourceRefresh(WRITE_KEY_TAGS)
-  const [load, setLoad] = useState<Load>({ kind: 'loading' })
+  const { state: load, reload, setState: setLoad } = keys
   const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    contractApi('GET /write-keys', '/v1/write-keys', undefined, { guard: isGetWriteKeysResponse })
-      .then(data => { if (!cancelled) setLoad({ kind: 'ready', data }) })
-      .catch((error: unknown) => {
-        if (cancelled) return
-        setLoad(isForbiddenApiError(error) ? { kind: 'forbidden' } : { kind: 'error', message: tApiError(error) || t('writeKeys.error.load') })
-      })
-    return () => { cancelled = true }
-  }, [nonce, t])
 
   if (load.kind === 'forbidden') return null
 
@@ -191,11 +228,18 @@ export function WriteKeysPanel() {
               const row = load.data[kind]
               const [server, organization, actor] = COLUMNS.map(column => `${column.step} · ${t(column.label)}`)
               const consentLabel = t(`writeKeys.consent.${kind}.${row.consent.on ? 'on' : 'off'}`)
+              const scoped = scopedKey(load.data, kind, focus, t)
+              const result = scoped?.result ?? row.result
+              const named = focus?.kind !== kind ? null
+                : focus.kind === 'mcp' ? focus.agent?.name ?? null
+                : focus.kind === 'client' ? focus.connection : null
               return (
-                <tr key={kind} data-testid={`write-keys-row-${kind}`}>
+                <tr key={kind} data-testid={`write-keys-row-${kind}`} data-focused={focus?.kind === kind || undefined}>
                   <th scope="row">
                     <span className="we-write-keys__kind">{t(`writeKeys.kind.${kind}.label`)}</span>
-                    <span className="we-write-keys__detail">{t(`writeKeys.kind.${kind}.hint`)}</span>
+                    <span className="we-write-keys__detail">
+                      {named ? t(`writeKeys.kind.${kind}.hintNamed`, { name: named }) : t(`writeKeys.kind.${kind}.hint`)}
+                    </span>
                   </th>
                   <td data-label={server}>
                     <Key
@@ -230,11 +274,11 @@ export function WriteKeysPanel() {
                       )}
                   </td>
                   <td data-label={actor}>
-                    <Key {...actorKey(load.data, kind, t)} testId={`write-keys-actor-${kind}`} />
+                    <Key {...(scoped?.key ?? actorKey(load.data, kind, t))} testId={`write-keys-actor-${kind}`} />
                   </td>
                   <td data-label={t('writeKeys.column.result')}>
-                    <span className="we-pill" data-tone={RESULT_TONE[row.result]} data-testid={`write-keys-result-${kind}`}>
-                      {t(`writeKeys.result.${row.result}`)}
+                    <span className="we-pill" data-tone={RESULT_TONE[result]} data-testid={`write-keys-result-${kind}`}>
+                      {t(`writeKeys.result.${result}`)}
                     </span>
                   </td>
                 </tr>

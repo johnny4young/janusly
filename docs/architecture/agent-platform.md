@@ -51,19 +51,26 @@ it is refused with `agent_client_expired`, and the person creates a new
 client. Only the creator rotates: the new token acts with
 the creator's authority, so nobody else may hold it.
 
-Settings > Agents & access lists the clients with their capabilities, scope, expiry,
-creator and one state, in text and an icon: active, expires soon (seven days
-or less), expired, revoked, no owner (the creator left, so the token is
-refused) or reduced permissions (the creator lost a permission a capability
-relies on, so the server narrows it). The list route reports, for the caller,
-which capabilities they may grant and the permissions they lack for the rest,
-plus the issuing limits; the form copies no policy. A row opens the client's
-detail (`GET /v1/agent-clients/{id}`): the tools each capability reaches and
-what its creator lost, its latest tool calls and its open publish requests.
-Calls come from the audit log, so only the client's creator and admins who
-read the audit trail see them, and only the tool and its outcome travel;
-requests show to people with `workflows.read`. An index on audit rows by
-actor keeps that read bounded.
+Settings > Agents & access lists the clients in a roster with whether they
+read or write, their last call and one badge: a state when it stops or limits
+the client (expires soon, expired, revoked, no owner because the creator left,
+or reduced permissions because the creator lost a permission a capability
+relies on), otherwise whether the write keys let it write. The list route
+reports, for the caller, which capabilities they may grant, the permissions
+they lack for the rest and whether each reaches a business write, plus the
+issuing limits; the form copies no policy.
+Selecting a client opens its detail (`GET /v1/agent-clients/{id}`): kind,
+token ending, owner, scope, expiry and rate, then what it may touch in words.
+Its tools are split into what it can read (named by area) and what it can
+change only when every write key is on: the write keys' list when the viewer
+can read `GET /v1/write-keys`, else each capability's `writeTools`; capabilities it
+was not given and what its creator lost follow, then its open publish requests
+(people with `workflows.read`). For admins the detail adds the last 24 hours
+from the audit trail: the counts, the latest five tool calls with what each was
+about and why a refused one was refused, and a link to the audit log filtered
+to the client; the creator who is not an admin sees the client's latest calls
+instead. A revoked or expired client changes nothing, so its write tools are not
+listed. An index on audit rows by actor keeps that read bounded.
 The token is shown once with paste-ready remote MCP setup for Claude Code and
 Codex; closing asks first and drops the only copy the page held, which never
 reaches the store, browser storage, the request cache or a clipboard
@@ -143,7 +150,10 @@ workflow receives the first tag, so it stays in scope.
 Every tool call writes one `mcp.tool.invoked` row in the client's
 organization, allowed or denied. The actor is `agent:<clientId>`; metadata adds
 the client name, the creator (`onBehalfOf`), the transport (`stdio` or
-`http`), the effective permissions checked and the decision. Rows written by
+`http`), the effective permissions checked and the decision. `subject` names
+the workflow, run, case, draft or dead letter the call was about, ids only and
+only short identifier strings from the top-level arguments; a call refused by
+a rate limit has `phase: rate_limit`. Rows written by
 the work the call causes (a saved version, a started run, a publish request)
 carry the same actor through the `auth.Context`, which gains a `ModeAgent`
 mode and an `AgentClientID` field. The client lifecycle writes

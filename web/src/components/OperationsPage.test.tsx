@@ -63,15 +63,12 @@ vi.mock('./McpConnectionsPanel', () => ({
 vi.mock('./SlackInteractionsPanel', () => ({
   SlackInteractionsPanel: () => <section data-testid="stub-SlackInteractionsPanel">SlackInteractions</section>,
 }))
-vi.mock('./WriteKeysPanel', () => ({
-  WriteKeysPanel: () => <section data-testid="stub-WriteKeysPanel">WriteKeys</section>,
-}))
 vi.mock('./OAuthConsentPanel', () => ({
   default: () => <section data-testid="stub-OAuthConsentPanel">OAuthConsent</section>,
 }))
-vi.mock('./AgentClientsPanel', () => ({
-  AgentClientsPanel: ({ canWrite }: { canWrite: boolean }) => (
-    <section data-testid="stub-AgentClientsPanel" data-can-write={String(canWrite)}>AgentClients</section>
+vi.mock('./AgentsAccessPanel', () => ({
+  AgentsAccessPanel: ({ permissions }: { permissions: Record<string, boolean> }) => (
+    <section data-testid="stub-AgentsAccessPanel" data-permissions={JSON.stringify(permissions)}>AgentsAccess</section>
   ),
 }))
 
@@ -616,14 +613,13 @@ describe('<OperationsPage />', () => {
     expect(await screen.findByTestId('stub-AuthPolicySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-ScimDirectorySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-PermissionGrantsPanel')).toBeInTheDocument()
-    expect(screen.queryByTestId('stub-AgentClientsPanel')).toBeNull()
+    expect(screen.queryByTestId('stub-AgentsAccessPanel')).toBeNull()
     expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
     expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
 
     fireEvent.click(screen.getByTestId('operations-rail-tab-agents'))
     expect(screen.getByRole('heading', { name: 'Agents & access' })).toBeInTheDocument()
-    expect(await screen.findByTestId('stub-WriteKeysPanel')).toBeInTheDocument()
-    expect(screen.getByTestId('stub-AgentClientsPanel')).toBeInTheDocument()
+    expect(await screen.findByTestId('stub-AgentsAccessPanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-PermissionGrantsPanel')).toBeNull()
 
     fireEvent.click(screen.getByTestId('operations-rail-tab-integrations'))
@@ -656,8 +652,9 @@ describe('<OperationsPage />', () => {
 
     expect(screen.queryByTestId('settings-index-access')).toBeNull()
     fireEvent.click(await screen.findByTestId('settings-index-agents'))
-    expect(await screen.findByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'false')
-    expect(screen.queryByTestId('stub-WriteKeysPanel')).toBeNull()
+    expect(JSON.parse((await screen.findByTestId('stub-AgentsAccessPanel')).dataset.permissions!)).toEqual({
+      readClients: true, writeClients: false, readMembers: false, readKeys: false, readConnections: false,
+    })
   })
 
   it('shows an OAuth consent request in Agents & access to an agent writer without Access', async () => {
@@ -666,7 +663,7 @@ describe('<OperationsPage />', () => {
     try {
       render(<OperationsPage permissions={['agents.read', 'agents.write']} />)
       expect(await screen.findByTestId('stub-OAuthConsentPanel')).toBeInTheDocument()
-      expect(screen.getByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'true')
+      expect(JSON.parse(screen.getByTestId('stub-AgentsAccessPanel').dataset.permissions!)).toMatchObject({ readClients: true, writeClients: true })
     } finally {
       window.history.replaceState(null, '', '/')
     }

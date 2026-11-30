@@ -2118,6 +2118,7 @@ export interface ApiResponses {
       "grantable": boolean
       "missingPermissions": string[]
       "name": "read" | "propose" | "test" | "publish" | "operate" | "report"
+      "writes": boolean
     })[]
     "clients": ({
       "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
@@ -2158,6 +2159,7 @@ export interface ApiResponses {
       "missingPermissions": string[]
       "name": "read" | "propose" | "test" | "publish" | "operate" | "report"
       "tools": string[]
+      "writeTools": string[]
     })[]
     "client": {
       "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]

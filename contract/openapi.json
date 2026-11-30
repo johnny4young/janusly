@@ -8271,11 +8271,15 @@
                                       "report"
                                     ],
                                     "type": "string"
+                                  },
+                                  "writes": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
                                   "name",
                                   "grantable",
+                                  "writes",
                                   "missingPermissions"
                                 ],
                                 "type": "object"
@@ -8798,11 +8802,18 @@
                                       "type": "string"
                                     },
                                     "type": "array"
+                                  },
+                                  "writeTools": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
                                   }
                                 },
                                 "required": [
                                   "name",
                                   "tools",
+                                  "writeTools",
                                   "missingPermissions"
                                 ],
                                 "type": "object"

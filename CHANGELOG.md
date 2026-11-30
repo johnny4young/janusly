@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Agents & access lists every actor that is not a person: agent clients and
+  the stdio server operator, Janusly AI with its monthly spend, agent steps
+  that ask for writes, and outbound MCP servers with their tools, how many the
+  AI sees and how many write. Selecting one shows what it may touch in words
+  (what it can read, what it can change only when every write key is on, what
+  it was not granted), the write keys table scoped to it, and, for admins,
+  what it did in the last 24 hours with a link to the audit log filtered to
+  it. Rotate token and Revoke sit on the selected agent client.
+
+- `GET /v1/agent-clients` says which capabilities reach a business write
+  (`writes`), and `GET /v1/agent-clients/{id}` lists each capability's
+  `writeTools`, so a client is read-only or read + write as the server
+  classifies it.
+
+- An agent's `mcp.tool.invoked` audit row names the workflow, run, case,
+  draft or dead letter the call was about (ids only), and a call refused by a
+  rate limit says so in its `phase`. `GET /mcp/connections` counts each
+  connection's tools shown to the AI and its enabled write-side tools.
+
 - The audit trail filters by actor and time window: `GET /audit` and the new
   `GET /v1/audit` take `actor` (an agent client as `agent:<id>`, or
   `ai:janusly` for Janusly AI), `since` and `until`. `GET /v1/audit/activity`

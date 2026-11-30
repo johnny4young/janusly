@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 685.9,
+  "artifactGzipKiB": 693.5,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 635.5
+    "maxGzipKiB": 642.5
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -82,16 +82,16 @@
     "ActivityWorkspace.css": 1.02,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
-    "AgentClientDialogs.js": 3.86,
-    "AgentClientsPanel.css": 1.1,
-    "AgentClientsPanel.js": 3.16,
+    "AgentClientDialogs.js": 3.16,
+    "AgentsAccessPanel.css": 2.47,
+    "AgentsAccessPanel.js": 11.03,
     "AiGuidanceSettingsPanel.js": 1.31,
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,
     "app-workspace.css": 2.85,
     "app-workspace.js": 93.82,
     "AuditLogPanel.css": 0.43,
-    "AuditLogPanel.js": 1.46,
+    "AuditLogPanel.js": 1.64,
     "authoring-contract.js": 1.9,
     "authoring-workspace.css": 2.02,
     "authoring-workspace.js": 38.99,
@@ -99,6 +99,8 @@
     "AuthPolicySettingsPanel.js": 1.73,
     "AutoHealingPendingCard.css": 0.81,
     "AutoHealingPendingCard.js": 2.34,
+    "BudgetMeter.css": 0.47,
+    "BudgetMeter.js": 0.57,
     "BudgetSettingsPanel.js": 3.27,
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
@@ -188,8 +190,6 @@
     "WorkflowRolloutPanel.css": 0.4,
     "WorkflowRolloutPanel.js": 2.9,
     "WorkflowSloPanel.js": 1.22,
-    "WorkflowStatusPageCard.js": 1.19,
-    "WriteKeysPanel.css": 1.13,
-    "WriteKeysPanel.js": 2.84
+    "WorkflowStatusPageCard.js": 1.19
   }
 }

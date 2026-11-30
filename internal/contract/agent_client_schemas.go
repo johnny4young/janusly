@@ -26,8 +26,9 @@ var agentClientList = closedObj(map[string]any{
 	"clients":    arr(agentClient),
 	"nextCursor": nullableString(),
 	"capabilities": arr(closedObj(map[string]any{
-		"name": agentCapability, "grantable": boolT(), "missingPermissions": arr(str()),
-	}, "name", "grantable", "missingPermissions")),
+		// writes: the capability reaches a business write, behind every MCP write key.
+		"name": agentCapability, "grantable": boolT(), "writes": boolT(), "missingPermissions": arr(str()),
+	}, "name", "grantable", "writes", "missingPermissions")),
 	"limits": closedObj(map[string]any{
 		"defaultExpiryDays": intT(), "maxExpiryDays": intT(),
 		"defaultRateLimitPerMinute": intT(), "maxRateLimitPerMinute": intT(),
@@ -37,8 +38,9 @@ var agentClientList = closedObj(map[string]any{
 var agentClientDetail = closedObj(map[string]any{
 	"client": agentClient,
 	"capabilities": arr(closedObj(map[string]any{
-		"name": agentCapability, "tools": arr(str()), "missingPermissions": arr(str()),
-	}, "name", "tools", "missingPermissions")),
+		// writeTools: the tools that are business writes, behind every MCP write key.
+		"name": agentCapability, "tools": arr(str()), "writeTools": arr(str()), "missingPermissions": arr(str()),
+	}, "name", "tools", "writeTools", "missingPermissions")),
 	// Null when the caller could not read the source elsewhere.
 	"recentCalls": nullable(arr(closedObj(map[string]any{
 		"tool": str(), "allowed": boolT(), "at": nullableString(),

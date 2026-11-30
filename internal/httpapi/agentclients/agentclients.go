@@ -23,6 +23,7 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/store"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 func init() {
@@ -150,6 +151,7 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 		missing := agentclient.MissingPermissions([]agentclient.Capability{capability}, held)
 		capabilities = append(capabilities, map[string]any{
 			"name": string(capability), "grantable": held != nil && len(missing) == 0, "missingPermissions": missing,
+			"writes": len(writeTools(agentclient.CeilingTools([]agentclient.Capability{capability}))) > 0,
 		})
 	}
 	return httpkit.OK(map[string]any{
@@ -181,9 +183,9 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 	parsed, _ := agentclient.ParseCapabilities(row.Capabilities)
 	capabilities := make([]map[string]any, 0, len(parsed))
 	for _, capability := range parsed {
-		tools := slices.Sorted(maps.Keys(agentclient.CeilingTools([]agentclient.Capability{capability})))
+		ceiling := agentclient.CeilingTools([]agentclient.Capability{capability})
 		capabilities = append(capabilities, map[string]any{
-			"name": string(capability), "tools": nonNil(tools),
+			"name": string(capability), "tools": nonNil(slices.Sorted(maps.Keys(ceiling))), "writeTools": nonNil(writeTools(ceiling)),
 			"missingPermissions": agentclient.MissingPermissions([]agentclient.Capability{capability}, held),
 		})
 	}
@@ -547,4 +549,16 @@ func nonNil(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+// writeTools lists, sorted, the tools of a ceiling that are business writes.
+func writeTools(ceiling map[string]bool) []string {
+	writes := []string{}
+	for tool := range ceiling {
+		if writegate.MCPWritePermission(tool) != "" {
+			writes = append(writes, tool)
+		}
+	}
+	slices.Sort(writes)
+	return writes
 }

@@ -6,7 +6,7 @@ import { initI18n } from '../i18n'
 import type { SessionContext } from '../identity-context'
 import type { ApiResponse } from '../lib/api-types.generated'
 import { useWorkflowStore } from '../store'
-import { WriteKeysPanel } from './WriteKeysPanel'
+import { useWriteKeys, WriteKeysPanel, type WriteKeysFocus } from './WriteKeysPanel'
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
@@ -59,6 +59,11 @@ function routeApi(routes: Record<string, Route>) {
   })
 }
 
+/** The panel reads nothing itself: the screen reads the keys once and hands them down. */
+function Keys({ focus }: { focus?: WriteKeysFocus }) {
+  return <WriteKeysPanel keys={useWriteKeys(true)} focus={focus} />
+}
+
 const body = (init?: RequestInit) => JSON.parse(String(init?.body)) as Record<string, unknown>
 const row = (kind: string) => screen.findByTestId(`write-keys-row-${kind}`)
 
@@ -71,7 +76,7 @@ beforeEach(() => {
 describe('<WriteKeysPanel />', () => {
   it('shows every key of each kind of write, who holds a missing one, and the result', async () => {
     routeApi({ 'GET /v1/write-keys': () => keys() })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     const mcp = await row('mcp')
     expect(within(mcp).getByTestId('write-keys-server-mcp')).toHaveTextContent('Writes enabled')
@@ -106,7 +111,7 @@ describe('<WriteKeysPanel />', () => {
         client: { ...keys().client, tools: [], result: 'blocked_by_server' },
       }),
     })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('No agent may write')
     expect(screen.getByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator is read-only · JANUSLY_MCP_PERMISSIONS')
@@ -119,13 +124,13 @@ describe('<WriteKeysPanel />', () => {
   it('counts agent clients apart from the server operator', async () => {
     const operator = { writeTools: ['runs.start', 'runs.cancel'], result: 'allowed' as const }
     routeApi({ 'GET /v1/write-keys': () => keys({ mcp: { ...keys().mcp, operator } }) })
-    const { unmount } = render(<WriteKeysPanel />)
+    const { unmount } = render(<Keys />)
     expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('1 agent may write')
     expect(screen.getByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator · 2 write tools')
     unmount()
 
     routeApi({ 'GET /v1/write-keys': () => keys({ mcp: { ...keys().mcp, agents: [], operator } }) })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
     expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator may write')
   })
 
@@ -136,7 +141,7 @@ describe('<WriteKeysPanel />', () => {
       'GET /v1/write-keys': () => keys({ agent: { ...keys().agent, consent: { key: 'ai.agentWriteConsent', on: consented }, result: consented ? 'allowed' : 'blocked_by_consent' } }),
       'POST /org/config': (init) => { posted.push(body(init)); consented = true; return {} },
     })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     fireEvent.click(await screen.findByTestId('write-keys-consent-agent'))
     await waitFor(() => expect(screen.getByTestId('write-keys-result-agent')).toHaveTextContent('Allowed'))
@@ -151,7 +156,7 @@ describe('<WriteKeysPanel />', () => {
     })
     const addToast = vi.fn()
     useWorkflowStore.setState({ addToast })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     fireEvent.click(await screen.findByTestId('write-keys-consent-mcp'))
     await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.any(String), 'error'))
@@ -161,7 +166,7 @@ describe('<WriteKeysPanel />', () => {
   it('shows consents read-only to a viewer who cannot change them', async () => {
     signIn(['agents.read'])
     routeApi({ 'GET /v1/write-keys': () => keys() })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     const consent = await screen.findByTestId('write-keys-consent-agent')
     expect(consent.tagName).toBe('DIV')
@@ -183,7 +188,7 @@ describe('<WriteKeysPanel />', () => {
         return { tools: listed }
       },
     })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     fireEvent.click(await screen.findByTestId('write-keys-approval-edit'))
     const reads = () => vi.mocked(api).mock.calls.filter(([path, init]) => path === '/v1/write-keys' && !init?.method).length
@@ -216,7 +221,7 @@ describe('<WriteKeysPanel />', () => {
     })
     const addToast = vi.fn()
     useWorkflowStore.setState({ addToast })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     fireEvent.click(await screen.findByTestId('write-keys-approval-edit'))
     await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.any(String), 'error'))
@@ -234,18 +239,49 @@ describe('<WriteKeysPanel />', () => {
 
   it('renders nothing for a viewer the server refuses', async () => {
     routeApi({ 'GET /v1/write-keys': () => { throw new ApiError('Forbidden', { statusCode: 403 }) } })
-    const { container } = render(<WriteKeysPanel />)
+    const { container } = render(<Keys />)
     await waitFor(() => expect(container).toBeEmptyDOMElement())
   })
 
   it('offers a retry when the keys cannot be read', async () => {
     let fail = true
     routeApi({ 'GET /v1/write-keys': () => { if (fail) throw new ApiError('Down', { statusCode: 503 }); return keys() } })
-    render(<WriteKeysPanel />)
+    render(<Keys />)
 
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('write-keys-row-mcp')).toBeInTheDocument()
+  })
+
+  it('scopes a row to the focused agent, server operator or outbound server', async () => {
+    routeApi({ 'GET /v1/write-keys': () => keys({ mcp: { ...keys().mcp, operator: { writeTools: [], result: 'blocked_by_ceiling', setting: 'JANUSLY_MCP_PERMISSIONS' } } }) })
+    const { rerender } = render(<Keys focus={{ kind: 'mcp', agent: { id: 'a2', name: 'support-bot' } }} />)
+    let mcp = await row('mcp')
+    expect(mcp).toHaveAttribute('data-focused', 'true')
+    expect(mcp).toHaveTextContent('What support-bot does')
+    expect(within(mcp).getByTestId('write-keys-actor-mcp')).toHaveTextContent('No write tool in its ceiling')
+    expect(within(mcp).getByTestId('write-keys-result-mcp')).toHaveTextContent('Not granted')
+    expect(screen.getByTestId('write-keys-row-agent')).not.toHaveAttribute('data-focused')
+
+    rerender(<Keys focus={{ kind: 'mcp', agent: { id: 'a1', name: 'ops-claude' } }} />)
+    mcp = await row('mcp')
+    expect(within(mcp).getByTestId('write-keys-actor-mcp')).toHaveTextContent("In this agent's ceiling2 write tools")
+    expect(within(mcp).getByTestId('write-keys-result-mcp')).toHaveTextContent('Allowed')
+
+    rerender(<Keys focus={{ kind: 'mcp' }} />)
+    expect(within(await row('mcp')).getByTestId('write-keys-result-mcp')).toHaveTextContent('Not granted')
+
+    rerender(<Keys focus={{ kind: 'client', connection: 'linear' }} />)
+    const client = await row('client')
+    expect(client).toHaveTextContent('Tools on linear')
+    expect(within(client).getByTestId('write-keys-actor-client')).toHaveTextContent('No write-side tool enabled')
+    expect(within(client).getByTestId('write-keys-result-client')).toHaveTextContent('Blocked by server')
+  })
+
+  it('reads a server with no write tool as not granted once the server and organization keys are on', async () => {
+    routeApi({ 'GET /v1/write-keys': () => keys({ client: { ...keys().client, server: { on: true }, result: 'allowed' } }) })
+    render(<Keys focus={{ kind: 'client', connection: 'linear' }} />)
+    expect(within(await row('client')).getByTestId('write-keys-result-client')).toHaveTextContent('Not granted')
   })
 })

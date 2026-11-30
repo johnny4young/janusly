@@ -415,14 +415,22 @@ user-facing name for credentials and external services, while the existing `inte
 identifier remains compatible with saved deep links. The canonical Connections
 inventory stays list-first with a separate add dialog; Settings links to it
 rather than duplicating the secret form. Agents & access mounts
-`WriteKeysPanel` behind `org.config.write` and `AgentClientsPanel` behind
-`agents.read`, both lazy from `OperationsPage`. The write keys table reads
+`AgentsAccessPanel` lazily from `OperationsPage`: a roster of every actor that
+is not a person (agent clients and the stdio operator behind `agents.read`,
+Janusly AI, agent steps behind `org.config.write`, outbound MCP servers behind
+`mcp.connections.read`) beside the selected actor's detail in
+`AgentsAccessDetail`. The detail says what the actor may touch in words, mounts
+`WriteKeysPanel` with a `focus` that scopes the actor's row to it, and, for an
+admin, reads its last 24 hours from `GET /v1/audit/activity` and `GET /v1/audit`;
+"Open the audit log" hands the actor to `AuditLogPanel` through
+`audit-filter-bus`. The area widens the content measure while it is open, and the
+write keys table stacks by container width. The write keys table reads
 `GET /v1/write-keys` and refreshes on organization config, agent client, MCP and
 workflow changes; an organization consent switch posts to `/org/config`, and
 the always-ask-a-person row edits the tool approval policy one tool at a time
 through `/org/tool-approval-policy`. Server keys stay read-only. The agent
-clients panel's create, token and detail
-views live in a second chunk that loads when one opens. An issued token stays
+client create and token dialogs live in a second chunk that loads when one
+opens. An issued token stays
 in the panel's state while its dialog is open and is copied only through the
 Clipboard API; the issuing requests carry a private abort signal so request
 dedup never holds their response. Focused areas expose their own heading,

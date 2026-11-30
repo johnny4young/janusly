@@ -79,8 +79,7 @@ const RecentAlertsCard = lazy(() => import('./RecentAlertsCard').then(module => 
 const McpConnectionsPanel = lazy(() => import('./McpConnectionsPanel').then(module => ({ default: module.McpConnectionsPanel })))
 const SlackInteractionsPanel = lazy(() => import('./SlackInteractionsPanel').then(module => ({ default: module.SlackInteractionsPanel })))
 const ExternalRuntimePanel = lazy(() => import('./ExternalRuntimePanel').then(module => ({ default: module.ExternalRuntimePanel })))
-const WriteKeysPanel = lazy(() => import('./WriteKeysPanel').then(module => ({ default: module.WriteKeysPanel })))
-const AgentClientsPanel = lazy(() => import('./AgentClientsPanel').then(module => ({ default: module.AgentClientsPanel })))
+const AgentsAccessPanel = lazy(() => import('./AgentsAccessPanel').then(module => ({ default: module.AgentsAccessPanel })))
 
 /** Public ``/health`` rate-limiter payload — matches
  *  the public rate-limiter health response from ``internal/ratelimit``
@@ -518,13 +517,15 @@ function AgentsSection({ permissions }: { permissions?: readonly string[] }) {
   return (
     <>
       {location.search.includes('oauth_request') && <OAuthConsentPanel />}
-      {hasPermission(permissions, 'org.config.write') && <WriteKeysPanel />}
-      {hasPermission(permissions, 'agents.read') && (
-        <AgentClientsPanel
-          canWrite={hasPermission(permissions, 'agents.write')}
-          canReadMembers={hasPermission(permissions, 'members.read')}
-        />
-      )}
+      <AgentsAccessPanel
+        permissions={{
+          readClients: hasPermission(permissions, 'agents.read'),
+          writeClients: hasPermission(permissions, 'agents.write'),
+          readMembers: hasPermission(permissions, 'members.read'),
+          readKeys: hasPermission(permissions, 'org.config.write'),
+          readConnections: hasPermission(permissions, 'mcp.connections.read'),
+        }}
+      />
     </>
   )
 }
