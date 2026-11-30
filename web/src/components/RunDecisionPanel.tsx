@@ -28,6 +28,7 @@ import type { RunMap } from '../run-map'
 import {
   getRunWaitingInfo,
   getToolApprovalRequest,
+  readHumanFormWaiting,
   type RunWaitKind,
   type RunWaitingInfo,
   type ToolApprovalDecision,
@@ -80,7 +81,7 @@ export const RunDecisionPanel = memo(function RunDecisionPanel({ runId, nodes, .
           <ActorGlyph actor={watchers[0]!.actor} size="sm" />
           <span>
             {watchers.map(watcher => (
-              <span key={watcher.name}>
+              <span key={watcher.id}>
                 <b className="we-run-decision__agent">{watcher.name}</b>{' '}
                 {t('runDecision.watcherReads', { count: watcher.reads })}{' '}
               </span>
@@ -165,7 +166,7 @@ function useDecisionRead(approvalId: string | null, refreshKey: string): Decisio
       `/v1/needs-you/tool-approvals/${encodeURIComponent(approvalId)}`,
       undefined,
       { signal: controller.signal, guard: isGetNeedsYouToolApprovalsApprovalIdResponse },
-    ).then(setRead, () => undefined)
+    ).then(setRead, () => { if (!controller.signal.aborted) setRead(null) })
     return () => controller.abort()
   }, [approvalId, refreshKey])
   return read?.approval.id === approvalId ? read : null
@@ -216,7 +217,8 @@ function Actions({ node, waiting, request, detail, userId, canStartRuns, onAppro
   if (!canStartRuns || waiting.kind === 'subworkflow') {
     return <p className="we-run-decision__note">{t('rightPanel.runs.waitAutomatic')}</p>
   }
-  const form = waiting.kind === 'human_form'
+  // A form without its schema or resume token falls back to a plain resume.
+  const form = waiting.kind === 'human_form' && readHumanFormWaiting(node) !== null
   return (
     <div className="we-run-decision__actions">
       <Button
@@ -301,7 +303,9 @@ function Trail({ request, detail, userId }: { request: ToolApprovalRequest; deta
   const approvers = detail.approvers?.map(named)
   const deciders = approvers && approvers.length > 0
     ? t('runDecision.trail.waitingFor', { names: formatList(approvers, 'disjunction') })
-    : t('runDecision.trail.waitingForCount', { count: request.eligibleApprovers ?? 0 })
+    : request.eligibleApprovers === null
+      ? t('runDecision.trail.waitingForSomeone')
+      : t('runDecision.trail.waitingForCount', { count: request.eligibleApprovers })
   // The viewer's own exclusion is the note under the actions.
   const excluded = detail.excluded
     .filter(entry => entry.actor.id === null || entry.actor.id !== userId)
@@ -396,7 +400,7 @@ function WriteAttempts({ lease }: { lease: WriteLease }) {
   )
 }
 
-type Watcher = { name: string; actor: Actor; reads: number }
+type Watcher = { id: string; name: string; actor: Actor; reads: number }
 
 /** Agent clients that only read the run, as the Timeline's watching lanes count them. */
 function watchingAgents(activity: ReturnType<typeof useRunActivity>, userId: string | null, t: Translate): Watcher[] {
@@ -409,7 +413,7 @@ function watchingAgents(activity: ReturnType<typeof useRunActivity>, userId: str
       continue
     }
     const actor = actorFromRunView(entry.actor, userId, t)
-    const watcher = byAgent.get(id) ?? { name: actorName(actor, t), actor, reads: 0 }
+    const watcher = byAgent.get(id) ?? { id, name: actorName(actor, t), actor, reads: 0 }
     watcher.reads += 1
     byAgent.set(id, watcher)
   }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
@@ -160,5 +160,45 @@ describe('<RunDecisionPanel />', () => {
     expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Esperando a una de las 3 personas que pueden decidir')
     expect(screen.getByTestId('waiting-step-refund')).toHaveTextContent('Esta ejecución espera en el paso Refund')
     expect(screen.getByTestId('waiting-step-refund')).toHaveTextContent('llevan el paso por su ruta de error')
+  })
+
+  it('resumes a form wait it cannot open as a form', () => {
+    serve()
+    const form: RunNode = { nodeId: 'intake', status: 'waiting', stateJson: { waiting: { reason: 'Waiting for form submission' } } }
+    const onApproveNode = renderPanel({ nodes: [form] })
+    fireEvent.click(screen.getByRole('button', { name: 'Resume intake' }))
+    expect(onApproveNode).toHaveBeenCalledWith('intake')
+  })
+
+  it('says a person can decide without a count when the request has none', async () => {
+    serve(decision({ approvers: null }))
+    const waiting = node.stateJson?.waiting as Record<string, unknown>
+    renderPanel({ nodes: [{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: undefined } } }] })
+    expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Waiting for a person who can decide')
+  })
+
+  it('drops a stale decision read when the next read fails', async () => {
+    serve()
+    const props = { runId: 'run-1', userId: 'viewer', canStartRuns: true, onApproveNode: vi.fn(), onOpenForm: vi.fn() }
+    const { rerender } = render(<RunDecisionPanel {...props} nodes={[node]} />)
+    await screen.findByText('How it got here')
+
+    serve(new Error('offline'))
+    const waiting = node.stateJson?.waiting as Record<string, unknown>
+    rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: 2 } } }]} />)
+    await waitFor(() => expect(screen.queryByText('How it got here')).not.toBeInTheDocument())
+  })
+
+  it('keeps two watching agents with the same name apart', async () => {
+    const twins = { entries: [
+      { id: 'c1', kind: 'mcp_call', at: null, actor: { kind: 'agent', id: 'agent:a', name: 'claude-code' }, tool: 'runs.get', write: false, allowed: true, askedBy: null, mode: null },
+      { id: 'c2', kind: 'mcp_call', at: null, actor: { kind: 'agent', id: 'agent:b', name: 'claude-code' }, tool: 'runs.get', write: false, allowed: true, askedBy: null, mode: null },
+    ], truncated: false }
+    vi.mocked(api).mockImplementation(async (path: string) => path.endsWith('/activity') ? twins : path.endsWith('/map') ? runMap : decision())
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    renderPanel({ runId: 'run-twins' })
+    expect(await screen.findByTestId('run-decision-watchers')).toHaveTextContent('claude-code read this run once. claude-code read this run once.')
+    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+    errors.mockRestore()
   })
 })

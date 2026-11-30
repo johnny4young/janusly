@@ -249,10 +249,12 @@ func TestRunMapNamesWhoStartedTheRunAndTheVersionItRuns(t *testing.T) {
 	}
 	exec(`INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json, created_by) VALUES ($1, $2, $3, 7, '{}', $4)`,
 		"ver-"+suffix, h.org, "wf-"+suffix, saver)
-	ingested, manual := "run-ingest-"+suffix, "run-manual-"+suffix
+	ingested, manual, purged := "run-ingest-"+suffix, "run-manual-"+suffix, "run-purged-"+suffix
 	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, created_by, trigger_kind) VALUES
-		($1, $2, $3, $4, 'running', $5, 'webhook_received'), ($6, $2, 'ad-hoc', $4, 'running', $5, NULL)`,
-		ingested, h.org, "ver-"+suffix, "wf-"+suffix, starter, manual)
+		($1, $2, $3, $4, 'running', $5, 'webhook_received'), ($6, $2, 'ad-hoc', $4, 'running', $5, NULL),
+		($7, $2, 'ad-hoc', $4, 'running', $5, 'webhook_received')`,
+		ingested, h.org, "ver-"+suffix, "wf-"+suffix, starter, manual, purged)
+	exec(`INSERT INTO run_actors (run_id, node_id, role, actor) VALUES ($1, '', 'service', 'service-token:abcd1234')`, purged)
 	exec(`INSERT INTO run_events (id, run_id, org_id, type, payload, actor) VALUES ($1, $2, $3, 'run.started', '{}', 'service-token:abcd1234')`,
 		"start-"+suffix, ingested, h.org)
 
@@ -275,5 +277,8 @@ func TestRunMapNamesWhoStartedTheRunAndTheVersionItRuns(t *testing.T) {
 	got = run(manual)
 	if by := got["startedBy"].(map[string]any); by["kind"] != "person" || by["id"] != starter || got["version"] != nil || got["triggerKind"] != nil {
 		t.Fatalf("a run without a run.started event credits its creator and has no saved version: %v", got)
+	}
+	if by := run(purged)["startedBy"].(map[string]any); by["kind"] != "system" || by["id"] != "service-token" {
+		t.Fatalf("once retention purges run.started, a service token's run still names the token, not its caller: %v", by)
 	}
 }

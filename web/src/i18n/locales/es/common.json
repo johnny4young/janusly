@@ -3470,6 +3470,7 @@
   "runDecision.trail.waitingFor": "Esperando a {{names}}",
   "runDecision.trail.waitingForCount_one": "Esperando a la única persona que puede decidir",
   "runDecision.trail.waitingForCount_other": "Esperando a una de las {{count}} personas que pueden decidir",
+  "runDecision.trail.waitingForSomeone": "Esperando a una persona que pueda decidir",
   "runDecision.trail.excludedOne": "no {{name}}: {{reason}}",
   "runDecision.trail.then": "Después la llamada se ejecuta una vez, sin cambios",
   "runDecision.trail.ifDenied.run_fails": "un rechazo o el vencimiento hacen fallar el paso, sin reintento",
