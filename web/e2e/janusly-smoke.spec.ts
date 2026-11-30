@@ -642,7 +642,6 @@ for (const locale of ['en', 'es'] as const) {
     await expect(health).toContainText(locale === 'en' ? 'No evidence yet' : 'Aún sin evidencia')
     await expect(page.getByTestId('recovery-lab-entry')).toBeVisible()
     await expect(page.getByTestId('home-priority-inbox')).toBeHidden()
-    await expect(page.getByTestId('home-active-work')).toBeHidden()
     await expect(page.getByTestId('recovery-center-greeting').locator('..')).not.toContainText('Recovery posture is clean')
     if (locale === 'es') await page.setViewportSize({ width: 390, height: 844 })
     await page.screenshot({ path: test.info().outputPath(`home-no-evidence-${locale}.png`), animations: 'disabled' })
@@ -669,7 +668,7 @@ for (const locale of ['en', 'es'] as const) {
     // Validation evidence never becomes a successful production sample.
     await expect(health).not.toContainText(locale === 'en' ? 'On track' : 'Todo encaminado')
     await expect(page.getByTestId('recovery-lab-entry')).toBeHidden()
-    await expect(page.getByTestId('home-priority-inbox')).toBeVisible()
+    await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
 
     // The first failed production run is evidence of failure, not an empty sample.
     const start = await request.post(`${API_URL}/start`, { headers: headers(orgId), data: { workflow: {

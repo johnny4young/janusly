@@ -233,7 +233,7 @@ for (const contract of LOCALES) {
       localStorage.removeItem('janusly:recovery:hideIntro')
     }, historyOrgId)
     await page.reload()
-    await expect(page.getByTestId('home-today')).toBeVisible()
+    await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
     await expect(labEntry).toBeHidden()
     expect(await page.evaluate(() => localStorage.getItem('janusly:recovery:hideIntro'))).toBeNull()
 

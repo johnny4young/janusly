@@ -25,19 +25,23 @@ export function ShellSidebar({
   permissions,
   needsYouCount,
   onOpenTab,
+  footer,
 }: {
   activeTab: ActiveTab
   permissions: readonly string[]
   /** Decisions waiting on the viewer, shown on Home in place of its shortcut. */
   needsYouCount: number | null
   onOpenTab: (tab: ActiveTab) => void
+  /** Destination-specific content pinned under the list. */
+  footer?: ReactNode
 }) {
   const { t } = useT()
   const countId = useId()
   const current = workspaceDestinationForTab(activeTab)
 
   return (
-    <nav className="shell-sidebar" aria-label={t('sidebar.workspaceViews')}>
+    <div className="shell-sidebar">
+      <nav aria-label={t('sidebar.workspaceViews')}>
       <ul className="shell-sidebar__list">
         {WORKSPACE_DESTINATION_DEFINITIONS.filter((destination) => canOpenWorkspaceDestination(destination.id, permissions)).map((destination) => {
           const label = t(destination.labelKey)
@@ -74,6 +78,8 @@ export function ShellSidebar({
           )
         })}
       </ul>
-    </nav>
+      </nav>
+      {footer}
+    </div>
   )
 }

@@ -38,7 +38,7 @@ test('Home raises an AI budget banner only at the warning threshold', async ({ p
   const budgetRead = page.waitForResponse('**/billing/budget**')
   await page.goto('/')
   await budgetRead
-  await expect(page.getByTestId('home-today')).toBeVisible()
+  await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
   await expect(page.getByTestId('home-budget-banner')).toHaveCount(0)
 
   envelope = budgetEnvelope

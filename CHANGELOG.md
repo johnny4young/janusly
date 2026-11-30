@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Home is a decision inbox. It leads with how many decisions wait on you and
+  which approvals expire in under 30 minutes, then lists them in one place:
+  filters for Approvals, Agent drafts, Handoffs and Forms with their counts,
+  "Closing soon" with each deadline ring and "No deadline" oldest first. Pick a
+  decision (J and K move through the list) to see it beside the list with one
+  button to where it is decided, and the footer counts what was decided today
+  by you and by others. Ask Janusly opens the operator panel from the hero;
+  failures to recover stay under Act now and workspace health below them. The
+  sidebar shows who is working now: active agents with their last call or
+  read-only, and the runs in flight. The Today strip, the Active work card and
+  the top bar's "N need you" chip on Home are gone.
+
 - The Builder uses the full width: the sidebar and the Local mode card are gone,
   and the top bar reads "Workflows › name" with a chip for what the canvas holds
   ("Draft · v4 + 3 proposed changes") and the actions Validate, Test draft ·

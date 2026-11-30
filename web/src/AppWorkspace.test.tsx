@@ -19,7 +19,12 @@ vi.mock('./components/WorkflowReadinessBadge', () => ({
   useWorkflowReadiness: () => ({ result: null, loading: false, error: false }),
 }))
 const needsYou = vi.hoisted(() => ({ count: null as number | null }))
-vi.mock('./hooks/useNeedsYouCount', () => ({ useNeedsYouCount: () => needsYou.count }))
+vi.mock('./hooks/useNeedsYou', () => ({
+  useNeedsYou: () => needsYou.count === null
+    ? { status: 'loading', inbox: null }
+    : { status: 'ready', inbox: { items: Array.from({ length: needsYou.count }, (_, i) => ({ id: `d${i}` })), decidedToday: { since: '', byYou: 0, byOthers: 0 } } },
+  needsYouCount: (read: { status: string; inbox: { items: unknown[] } | null }) => read.inbox?.items.length ?? null,
+}))
 
 function renderWorkspace(activeTab: ActiveTab, onOpenTab = vi.fn(), extra: Record<string, unknown> = {}) {
   const props = {
@@ -102,6 +107,14 @@ describe('<AppWorkspace /> chrome', () => {
     expect(screen.getByTestId('shell-nav-home')).toHaveAccessibleDescription('6 need you')
     fireEvent.click(chip)
     expect(onOpenTab).toHaveBeenCalledWith('home')
+    needsYou.count = null
+  })
+
+  it('leaves the count to the sidebar and the hero on Home, without the top bar chip', () => {
+    needsYou.count = 6
+    renderWorkspace('home', vi.fn(), { permissions: ['workflows.read', 'recovery.read'] })
+    expect(screen.queryByTestId('top-bar-needs-you')).toBeNull()
+    expect(screen.getByTestId('shell-nav-home-count')).toHaveTextContent('6')
     needsYou.count = null
   })
 })

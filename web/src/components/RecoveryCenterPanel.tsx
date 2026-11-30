@@ -42,14 +42,12 @@ import {
   computeLongestOpenDowntime,
   computeStreaks,
   decodeOperatorBrief,
-  listActiveRuns,
   presentOperatorBrief,
   readDisplayName,
   readHealthScore,
   homeEvidenceStatus,
   HOME_EVIDENCE_STALE_MS,
   shouldShowOnboarding,
-  summarizeRunsToday,
   type HeatmapDay,
   type OperatorWins,
   type OperatorBrief,
@@ -67,6 +65,7 @@ import {
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { isGetOperationsBriefResponse } from '../lib/api-guards/operations/GetOperationsBrief'
 import { MalformedResponseError } from '../lib/malformed-response'
+import { NEEDS_YOU_LOADING, type NeedsYouRead } from '../hooks/useNeedsYou'
 
 const RECOVERY_CENTER_TAGS = [PLATFORM_TAG, 'recovery', 'runs', 'dlq', 'auto-healing', 'campaigns'] as const
 const EMPTY_HEATMAP: HeatmapDay[] = []
@@ -82,6 +81,8 @@ export type RecoveryCenterPanelProps = {
   onOpenRun: (runId: string, targetTab?: ActiveTab) => void | Promise<void>
   onOpenRecoveryQueue: (deadLetterId?: string) => void
   onStartRecoveryDrill?: () => void | Promise<void>
+  /** The viewer's decisions, read once by the shell for its count and this inbox. */
+  needsYou?: NeedsYouRead
 }
 
 type OrgSnapshot<T> = {
@@ -541,7 +542,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     () => props.runNodes.filter((node) => node.status === 'waiting'),
     [props.runNodes],
   )
-  const approvalsPending = Math.max(waitingNodes.length, metrics?.approvalsPending.value ?? 0)
   const heatmapCells = useMemo(
     () => nowMs === null ? [] : buildHeatmapCells(heatmap, 90, nowMs),
     [heatmap, nowMs],
@@ -589,7 +589,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     hour: currentHour,
     displayName: readDisplayName(user),
     openFailures: openFailureCount,
-    pendingApprovals: waitingNodes.length,
     healthScore,
     evidenceStatus: metricsStatus,
     semanticOutcomePosture,
@@ -598,7 +597,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     currentHour,
     user,
     openFailureCount,
-    waitingNodes.length,
     healthScore,
     metricsStatus,
     semanticOutcomePosture,
@@ -611,15 +609,15 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     [operatorBrief, i18n.language],
   )
   /* oxlint-enable react/exhaustive-deps */
-  const allActiveRuns = useMemo(
-    () => listActiveRuns(props.runs, props.runs.length),
-    [props.runs],
-  )
-  const activeRuns = allActiveRuns.slice(0, 3)
-  const runsToday = useMemo(
-    () => props.canReadRuns && nowMs !== null ? summarizeRunsToday(props.runs, nowMs) : null,
-    [nowMs, props.canReadRuns, props.runs],
-  )
+  const needsYou = props.needsYou ?? NEEDS_YOU_LOADING
+  const decisions = needsYou.status === 'ready' ? needsYou.inbox.items : null
+  // The inbox already lists approvals and patches awaiting a person, so the brief keeps the rest.
+  const actNow = useMemo(() => {
+    if (!decisions) return recommendedActions
+    const patches = new Set(decisions.flatMap((item) => item.kind === 'recovery_patch' ? [item.id] : []))
+    return recommendedActions.filter((action) => action.kind !== 'run_approval'
+      && !(action.target.kind === 'recovery_case' && patches.has(action.target.id)))
+  }, [decisions, recommendedActions])
   const handleRecommendedAction = useCallback((action: RecommendedAction) => {
     const { target } = action
     if (target.destination === 'recoveryCase') {
@@ -652,16 +650,16 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   }, [onOpenTab])
 
   return {
-    activeRuns, allActiveRuns, allClear, allClearDowntimeOverride, approvalsPending, bumpPlatformVersion,
-    celebrationTrigger, dismissIntro, greeting, handleRecommendedAction,
+    actNow, allClear, allClearDowntimeOverride, bumpPlatformVersion,
+    celebrationTrigger, dismissIntro, displayName: readDisplayName(user), greeting, handleRecommendedAction,
     healthScore, longestOpen, memoryPurgeCountdownLabel,
     metrics, metricsError, metricsLoading, metricsStatus, nowMs,
     onOpenActivity: () => props.onOpenTab('runs'), onOpenMemoryGovernance: openMemoryGovernance,
-    onOpenRecoveryQueue: props.onOpenRecoveryQueue,
+    needsYou, onOpenRecoveryCase: props.onOpenRecoveryCase, onOpenRecoveryQueue: props.onOpenRecoveryQueue,
     onOpenRun: (runId: string) => props.onOpenRun(runId, 'runs'), onOpenTab: props.onOpenTab,
     onStartRecoveryDrill: props.onStartRecoveryDrill, openDeadLetters, openFailureCount,
     operatorBriefStatus, operatorBriefWarnings: operatorBrief?.warnings ?? [], operatorWins,
-    recommendedActions, recoveryClearEligible, runsToday, showOnboarding, streak,
+    recoveryClearEligible, showOnboarding, streak, userId: resolvedUserId,
   }
 }
 

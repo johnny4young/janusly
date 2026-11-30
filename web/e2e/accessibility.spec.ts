@@ -69,12 +69,11 @@ test('Home and its primary Activity path meet the accessibility floor', async ({
   // An empty workspace opens on Recovery Lab; dismissing it reveals the action workspace.
   await labEntry.getByRole('button', { name: 'Dismiss the Recovery Lab introduction', exact: true }).click()
   await expect(labEntry).toBeHidden()
-  const activeWork = page.getByTestId('home-active-work')
-  await expect(activeWork).toBeVisible()
+  await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
   await expectNoBlockingAccessibilityViolations(page, 'Home')
   await capture(page.locator('.workspace-main'), 'accessibility-en-home')
 
-  await activeWork.getByRole('button', { name: 'Activity', exact: true }).click()
+  await page.getByTestId('shell-nav-activity').click()
   await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Recent activity' })).toBeVisible()
   await expectNoBlockingAccessibilityViolations(page, 'Activity')

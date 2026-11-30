@@ -36,7 +36,6 @@ const LOCALES = [
     connections: 'Connections',
     aiConfiguration: 'AI configuration',
     automation: 'Automation and patterns',
-    homeKicker: 'Home',
     emptyActivity: 'No activity yet',
   },
   {
@@ -58,7 +57,6 @@ const LOCALES = [
     connections: 'Conexiones',
     aiConfiguration: 'Configuración de IA',
     automation: 'Automatización y patrones',
-    homeKicker: 'Inicio',
     emptyActivity: 'Aún no hay actividad',
   },
 ] as const
@@ -231,10 +229,9 @@ for (const locale of LOCALES) {
     await page.goto('/')
 
     const shell = page.locator('.app-shell')
-    const sidebar = page.locator('.shell-sidebar')
-    await expect(
-      page.locator('.we-recovery-center-hero .section-kicker'),
-    ).toHaveText(locale.homeKicker)
+    // The destination list; Home pins its Working now card below it.
+    const sidebar = page.locator('.shell-sidebar nav')
+    await expect(page.getByTestId('recovery-center-greeting')).toBeVisible()
     for (const destination of [
       locale.home,
       locale.workflows,
@@ -252,7 +249,7 @@ for (const locale of LOCALES) {
     await expect(sidebar.getByRole('searchbox')).toHaveCount(0)
     await expectReadablePrimaryText(sidebar.locator('.shell-sidebar__label'))
     await expectReadablePrimaryText(page.locator(
-      '.we-recovery-center-hero__copy, .we-home-workspace button, .we-home-workspace p',
+      '.we-recovery-center-hero__copy, .we-home-grid button, .we-home-grid p',
     ))
     await expectAccessible(page, `${locale.locale} Home task space`)
     await capture(
