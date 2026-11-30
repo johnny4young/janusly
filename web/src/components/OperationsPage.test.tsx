@@ -132,7 +132,7 @@ function dottedSections(): Array<string | undefined> {
 }
 
 function contentCards(container: HTMLElement): Element[] {
-  return Array.from(container.querySelector('.we-operations-page__content')!.children)
+  return Array.from(container.querySelector('.we-operations-page__content')!.children).filter((child) => child.tagName !== 'H3')
 }
 
 async function openInfrastructureSettings(): Promise<void> {
@@ -219,7 +219,10 @@ describe('<OperationsPage />', () => {
     expect(screen.queryByText(/Find a setting/)).toBeNull()
     expect(screen.queryByText(/Workspace configuration/)).toBeNull()
     expect(screen.queryByLabelText('Search settings…')).toBeNull()
-    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+    // The open section keeps a heading for heading navigation, hidden because the bar shows its name.
+    const headings = screen.getAllByRole('heading', { level: 3 })
+    expect(headings.map((heading) => heading.textContent)).toEqual(['Organization'])
+    expect(headings[0]).toHaveClass('we-sr-only')
     // The shell reads no per-area counts; only an opened section fetches its own data.
     const paths = vi.mocked(api).mock.calls.map(([path]) => path)
     for (const areaRead of ['/alerts/policies', '/dlq/clusters', '/org/roles', '/org/config', '/credentials', '/mcp/connections']) {
@@ -711,6 +714,17 @@ describe('<OperationsPage />', () => {
     rerender(<OperationsPage permissions={['mcp.connections.read', 'workflows.read']} />)
     expect(await screen.findByTestId('settings-entry-marketplace')).toBeInTheDocument()
     expect(screen.queryByTestId('settings-entry-credentials')).toBeNull()
+  })
+
+  it('keeps Tools reachable from Connections for a viewer who holds only workflows.read there', async () => {
+    window.history.replaceState(null, '', '#/operations/integrations')
+    stubApiByPath({ '/recovery/metrics': healthyMetrics, '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={['recovery.read', 'workflows.read']} />)
+
+    expect(await screen.findByTestId('settings-entry-marketplace')).toBeInTheDocument()
+    expect(currentSections()).toEqual(['integrations'])
+    expect(contentCards(document.body).map((card) => card.getAttribute('data-testid'))).toEqual(['settings-entry-marketplace'])
   })
 
   it('separates organization policy from access and marks each opened section on the bar', async () => {

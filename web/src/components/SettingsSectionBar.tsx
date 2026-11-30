@@ -40,7 +40,7 @@ export function SettingsSectionBar({
       bar.removeEventListener('scroll', mark)
       resize?.disconnect()
     }
-  }, [active])
+  }, [active, sections.length])
 
   if (sections.length === 0) return null
   return (

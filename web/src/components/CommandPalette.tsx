@@ -51,6 +51,7 @@ import { formatStatusLabel } from '../constants'
 import { parseRunQuery, workflowSlug } from '../lib/run-query'
 import type { RunSummary } from '../types'
 import { listOpenSettingsSections } from '../settings-sections'
+import { TAB_PERMISSION } from '../tab-permissions'
 import { requestOperationsSection } from './operations-section-bus'
 import { PaletteRunFilters, formatRunTime, runRequestFor, usePaletteRunResults } from './CommandPaletteRuns'
 import './CommandPalette.css'
@@ -185,6 +186,8 @@ function buildCommands(
       labelKey: `operations.section.${section}.label`,
       icon: <Gauge size={14} />,
       group: 'settings',
+      // The jump lands on the Settings tab, so it needs that tab's permission too.
+      permission: TAB_PERMISSION.operations,
       run: ({ openTab }) => {
         requestOperationsSection(section)
         openTab('operations')

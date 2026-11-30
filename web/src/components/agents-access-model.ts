@@ -189,7 +189,7 @@ export function stepsSummary(keys: WriteKeys): StepsSummary {
 
 /** Plain verbs for the server's write tools, in the order "Can change" lists them. */
 const WRITE_VERBS = [
-  ['saveWorkflows', ['workflows.save', 'drafts.save']],
+  ['saveWorkflows', ['workflows.save']],
   ['publishWorkflows', ['workflows.publish']],
   ['startRuns', ['runs.start']],
   ['cancelRuns', ['runs.cancel']],
@@ -202,15 +202,17 @@ const WRITE_VERBS = [
 
 export type WriteVerb = typeof WRITE_VERBS[number][0]
 
-/** Write tools grouped under one verb each; a tool no verb covers stays by its exact id. */
+/** Write tools grouped under one verb each; a tool no verb fully covers stays by its exact id. */
 export type WriteGroup = { verb: WriteVerb | null; tools: string[] }
 
 export function writeGroups(tools: readonly string[]): WriteGroup[] {
   const left = new Set(tools)
   const groups: WriteGroup[] = []
   for (const [verb, members] of WRITE_VERBS) {
-    const held = members.filter((tool) => left.delete(tool))
-    if (held.length > 0) groups.push({ verb, tools: held })
+    // A verb names its whole group, so it only stands for tools the actor holds all of.
+    if (!members.every((tool) => left.has(tool))) continue
+    for (const tool of members) left.delete(tool)
+    groups.push({ verb, tools: [...members] })
   }
   return [...groups, ...[...left].sort().map((tool) => ({ verb: null, tools: [tool] }))]
 }

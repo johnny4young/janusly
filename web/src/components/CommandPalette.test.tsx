@@ -135,6 +135,13 @@ describe('<CommandPalette /> effective permissions', () => {
     expect(openTab).toHaveBeenCalledWith('operations')
   })
 
+  it('offers no Settings section when the viewer cannot open the Settings tab', () => {
+    render(<CommandPalette {...props({ permissions: ['credentials.read', 'members.read'] })} />)
+
+    expect(screen.queryByRole('option', { name: /^Connections/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /^Access/ })).toBeNull()
+  })
+
   it('keeps four destinations first-class while retaining permitted deep jumps', () => {
     render(<CommandPalette {...props({
       permissions: [

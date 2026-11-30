@@ -62,6 +62,7 @@ const AiStudioPanel = lazy(() => panelLoaders['ai-studio']().then((m) => ({ defa
 const AuthoringPanel = lazy(() => panelLoaders.inspector().then((m) => ({ default: m.AuthoringPanel })))
 import { api, contractApi } from '../api'
 import { useWorkflowStore } from '../store'
+import { canOpenTab } from '../tab-permissions'
 import { workspaceDestinationForTab, workspaceSectionForTab } from '../workspace-locations'
 import { tTemplateCategory, tTemplateDescription, tTemplateName, useT } from '../i18n'
 import type { WorkflowCreationMode } from './WorkflowsDashboard'
@@ -164,7 +165,10 @@ export type RightPanelProps = {
 export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   const { t } = useT()
   const destination = workspaceDestinationForTab(props.tab)
-  const settingsSection = workspaceSectionForTab(props.tab)?.settingsSection
+  // Its sections live on the Settings tab, so a viewer who cannot open that tab gets no bar.
+  const settingsSection = !props.permissions || canOpenTab('operations', props.permissions)
+    ? workspaceSectionForTab(props.tab)?.settingsSection
+    : undefined
   const openRecoveryCount = useMemo(
     () => props.execution.deadLetters.filter((deadLetter) => deadLetter.status === 'open').length,
     [props.execution.deadLetters],

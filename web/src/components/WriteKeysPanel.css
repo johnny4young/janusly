@@ -161,7 +161,6 @@
 
   .we-write-keys__table thead th:first-child { display: none; }
 
-
   .we-write-keys__table tbody th[scope="row"] {
     align-items: baseline;
     border-bottom: 0;

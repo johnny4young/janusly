@@ -300,6 +300,8 @@ export function OperationsPage({
       <h2 className="we-sr-only">{t('operations.title')}</h2>
       <SettingsSectionBar active={effectiveSection} permissions={permissions} dots={dotReasons} />
       <div className="we-operations-page__content" data-section={effectiveSection ?? undefined}>
+        {/* The bar names the section on screen; heading navigation still lands on it. */}
+        {effectiveSection && <h3 className="we-sr-only">{t(`operations.section.${effectiveSection}.label`)}</h3>}
         {error && (
           <section className="we-card">
             <p className="helper-text">{t('operations.metricsUnavailable', { detail: error })}</p>

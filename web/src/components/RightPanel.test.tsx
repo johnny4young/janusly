@@ -216,8 +216,8 @@ describe('<RightPanel /> recovery task space', () => {
   })
 
   it.each([
-    ['credentials', ['credentials.read'], 'integrations', ['integrations']],
-    ['marketplace', ['workflows.read', 'recovery.read'], 'integrations', ['organization', 'ai', 'usage', 'infrastructure']],
+    ['credentials', ['credentials.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'usage', 'infrastructure']],
+    ['marketplace', ['workflows.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'usage', 'infrastructure']],
     ['members', ['members.read', 'recovery.read'], 'access', ['organization', 'access', 'ai', 'usage', 'infrastructure']],
   ] as const)('shows %s under the Settings section bar, its section filled, with only the sections the viewer may open', async (tab, permissions, active, sections) => {
     render(<RightPanel {...props({ tab, permissions: [...permissions] })} />)
@@ -230,8 +230,16 @@ describe('<RightPanel /> recovery task space', () => {
     else expect(current).toBeNull()
   })
 
-  it('opens a section from the bar through its route', async () => {
+  it('shows no section bar to a viewer who cannot open the Settings tab its sections live on', async () => {
     render(<RightPanel {...props({ tab: 'credentials', permissions: ['credentials.read', 'members.read'] })} />)
+
+    await screen.findByTestId('connections-virtual-list').catch(() => undefined)
+    expect(screen.queryByTestId('settings-section-bar')).toBeNull()
+    expect(screen.queryByTestId('workspace-section-nav')).toBeNull()
+  })
+
+  it('opens a section from the bar through its route', async () => {
+    render(<RightPanel {...props({ tab: 'credentials', permissions: ['credentials.read', 'members.read', 'recovery.read'] })} />)
 
     fireEvent.click(await screen.findByTestId('settings-section-access'))
     expect(window.location.hash).toBe('#/operations/access')
