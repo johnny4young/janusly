@@ -126,3 +126,10 @@ WHERE org_id = sqlc.arg(org_id) AND requested_by = sqlc.arg(actor)::text
   AND status = 'pending' AND expires_at > now()
 ORDER BY created_at DESC, id DESC
 LIMIT 20;
+
+-- Clients whose token still works, for the write keys read model.
+-- name: ListLiveAgentClientCeilings :many
+SELECT id, name, capabilities, created_by FROM agent_clients
+WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC, id DESC
+LIMIT 200;

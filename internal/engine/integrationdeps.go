@@ -234,7 +234,7 @@ func (e *Engine) ExecuteIntegrationTool(
 	input map[string]any,
 ) map[string]any {
 	// Nobody approves a system delivery, so a tool the org lists never runs here.
-	policy, err := e.toolApprovalPolicy(ctx, orgID)
+	policy, err := e.ToolApprovalPolicy(ctx, orgID)
 	if err != nil {
 		return map[string]any{"ok": false, "code": "TOOL_APPROVAL_POLICY_UNAVAILABLE", "retryable": true,
 			"error": "The tool approval policy could not be read; try again"}

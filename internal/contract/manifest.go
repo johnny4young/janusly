@@ -374,6 +374,8 @@ var Routes = []Route{
 		Response: needsYou},
 	{Method: "GET", Path: "/v1/needs-you/tool-approvals/{approvalId}", Summary: "One tool approval with its masked call, who may decide it, what a denial leads to and what the run did first",
 		Response: toolApprovalDecision},
+	{Method: "GET", Path: "/v1/write-keys", Summary: "Every key a write needs, per kind of write, and whether it is allowed or which key blocks it",
+		Response: writeKeys},
 	{Method: "GET", Path: "/v1/publish-requests", Summary: "The organization's latest agent publish requests, each with whether the caller may decide it",
 		Response: closedObj(map[string]any{"requests": arr(publishRequest)}, "requests")},
 	{Method: "GET", Path: "/v1/publish-requests/{id}", Summary: "One publish request in decision order: effects, reasons, changes, documents and qualification",

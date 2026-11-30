@@ -104,7 +104,7 @@ func registerLifecycleTools(server *mcp.Server, deps Deps) {
 }
 
 func (d Deps) getWorkflow(ctx context.Context, args workflowGetArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.get", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "workflows.get", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.WorkflowID) {
@@ -182,7 +182,7 @@ func (d Deps) getWorkflow(ctx context.Context, args workflowGetArgs) (*mcp.CallT
 }
 
 func (d Deps) rollbackWorkflow(ctx context.Context, args workflowRollbackArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.rollback", "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "workflows.rollback"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.WorkflowID) || !validMCPIdentifier(args.SourceVersionID) {
@@ -228,7 +228,7 @@ func (d Deps) setWorkflowActive(ctx context.Context, workflowID string, active b
 	if active {
 		toolName, action = "workflows.reactivate", "workflow.restored"
 	}
-	if allowed, message := d.guardTool(ctx, toolName, "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, toolName); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(workflowID) {
@@ -266,7 +266,7 @@ func (d Deps) setWorkflowActive(ctx context.Context, workflowID string, active b
 }
 
 func (d Deps) pauseWorkflow(ctx context.Context, args workflowPauseArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.pause", "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "workflows.pause"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.WorkflowID) {
@@ -297,7 +297,7 @@ func (d Deps) pauseWorkflow(ctx context.Context, args workflowPauseArgs) (*mcp.C
 }
 
 func (d Deps) resumeWorkflow(ctx context.Context, workflowID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.resume", "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "workflows.resume"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(workflowID) {
@@ -338,7 +338,7 @@ func (d Deps) resumeWorkflow(ctx context.Context, workflowID string) (*mcp.CallT
 }
 
 func (d Deps) runOutput(ctx context.Context, args runOutputArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.output", "runs.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "runs.output", "runs.read"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.RunID) || !validOptionalMCPIdentifier(args.NodeID) {
@@ -397,7 +397,7 @@ func boundedOutputValue(raw json.RawMessage) any {
 }
 
 func (d Deps) cancelRun(ctx context.Context, args runCancelArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "runs.cancel", "runs.cancel", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "runs.cancel"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.RunID) {

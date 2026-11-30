@@ -955,6 +955,42 @@ func (q *Queries) ListAuthoringCredentialCapabilities(ctx context.Context, orgID
 	return items, nil
 }
 
+const listCallableWriteSideMcpTools = `-- name: ListCallableWriteSideMcpTools :many
+SELECT c.alias, d.name
+FROM mcp_tool_descriptors d
+JOIN mcp_connections c ON c.id = d.connection_id
+WHERE c.org_id = $1 AND c.enabled AND c.status = 'active' AND d.enabled AND d.write_side
+ORDER BY c.alias, d.name
+LIMIT 200
+`
+
+type ListCallableWriteSideMcpToolsRow struct {
+	Alias string
+	Name  string
+}
+
+// Write-side tools a workflow step can call: the MCP client refuses a
+// disabled or inactive connection and a disabled tool.
+func (q *Queries) ListCallableWriteSideMcpTools(ctx context.Context, orgID string) ([]ListCallableWriteSideMcpToolsRow, error) {
+	rows, err := q.db.Query(ctx, listCallableWriteSideMcpTools, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCallableWriteSideMcpToolsRow
+	for rows.Next() {
+		var i ListCallableWriteSideMcpToolsRow
+		if err := rows.Scan(&i.Alias, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCredentialUsageRows = `-- name: ListCredentialUsageRows :many
 SELECT metadata ->> 'credentialName' AS credential_name, created_at,
        coalesce((metadata ->> 'ok')::bool, true) AS ok, metadata ->> 'error' AS error_message

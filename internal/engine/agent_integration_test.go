@@ -18,6 +18,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 // The rules-planner agent loop through real runs: the contract's fixture
@@ -138,7 +139,7 @@ func TestAgentLoopRulesPlanner(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer governedTarget.Close()
-	t.Setenv(agentWritesEnabledEnv, "true")
+	t.Setenv(writegate.Agent.Setting, "true")
 
 	governedRun := func(id string, allowWrites any, withApproval bool, input ...any) map[string]any {
 		agent := domain.Node{ID: "agent", Type: "agent", Config: map[string]any{

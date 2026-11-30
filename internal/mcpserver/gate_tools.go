@@ -207,7 +207,7 @@ func (d Deps) loadActionableDraft(ctx context.Context, draftID string) (store.Wo
 }
 
 func (d Deps) saveDraft(ctx context.Context, args draftSaveArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "drafts.save", "workflows.write", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "drafts.save", "workflows.write"); !allowed {
 		return expected(message)
 	}
 	raw, err := json.Marshal(args.Workflow)
@@ -305,7 +305,7 @@ func (d Deps) saveDraft(ctx context.Context, args draftSaveArgs) (*mcp.CallToolR
 }
 
 func (d Deps) sessionToDraft(ctx context.Context, args sessionToDraftArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "sessions.to_draft", "workflows.write", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "sessions.to_draft", "workflows.write"); !allowed {
 		return expected(message)
 	}
 	if !validMCPIdentifier(args.SessionID) || uuid.Validate(args.SessionID) != nil {
@@ -348,7 +348,7 @@ func gateChecksError(message string, checks []publishgate.Check) (*mcp.CallToolR
 }
 
 func (d Deps) getDraft(ctx context.Context, draftID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "drafts.get", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "drafts.get", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	draft, refused, err := d.loadDraft(ctx, draftID)
@@ -367,7 +367,7 @@ func (d Deps) getDraft(ctx context.Context, draftID string) (*mcp.CallToolResult
 }
 
 func (d Deps) listDrafts(ctx context.Context, args draftsListArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "drafts.list", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "drafts.list", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	if !validOptionalMCPCursor(args.Cursor) || !validOptionalMCPIdentifier(args.WorkflowID) {
@@ -413,7 +413,7 @@ func (d Deps) listDrafts(ctx context.Context, args draftsListArgs) (*mcp.CallToo
 }
 
 func (d Deps) testDraft(ctx context.Context, args draftTestArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.test", "runs.start", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "workflows.test", "runs.start"); !allowed {
 		return expected(message)
 	}
 	draft, refused, err := d.loadActionableDraft(ctx, args.DraftID)
@@ -456,7 +456,7 @@ func (d Deps) testDraft(ctx context.Context, args draftTestArgs) (*mcp.CallToolR
 }
 
 func (d Deps) qualifyDraft(ctx context.Context, draftID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.qualify", "runs.start", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "workflows.qualify", "runs.start"); !allowed {
 		return expected(message)
 	}
 	draft, refused, err := d.loadActionableDraft(ctx, draftID)
@@ -537,7 +537,7 @@ func qualificationView(receipt store.DraftQualification) map[string]any {
 }
 
 func (d Deps) getQualification(ctx context.Context, qualificationID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "qualifications.get", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "qualifications.get", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	receipt, draft, refused, err := d.loadReceipt(ctx, qualificationID)
@@ -580,7 +580,7 @@ func (d Deps) loadReceipt(ctx context.Context, qualificationID string) (store.Dr
 }
 
 func (d Deps) publishDraft(ctx context.Context, args publishArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "workflows.publish", "workflows.write", true); !allowed {
+	if allowed, message := d.guardWrite(ctx, "workflows.publish"); !allowed {
 		return expected(message)
 	}
 	receipt, draft, refused, err := d.loadReceipt(ctx, args.QualificationID)
@@ -723,7 +723,7 @@ func publishFailure(err error) (*mcp.CallToolResult, any, error) {
 }
 
 func (d Deps) publishStatus(ctx context.Context, requestID string) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "publish.status", "workflows.read", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "publish.status", "workflows.read"); !allowed {
 		return expected(message)
 	}
 	notFound := func() (*mcp.CallToolResult, any, error) {
@@ -769,7 +769,7 @@ func (d Deps) publishStatus(ctx context.Context, requestID string) (*mcp.CallToo
 }
 
 func (d Deps) requestCredential(ctx context.Context, args credentialRequestArgs) (*mcp.CallToolResult, any, error) {
-	if allowed, message := d.guardTool(ctx, "credentials.request", "workflows.write", false); !allowed {
+	if allowed, message := d.guardTool(ctx, "credentials.request", "workflows.write"); !allowed {
 		return expected(message)
 	}
 	name := strings.TrimSpace(args.Name)

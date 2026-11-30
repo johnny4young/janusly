@@ -44,6 +44,39 @@ Consent never grants a permission missing from the service-account ceiling.
 Long-running operations return durable run IDs that clients poll; the server
 does not maintain another task store.
 
+## Write keys
+
+Three kinds of write each need every key in their row, and
+`internal/writegate` is the one place that names and checks them. The MCP
+guard, the engine's agent dispatch and the MCP client call it, and so does the
+read model below.
+
+| Kind | Server operator | Organization | Actor ceiling |
+|---|---|---|---|
+| Business writes over MCP | `JANUSLY_MCP_WRITES_ENABLED` | `mcp.writeConsent` | the agent client's capabilities, or the stdio `JANUSLY_MCP_PERMISSIONS` |
+| Agent steps that write | `JANUSLY_AGENT_WRITES_ENABLED` | `ai.agentWriteConsent` | `allowWriteTools` authored on the step, with an approval on every path into it |
+| Outbound MCP write tools | `JANUSLY_MCP_CLIENT_WRITES_ENABLED` | `mcp.clientWriteConsent` | write-side tools enabled on an active connection |
+
+The MCP business writes and the permission each needs are listed in
+`writegate`; a guarded tool is a write exactly when it is listed there.
+Validation runs suppress every write whatever the keys say, and the
+organization's tool approval policy holds a listed tool for a person in any
+run.
+
+`GET /v1/write-keys` (admin, `org.config.write`) returns, per kind, whether the
+server switch is on (naming its setting only when off), the consent key and
+its value, the result (`allowed`, `blocked_by_server`, `blocked_by_consent` or
+`blocked_by_ceiling`, the first key that is off in that order) and the
+ceiling: each live agent client's write tools, narrowed to what its creator
+still holds; the stdio ceiling as this process reads it, only for the
+`JANUSLY_ORG` organization and only without `JANUSLY_AGENT_TOKEN` (an invalid
+ceiling reads as no writes, though the stdio server refuses to start); each
+opted-in agent step of a workflow's latest version, while a run in flight keeps
+the version it started on; or each callable write-side tool. Each list stops
+at 200 rows. `approvalRequired` lists the tools the policy
+holds for a person. Settings are named, never their values, and no credential
+or token field appears.
+
 ## Agent clients
 
 An agent client is an organization's credential for one external agent,

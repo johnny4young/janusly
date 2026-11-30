@@ -30,6 +30,7 @@ import (
 	"github.com/johnny4young/janusly/internal/migrate"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 func main() {
@@ -46,7 +47,7 @@ func run() error {
 		return err
 	}
 	// Reject invalid authority before opening pools or starting workers.
-	permissions, err := mcpserver.ParsePermissionCeiling(os.Getenv("JANUSLY_MCP_PERMISSIONS"))
+	permissions, err := writegate.ParsePermissionCeiling(os.Getenv(writegate.MCPCeilingSetting))
 	if err != nil {
 		return err
 	}
@@ -96,10 +97,7 @@ func run() error {
 	})
 	defer func() { stopWorkers(); background.Wait() }()
 
-	org := os.Getenv("JANUSLY_ORG")
-	if org == "" {
-		org = "default"
-	}
+	org := writegate.StdioOrg()
 	tracker := ratelimit.NewTracker(pool, auditWriter)
 	limiter := ratelimit.New(pool, ratelimit.Hooks{
 		OnError: tracker.RecordError, OnSuccess: tracker.RecordRecovery,

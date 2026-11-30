@@ -15,38 +15,6 @@ import (
 	"github.com/johnny4young/janusly/internal/store"
 )
 
-func TestParsePermissionCeilingDefaultsReadOnlyAndRejectsUnknown(t *testing.T) {
-	permissions, err := ParsePermissionCeiling("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, permission := range []string{"workflows.read", "runs.read", "dlq.read", "recovery.read"} {
-		if !permissions[permission] {
-			t.Fatalf("default permission missing: %s", permission)
-		}
-	}
-	for _, forbidden := range []string{"workflows.write", "runs.start", "recovery.write", "ai.write"} {
-		if permissions[forbidden] {
-			t.Fatalf("default ceiling unexpectedly grants %s", forbidden)
-		}
-	}
-	if _, err := ParsePermissionCeiling("runs.read,made.up"); err == nil {
-		t.Fatal("unknown permission must fail startup")
-	}
-}
-
-func TestParsePermissionCeilingDoesNotEchoInvalidEntries(t *testing.T) {
-	for _, invalid := range []string{"made.up", "postgres://user:SECRET@db.invalid/app", "SECRET\nforged-log-entry"} {
-		permissions, err := ParsePermissionCeiling("runs.read," + invalid)
-		if err == nil || permissions != nil {
-			t.Fatalf("unknown permission must reject the entire ceiling: %v", err)
-		}
-		if !strings.Contains(err.Error(), "JANUSLY_MCP_PERMISSIONS") || strings.Contains(err.Error(), strings.Split(invalid, "\n")[0]) {
-			t.Fatalf("expected key-only error: %q", err)
-		}
-	}
-}
-
 func TestOperatorBriefGuardAcceptsAnyContributingReadScope(t *testing.T) {
 	for _, permission := range []string{"recovery.read", "runs.read", "dlq.read"} {
 		deps := Deps{
@@ -55,7 +23,7 @@ func TestOperatorBriefGuardAcceptsAnyContributingReadScope(t *testing.T) {
 		}
 		allowed, message := deps.guardToolAny(context.Background(), "operations.brief", []string{
 			"recovery.read", "runs.read", "dlq.read",
-		}, false)
+		})
 		if !allowed || message != "" {
 			t.Fatalf("%s should admit its bounded projection: allowed=%v message=%q", permission, allowed, message)
 		}
@@ -67,7 +35,7 @@ func TestOperatorBriefGuardAcceptsAnyContributingReadScope(t *testing.T) {
 	}
 	allowed, message := deps.guardToolAny(context.Background(), "operations.brief", []string{
 		"recovery.read", "runs.read", "dlq.read",
-	}, false)
+	})
 	if allowed || !strings.Contains(message, "dlq.read, recovery.read, runs.read") {
 		t.Fatalf("unrelated read scope should fail closed: allowed=%v message=%q", allowed, message)
 	}

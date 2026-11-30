@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `GET /v1/write-keys` tells an admin why an agent write was refused. For MCP
+  business writes, agent steps that write and outbound MCP write tools it
+  shows the server switch (naming the setting only when it is off), the
+  organization's consent, each agent client's, step's or tool's ceiling, and
+  whether the write is allowed or blocked by the server, the consent or the
+  ceiling, as the runtime decides it. It also lists the tools that always
+  need a person's approval.
+
 - The workflow canvas shows its saved versions along the bottom: each with who
   saved it and how, the version on the canvas outlined and an unsaved draft
   dashed. Click a version to open it, or pick any two, the draft included, to

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"strings"
 	"time"
 
@@ -31,6 +30,7 @@ import (
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 // Dispatcher resolves and executes one claimed node at a time.
@@ -50,8 +50,6 @@ type RouterExecution struct {
 	Candidates   []domain.DecisionCandidate
 	SuccessorIDs map[string]bool
 }
-
-const agentWritesEnabledEnv = "JANUSLY_AGENT_WRITES_ENABLED"
 
 // literalAgentHTTPRequests binds agent egress to exact request templates with
 // literal workflow-authored targets. A URL that contains any template is
@@ -128,15 +126,6 @@ func valueAt(values []any, index int) any {
 		return nil
 	}
 	return values[index]
-}
-
-// authoredAgentWritesOptIn reads the workflow author's immutable policy, not
-// the rendered config. A template in allowWriteTools may resolve from trigger
-// input to a native boolean; runtime data must never be able to mint one of the
-// independent grants required for a write-capable agent.
-func authoredAgentWritesOptIn(config map[string]any) bool {
-	allowed, _ := config["allowWriteTools"].(bool)
-	return allowed
 }
 
 // NewDispatcher wires the executor registry over this engine. Env access
@@ -303,17 +292,15 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		} else {
 			agentAllowedHTTPRequestsByIndex = literalMultiAgentHTTPRequests(config, renderedConfig)
 		}
-		agentWritesAuthorized = !dryRun && authoredAgentWritesOptIn(config) &&
-			os.Getenv(agentWritesEnabledEnv) == "true" &&
-			d.engine.claimConfigBool(ctx, claim, "ai.agentWriteConsent") &&
-			domain.HasApprovalAncestorIn(wf, node.ID)
+		agentWritesAuthorized = !dryRun && writegate.AgentStepWrites(wf, node) &&
+			writegate.Agent.Check(func(key string) bool { return d.engine.claimConfigBool(ctx, claim, key) }) == writegate.Allowed
 	}
 	// The org policy names tools by the call actually rendered, so no node id
 	// or document edit can move a listed call out of the gate.
 	var approvalRequired func(string) bool
 	approvedTool := ""
 	if node.Type == "tool" || node.Type == "http" || node.Type == "loop" || node.Type == "agent" || node.Type == "multi_agent" {
-		policy, err := d.engine.toolApprovalPolicy(ctx, claim.OrgID)
+		policy, err := d.engine.ToolApprovalPolicy(ctx, claim.OrgID)
 		if err != nil {
 			return nil, err
 		}

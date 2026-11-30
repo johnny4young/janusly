@@ -347,6 +347,22 @@ WHERE wv.org_id = $1 AND w.deleted_at IS NULL
 ORDER BY wv.workflow_id, wv.version DESC
 LIMIT 1000;
 
+-- Latest versions with an agent step that opts into write tools: one index
+-- probe per live workflow instead of sorting the whole version history.
+-- name: ListLatestAgentWriteWorkflows :many
+SELECT w.id AS workflow_id, w.name, latest.dag_json
+FROM workflows w
+CROSS JOIN LATERAL (
+  SELECT wv.dag_json FROM workflow_versions wv
+  WHERE wv.org_id = w.org_id AND wv.workflow_id = w.id
+  ORDER BY wv.version DESC
+  LIMIT 1
+) latest
+WHERE w.org_id = $1 AND w.deleted_at IS NULL
+  AND latest.dag_json @> '{"nodes":[{"config":{"allowWriteTools":true}}]}'
+ORDER BY w.name, w.id
+LIMIT 200;
+
 -- Exact saved workflows eligible for subworkflow authoring. Unsaved,
 -- deleted and versionless workflows cannot be bound by a proposal.
 -- name: ListAuthoringSubworkflowCapabilities :many
