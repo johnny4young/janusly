@@ -36,6 +36,14 @@ The admin SLO mutation takes the same parent lock before reading and updating
 the latest version, so a concurrent save or rollback cannot strand a newly
 declared policy on the version that just stopped being latest.
 
+Each version records its `source`, checked against the write paths:
+`editor` for a canvas save or pack import, `ai_apply` for a save of an applied
+AI proposal or suggestion, `recovery` for a recovery patch, `mcp` for an MCP
+save or a published agent draft, and `rollback`. A save request may name only
+`editor`, `ai_apply` or `recovery`; the engine refuses an append without a
+known source. `created_by` stays the saving principal: a person, or
+`agent:<client id>` for an agent's own save or publication.
+
 The durable workflow queue uses PostgreSQL rows plus `janusly_wake` and
 `janusly_run_events` notifications. Notifications reduce latency but do not
 replace polling or durable state.

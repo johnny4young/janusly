@@ -1,5 +1,5 @@
 import type { Translate } from '../i18n/resources'
-import type { RecoveryActorKind } from './api-types.generated'
+import type { DecisionActor, RecoveryActorKind } from './api-types.generated'
 import { monogramOf } from './monogram'
 
 export type ActorKind = 'person' | 'agent' | 'ai' | 'system'
@@ -19,12 +19,19 @@ const AGENT_PREFIX = 'agent:'
 export function actorFromId(id: string, names: ActorNames, t: Translate): Actor {
   if (id.startsWith(AGENT_PREFIX)) {
     const clientId = id.slice(AGENT_PREFIX.length)
-    return agentActor(names.agents?.get(clientId) ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+    return clientActor(clientId, names.agents?.get(clientId), t)
   }
-  const email = names.emails.get(id)
+  return personActor(id, names.emails.get(id), names.userId, t)
+}
+
+function clientActor(clientId: string, name: string | null | undefined, t: Translate): Actor {
+  return agentActor(name ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+}
+
+function personActor(id: string, email: string | null | undefined, userId: string | null, t: Translate): Actor {
   return {
     kind: 'person',
-    name: id === names.userId ? t('runExplain.you') : email ?? id,
+    name: id === userId ? t('runExplain.you') : email ?? id,
     monogram: email ? monogramOf(email) : null,
   }
 }
@@ -37,6 +44,13 @@ export function requesterActor(
 ): Actor {
   const actor = actorFromId(request.requestedBy, names, t)
   return request.requesterName ? { ...actor, name: request.requesterName } : actor
+}
+
+/** An actor the server already named; the viewer reads as "You". */
+export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
+  if (view.kind === 'system' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
+  if (view.kind === 'agent') return clientActor(view.id.slice(AGENT_PREFIX.length), view.name, t)
+  return personActor(view.id, view.name, userId, t)
 }
 
 /** An agent known only by its display name, such as an observed session's client. */

@@ -30,6 +30,8 @@ import { currentSavedHistoryAuthority, ownCanvas } from '../lib/canvas-authority
 import './VersionHistoryPanel.css'
 import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
 import { Button } from './ui/Button'
+import { ActorGlyph } from './ui/ActorGlyph'
+import { actorFromView } from '../lib/actors'
 import { loadVersionCanvasCompare } from './version-compare-loader'
 
 const AuthoringExperienceRegistry = lazy(() => import('./AuthoringExperienceRegistry'))
@@ -96,7 +98,7 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
   const { t } = useT()
   const confirm = useConfirm()
   // The keyed wrapper subscribes to every contextual value used here.
-  const { currentWorkflowId, currentWorkflowSaved, identityContext, hydrateWorkflow, addToast } = useWorkflowStore.getState()
+  const { currentWorkflowId, currentWorkflowSaved, identityContext, hydrateWorkflow, addToast, userId } = useWorkflowStore.getState()
   const [refreshNonce, refresh] = useResourceRefresh(VERSION_HISTORY_TAGS)
   const [versions, setVersions] = useState<VersionRow[]>([])
   const [hasMoreVersions, setHasMoreVersions] = useState(false)
@@ -323,14 +325,20 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
               className={`version-button${compareMode && isSelected ? ' version-button--selected' : ''}`}
               aria-pressed={compareMode ? isSelected : undefined}
             >
-              {compareMode && (
-                <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
-                  {isSelected ? '✓' : ''}
-                </span>
-              )}
-              <span>v{version.version}</span>
-              {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
-              <span>{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>
+              <span className="version-button__line">
+                {compareMode && (
+                  <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
+                    {isSelected ? '✓' : ''}
+                  </span>
+                )}
+                <b>v{version.version}</b>
+                {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
+                <span className="version-button__time">{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>
+              </span>
+              <span className="version-button__line version-button__saved-by" data-testid="version-row-saved-by">
+                <ActorGlyph actor={actorFromView(version.actor, userId, t)} size="sm" withName />
+                <span className="version-button__source" data-source={version.source}>· {t(`versionHistory.source.${version.source}`)}</span>
+              </span>
             </button>
             {showRollback && (
               <Button size="icon" variant="ghost"

@@ -650,7 +650,7 @@ func TestWorkflowReadSurfaces(t *testing.T) {
 	version := latest.body["data"].(map[string]any)
 	requireKeys(t, version,
 		"id", "orgId", "workflowId", "version", "dagJson", "sloJson",
-		"upstreamHealthSources", "createdBy", "createdAt")
+		"upstreamHealthSources", "createdBy", "createdAt", "source", "actor")
 	if version["version"] != float64(2) {
 		t.Fatalf("latest must be version 2 after two saves: %v", version["version"])
 	}

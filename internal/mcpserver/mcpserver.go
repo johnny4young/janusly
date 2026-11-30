@@ -246,7 +246,7 @@ func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.C
 	wf.ID = workflowID
 	wf.Name = name
 	committed, err := d.Engine.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
-		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID,
+		OrgID: d.OrgID, UserID: d.UserID, Workflow: wf, NewID: d.NewID, Source: domain.VersionSourceMCP,
 	})
 	switch {
 	case err == nil:
@@ -263,7 +263,7 @@ func (d Deps) saveWorkflow(ctx context.Context, document map[string]any) (*mcp.C
 	}
 	d.Audit.Write(ctx, d.Pool, d.auditContext(), "workflow.saved", audit.Options{
 		TargetType: "workflow", TargetID: workflowID,
-		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts},
+		Metadata: map[string]any{"version": committed.Version, "attempts": committed.Attempts, "versionSource": domain.VersionSourceMCP},
 	})
 	return ok(map[string]any{
 		"workflowId": workflowID, "versionId": committed.VersionID, "version": committed.Version,

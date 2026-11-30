@@ -42,7 +42,7 @@ describe('Version history in Chromium', () => {
     } })
     const workflow = { id: 'history', name: 'History', nodes: [], edges: [] }
     apiMock.mockImplementation(async path => path.startsWith('/workflows/versions')
-      ? [2, 1].map(version => ({ workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, dagJson: workflow }))
+      ? [2, 1].map(version => ({ workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null }, dagJson: workflow }))
       : { mode: 'ai', suggestions: [
         { workflow: { ...workflow, name: 'First proposal' }, rationale: 'FIRST rationale', approachLabel: 'add_retry', confidence: 0.8 },
         { workflow: { ...workflow, name: 'Second proposal' }, rationale: 'SECOND rationale', approachLabel: 'raise_timeout', confidence: 0.9 },
@@ -52,7 +52,7 @@ describe('Version history in Chromium', () => {
     try {
       await userEvent.click(await screen.findByRole('button', { name: 'Compare' }))
       await userEvent.click(screen.getByRole('button', { name: /^v2/ }))
-      await userEvent.click(screen.getByRole('button', { name: /^v1$/ }))
+      await userEvent.click(screen.getByRole('button', { name: /^v1\b/ }))
       await userEvent.click(screen.getByRole('button', { name: 'Suggest improvement' }))
       await expect.element(page.getByRole('button', { name: 'Add retry · 80%' })).toHaveAttribute('aria-pressed', 'true')
       const alternative = screen.getByRole('button', { name: 'Raise timeout · 90%' })
@@ -89,7 +89,7 @@ describe('Version history in Chromium', () => {
       await expect.element(page.getByRole('alert')).toHaveTextContent(error)
       expect(screen.queryByTestId('version-history-empty')).not.toBeInTheDocument()
       apiMock.mockResolvedValue([2, 1].map(version => ({
-        workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null,
+        workflowId: 'history', id: `snapshot-${version}`, version, createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null },
         dagJson: { id: 'history', name: `History ${version}`, nodes: [], edges: [] },
       })))
       screen.getByRole('button', { name: retry }).focus()
@@ -101,11 +101,11 @@ describe('Version history in Chromium', () => {
       expect(rollback).toHaveAccessibleName()
       await userEvent.click(screen.getByRole('button', { name: compare }))
       await userEvent.click(screen.getByRole('button', { name: /^v2/ }))
-      await userEvent.click(screen.getByRole('button', { name: /^v1$/ }))
-      expect(screen.getByRole('button', { name: /^v1$/ })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.click(screen.getByRole('button', { name: /^v1\b/ }))
+      expect(screen.getByRole('button', { name: /^v1\b/ })).toHaveAttribute('aria-pressed', 'true')
       expect(leadingAccents(document.querySelector('.version-row')!.parentElement!)).toEqual([])
       await userEvent.click(screen.getByRole('button', { name: cancel }))
-      screen.getByRole('button', { name: /^v1$/ }).focus()
+      screen.getByRole('button', { name: /^v1\b/ }).focus()
       await userEvent.keyboard('{Enter}')
       expect(useWorkflowStore.getState().currentWorkflowVersion).toEqual({ id: 'snapshot-1', version: 1 })
       expect(useWorkflowStore.getState().currentWorkflowName).toBe('History 1')

@@ -16,6 +16,7 @@ const respond = (payload: unknown) => vi.mocked(contractApi).mockImplementation(
 const workflow = { id: 'workflow-a', nodes: [{ id: 'done', type: 'noop', config: {} }], edges: [] }
 const version = {
   id: 'version-a', orgId: 'org-a', workflowId: workflow.id, version: 2, createdAt: null, createdBy: null,
+  source: 'editor', actor: { kind: 'system', id: null, name: null },
   dagJson: workflow, sloJson: null, upstreamHealthSources: null,
 }
 const saved = {
@@ -107,7 +108,7 @@ describe('list read boundaries', () => {
   it('binds versions to the requested workflow and cursor and copies only the display projection', async () => {
     respond([version])
     expect(await readWorkflowVersionPage(workflow.id, { beforeVersion: 3, limit: 50 })).toEqual([
-      { id: version.id, version: 2, dagJson: workflow, createdAt: null },
+      { id: version.id, version: 2, dagJson: workflow, createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null } },
     ])
     expect(contractApi).toHaveBeenLastCalledWith('GET /workflows/versions', '/workflows/versions?workflowId=workflow-a&beforeVersion=3&limit=50', undefined, { guard: isGetWorkflowsVersionsResponse })
     await expect(readWorkflowVersionPage(workflow.id, { version: 2 })).resolves.toHaveLength(1)

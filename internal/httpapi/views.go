@@ -10,8 +10,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
+	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/recovery"
 	"github.com/johnny4young/janusly/internal/store"
@@ -312,13 +311,19 @@ type VersionView struct {
 	UpstreamHealthSources json.RawMessage `json:"upstreamHealthSources"`
 	CreatedBy             *string         `json:"createdBy"`
 	CreatedAt             *string         `json:"createdAt"`
+	Source                string          `json:"source"`
+	Actor                 map[string]any  `json:"actor"`
 }
 
-func newVersionView(id, orgID, workflowID string, version int32, dagJSON json.RawMessage, createdBy pgtype.Text, createdAt *time.Time) VersionView {
+// versionRow is the column set both version reads select.
+type versionRow = store.ListWorkflowVersionsRow
+
+func newVersionView(row versionRow, names actornames.Names) VersionView {
 	return VersionView{
-		ID: id, OrgID: orgID, WorkflowID: workflowID, Version: version,
-		DagJSON:   normalizedRaw(dagJSON),
-		CreatedBy: nullableTextValue(createdBy), CreatedAt: nullableTimeValue(createdAt),
+		ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
+		DagJSON:   normalizedRaw(row.DagJson),
+		CreatedBy: nullableTextValue(row.CreatedBy), CreatedAt: nullableTimeValue(row.CreatedAt),
+		Source: row.Source, Actor: names.Actor(row.CreatedBy.String),
 	}
 }
 

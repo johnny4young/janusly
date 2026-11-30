@@ -1337,4 +1337,5 @@ type WorkflowVersion struct {
 	UpstreamHealthSources json.RawMessage
 	CreatedBy             pgtype.Text
 	CreatedAt             *time.Time
+	Source                string
 }

@@ -217,7 +217,7 @@ func TestMcpGovernedSemanticRecoveryRequiresIndependentApproval(t *testing.T) {
 	pool := poolForTest(t)
 	eng := engine.New(pool)
 	wf := mcpSemanticWorkflow("mcp-governed-" + uuid.NewString())
-	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+	saved, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: orgID, UserID: "mcp-test", Workflow: wf, NewID: uuid.NewString,
 	})
 	if err != nil {
@@ -672,16 +672,19 @@ func TestMcpWorkflowSaveUsesCanonicalAtomicEngineOperation(t *testing.T) {
 		}
 	}
 
-	var parentName, versionID string
+	var parentName, versionID, source string
 	var dagJSON []byte
 	if err := pool.QueryRow(t.Context(), `
-		SELECT w.name, wv.id, wv.dag_json
+		SELECT w.name, wv.id, wv.dag_json, wv.source
 		FROM workflows w
 		JOIN workflow_versions wv ON wv.org_id=w.org_id AND wv.workflow_id=w.id
 		WHERE w.org_id=$1 AND w.id=$2
 		ORDER BY wv.version DESC LIMIT 1`, orgID, workflowID).
-		Scan(&parentName, &versionID, &dagJSON); err != nil {
+		Scan(&parentName, &versionID, &dagJSON, &source); err != nil {
 		t.Fatal(err)
+	}
+	if source != domain.VersionSourceMCP {
+		t.Fatalf("an MCP save must record source mcp, got %q", source)
 	}
 	var canonical map[string]any
 	if json.Unmarshal(dagJSON, &canonical) != nil || canonical["id"] != workflowID || canonical["name"] != workflowID {

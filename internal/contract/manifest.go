@@ -6,7 +6,11 @@
 // contract/openapi.json and fails on any diff.
 package contract
 
-import "maps"
+import (
+	"maps"
+
+	"github.com/johnny4young/janusly/internal/domain"
+)
 
 // Schema is a loose JSON-Schema fragment (the generator emits it as-is).
 type Schema map[string]any
@@ -75,6 +79,7 @@ func workflowSaveSchema() Schema {
 		"type": "array", "maxItems": 50,
 		"items": map[string]any{"type": "string", "minLength": 1, "maxLength": 80},
 	}
+	properties["source"] = strEnum(domain.VersionSaveSources)
 	return Schema{
 		"type": "object", "properties": properties,
 		"required": []string{"nodes", "edges"}, "additionalProperties": false,

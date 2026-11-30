@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/httpkit"
@@ -59,11 +60,11 @@ type inboxEntry struct {
 	onTimeout    string
 }
 
-func (e inboxEntry) render(names names) map[string]any {
+func (e inboxEntry) render(names actornames.Names) map[string]any {
 	view := maps.Clone(e.fields)
 	view["title"] = e.title
 	view["workflowName"] = optionalString(e.workflowName)
-	view["requester"] = names.actor(e.requester)
+	view["requester"] = names.Actor(e.requester)
 	view["since"] = optionalTime(e.since)
 	view["expiresAt"] = optionalTime(e.expiresAt)
 	view["onTimeout"] = optionalString(e.onTimeout)
@@ -107,7 +108,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	for _, entry := range entries {
 		requesters = append(requesters, entry.requester)
 	}
-	names, err := s.loadNames(r, rc, scope.permissions, requesters)
+	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
 		return internalError()
 	}
@@ -361,60 +362,6 @@ func (s *service) creatorsOf(ctx context.Context, orgID string, actorIDs []strin
 		creators["agent:"+row.ID] = row.CreatedBy
 	}
 	return creators, err
-}
-
-// names resolves stored actor ids for display: members' emails need
-// members.read and agent client names need agents.read.
-type names struct {
-	members map[string]string
-	agents  map[string]string
-}
-
-func (n names) actor(id string) map[string]any {
-	kind := domain.ActorKindOf(id)
-	view := map[string]any{"kind": kind, "id": nil, "name": nil}
-	switch kind {
-	case domain.ActorAgent:
-		view["id"] = id
-		view["name"] = optionalString(n.agents[strings.TrimPrefix(id, "agent:")])
-	case domain.ActorPerson:
-		view["id"] = id
-		view["name"] = optionalString(n.members[id])
-	}
-	return view
-}
-
-func (s *service) loadNames(r *http.Request, rc httpkit.Request, permissions map[string]bool, ids []string) (names, error) {
-	out := names{members: map[string]string{}, agents: map[string]string{}}
-	clients, people := []string{}, []string{}
-	for _, id := range ids {
-		switch domain.ActorKindOf(id) {
-		case domain.ActorAgent:
-			clients = append(clients, strings.TrimPrefix(id, "agent:"))
-		case domain.ActorPerson:
-			people = append(people, id)
-		}
-	}
-	q := store.New(s.pool)
-	if len(people) > 0 && permissions["members.read"] {
-		members, err := q.ListMemberEmails(r.Context(), store.ListMemberEmailsParams{OrgID: rc.OrgID, UserIds: people})
-		if err != nil {
-			return out, err
-		}
-		for _, member := range members {
-			out.members[member.UserID] = member.Email
-		}
-	}
-	if len(clients) > 0 && permissions["agents.read"] {
-		agents, err := q.ListAgentClientNames(r.Context(), store.ListAgentClientNamesParams{OrgID: rc.OrgID, Ids: clients})
-		if err != nil {
-			return out, err
-		}
-		for _, agent := range agents {
-			out.agents[agent.ID] = agent.Name
-		}
-	}
-	return out, nil
 }
 
 // secondPersonRequired and accountableFor mirror the approval route, so the

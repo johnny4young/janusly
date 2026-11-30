@@ -49,7 +49,7 @@ func TestViewKeySetsPinned(t *testing.T) {
 		{"dlqDetail", DeadLetterDetailView{}, "attempt,createdAt,drill,drillOutcome,errorJson,id,nodeId,nodeJson,orgId,replayClaimedAt,replayedAt,runId,status,suspectVersion,workflowJson"},
 		{"recoveryOverlay", RecoveryOverlayView{}, "comments,id,lastOccurredAt,metadataWorkflowId,occurrenceCount,owner,resolutionReason,severity,slaTargetAt,status,workflowId"},
 		{"workflowListItem", WorkflowListItemView{}, "bufferedTriggerCount,createdAt,createdBy,currentVersion,deletedAt,folder,id,lastRunAt,lastRunStatus,name,openFailureCount,orgId,pausedReason,productionVersion,rollout,runCount,status,tags"},
-		{"version", VersionView{}, "createdAt,createdBy,dagJson,id,orgId,sloJson,upstreamHealthSources,version,workflowId"},
+		{"version", VersionView{}, "actor,createdAt,createdBy,dagJson,id,orgId,sloJson,source,upstreamHealthSources,version,workflowId"},
 	}
 	for _, tc := range cases {
 		got := strings.Join(viewKeys(t, tc.view), ",")

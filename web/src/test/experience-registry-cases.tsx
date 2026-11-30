@@ -20,7 +20,7 @@ function identity(permissions = grants): SessionContext {
     selectionRequired: false, needsOrganization: false, truncated: false, invitationsTruncated: false,
   }
 }
-const versions = [7, 3].map(version => ({ id: `version-${version}`, version, workflowId: 'saved-source', createdAt: null,
+const versions = [7, 3].map(version => ({ id: `version-${version}`, version, workflowId: 'saved-source', createdAt: null, source: 'editor', actor: { kind: 'system', id: null, name: null },
   dagJson: { dslVersion: '1.0', id: 'saved-source', name: 'Saved local example', nodes: [{ id: 'done', type: 'noop', config: {} }], edges: [] } }))
 const compiled: WorkflowBriefCompilation = { mode: 'deterministic', complete: true, clarifyingQuestions: [],
   brief: { version: '1', objective: 'Local intent', trigger: 'manual', inputs: [], expectedOutcome: 'Local result',

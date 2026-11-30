@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 677.5,
+  "artifactGzipKiB": 678.0,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 627.7
+    "maxGzipKiB": 628.2
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -174,7 +174,7 @@
     "ToolInputFields.js": 1.51,
     "UpstreamHealthPanel.js": 2.39,
     "VersionHistoryPanel.css": 0.79,
-    "VersionHistoryPanel.js": 2.8,
+    "VersionHistoryPanel.js": 3.11,
     "VitalSignsStrip.css": 0.94,
     "VitalSignsStrip.js": 2.11,
     "workflow-workspace.js": 14.11,

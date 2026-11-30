@@ -1712,6 +1712,7 @@ export type WorkflowSaveRequest = {
   "nodes": WorkflowNodeDoc[]
   "outputs"?: Record<string, string>
   "recovery"?: WorkflowParsedJSON
+  "source"?: "editor" | "ai_apply" | "recovery"
   "templatePolicy"?: string
   "ui"?: WorkflowUIDoc
   "upstreamHealthSources"?: string[]
@@ -1735,12 +1736,14 @@ export type WorkflowUIDoc = {
 }
 
 export type WorkflowVersion = {
+  "actor": DecisionActor
   "createdAt": string | null
   "createdBy": string | null
   "dagJson": WorkflowDoc
   "id": string
   "orgId": string
   "sloJson": StoredColumnJSON
+  "source": "editor" | "mcp" | "ai_apply" | "rollback" | "recovery"
   "upstreamHealthSources": StoredColumnJSON
   "version": number
   "workflowId": string

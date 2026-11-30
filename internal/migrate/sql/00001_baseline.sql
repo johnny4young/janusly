@@ -1598,7 +1598,9 @@ CREATE TABLE public.workflow_versions (
     slo_json jsonb,
     upstream_health_sources jsonb,
     created_by text,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    source text DEFAULT 'editor'::text NOT NULL,
+    CONSTRAINT workflow_versions_source_check CHECK ((source = ANY (ARRAY['editor'::text, 'mcp'::text, 'ai_apply'::text, 'rollback'::text, 'recovery'::text])))
 );
 
 

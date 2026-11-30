@@ -51,6 +51,41 @@
 .version-row .version-button {
   margin-top: 0;
   flex: 1 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 12px;
+  min-width: 0;
+}
+
+.version-button__line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.version-button__line > b {
+  font-family: var(--font-mono);
+}
+
+.version-button__saved-by .ui-actor {
+  font-weight: 400;
+}
+
+.version-button__time {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.version-button__saved-by {
+  gap: 4px;
+  font-weight: 400;
+}
+
+.version-button__source {
+  color: var(--we-muted);
+  white-space: nowrap;
 }
 
 .version-row__rollback {

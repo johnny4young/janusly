@@ -14,7 +14,7 @@ vi.mock('../api', async () => {
 })
 
 const initialState = useWorkflowStore.getState()
-const versionRow = { orgId: 'org-1', workflowId: 'workflow-1', createdAt: null, createdBy: null, dagJson: { nodes: [], edges: [] }, sloJson: null, upstreamHealthSources: null }
+const versionRow = { orgId: 'org-1', workflowId: 'workflow-1', createdAt: null, createdBy: null, dagJson: { nodes: [], edges: [] }, sloJson: null, upstreamHealthSources: null, source: 'editor', actor: { kind: 'system', id: null, name: null } }
 const versions = [
   { ...versionRow, id: 'version-2', version: 2 },
   { ...versionRow, id: 'version-1', version: 1 },

@@ -169,10 +169,13 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 	if _, status, _ := gateCall(t, session, "publish.status", map[string]any{"publishRequestId": requestID}); status["status"] != "published" || status["versionId"] == nil {
 		t.Fatalf("publish.status after approval: %v", status)
 	}
-	var author string
-	if err := pool.QueryRow(t.Context(), `SELECT created_by FROM workflow_versions WHERE org_id = $1 AND workflow_id = $2`,
-		tenant.org, workflowID).Scan(&author); err != nil || author != tenant.creator {
+	var author, source string
+	if err := pool.QueryRow(t.Context(), `SELECT created_by, source FROM workflow_versions WHERE org_id = $1 AND workflow_id = $2`,
+		tenant.org, workflowID).Scan(&author, &source); err != nil || author != tenant.creator {
 		t.Fatalf("the approver did not author the version: %q %v", author, err)
+	}
+	if source != domain.VersionSourceMCP {
+		t.Fatalf("an approved agent draft must record source mcp, got %q", source)
 	}
 
 	// Two drafts on version 1: the first read-only change publishes at once,
@@ -191,6 +194,12 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 	if !ok || direct["status"] != "published" {
 		t.Fatalf("a qualified read-only change waited for a person: %s", text)
 	}
+	var directAuthor, directSource string
+	if err := pool.QueryRow(t.Context(), `SELECT created_by, source FROM workflow_versions WHERE org_id = $1 AND workflow_id = $2 ORDER BY version DESC LIMIT 1`,
+		tenant.org, workflowID).Scan(&directAuthor, &directSource); err != nil ||
+		directSource != domain.VersionSourceMCP || directAuthor != "agent:"+issued.Client.ID {
+		t.Fatalf("an agent's own publication must record source mcp and its client: %q %q %v", directAuthor, directSource, err)
+	}
 	if ok, _, text := gateCall(t, session, "workflows.publish", map[string]any{"draftId": second["draftId"], "qualificationId": secondReceipt["qualificationId"]}); ok || !strings.Contains(text, "changed since this draft") {
 		t.Fatalf("a stale draft overwrote a newer version: %s", text)
 	}
@@ -207,7 +216,7 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 	// A workflow other workflows call cannot change without a person.
 	caller := map[string]any{"id": tenant.org + "-caller", "name": "Caller", "dslVersion": "1.0", "edges": []any{},
 		"nodes": []any{map[string]any{"id": "child", "type": "subworkflow", "config": map[string]any{"workflowId": workflowID}}}}
-	if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+	if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 		OrgID: tenant.org, UserID: tenant.creator, NewID: uuid.NewString, Workflow: mustParse(t, caller),
 	}); err != nil {
 		t.Fatal(err)
@@ -309,7 +318,7 @@ func TestAgentCannotShrinkAPublishedWorkflowAlone(t *testing.T) {
 	personSaves := func(id string, document map[string]any) {
 		t.Helper()
 		document["id"] = id
-		if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{
+		if _, err := eng.SaveWorkflowVersion(t.Context(), engine.SaveWorkflowVersionInput{Source: domain.VersionSourceEditor,
 			OrgID: tenant.org, UserID: tenant.creator, NewID: uuid.NewString, Workflow: mustParse(t, document),
 		}); err != nil {
 			t.Fatal(err)

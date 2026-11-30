@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { t as translate } from '../i18n/runtime'
-import { actorFromId, actorFromRecovery, agentActor, actorName } from './actors'
+import { actorFromId, actorFromRecovery, actorFromView, agentActor, actorName } from './actors'
 import { monogramOf } from './monogram'
 
 const names = {
@@ -24,6 +24,15 @@ describe('actors', () => {
     expect(actorFromId('u-1', names, translate)).toEqual({ kind: 'person', name: 'You', monogram: 'AR' })
     expect(actorFromId('u-2', names, translate)).toEqual({ kind: 'person', name: 'marco@example.com', monogram: 'MA' })
     expect(actorFromId('u-9', names, translate)).toEqual({ kind: 'person', name: 'u-9', monogram: null })
+  })
+
+  it('keeps the server-resolved name and reads the viewer as You', () => {
+    expect(actorFromView({ kind: 'person', id: 'u-2', name: 'marco@example.com' }, 'u-1', translate)).toEqual({ kind: 'person', name: 'marco@example.com', monogram: 'MA' })
+    expect(actorFromView({ kind: 'person', id: 'u-1', name: 'ana.ruiz@example.com' }, 'u-1', translate)).toEqual({ kind: 'person', name: 'You', monogram: 'AR' })
+    expect(actorFromView({ kind: 'person', id: 'u-9', name: null }, 'u-1', translate)).toEqual({ kind: 'person', name: 'u-9', monogram: null })
+    expect(actorFromView({ kind: 'agent', id: 'agent:c-1', name: 'ops-claude' }, 'u-1', translate)).toEqual({ kind: 'agent', name: 'ops-claude', monogram: null })
+    expect(actorFromView({ kind: 'system', id: null, name: null }, 'u-1', translate)).toEqual({ kind: 'system', name: null, monogram: null })
+    expect(actorFromView({ kind: 'agent', id: 'agent:c-unknown-id', name: null }, 'u-1', translate)).toEqual(actorFromId('agent:c-unknown-id', names, translate))
   })
 
   it('maps recovery actor kinds through the same helper', () => {

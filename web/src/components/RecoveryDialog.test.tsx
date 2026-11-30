@@ -376,6 +376,8 @@ describe('<RecoveryDialog />', () => {
     const pollIdx = calls.findIndex((path) => typeof path === 'string' && path.startsWith('/run?runId=val-run-1'))
     const saveIdx = calls.indexOf('/workflows/save')
     const replayIdx = calls.indexOf('/dlq/replay')
+    const saveBody = vi.mocked(api).mock.calls[saveIdx]?.[1]?.body
+    expect(JSON.parse(String(saveBody))).toMatchObject({ source: 'recovery' })
     expect(validateIdx).toBeLessThan(pollIdx)
     expect(pollIdx).toBeLessThan(saveIdx)
     expect(saveIdx).toBeLessThan(replayIdx)
