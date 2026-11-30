@@ -87,7 +87,7 @@ button.version-ribbon__chip:hover {
 
 .version-ribbon__chip[data-draft] {
   background: var(--we-agent-soft);
-  border: 1.5px dashed var(--we-accent);
+  border: 1.5px dashed var(--we-agent);
 }
 
 .version-ribbon__chip[data-draft] .version-ribbon__source {
