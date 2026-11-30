@@ -197,10 +197,12 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
   // ("Step: Call an API"). Derived here, not in the store, so it stays localized
   // and never pollutes the persisted / serialized graph. React Flow reads
   // `node.ariaLabel` (NodeBase) for the focusable node wrapper.
-  const errorOnly = useMemo(
-    () => targetsOnlyReachedBy(edges.map(edge => ({ to: edge.target, onError: edge.data?.onError === true })), link => link.onError),
+  // Keyed on the ids, so selecting a path keeps every node's identity.
+  const errorOnlyKey = useMemo(
+    () => [...targetsOnlyReachedBy(edges.map(edge => ({ to: edge.target, onError: edge.data?.onError === true })), link => link.onError)].sort().join('\u0000'),
     [edges],
   )
+  const errorOnly = useMemo(() => new Set(errorOnlyKey ? errorOnlyKey.split('\u0000') : []), [errorOnlyKey])
   const a11yNodes = useMemo(
     () =>
       nodes.map((node) => {

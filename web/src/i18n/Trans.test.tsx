@@ -51,6 +51,21 @@ describe('Trans', () => {
     expect(container).toHaveTextContent('+1 </b><code>forged</code> asks a person first')
   })
 
+  it('agrees an authority sentence with its count in Spanish', async () => {
+    await changeAppLanguage('es')
+    const { container } = render(
+      <p>
+        <Trans
+          i18nKey="aiStudio.review.authority.effect.write_effects.added"
+          values={{ count: 2, ids: 'slack.post, email.send' }}
+          components={{ b: <strong />, code: <code /> }}
+        />
+      </p>,
+    )
+    expect(container).toHaveTextContent('+2 slack.post, email.send ahora pueden escribir')
+    await changeAppLanguage('en')
+  })
+
   it('preserves malformed rich text as inert text without dropping content', async () => {
     await changeAppLanguage('en')
     registerRuntimeCatalog('en', {

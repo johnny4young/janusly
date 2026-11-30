@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 713.0,
+  "artifactGzipKiB": 713.2,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 661.2
+    "maxGzipKiB": 661.5
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -105,7 +105,7 @@
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
     "catalog-en.js": 47.1,
-    "catalog-es.js": 52.29,
+    "catalog-es.js": 52.4,
     "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,

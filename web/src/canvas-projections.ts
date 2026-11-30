@@ -240,7 +240,8 @@ export function layoutSteps(ids: readonly string[], links: readonly Link[], stor
   const done = new Set<string>()
   const ready = ids.filter(id => pending.get(id) === 0)
   for (let next = 0, cycle = 0; done.size < ids.length;) {
-    let id = ready[next++]
+    // Advance only over queued steps, so one queued after a cycle break is still taken in order.
+    let id = next < ready.length ? ready[next++] : undefined
     if (id === undefined) {
       while (done.has(ids[cycle])) cycle += 1
       id = ids[cycle]
@@ -258,8 +259,16 @@ export function layoutSteps(ids: readonly string[], links: readonly Link[], stor
   const order = ids.filter(id => !out.has(id))
     .map((id, index) => ({ id, index, late: below.has(id) }))
     .sort((left, right) => depth.get(left.id)! - depth.get(right.id)! || Number(left.late) - Number(right.late) || left.index - right.index)
-  for (const { id, late } of order) {
+  // A step under its parent waits for that parent, so a chain of downward paths stacks in order.
+  const deferred = new Map<string, number>()
+  for (let index = 0; index < order.length; index += 1) {
+    const { id, late } = order[index]
     const parent = parents.get(id)?.map(from => out.get(from)).find(Boolean)
+    if (late && !parent && (deferred.get(id) ?? 0) < order.length && parents.get(id)?.some(from => !out.has(from))) {
+      deferred.set(id, (deferred.get(id) ?? 0) + 1)
+      order.push(order[index])
+      continue
+    }
     const point = late && parent
       ? { x: parent.x, y: parent.y + ROW }
       : { x: ORIGIN.x + depth.get(id)! * COLUMN, y: parent?.y ?? ORIGIN.y }

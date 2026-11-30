@@ -44,17 +44,22 @@ function proposalStepNames({ changes, workflow }: WorkflowProposalResponse['prop
 function AuthorityEffect({ row, names, agents }: { row: AuthorityRow; names: ReadonlyMap<string, string>; agents: string[] }) {
   const { t } = useT()
   const byStep = row.kind === 'approvals' || row.kind === 'agent_writes'
-  const list = (ids: string[]) => {
+  // The server caps each identity list, so counts come from the exact before and after.
+  const list = (ids: string[], total = ids.length) => {
     const shown = ids.slice(0, IDENTITIES_SHOWN).map(id => byStep ? names.get(id) ?? id : id).join(', ')
-    return ids.length > IDENTITIES_SHOWN ? `${shown} ${t('aiStudio.review.authority.more', { count: ids.length - IDENTITIES_SHOWN })}` : shown
+    return total > IDENTITIES_SHOWN ? `${shown} ${t('aiStudio.review.authority.more', { count: total - IDENTITIES_SHOWN })}` : shown
   }
-  // Agents that stay read-only are named, as the board's "Triage stays read-only".
+  // With no agent able to write, the read-only agents are named.
   const reason = row.kind === 'agent_writes' && row.reason === 'none' && agents.length > 0 ? 'readOnly' : row.reason
   const ids = reason === 'readOnly' ? agents : reason === 'unchanged' ? row.kept : reason === 'removed' ? row.removed : row.added
+  const total = reason === 'unchanged' ? row.after
+    : reason === 'added' ? row.after - row.before
+      : reason === 'removed' ? row.before - row.after
+        : ids.length
   return (
     <Trans
       i18nKey={`aiStudio.review.authority.effect.${row.kind}.${reason}`}
-      values={{ count: ids.length, ids: list(ids), added: list(row.added), removed: list(row.removed) }}
+      values={{ count: total, ids: list(ids, total), added: list(row.added), removed: list(row.removed) }}
       components={{ b: <strong />, code: <code /> }}
     />
   )

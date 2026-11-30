@@ -274,6 +274,18 @@ describe('layoutSteps', () => {
     })
   })
 
+  it('stacks a chain of downward paths in order, whatever the step order', () => {
+    const positions = layoutSteps(['start', 'second', 'first'], [link('start', 'first', true), link('first', 'second', true)], {})
+    expect(positions.get('first')).toEqual({ x: 80, y: 270 })
+    expect(positions.get('second')).toEqual({ x: 80, y: 460 })
+  })
+
+  it('keeps longest-path columns for the steps after a cycle', () => {
+    const positions = layoutSteps(['a', 'b', 'x', 'c'], [link('a', 'b'), link('b', 'a'), link('b', 'c'), link('c', 'x')], {})
+    expect(positions.get('c')?.x).toBe(600)
+    expect(positions.get('x')?.x).toBe(860)
+  })
+
   it('keeps stored positions and moves a new step down until it is clear of them', () => {
     const positions = layoutSteps(['start', 'next'], [link('start', 'next')], { start: { x: 80, y: 80 }, other: { x: 340, y: 80 } })
     expect(positions.get('start')).toEqual({ x: 80, y: 80 })
