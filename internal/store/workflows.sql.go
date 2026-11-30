@@ -1469,6 +1469,49 @@ func (q *Queries) ListExternalWorkflows(ctx context.Context, orgID string) ([]Ex
 	return items, nil
 }
 
+const listLatestAgentWriteWorkflows = `-- name: ListLatestAgentWriteWorkflows :many
+SELECT w.id AS workflow_id, w.name, latest.dag_json
+FROM workflows w
+CROSS JOIN LATERAL (
+  SELECT wv.dag_json FROM workflow_versions wv
+  WHERE wv.org_id = w.org_id AND wv.workflow_id = w.id
+  ORDER BY wv.version DESC
+  LIMIT 1
+) latest
+WHERE w.org_id = $1 AND w.deleted_at IS NULL
+  AND latest.dag_json @> '{"nodes":[{"config":{"allowWriteTools":true}}]}'
+ORDER BY w.name, w.id
+LIMIT 200
+`
+
+type ListLatestAgentWriteWorkflowsRow struct {
+	WorkflowID string
+	Name       string
+	DagJson    json.RawMessage
+}
+
+// Latest versions with an agent step that opts into write tools: one index
+// probe per live workflow instead of sorting the whole version history.
+func (q *Queries) ListLatestAgentWriteWorkflows(ctx context.Context, orgID string) ([]ListLatestAgentWriteWorkflowsRow, error) {
+	rows, err := q.db.Query(ctx, listLatestAgentWriteWorkflows, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestAgentWriteWorkflowsRow
+	for rows.Next() {
+		var i ListLatestAgentWriteWorkflowsRow
+		if err := rows.Scan(&i.WorkflowID, &i.Name, &i.DagJson); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLatestWorkflowVersionDags = `-- name: ListLatestWorkflowVersionDags :many
 SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.dag_json
 FROM workflow_versions wv

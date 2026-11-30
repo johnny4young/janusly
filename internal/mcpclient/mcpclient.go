@@ -46,6 +46,7 @@ import (
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 const (
@@ -62,7 +63,6 @@ const (
 	defaultClientRatePerMin = 60
 	stderrTailChars         = 1024
 	rateLimitWindow         = time.Minute
-	clientWritesEnabledEnv  = "JANUSLY_MCP_CLIENT_WRITES_ENABLED"
 )
 
 // Client executes MCP tool calls for workflow runs.
@@ -174,10 +174,10 @@ func (c *Client) Execute(ctx context.Context, call Call) (envelope executors.Mcp
 
 	// Two-flag write consent (process + tenant). Either false → reject.
 	if descriptor.WriteSide {
-		if os.Getenv(clientWritesEnabledEnv) != "true" {
+		switch writegate.Client.Check(func(key string) bool { return orgconfig.LoadBool(ctx, c.pool, call.OrgID, key) }) {
+		case writegate.BlockedByServer:
 			return fail("mcp_client_writes_disabled (process)")
-		}
-		if !orgconfig.LoadBool(ctx, c.pool, call.OrgID, "mcp.clientWriteConsent") {
+		case writegate.BlockedByConsent:
 			return fail("mcp_client_writes_disabled (tenant)")
 		}
 	}

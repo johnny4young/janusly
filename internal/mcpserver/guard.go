@@ -2,23 +2,17 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/audit"
-	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/ratelimit"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
-
-var defaultMCPReadPermissions = []string{
-	"workflows.read", "runs.read", "dlq.read", "recovery.read",
-}
 
 // permissionlessTools may pass an empty permission list; for any other tool an
 // empty list denies.
@@ -26,28 +20,6 @@ var permissionlessTools = map[string]bool{"agent.info": true}
 
 func init() {
 	audit.RegisterRuntimeAction("mcp.tool.invoked")
-}
-
-// ParsePermissionCeiling validates the explicit stdio service-account
-// ceiling. An omitted value is intentionally read-only; write and AI
-// authority must be named even when process and tenant write consent are on.
-func ParsePermissionCeiling(raw string) (map[string]bool, error) {
-	values := defaultMCPReadPermissions
-	if strings.TrimSpace(raw) != "" {
-		values = strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
-	}
-	permissions := map[string]bool{}
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if !auth.IsPermission(value) {
-			return nil, errors.New("invalid configuration: JANUSLY_MCP_PERMISSIONS contains an unknown permission")
-		}
-		permissions[value] = true
-	}
-	return permissions, nil
 }
 
 func PermissionKeys(permissions map[string]bool) []string {
@@ -62,12 +34,17 @@ func PermissionKeys(permissions map[string]bool) []string {
 }
 
 // guardTool is the common MCP authority envelope. Every scoped invocation is
-// permission checked, rate limited and audited; business writes additionally
-// require both process opt-in and tenant consent. Denied actors use a separate
+// permission checked, rate limited and audited; a business write (listed in
+// writegate) additionally needs both write keys. Denied actors use a separate
 // per-actor limiter bucket so they cannot consume the tenant's authorized tool
 // capacity while still remaining bounded themselves.
-func (d Deps) guardTool(ctx context.Context, toolName, permission string, write bool) (bool, string) {
-	return d.guardToolAny(ctx, toolName, []string{permission}, write)
+func (d Deps) guardTool(ctx context.Context, toolName, permission string) (bool, string) {
+	return d.guardToolAny(ctx, toolName, []string{permission})
+}
+
+// guardWrite guards a business write with the permission writegate names.
+func (d Deps) guardWrite(ctx context.Context, toolName string) (bool, string) {
+	return d.guardToolAny(ctx, toolName, []string{writegate.MCPWritePermission(toolName)})
 }
 
 // guardToolAny protects composite read models whose rows come from more than
@@ -79,8 +56,8 @@ func (d Deps) guardToolAny(
 	ctx context.Context,
 	toolName string,
 	permissions []string,
-	write bool,
 ) (bool, string) {
+	write := writegate.MCPWritePermission(toolName) != ""
 	required := append([]string(nil), permissions...)
 	sort.Strings(required)
 	allowed := true
@@ -112,17 +89,20 @@ func (d Deps) guardToolAny(
 			}
 		}
 	}
-	if allowed && write && os.Getenv("JANUSLY_MCP_WRITES_ENABLED") != "true" {
-		allowed = false
-		reason = "MCP writes are disabled at the process level (JANUSLY_MCP_WRITES_ENABLED is not 'true')."
-	}
 	if allowed && write {
-		if d.Pool == nil {
+		switch writegate.MCP.Check(func(key string) bool {
+			return d.Pool != nil && orgconfig.LoadBool(ctx, d.Pool, d.OrgID, key)
+		}) {
+		case writegate.BlockedByServer:
 			allowed = false
-			reason = "MCP write consent cannot be verified because the tenant store is unavailable."
-		} else if !orgconfig.LoadBool(ctx, d.Pool, d.OrgID, "mcp.writeConsent") {
+			reason = "MCP writes are disabled at the process level (" + writegate.MCP.Setting + " is not 'true')."
+		case writegate.BlockedByConsent:
 			allowed = false
-			reason = "MCP writes are not consented for this organization (mcp.writeConsent is false)."
+			if d.Pool == nil {
+				reason = "MCP write consent cannot be verified because the tenant store is unavailable."
+			} else {
+				reason = "MCP writes are not consented for this organization (" + writegate.MCP.Consent + " is false)."
+			}
 		}
 	}
 	maxCalls := 120

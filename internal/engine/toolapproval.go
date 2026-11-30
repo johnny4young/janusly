@@ -344,9 +344,9 @@ func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, even
 	return nil
 }
 
-// toolApprovalPolicy reads the org's listed tools. Unlike ordinary settings
+// ToolApprovalPolicy reads the org's listed tools. Unlike ordinary settings
 // it fails closed: an unreadable or malformed policy stops the step.
-func (e *Engine) toolApprovalPolicy(ctx context.Context, orgID string) (map[string]bool, error) {
+func (e *Engine) ToolApprovalPolicy(ctx context.Context, orgID string) (map[string]bool, error) {
 	raw, err := store.New(e.pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: orgconfig.ToolApprovalPolicyKey})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

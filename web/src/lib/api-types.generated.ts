@@ -1756,6 +1756,66 @@ export type WorkflowVersionSnapshot = {
   "workflowId": string
 }
 
+export type WriteKeys = {
+  "agent": {
+    "consent": {
+      "key": "ai.agentWriteConsent"
+      "on": boolean
+    }
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_AGENT_WRITES_ENABLED"
+    }
+    "steps": ({
+      "approvalOnEveryPath": boolean
+      "label": string
+      "nodeId": string
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "workflowId": string
+      "workflowName": string
+    })[]
+  }
+  "approvalRequired": string[]
+  "client": {
+    "consent": {
+      "key": "mcp.clientWriteConsent"
+      "on": boolean
+    }
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_MCP_CLIENT_WRITES_ENABLED"
+    }
+    "tools": {
+      "connection": string
+      "tool": string
+    }[]
+  }
+  "mcp": {
+    "agents": ({
+      "id": string
+      "name": string
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "writeTools": string[]
+    })[]
+    "consent": {
+      "key": "mcp.writeConsent"
+      "on": boolean
+    }
+    "operator": {
+      "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+      "setting"?: "JANUSLY_MCP_PERMISSIONS"
+      "writeTools": string[]
+    }
+    "result": "allowed" | "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+    "server": {
+      "on": boolean
+      "setting"?: "JANUSLY_MCP_WRITES_ENABLED"
+    }
+  }
+}
+
 /** JSON request bodies by operation; bodyless operations resolve to undefined. */
 export interface ApiRequests {
   /** Agent clients of the organization, what the caller may grant and the issuing limits */
@@ -1836,6 +1896,8 @@ export interface ApiRequests {
   "GET /workflows/versions": undefined
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": undefined
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": undefined
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": {
     "capabilities"?: ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
@@ -2435,6 +2497,8 @@ export interface ApiResponses {
   "GET /workflows/versions": WorkflowVersion[]
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": WorkflowVersionSnapshot
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": WriteKeys
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": {
     "client": {
@@ -2820,6 +2884,8 @@ export interface ApiSuccessStatuses {
   "GET /workflows/versions": 200
   /** One exact immutable workflow version */
   "GET /workflows/versions/{versionId}": 200
+  /** Every key a write needs, per kind of write, and whether it is allowed or which key blocks it */
+  "GET /write-keys": 200
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": 200
   /** Revoke an agent client */

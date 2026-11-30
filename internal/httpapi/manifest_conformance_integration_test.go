@@ -215,6 +215,7 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	rec.record("GET /v1/needs-you/tool-approvals/{approvalId}", h.callWithHeaders("GET",
 		"/v1/needs-you/tool-approvals/"+mapRun+"-ta", nil, "", asDecider), http.StatusOK)
 	rec.record("GET /v1/needs-you", h.call("GET", "/v1/needs-you", nil, ""), http.StatusOK)
+	rec.record("GET /v1/write-keys", h.call("GET", "/v1/write-keys", nil, ""), http.StatusOK)
 	rec.record("POST /v1/ai/patch-workflow", h.call("POST", "/v1/ai/patch-workflow",
 		map[string]any{"deadLetterId": failed["patch"]}, ""), http.StatusOK)
 	rec.record("POST /v1/dlq/redrive", h.call("POST", "/v1/dlq/redrive",

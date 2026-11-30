@@ -323,3 +323,13 @@ RETURNING id;
 
 -- name: ListMcpConnections :many
 SELECT * FROM mcp_connections WHERE org_id = $1 ORDER BY alias ASC LIMIT 200;
+
+-- Write-side tools a workflow step can call: the MCP client refuses a
+-- disabled or inactive connection and a disabled tool.
+-- name: ListCallableWriteSideMcpTools :many
+SELECT c.alias, d.name
+FROM mcp_tool_descriptors d
+JOIN mcp_connections c ON c.id = d.connection_id
+WHERE c.org_id = $1 AND c.enabled AND c.status = 'active' AND d.enabled AND d.write_side
+ORDER BY c.alias, d.name
+LIMIT 200;

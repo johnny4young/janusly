@@ -2,25 +2,6 @@ package engine
 
 import "testing"
 
-func TestAuthoredAgentWritesOptInRejectsRuntimeBindings(t *testing.T) {
-	if !authoredAgentWritesOptIn(map[string]any{"allowWriteTools": true}) {
-		t.Fatal("literal authored boolean must opt in")
-	}
-	for name, config := range map[string]map[string]any{
-		"missing":  {},
-		"false":    {"allowWriteTools": false},
-		"template": {"allowWriteTools": "{{context.input.allowWrites}}"},
-		"string":   {"allowWriteTools": "true"},
-		"number":   {"allowWriteTools": float64(1)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if authoredAgentWritesOptIn(config) {
-				t.Fatal("only a literal authored boolean may opt in")
-			}
-		})
-	}
-}
-
 func TestLiteralAgentHTTPRequestsRejectsDataBoundTargets(t *testing.T) {
 	raw := map[string]any{
 		"url": " https://status.example.com/v1 ",

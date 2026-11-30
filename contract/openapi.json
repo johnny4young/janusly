@@ -7894,6 +7894,326 @@
           "dagJson"
         ],
         "type": "object"
+      },
+      "WriteKeys": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": false,
+            "properties": {
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "ai.agentWriteConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_AGENT_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              },
+              "steps": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "approvalOnEveryPath": {
+                      "type": "boolean"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "nodeId": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "allowed",
+                        "blocked_by_server",
+                        "blocked_by_consent",
+                        "blocked_by_ceiling"
+                      ],
+                      "type": "string"
+                    },
+                    "workflowId": {
+                      "type": "string"
+                    },
+                    "workflowName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "workflowId",
+                    "workflowName",
+                    "nodeId",
+                    "label",
+                    "approvalOnEveryPath",
+                    "result"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "steps",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          },
+          "approvalRequired": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "client": {
+            "additionalProperties": false,
+            "properties": {
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "mcp.clientWriteConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_MCP_CLIENT_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              },
+              "tools": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "tool"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tools",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          },
+          "mcp": {
+            "additionalProperties": false,
+            "properties": {
+              "agents": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "allowed",
+                        "blocked_by_server",
+                        "blocked_by_consent",
+                        "blocked_by_ceiling"
+                      ],
+                      "type": "string"
+                    },
+                    "writeTools": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "writeTools",
+                    "result"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "consent": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "enum": [
+                      "mcp.writeConsent"
+                    ],
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "operator": {
+                "additionalProperties": false,
+                "properties": {
+                  "result": {
+                    "enum": [
+                      "allowed",
+                      "blocked_by_server",
+                      "blocked_by_consent",
+                      "blocked_by_ceiling"
+                    ],
+                    "type": "string"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_MCP_PERMISSIONS"
+                    ],
+                    "type": "string"
+                  },
+                  "writeTools": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "writeTools",
+                  "result"
+                ],
+                "type": "object"
+              },
+              "result": {
+                "enum": [
+                  "allowed",
+                  "blocked_by_server",
+                  "blocked_by_consent",
+                  "blocked_by_ceiling"
+                ],
+                "type": "string"
+              },
+              "server": {
+                "additionalProperties": false,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "setting": {
+                    "enum": [
+                      "JANUSLY_MCP_WRITES_ENABLED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "agents",
+              "operator",
+              "server",
+              "consent",
+              "result"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "mcp",
+          "agent",
+          "client",
+          "approvalRequired"
+        ],
+        "type": "object"
       }
     }
   },
@@ -14529,6 +14849,46 @@
           }
         },
         "summary": "Promote or roll back an active rollout"
+      }
+    },
+    "/write-keys": {
+      "get": {
+        "operationId": "get_v1_write-keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/WriteKeys"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Every key a write needs, per kind of write, and whether it is allowed or which key blocks it"
       }
     }
   },

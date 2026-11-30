@@ -26,6 +26,7 @@ import (
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/packs"
+	"github.com/johnny4young/janusly/internal/writegate"
 )
 
 // An SDK client drives the failure→redrive cycle through the in-process
@@ -152,7 +153,7 @@ func waitMCPRunStatus(t *testing.T, pool *pgxpool.Pool, runID, want string) {
 }
 
 func TestMcpPermissionCeilingKeepsViewerReadOnlyAndTenantScoped(t *testing.T) {
-	permissions, err := ParsePermissionCeiling("")
+	permissions, err := writegate.ParsePermissionCeiling("")
 	if err != nil {
 		t.Fatal(err)
 	}

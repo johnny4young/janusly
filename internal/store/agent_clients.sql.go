@@ -595,6 +595,40 @@ func (q *Queries) ListAgentScopedWorkflows(ctx context.Context, arg ListAgentSco
 	return items, nil
 }
 
+const listLiveAgentClientCeilings = `-- name: ListLiveAgentClientCeilings :many
+SELECT id, name, capabilities FROM agent_clients
+WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()
+ORDER BY created_at DESC, id DESC
+LIMIT 200
+`
+
+type ListLiveAgentClientCeilingsRow struct {
+	ID           string
+	Name         string
+	Capabilities []string
+}
+
+// Clients whose token still works, for the write keys read model.
+func (q *Queries) ListLiveAgentClientCeilings(ctx context.Context, orgID string) ([]ListLiveAgentClientCeilingsRow, error) {
+	rows, err := q.db.Query(ctx, listLiveAgentClientCeilings, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLiveAgentClientCeilingsRow
+	for rows.Next() {
+		var i ListLiveAgentClientCeilingsRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Capabilities); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMemberRoles = `-- name: ListMemberRoles :many
 SELECT user_id, role FROM org_members
 WHERE org_id = $1 AND user_id = ANY($2::text[])

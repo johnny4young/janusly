@@ -116,7 +116,7 @@ func registerAuthoringTools(server *mcp.Server, deps Deps) {
 		"workflows.validate", "Validate workflow",
 		"Check a workflow document against the gate workflows.save applies, plus readiness and tenant bindings. Returns every issue with a suggestion and saves nothing.",
 	), func(ctx context.Context, _ *mcp.CallToolRequest, args validateArgs) (*mcp.CallToolResult, any, error) {
-		if allowed, message := deps.at(ctx).guardTool(ctx, "workflows.validate", "workflows.read", false); !allowed {
+		if allowed, message := deps.at(ctx).guardTool(ctx, "workflows.validate", "workflows.read"); !allowed {
 			return expected(message)
 		}
 		return ok(deps.at(ctx).validationReport(ctx, args.Workflow))
@@ -128,7 +128,7 @@ func (d Deps) describeCatalog(ctx context.Context, section, toolName string) (*m
 	if section == "credentials" {
 		permission = "credentials.read"
 	}
-	if allowed, message := d.guardTool(ctx, "catalog.describe", permission, false); !allowed {
+	if allowed, message := d.guardTool(ctx, "catalog.describe", permission); !allowed {
 		return expected(message)
 	}
 	if toolName != "" && section != "tools" {

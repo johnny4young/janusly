@@ -120,7 +120,8 @@ On every call, before any business query:
    never admit a tool, because capabilities share permissions.
 5. The tool's guard checks the effective set, the scope, the per-client rate
    limit, the existing per-organization per-tool limits, and, for business
-   writes, `JANUSLY_MCP_WRITES_ENABLED` plus tenant `mcp.writeConsent`.
+   writes, `JANUSLY_MCP_WRITES_ENABLED` plus tenant `mcp.writeConsent`;
+   `GET /v1/write-keys` shows each key and the result (see `mcp-server.md`).
 
 The same `guardTool` envelope serves stdio and HTTP. The actor travels in the
 request (`req.Extra.TokenInfo` for HTTP, a fixed stdio actor otherwise), not
