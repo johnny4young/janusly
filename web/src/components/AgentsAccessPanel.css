@@ -250,7 +250,7 @@
 }
 
 .we-agents__item-meta > span,
-.we-agents__head-meta > span { white-space: nowrap; }
+.we-agents__head-meta > span { display: inline-block; }
 
 .we-agents__badge {
   align-items: center;

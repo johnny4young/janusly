@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { api, contractApi } from '../api'
 import { getResolvedLocale, useT } from '../i18n'
@@ -507,6 +507,6 @@ function subjectText(entry: ActivityEntry, workflowNames: ReadonlyMap<string, st
 /** Parts joined by " · ", each kept whole so a line breaks only between them. */
 export function Segments({ parts }: { parts: readonly ReactNode[] }) {
   return parts.filter((part) => part !== null && part !== false && part !== '').map((part, index) => (
-    <span key={index}>{index > 0 && ' · '}{part}</span>
+    <Fragment key={index}>{index > 0 && ' · '}<span>{part}</span></Fragment>
   ))
 }
