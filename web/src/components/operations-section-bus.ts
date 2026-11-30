@@ -1,17 +1,5 @@
-/**
- * Cross-component bus for the Settings section (eight focused areas), spelled
- * as the route `#/operations/<section>`.
- *
- * Lives in its own tiny module so deep-linkers (BudgetBlockedBanner,
- * UserMenu) can request a section WITHOUT statically importing the heavy
- * `OperationsPage` (+ its 11 admin sub-panels). That keeps OperationsPage
- * code-splittable via `React.lazy` — a static import of `requestOperationsSection`
- * from OperationsPage would otherwise pull the whole panel back into the
- * main chunk.
- *
- * Callers import from this bus rather than pulling the lazy settings page
- * into the main workspace chunk.
- */
+/** The open Settings section, spelled `#/operations/<section>`; its own module so
+ *  deep links can request a section without pulling in the lazy OperationsPage. */
 import { useSyncExternalStore } from 'react'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 
