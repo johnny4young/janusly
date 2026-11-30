@@ -444,6 +444,11 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
   --xy-attribution-background-color: transparent;
 }
 
+/* The library's grey fails contrast on the canvas ground. */
+.canvas-flow-surface .react-flow__attribution a {
+  color: var(--we-muted);
+}
+
 .react-flow__edge-textbg {
   fill: var(--we-surface);
   stroke: var(--we-line);

@@ -10,6 +10,12 @@ import {
 import { expectNoBlockingAccessibilityViolations } from './_helpers/accessibility'
 import { openWorkspaceSection } from './_helpers/workspace-navigation'
 
+/** A path between steps on one row is a straight line: its box has width but no height, which Playwright reads as hidden. */
+async function expectDrawn(path: Locator): Promise<void> {
+  await expect(path).toBeAttached()
+  expect((await path.boundingBox())?.width ?? 0).toBeGreaterThan(0)
+}
+
 const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3001'
 const EVIDENCE_DIR = process.env.JANUSLY_EVIDENCE_DIR
 
@@ -214,7 +220,7 @@ for (const locale of ['en', 'es'] as const) {
 
     const canvas = page.locator('.canvas-frame[data-mode="author"]')
     await expect(canvas.locator('.we-edge-label[data-kind="default"]')).toHaveCount(0)
-    await expect(canvas.locator(`.we-edge[role="img"][aria-label$=": ${copy.defaultRoute}"]`).first()).toBeVisible()
+    await expectDrawn(canvas.locator(`.we-edge[role="img"][aria-label$=": ${copy.defaultRoute}"]`).first())
     // A path that only tests its own step's result reads as a short yes.
     await expect(canvas.locator('.we-edge-label[data-kind="answer"]')).toHaveText(copy.yes)
     await canvas.locator('.react-flow__node[data-id="gate"] .workflow-node').click()
@@ -277,7 +283,7 @@ for (const locale of ['en', 'es'] as const) {
     const edge = canvas.locator(
       '.react-flow__edge[aria-label*="Check priority"][aria-label*="Complete branch"]',
     )
-    await expect(edge).toBeVisible()
+    await expectDrawn(edge)
     await edge.click({ force: true })
     const edgeInspector = page.locator('[data-testid^="inspector-edge-"]')
     const edgeEditor = edgeInspector.locator('section.quick-config')
@@ -296,7 +302,7 @@ for (const locale of ['en', 'es'] as const) {
     await expect(conditionLabel).not.toContainText(secret)
     await expect(conditionLabel).toHaveAttribute('title', new RegExp(`^${copy.conditionPrefix}.*\\[redacted\\]`))
     const labelledEdge = canvas.locator('.we-edge[role="img"][aria-label*="[redacted]"]')
-    await expect(labelledEdge).toBeVisible()
+    await expectDrawn(labelledEdge)
     await expect(labelledEdge).not.toHaveAttribute('aria-label', new RegExp(secret))
     expect(await conditionLabel.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true)
     await edgeExpression.fill('context.gate.output.result !== false')
