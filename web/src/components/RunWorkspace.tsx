@@ -5,6 +5,7 @@
  * - `ActivityWorkspace.tsx` for the run detail and the detailed run history.
  *
  * Invariants:
+ * - A waiting run's decision sits beside every tab, before the tab's content.
  * - Every tab reuses the loaded run projections; Timeline and Steps also read
  *   the run map feed the canvas shares, and Timeline reads the run activity.
  * - The legacy Reasoning and Multi-agent tabs remain directly reachable from
@@ -199,6 +200,15 @@ export function RunWorkspace({
     }))
   }
 
+  // The wait pill moves focus to the decision beside the tabs; without one it opens Overview.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const openDecision = () => {
+    const decision = bodyRef.current?.querySelector<HTMLElement>('.we-run-decision')
+    if (!decision) return selectView('overview')
+    decision.scrollIntoView({ block: 'nearest' })
+    decision.focus()
+  }
+
   const panelProps = (view: RunWorkspaceView) => ({
     id: `run-workspace-panel-${view}`,
     role: 'tabpanel',
@@ -232,7 +242,7 @@ export function RunWorkspace({
               nodes={runsProps.runNodes}
               eventsHasMore={eventsHasMore}
               onLoadOlderEvents={onLoadOlderEvents}
-              onOpenDecision={() => selectView('overview')}
+              onOpenDecision={openDecision}
             />
           </Suspense>
         )}
@@ -283,16 +293,21 @@ export function RunWorkspace({
       <RunsPanel
         {...runsProps}
         variant={runsPanelVariant}
-        renderSheet={({ header, overview }) => (
+        renderSheet={({ header, overview, decision }) => (
           <>
             <header className="we-card we-run-sheet">
               {header}
               {navigation}
             </header>
-            <section {...panelProps('overview')}>
-              {effectiveView === 'overview' && overview}
-            </section>
-            {panels}
+            <div ref={bodyRef} className="we-run-workspace__body" data-decision={decision ? '' : undefined}>
+              {decision}
+              <div className="we-run-workspace__view">
+                <section {...panelProps('overview')}>
+                  {effectiveView === 'overview' && overview}
+                </section>
+                {panels}
+              </div>
+            </div>
           </>
         )}
       />

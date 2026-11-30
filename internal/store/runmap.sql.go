@@ -102,6 +102,46 @@ func (q *Queries) CountEarlierToolDecisions(ctx context.Context, arg CountEarlie
 	return i, err
 }
 
+const getRunOrigin = `-- name: GetRunOrigin :one
+SELECT
+  coalesce((SELECT CASE WHEN first.type = 'run.started' THEN first.actor END
+            FROM (SELECT e.type, e.actor FROM run_events e WHERE e.run_id = r.id AND e.org_id = r.org_id ORDER BY e.seq LIMIT 1) first),
+           (SELECT sa.actor FROM run_actors sa WHERE sa.run_id = r.id AND sa.node_id = '' AND sa.role = 'service' LIMIT 1),
+           r.created_by, '')::text AS started_by,
+  coalesce(r.trigger_kind, '')::text AS trigger_kind,
+  coalesce(v.version, 0)::int AS version, coalesce(v.created_by, '')::text AS version_saved_by
+FROM runs r
+LEFT JOIN workflow_versions v ON v.org_id = r.org_id AND v.id = r.workflow_version_id
+WHERE r.org_id = $1 AND r.id = $2
+`
+
+type GetRunOriginParams struct {
+	OrgID string
+	RunID string
+}
+
+type GetRunOriginRow struct {
+	StartedBy      string
+	TriggerKind    string
+	Version        int32
+	VersionSavedBy string
+}
+
+// Who started a run, how it was triggered and the version it runs. The
+// run.started actor is the run's first event until retention purges it; then
+// the run's service principal or creator stands in, as for decisions.
+func (q *Queries) GetRunOrigin(ctx context.Context, arg GetRunOriginParams) (GetRunOriginRow, error) {
+	row := q.db.QueryRow(ctx, getRunOrigin, arg.OrgID, arg.RunID)
+	var i GetRunOriginRow
+	err := row.Scan(
+		&i.StartedBy,
+		&i.TriggerKind,
+		&i.Version,
+		&i.VersionSavedBy,
+	)
+	return i, err
+}
+
 const getToolApprovalDecision = `-- name: GetToolApprovalDecision :one
 SELECT t.id, t.run_id, t.node_id, t.tool, t.params_json, t.params_digest, t.requester_ids, t.status,
        t.decided_by, t.decided_at, t.consumed_at, t.expires_at, t.created_at,

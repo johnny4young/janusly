@@ -2,7 +2,8 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isFiniteNumber, isInteger, isShape, isString, nullable, shape } from "../../guards"
+import { arrayOf, isFiniteNumber, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
+import { isDecisionActor } from "./DecisionActor"
 import { isRunMapLane } from "./RunMapLane"
 import { isRunMapNode } from "./RunMapNode"
 import { isRunStatus } from "./RunStatus"
@@ -14,7 +15,17 @@ export function isRunMap(value: unknown): value is Api.RunMap {
     run: shape({
       id: isString,
       parentRunId: nullable(isString),
+      startedBy: shape({
+        id: nullable(isString),
+        kind: literal("person", "agent", "agent_step", "ai", "system"),
+        name: nullable(isString),
+      }),
       status: isRunStatus,
+      triggerKind: nullable(isString),
+      version: nullable(shape({
+        number: isInteger,
+        savedBy: nullable(isDecisionActor),
+      })),
       workflowVersionId: isString,
     }),
     sessions: arrayOf(shape({

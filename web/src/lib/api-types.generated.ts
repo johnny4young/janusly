@@ -1069,7 +1069,17 @@ export type RunMap = {
   "run": {
     "id": string
     "parentRunId": string | null
+    "startedBy": {
+      "id": string | null
+      "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+      "name": string | null
+    }
     "status": RunStatus
+    "triggerKind": string | null
+    "version": {
+      "number": number
+      "savedBy": DecisionActor | null
+    } | null
     "workflowVersionId": string
   }
   "sessions": {

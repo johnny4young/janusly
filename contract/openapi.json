@@ -4708,8 +4708,78 @@
                   "null"
                 ]
               },
+              "startedBy": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "person",
+                      "agent",
+                      "agent_step",
+                      "ai",
+                      "system"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name"
+                ],
+                "type": "object"
+              },
               "status": {
                 "$ref": "#/components/schemas/RunStatus"
+              },
+              "triggerKind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "number": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "savedBy": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/DecisionActor"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "number",
+                      "savedBy"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "workflowVersionId": {
                 "type": "string"
@@ -4719,7 +4789,10 @@
               "id",
               "status",
               "workflowVersionId",
-              "parentRunId"
+              "parentRunId",
+              "startedBy",
+              "triggerKind",
+              "version"
             ],
             "type": "object"
           },

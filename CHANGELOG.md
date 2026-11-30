@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A waiting run asks its question beside its tabs, the way the inbox does: the
+  step, the question, the deadline ring, Approve and Deny right under it and
+  what happens if nobody decides. A tool approval also shows how the run got
+  there (who asked, why the call was held, who may decide and who may not),
+  the exact call with hidden values marked, the write attempts left and the
+  agents that only read the run. The run header shows "Waiting on a person",
+  who started the run, the version and who saved it, the mode, elapsed time
+  and trace; Export is a labelled action and Cancel run reads as destructive.
+  `GET /v1/runs/{runId}/map` returns `startedBy`, `triggerKind` and `version`
+  for the run.
+
 - A run's Timeline draws one lane per actor on a time axis: the system, each
   agent step, People, agents watching through MCP and Janusly AI, with a
   labelled now-line on a live run. A write step that waits for a person shows

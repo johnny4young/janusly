@@ -65,6 +65,18 @@ func (n Names) Actor(id string) map[string]any {
 	return view
 }
 
+// RunEventActor renders a stored run event actor the way run activity does:
+// people and agent clients by name, other ids only as a reader may see them.
+func (n Names) RunEventActor(id string) map[string]any {
+	id = domain.RunEventActorID(id)
+	switch kind := domain.RunEventActorKindOf(id); kind {
+	case domain.ActorPerson, domain.ActorAgent:
+		return n.Actor(id)
+	default:
+		return map[string]any{"kind": kind, "id": domain.PublicRunEventActorID(id), "name": nil}
+	}
+}
+
 func optional(value string) any {
 	if value == "" {
 		return nil

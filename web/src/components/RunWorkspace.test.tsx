@@ -14,10 +14,14 @@ import { RunWorkspace, type RunWorkspaceProps } from './RunWorkspace'
 vi.mock('./RunsPanel', () => ({
   RunExplainChat: ({ runId }: { runId: string }) => <textarea data-testid="ask-projection" defaultValue={runId} />,
   RerunStepDialog: () => null,
-  RunsPanel: ({ renderSheet }: { renderSheet: (parts: { header: ReactNode; overview: ReactNode }) => ReactNode }) => (
+  RunsPanel: ({ renderSheet, runNodes }: {
+    renderSheet: (parts: { header: ReactNode; overview: ReactNode; decision: ReactNode }) => ReactNode
+    runNodes: Array<{ status: string }>
+  }) => (
     renderSheet({
       header: <div data-testid="sheet-header-projection" />,
       overview: <div data-testid="overview-projection" />,
+      decision: runNodes.some(node => node.status === 'waiting') ? <section tabIndex={-1} className="we-run-decision" data-testid="waiting-steps" /> : null,
     })
   ),
 }))
@@ -138,6 +142,15 @@ describe('<RunWorkspace />', () => {
     fireEvent.click(await screen.findByTestId('timeline-projection'))
     expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('overview-projection')).toBeInTheDocument()
+  })
+
+  it('moves focus from the wait pill to the decision beside the tabs', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    render(<RunWorkspace {...workspaceProps({ runNodes: [{ nodeId: 'refund', status: 'waiting' }] })} />)
+    fireEvent.click(screen.getByTestId('run-workspace-tab-timeline'))
+    fireEvent.click(await screen.findByTestId('timeline-projection'))
+    expect(screen.getByTestId('waiting-steps')).toHaveFocus()
+    expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('keeps the Ask conversation across tabs and drops it with the run', async () => {

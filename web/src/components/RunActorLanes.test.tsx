@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import type { RunMap } from '../run-map'
-import { mapNode, waitingLease } from '../test/run-lanes-fixture'
+import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { RunActorLanes } from './RunActorLanes'
 
@@ -41,7 +41,7 @@ const nodes: RunNode[] = [
 
 function runMap(overrides: Partial<RunMap> = {}): RunMap {
   return {
-    run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+    run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
     nodes: [
       mapNode('get_charge', 'transform'), mapNode('triage', 'agent'), mapNode('notify', 'transform'),
       mapNode('refund', 'tool', waitingLease(3)),
@@ -115,7 +115,7 @@ describe('<RunActorLanes />', () => {
 
   it('hatches a test run and says it would ask a person, in Spanish too', async () => {
     initI18n('es')
-    serve(runMap({ run: { id: 'run-1', status: 'succeeded', workflowVersionId: 'v', parentRunId: null } }), { entries: [], truncated: false })
+    serve(runMap({ run: { id: 'run-1', status: 'succeeded', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN } }), { entries: [], truncated: false })
     const done = nodes.map(node => node.nodeId === 'refund' ? { ...node, status: 'succeeded', stateJson: null, finishedAt: at(34) } : node)
     render(<RunActorLanes runId="run-1" run={{ ...run, status: 'succeeded', replayMode: 'validation' }} events={events} nodes={done} onOpenDecision={vi.fn()} />)
 
