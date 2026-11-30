@@ -124,7 +124,6 @@ function options(): AppCommandsOptions {
     setActivityRecoveryId: vi.fn(),
     setPaletteOpen: vi.fn(),
     setShortcutsOpen: vi.fn(),
-    focusSidebarSearch: vi.fn(() => false),
     t: ((key: string) => key) as AppCommandsOptions['t'],
   }
 }

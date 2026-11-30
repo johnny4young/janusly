@@ -21,12 +21,27 @@ export async function openReports(page: Page): Promise<void> {
   await expect(page.getByTestId('reports-panel')).toBeVisible()
 }
 
+/** The workspace the session is in, named by the account menu's trigger. */
+export async function expectWorkspaceName(page: Page, name: string): Promise<void> {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await expect(page.getByTestId('user-menu-trigger')).toHaveAttribute('title', new RegExp(`· ${escaped}$`))
+}
+
+/** The Builder has no sidebar; its Workflows crumb leads back to the list, where the sidebar shows. */
+async function leaveBuilder(page: Page): Promise<void> {
+  const crumb = page.getByTestId('builder-breadcrumb-workflows')
+  if (!await crumb.isVisible().catch(() => false)) return
+  await crumb.click()
+  await page.locator('#workspace-sidebar, .mobile-nav-bar').first().waitFor({ state: 'visible' })
+}
+
 export async function openWorkspaceDestination(
   page: Page,
   destination: string,
   force = false,
 ): Promise<void> {
   await page.locator('.app-shell').waitFor({ state: 'visible' })
+  await leaveBuilder(page)
 
   const sidebar = page.locator('#workspace-sidebar')
   let destinationButton = sidebar.getByRole('button', {
@@ -43,7 +58,7 @@ export async function openWorkspaceDestination(
   if (!await destinationButton.isVisible().catch(() => false)) {
     await mobileTrigger.waitFor({ state: 'visible' })
     await mobileTrigger.click()
-    await sidebar.locator('.builder-sidebar').waitFor({ state: 'visible' })
+    await sidebar.locator('.shell-sidebar').waitFor({ state: 'visible' })
     destinationButton = sidebar.getByRole('button', {
       name: destination,
       exact: true,
@@ -89,6 +104,9 @@ export async function openWorkspaceSection(
   }
   const activity = destination === 'Activity' || destination === 'Actividad'
   const recover = section === 'Recover' || section === 'Recuperar'
+  const build = section === 'Build' || section === 'Crear'
+  // The Builder is Build: it shows no sections, and AI Studio is Build too.
+  if (build && await page.getByTestId('builder-breadcrumb-workflows').isVisible().catch(() => false)) return
   const runPage = page.getByTestId('run-page')
   const sectionNav = page.getByTestId('workspace-section-nav')
   const sectionButton = sectionNav.getByRole('button', {

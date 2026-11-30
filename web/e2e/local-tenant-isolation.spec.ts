@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test'
 import { expectNoBlockingAccessibilityViolations } from './_helpers/accessibility'
-import { openWorkspaceSection } from './_helpers/workspace-navigation'
+import { openWorkspaceSection, expectWorkspaceName } from './_helpers/workspace-navigation'
 
 const enabled = process.env.JANUSLY_LOCAL_TENANT_ISOLATION_E2E === '1'
 const evidenceDir = process.env.JANUSLY_EVIDENCE_DIR
@@ -349,7 +349,7 @@ test('real identities keep tenant data, direct identifiers, and workspace UI iso
   await page.getByRole('button', { name: 'New workspace · invite' }).click()
   await page.getByLabel('Organization name').fill(betaName)
   await page.getByRole('button', { name: 'Create workspace' }).click()
-  await expect(page.locator('.bottom-status-bar')).toContainText(betaName)
+  await expectWorkspaceName(page, betaName)
 
   const betaHeaders = await sessionHeaders(page)
   const beta = await seedTenant(request, betaHeaders, {
@@ -378,7 +378,7 @@ test('real identities keep tenant data, direct identifiers, and workspace UI iso
   await changeLocale(page, 'en')
   await openUserMenu(page)
   await page.getByRole('button', { name: `Switch to ${alphaName}` }).click()
-  await expect(page.locator('.bottom-status-bar')).toContainText(alphaName)
+  await expectWorkspaceName(page, alphaName)
   await page.getByRole('button', { name: 'Workflows', exact: true }).click()
   await expect(page.getByTestId(`workflows-row-${alpha.workflowId}`)).toContainText(
     alpha.workflowName,
@@ -397,7 +397,7 @@ test('real identities keep tenant data, direct identifiers, and workspace UI iso
   await signUp(page, memberEmail)
   await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible()
   await page.getByRole('button', { name: /Accept$/ }).click()
-  await expect(page.locator('.bottom-status-bar')).toContainText(alphaName)
+  await expectWorkspaceName(page, alphaName)
 
   const memberHeaders = await sessionHeaders(page)
   const memberContext = await getJson<{

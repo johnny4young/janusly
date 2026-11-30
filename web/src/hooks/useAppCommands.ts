@@ -19,7 +19,6 @@ export function useAppCommands(options: AppCommandsOptions) {
     setActivityRecoveryId,
     setPaletteOpen,
     setShortcutsOpen,
-    focusSidebarSearch,
     t,
   } = options
   const {
@@ -77,6 +76,7 @@ export function useAppCommands(options: AppCommandsOptions) {
     if (target) setActiveTab(target)
   }, [permissions, setActiveTab])
   const togglePalette = useCallback(() => setPaletteOpen(current => !current), [setPaletteOpen])
+  const openPalette = useCallback(() => setPaletteOpen(true), [setPaletteOpen])
   const toggleShortcuts = useCallback(
     () => setShortcutsOpen(current => !current),
     [setShortcutsOpen],
@@ -85,7 +85,7 @@ export function useAppCommands(options: AppCommandsOptions) {
   useKeyboardShortcuts({
     onTogglePalette: togglePalette,
     onToggleShortcuts: toggleShortcuts,
-    onFocusSidebarSearch: focusSidebarSearch,
+    onOpenPalette: openPalette,
     onSave: fireSave,
     onOpenDestination: openWorkspaceDestination,
     onSignOut: fireSignOut,

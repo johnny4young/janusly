@@ -33,7 +33,6 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { PanelErrorFallback } from './PanelErrorFallback'
 import { RunEventsPicker } from './RunEventsPicker'
 import { WorkspaceSectionNav } from './WorkspaceSectionNav'
-export { WorkspaceSectionNav }
 
 const SettingsSectionBar = lazy(() => import('./SettingsSectionBar').then((module) => ({ default: module.SettingsSectionBar })))
 // Every tab panel is code-split out of the eager shell: each renders only when

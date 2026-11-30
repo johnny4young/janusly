@@ -13,7 +13,7 @@ function mountShortcuts(overrides: Partial<KeyboardShortcutHandlers> = {}) {
   const handlers: KeyboardShortcutHandlers = {
     onTogglePalette: vi.fn(),
     onToggleShortcuts: vi.fn(),
-    onFocusSidebarSearch: vi.fn(() => false),
+    onOpenPalette: vi.fn(),
     onSave: vi.fn(),
     onOpenDestination: vi.fn(),
     onSignOut: vi.fn(),
@@ -62,6 +62,19 @@ describe('useKeyboardShortcuts — Cmd/Ctrl+S', () => {
     document.body.appendChild(input)
     pressKey('?', {}, input)
     expect(handlers.onToggleShortcuts).not.toHaveBeenCalled()
+    input.remove()
+  })
+
+  it('opens Quick jump with "/" except while typing', () => {
+    const handlers = mountShortcuts()
+    const event = pressKey('/')
+    expect(handlers.onOpenPalette).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    pressKey('/', {}, input)
+    expect(handlers.onOpenPalette).toHaveBeenCalledTimes(1)
     input.remove()
   })
 

@@ -202,7 +202,7 @@ for (const scenario of scenarios) {
       response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/workflows/save'
     ))
-    await page.locator(`button.sb-workflow__ghost[aria-label="${scenario.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     const saved = await saveResponse
     const savedEnvelope = await saved.json() as { workflowId?: unknown; version?: unknown }
     expect(saved.ok(), JSON.stringify(savedEnvelope)).toBe(true)

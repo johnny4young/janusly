@@ -77,7 +77,6 @@ export type RecoveryCenterPanelProps = {
   runNodes: RunNode[]
   canReadRuns: boolean
   deadLetters: DeadLetter[]
-  onSemanticBlockerRunsChange?: (runIds: string[]) => void
   onOpenTab: (tab: ActiveTab) => void
   onOpenRecoveryCase: (caseId: string) => void
   onOpenRun: (runId: string, targetTab?: ActiveTab) => void | Promise<void>
@@ -156,18 +155,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   const operatorBriefStatus = operatorBriefSnapshot?.orgId === resolvedOrgId && operatorBriefSnapshot.userId === resolvedUserId
     ? operatorBriefSnapshot.value.status
     : 'loading'
-  const semanticBlockerRunIds = useMemo(
-    () => [...new Set(
-      semanticCases
-        .filter((item) => item.action === 'quarantine' && item.state === 'contained')
-        .map((item) => item.runId),
-    )],
-    [semanticCases],
-  )
-  const publishedSemanticBlockersRef = useRef<{
-    listener: NonNullable<RecoveryCenterPanelProps['onSemanticBlockerRunsChange']>
-    runIds: string[]
-  } | null>(null)
   const ledger = ledgerSnapshot?.orgId === resolvedOrgId ? ledgerSnapshot.value : null
   const operatorWins = winsSnapshot?.orgId === resolvedOrgId && winsSnapshot.userId === resolvedUserId
     ? winsSnapshot.value
@@ -198,22 +185,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   observedOpenIdsRef.current = props.deadLetters
     .filter((deadLetter) => deadLetter.status === 'open')
     .map((deadLetter) => deadLetter.id)
-  useEffect(() => {
-    const listener = props.onSemanticBlockerRunsChange
-    if (!listener) {
-      publishedSemanticBlockersRef.current = null
-      return
-    }
-    const published = publishedSemanticBlockersRef.current
-    if (published?.listener === listener
-      && published.runIds.length === semanticBlockerRunIds.length
-      && published.runIds.every((runId, index) => runId === semanticBlockerRunIds[index])) {
-      return
-    }
-    publishedSemanticBlockersRef.current = { listener, runIds: semanticBlockerRunIds }
-    listener(semanticBlockerRunIds)
-  }, [props.onSemanticBlockerRunsChange, semanticBlockerRunIds])
-
   const pendingVerifiedRecoveryRef = useRef<{
     orgId: string
     totalRecovered: number

@@ -226,7 +226,7 @@ for (const locale of ['en', 'es'] as const) {
       response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/workflows/save'
     ))
-    await page.locator(`button.sb-workflow__ghost[aria-label="${copy.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     const saved = await saveResponse
     expect(saved.ok(), await saved.text()).toBe(true)
     const savedPayload = saved.request().postDataJSON() as {

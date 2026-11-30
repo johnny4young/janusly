@@ -1,10 +1,7 @@
 /**
- * Top-level chrome — three-pane layout (left sidebar, main canvas, right
- * panel) plus a slot for the top-bar header and an optional bottom status
- * bar. The toast renderer is mounted at this level so any component can
- * dispatch toasts without threading the renderer through the tree.
- *
- * Used by `App.tsx`.
+ * Top-level chrome — the top bar over a sidebar, main area and optional right
+ * panel. The Builder has no sidebar and uses the full width. The toast
+ * renderer is mounted here so any component can dispatch toasts.
  */
 
 import React, { useEffect, useRef, useState } from 'react'
@@ -15,12 +12,12 @@ import { MOBILE_WORKSPACE_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { useT } from './i18n'
 
 /**
- * Render the app's three-pane shell with optional header + status bar.
  * The optional `overlay` slot mounts above the workspace (modal dialogs,
  * full-screen confirms) without forcing each caller to portal into the
  * document body.
  */
-export function Layout({ sidebar, main, panel, header, overlay, statusBar, authoring = false }: {
+export function Layout({ sidebar, main, panel, header, overlay }: {
+  /** `null` hides the sidebar and its mobile drawer. */
   sidebar: React.ReactNode
   main: React.ReactNode
   /** When `null` / `undefined` / `false`, the right panel is hidden and
@@ -30,24 +27,18 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
   panel: React.ReactNode | null
   header?: React.ReactNode
   overlay?: React.ReactNode
-  /** Optional 32px footer rendered under the workspace — the operator
-   *  status bar (queue / DLQ / active runs / build / shortcuts). */
-  statusBar?: React.ReactNode
-  /** Gives the canvas a wider center column than list/detail workspaces. */
-  authoring?: boolean
 }) {
   const { t } = useT()
   const hasPanel = panel !== null && panel !== undefined && panel !== false
-  const hasStatusBar = statusBar !== null && statusBar !== undefined && statusBar !== false
-  const shellClass = hasStatusBar ? 'app-shell app-shell--with-status' : 'app-shell'
+  const hasSidebar = sidebar !== null && sidebar !== undefined && sidebar !== false
   const isMobile = useMediaQuery(MOBILE_WORKSPACE_QUERY)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const mobileNavRef = useRef<HTMLDivElement | null>(null)
   useDialogFocusTrap(mobileNavRef, { active: isMobile && mobileNavOpen, initialFocus: true })
 
   useEffect(() => {
-    if (!isMobile) setMobileNavOpen(false)
-  }, [isMobile])
+    if (!isMobile || !hasSidebar) setMobileNavOpen(false)
+  }, [isMobile, hasSidebar])
 
   useEffect(() => {
     if (!isMobile || !mobileNavOpen) return
@@ -69,14 +60,14 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
   const closeMobileNavigation = () => setMobileNavOpen(false)
 
   return (
-    <div className={shellClass}>
+    <div className={hasSidebar ? 'app-shell' : 'app-shell app-shell--no-sidebar'}>
       {header && (
-        <header className={authoring ? 'top-bar top-bar--authoring' : 'top-bar'}>
+        <header className="top-bar">
           {header}
         </header>
       )}
 
-      <div className="mobile-nav-bar">
+      {hasSidebar && <div className="mobile-nav-bar">
         <button
           type="button"
           className="mobile-nav-trigger"
@@ -87,7 +78,7 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
           <Menu size={16} aria-hidden="true" />
           <span>{t('layout.mobileNav.open')}</span>
         </button>
-      </div>
+      </div>}
 
       {isMobile && mobileNavOpen && (
         <div
@@ -101,9 +92,9 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
       <div className={[
         'workspace-grid',
         !hasPanel && 'workspace-grid--no-panel',
-        authoring && 'workspace-grid--authoring',
+        !hasSidebar && 'workspace-grid--no-sidebar',
       ].filter(Boolean).join(' ')}>
-        <div
+        {hasSidebar && <div
           ref={mobileNavRef}
           id="workspace-sidebar"
           className={`workspace-sidebar ${mobileNavOpen ? 'workspace-sidebar--mobile-open' : ''}`}
@@ -130,7 +121,7 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
             </button>
           </div>
           {sidebar}
-        </div>
+        </div>}
 
         <main className="workspace-main">
           {main}
@@ -142,12 +133,6 @@ export function Layout({ sidebar, main, panel, header, overlay, statusBar, autho
           </aside>
         )}
       </div>
-
-      {hasStatusBar && (
-        <footer className="bottom-status-bar">
-          {statusBar}
-        </footer>
-      )}
 
       {overlay}
       <ToastRenderer />

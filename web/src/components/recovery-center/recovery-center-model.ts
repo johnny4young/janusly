@@ -17,7 +17,7 @@
  */
 
 import { t as runtimeT } from '../../i18n/runtime'
-import type { RunNode, RunSummary } from '../../types'
+import type { RunSummary } from '../../types'
 import type { ApiResponse, FailureCluster as FailureClusterWire } from '../../lib/api-types.generated'
 import { isOpenRunStatus, isTerminalRunStatus } from '@/lib/status'
 
@@ -137,35 +137,6 @@ export type CalibrationStatusEnvelope = {
     curveIntercept: number
     lastComputedAt: string | null
   }>
-}
-
-/**
- * Count distinct waiting runs from the bounded platform projection. The
- * selected-run node fallback covers the short bootstrap interval before that
- * run appears in the list without counting it twice afterward.
- */
-export function countActiveRecoveryBlockers(
-  runs: readonly RunSummary[],
-  runNodes: readonly RunNode[],
-  selectedRunId: string | null,
-  semanticBlockerRunIds: readonly string[] = [],
-): number {
-  const waitingRunIds = new Set(
-    runs
-      .filter((run) => run.status === 'waiting')
-      .map((run) => run.id),
-  )
-  for (const runId of semanticBlockerRunIds) {
-    waitingRunIds.add(runId)
-  }
-  if (
-    selectedRunId
-    && !waitingRunIds.has(selectedRunId)
-    && runNodes.some((node) => node.status === 'waiting')
-  ) {
-    waitingRunIds.add(selectedRunId)
-  }
-  return waitingRunIds.size
 }
 
 // ─────────────────────────────────────────────────────────────────────────

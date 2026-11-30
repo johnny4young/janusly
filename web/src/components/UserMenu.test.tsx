@@ -96,6 +96,34 @@ describe('<UserMenu /> docs capability', () => {
   })
 })
 
+describe('<UserMenu /> trigger and operator status', () => {
+  it('names the person, their role and the workspace, and shows only the avatar when compact', () => {
+    const { unmount } = render(<UserMenu />)
+    const trigger = screen.getByTestId('user-menu-trigger')
+    expect(trigger).toHaveTextContent('ADAda OperatorEditor')
+    expect(trigger).toHaveAttribute('title', 'Ada Operator · Acme Operations')
+    unmount()
+    render(<UserMenu compact />)
+    expect(screen.getByTestId('user-menu-trigger')).toHaveTextContent(/^AD$/)
+  })
+
+  it('carries the operator stream, open dead letters and active runs the status bar used to show', () => {
+    render(<UserMenu operator={{ stream: 'connected', dlq: 2, activeRuns: 1 }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
+    const footer = screen.getByTestId('user-menu-operator')
+    expect(footer).toHaveTextContent('Live · operator online')
+    expect(footer).toHaveTextContent('DLQ 2')
+    expect(footer).toHaveTextContent('Active runs 1')
+  })
+
+  it('leaves out counts the viewer may not read', () => {
+    render(<UserMenu operator={{ stream: 'idle', dlq: null, activeRuns: null }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
+    const footer = screen.getByTestId('user-menu-operator')
+    expect(footer).toHaveTextContent(/^Idle · nothing running$/)
+  })
+})
+
 describe('<UserMenu /> workspace switch', () => {
   it('drops pinned and mocked test data from the previous workspace', async () => {
     const context = useWorkflowStore.getState().identityContext!

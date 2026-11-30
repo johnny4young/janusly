@@ -43,7 +43,7 @@ const LOCALES = {
     step: 'Step',
     productionStatus: /^Open authoring problems — Production · (?:Ready|\d+ (?:warning|warnings|blocker|blockers))$/u,
     workflowStatus: /^Workflow · \d+ \/ 100$/u,
-    recoveryStatus: 'Recovery · Clear',
+    details: 'Workflow details',
   },
   es: {
     workflows: 'Flujos',
@@ -68,7 +68,7 @@ const LOCALES = {
     step: 'Paso',
     productionStatus: /^Abrir problemas de autoría — Producción · (?:Lista|\d+ (?:aviso|avisos|bloqueo|bloqueos))$/u,
     workflowStatus: /^Flujo · \d+ \/ 100$/u,
-    recoveryStatus: 'Recuperación · Sin pendientes',
+    details: 'Detalles del flujo',
   },
 } as const
 
@@ -231,10 +231,11 @@ for (const locale of ['en', 'es'] as const) {
     await expect(nodeEditor.getByLabel(copy.condition)).toHaveValue('===')
     await expect(nodeEditor.getByLabel(copy.value)).toHaveValue('high')
 
-    const productionStatus = page.getByRole('button', { name: copy.productionStatus })
+    await page.getByRole('button', { name: copy.details, exact: true }).click()
+    const details = page.getByTestId('builder-details-popover')
+    const productionStatus = details.getByRole('button', { name: copy.productionStatus })
     await expect(productionStatus).toBeVisible()
-    await expect(page.getByText(copy.workflowStatus, { exact: true })).toBeVisible()
-    await expect(page.getByText(copy.recoveryStatus, { exact: true })).toBeVisible()
+    await expect(details.getByText(copy.workflowStatus, { exact: true })).toBeVisible()
     const topBarOverflow = await page.locator('.top-bar')
       .evaluate(element => element.scrollWidth - element.clientWidth)
     expect(topBarOverflow).toBeLessThanOrEqual(2)
@@ -242,7 +243,7 @@ for (const locale of ['en', 'es'] as const) {
 
     await productionStatus.click()
     await expect(page.getByTestId('authoring-problems')).toBeVisible()
-    await expect(page.locator('.top-bar .we-readiness-badge__issues')).toHaveCount(0)
+    await expect(details).toHaveCount(0)
     await expectNoBlockingAccessibilityViolations(page, `${locale} consolidated authoring Problems`)
     await capture(page.locator('.app-shell'), `web-${locale}-authoring-status-problems`)
     await page.getByRole('button', { name: copy.step, exact: true }).click()
@@ -324,7 +325,7 @@ for (const locale of ['en', 'es'] as const) {
       response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/workflows/save'
     ))
-    await page.locator(`button.sb-workflow__ghost[aria-label="${copy.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     const saved = await saveResponse
     expect(saved.ok(), await saved.text()).toBe(true)
     const savedPayload = saved.request().postDataJSON() as {

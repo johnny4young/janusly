@@ -268,7 +268,7 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
   // The drafted canvas carries the fallback template; save + run it.
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
   await expect(page.getByText('Flow is ready to run')).toBeVisible()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByTestId('builder-save').click()
   await expect(page.getByText(/Saved version \d+/)).toBeVisible()
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByText(/Run started:/)).toBeVisible()

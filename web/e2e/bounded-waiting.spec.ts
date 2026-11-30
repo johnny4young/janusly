@@ -142,9 +142,11 @@ async function openRunFromHistory(page: Page, locale: keyof typeof locales, runI
   await expect.poll(async () => history.getByRole('article').filter({ hasText: prefix }).count()).toBeGreaterThan(0)
   await history.getByRole('article').filter({ hasText: prefix }).first().locator('button.list-card-row').click()
   await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
-  // The run's page leaves the live connection to the status bar.
+  // The run's page leaves the live connection to the account menu's operator status.
   await expect(page.getByTestId('run-page')).toBeVisible()
-  await expect(page.locator('.bottom-status-bar__item--live')).toBeVisible()
+  await page.getByTestId('user-menu-trigger').click()
+  await expect(page.getByTestId('user-menu-operator').locator('[data-stream="connected"]')).toBeVisible()
+  await page.getByTestId('user-menu-trigger').click()
   await openWorkspaceSection(
     page,
     locale === 'en' ? 'Activity' : 'Actividad',
@@ -232,7 +234,7 @@ test('approval deadlines and absolute waits are safe, observable, and authorable
     await capture(waitConfig, `web-${locale}-absolute-wait-configured`)
 
     if (locale === 'en') {
-      await page.locator('button.sb-workflow__ghost[aria-label="Save"]').click()
+      await page.getByTestId('builder-save').click()
       await expect(page.getByText(locales.en.saved)).toBeVisible()
       await hideUnrelatedOverlays(page)
       const latest = await request.get(`${API_URL}/workflows/latest?workflowId=${encodeURIComponent(workflowId)}`, {

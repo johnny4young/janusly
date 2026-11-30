@@ -1,4 +1,4 @@
-import { addCanvasStep, openWorkflowAiAction, openWorkspaceSection } from './_helpers/workspace-navigation'
+import { addCanvasStep, openWorkflowAiAction, openWorkspaceDestination, openWorkspaceSection } from './_helpers/workspace-navigation'
 import { expect, test, type Page } from '@playwright/test'
 
 function installConsoleErrorGuards(page: Page) {
@@ -33,10 +33,7 @@ test('workspace views can be opened independently', async ({ page }) => {
     } else if (view.section) {
       await openWorkspaceSection(page, view.destination, view.section)
     } else {
-      await page.locator('.builder-sidebar').getByRole('button', {
-        name: view.destination,
-        exact: true,
-      }).click()
+      await openWorkspaceDestination(page, view.destination, true)
     }
 
     if (view.heading) {

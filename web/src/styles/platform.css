@@ -18,17 +18,21 @@
   }
 
   .workspace-grid {
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: 208px minmax(0, 1fr);
     grid-template-rows: minmax(430px, 1fr) minmax(320px, auto);
-    min-height: calc(100vh - 56px);
+    min-height: calc(100vh - 54px);
   }
 
   /* On tablet, the home variant still gives the Recovery Center the full second
-     column (the sidebar stays at 260px). The Recovery Center's own grid handles
+     column (the sidebar stays at 208px). The Recovery Center's own grid handles
      the inner reflow. */
   .workspace-grid--no-panel {
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: 208px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workspace-grid--no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .workspace-panel {
@@ -47,8 +51,8 @@
     overflow: hidden;
   }
 
-  .app-shell--with-status {
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  .app-shell--no-sidebar {
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .mobile-nav-bar {
@@ -205,17 +209,8 @@
     max-height: none;
   }
 
-  .builder-sidebar,
   .panel-stack {
     padding: 12px;
-  }
-
-  .workspace-sidebar .builder-sidebar {
-    padding: 0;
-  }
-
-  .workspace-sidebar .sb-footer__collapse {
-    display: none;
   }
 
   .detail-box > .split-row,
@@ -259,16 +254,6 @@
       "right right";
   }
 
-  .top-bar--authoring {
-    grid-template-areas:
-      "brand user"
-      "right right"
-      "nav nav";
-  }
-
-  .top-bar--authoring .workspace-section-nav { min-width: 0; }
-  .top-bar--authoring .workspace-section-nav__rail { overflow-x: auto; padding: 3px; }
-
   .top-bar-left { grid-area: brand; }
   .top-bar-right {
     grid-area: right;
@@ -278,24 +263,17 @@
   }
 
   .top-bar-breadcrumb b { max-width: 140px; }
-  .top-bar-cmdk { display: none; }
+  .top-bar-workflow-name { max-width: 46vw; }
+  /* Quick jump keeps its icon on phones; the label and key go. */
+  .top-bar-cmdk { padding: 0; width: 30px; justify-content: center; }
+  .top-bar-cmdk > span,
+  .top-bar-cmdk kbd { display: none; }
+  .top-bar-cmdk > svg { display: inline; }
 
-  /* Status bar — drop the right group on phones so the live + queue + runs
-     stay readable without horizontal scroll. */
-  .app-shell--with-status {
-    grid-template-rows: auto 1fr auto;
-  }
-
-  .bottom-status-bar {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .bottom-status-bar__group--right { display: none; }
-
-  /* The off-canvas sidebar keeps only the help action visible on phones. */
-  .sb-footer__actions .sb-footer__collapse {
-    display: none;
-  }
+  /* The Builder's actions fit two rows: the test note and the gaps go. */
+  .builder-actions { gap: 6px; }
+  .builder-action { padding: 0 8px; }
+  .builder-action__note { display: none; }
 
   /* User menu popover scales down on phones. */
   .user-menu__popover {
