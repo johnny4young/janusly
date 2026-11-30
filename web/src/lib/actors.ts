@@ -79,3 +79,25 @@ export function actorLabel(id: string, names: ActorNames, t: Translate): string 
 }
 
 export const JANUSLY_AI: Actor = { kind: 'ai', name: null, monogram: null }
+export const SYSTEM_ACTOR: Actor = { kind: 'system', name: null, monogram: null }
+export const PERSON_ACTOR: Actor = { kind: 'person', name: null, monogram: null }
+
+/** A run event or run activity actor as the server names it. */
+export type RunActorView = { kind: 'person' | 'agent' | 'agent_step' | 'ai' | 'system'; id: string | null; name: string | null }
+
+/**
+ * A run event actor: an agent step takes `stepName` when its agent is known,
+ * and a system actor its own id ("scheduler"), never the engine's.
+ */
+export function actorFromRunView(view: RunActorView, userId: string | null, t: Translate, stepName?: string | null): Actor {
+  switch (view.kind) {
+    case 'ai': return JANUSLY_AI
+    case 'agent_step': return agentActor(stepName ?? view.id?.replace(/^agent-step:/, '') ?? null)
+    case 'system': {
+      const name = view.id === 'service-token' ? t('actor.serviceToken')
+        : view.id && view.id !== 'system:engine' ? view.id.replace(/^system:/, '') : null
+      return { ...SYSTEM_ACTOR, name }
+    }
+    default: return actorFromView({ kind: view.kind, id: view.id, name: view.name }, userId, t)
+  }
+}

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import type { RunMap } from '../run-map'
-import { mapNode, waitingLease } from '../test/run-lanes-fixture'
+import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { RunStepsTable } from './RunStepsTable'
 
@@ -34,7 +34,7 @@ const nodes: RunNode[] = [
 ]
 
 const map: RunMap = {
-  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
   nodes: [
     mapNode('get_charge', 'transform'), mapNode('triage', 'agent'), mapNode('notify', 'transform', null, { attempts: 0 }),
     mapNode('refund', 'tool', waitingLease(3)),

@@ -70,7 +70,7 @@ func activityEntry(row store.ListRunActivityRow, names actornames.Names) map[str
 	}
 	if row.Action == "ai.run.explained" {
 		entry["kind"] = domain.RunActivityAskAnswer
-		entry["actor"] = map[string]any{"kind": domain.ActorAI, "id": domain.JanuslyAIActorID, "name": nil}
+		entry["actor"] = names.RunEventActor(domain.JanuslyAIActorID)
 		entry["askedBy"] = names.Actor(row.UserID)
 		entry["mode"] = optionalString(metadata.Mode)
 		return entry

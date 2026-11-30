@@ -230,3 +230,16 @@ SELECT node_id, count(*)::int AS attempts FROM (
 ) marks
 WHERE type LIKE '%.write.attempted' AND seq > coalesce(claimed, 0)
 GROUP BY node_id;
+
+-- Who started a run (run.started is always its first event), how it was
+-- triggered and the version it runs.
+-- name: GetRunOrigin :one
+SELECT
+  coalesce((SELECT CASE WHEN first.type = 'run.started' THEN first.actor END
+            FROM (SELECT e.type, e.actor FROM run_events e WHERE e.run_id = r.id AND e.org_id = r.org_id ORDER BY e.seq LIMIT 1) first),
+           r.created_by, '')::text AS started_by,
+  coalesce(r.trigger_kind, '')::text AS trigger_kind,
+  coalesce(v.version, 0)::int AS version, coalesce(v.created_by, '')::text AS version_saved_by
+FROM runs r
+LEFT JOIN workflow_versions v ON v.org_id = r.org_id AND v.id = r.workflow_version_id
+WHERE r.org_id = sqlc.arg(org_id) AND r.id = sqlc.arg(run_id);

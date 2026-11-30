@@ -1,19 +1,18 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react'
 import { Bot } from 'lucide-react'
 
-import { contractApi } from '../api'
 import { formatCompactDuration } from '../constants'
 import { useNow } from '../hooks/useNow'
+import { useRunActivity } from '../hooks/useRunActivity'
 import { useRunMap, useRunMapFailed } from '../hooks/useRunMap'
 import { useT } from '../i18n'
 import { getResolvedLocale } from '../i18n/runtime'
 import { sessionCan } from '../identity-context'
 import { actorFromId, actorFromView, actorName, agentActor, JANUSLY_AI, type Actor } from '../lib/actors'
 import { runtimeLabel } from '../lib/agent-sessions'
-import { isGetRunsRunIdActivityResponse } from '../lib/api-guards/operations/GetRunsRunIdActivity'
 import { isTerminalRunStatus } from '../lib/status'
 import { writeRoute } from '../lib/route'
-import { layoutActorLanes, projectActorLanes, type ActorLane, type LaneItem, type PlacedItem, type RunActivityEntry } from '../run-actor-lanes'
+import { layoutActorLanes, projectActorLanes, type ActorLane, type LaneItem, type PlacedItem } from '../run-actor-lanes'
 import { projectAgentLanes } from '../run-map'
 import { useWorkflowStore } from '../store'
 import type { RunEvent, RunNode, RunSummary } from '../types'
@@ -25,7 +24,6 @@ import { Button } from './ui/Button'
 import { DeadlineRing } from './ui/DeadlineRing'
 import './RunActorLanes.css'
 
-const EMPTY_ACTIVITY: RunActivityEntry[] = []
 const CLOCK_AXIS_MIN_MS = 2_000
 /** Rough pill width for a label, so short labels never truncate at small scales. */
 const CHAR_PX = 6.4
@@ -50,21 +48,6 @@ function useTrackWidth(): [number, (element: HTMLElement | null) => void] {
   return [width, setElement]
 }
 
-/** Agent calls and Ask answers about this run: refreshed with the run map while live, read once after. */
-function useRunActivity(runId: string, refreshKey: number | 'final' | undefined): readonly RunActivityEntry[] {
-  const [state, setState] = useState<{ runId: string; entries: RunActivityEntry[] } | null>(null)
-  useEffect(() => {
-    if (refreshKey === undefined) return
-    const controller = new AbortController()
-    contractApi('GET /runs/{runId}/activity', `/v1/runs/${encodeURIComponent(runId)}/activity`, undefined, {
-      signal: controller.signal,
-      guard: isGetRunsRunIdActivityResponse,
-    }).then(data => setState({ runId, entries: data.entries }), () => undefined)
-    return () => controller.abort()
-  }, [runId, refreshKey])
-  return state?.runId === runId ? state.entries : EMPTY_ACTIVITY
-}
-
 type RunActorLanesProps = {
   runId: string
   run: RunSummary | undefined
@@ -83,7 +66,7 @@ export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoad
   const failed = useRunMapFailed(runId)
   const live = !isTerminalRunStatus(run?.status) && !isTerminalRunStatus(snapshot?.map.run.status)
   const now = useNow(live)
-  const activity = useRunActivity(runId, snapshot === null ? undefined : live ? snapshot.receivedAt : 'final')
+  const activity = useRunActivity(runId)
   const canReadMembers = useWorkflowStore(state => sessionCan(state.identityContext, 'members.read'))
   const names = useActorNames(canReadMembers)
   const idPrefix = useId()

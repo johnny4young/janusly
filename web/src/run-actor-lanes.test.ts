@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { axisEnd, axisTicks, layoutActorLanes, placeLaneItems, projectActorLanes, type LaneItem, type RunActivityEntry } from './run-actor-lanes'
 import type { RunMap } from './run-map'
-import { mapNode, waitingLease } from './test/run-lanes-fixture'
+import { mapNode, waitingLease, RUN_ORIGIN } from './test/run-lanes-fixture'
 import type { RunEvent, RunNode } from './types'
 
 const T0 = Date.parse('2026-11-30T10:02:10Z')
@@ -38,7 +38,7 @@ const nodes: RunNode[] = [
 ]
 
 const map: RunMap = {
-  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null },
+  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
   nodes: [
     mapNode('get_charge', 'transform'),
     mapNode('triage', 'agent'),

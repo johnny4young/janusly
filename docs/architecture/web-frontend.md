@@ -342,9 +342,27 @@ rendered. Below a feed width of 960 px the row folds into two lines and the
 column headers stay available only to assistive technology.
 
 Opening a run shows one run sheet (`RunWorkspace`). `RunsPanel` owns the header
-(identity, actions, data row) and its dialogs, so they stay available on every
-tab; `RunWorkspace` owns the tabs Overview, Timeline, Steps, Events and Ask and
+(`RunSheetHeader`) and its dialogs, so they stay available on every tab;
+`RunWorkspace` owns the tabs Overview, Timeline, Steps, Events and Ask and
 lays both out through `renderSheet`, and changing the run returns to Overview.
+The header reads the shared run map feed for who started the run (a system
+start is named after its trigger), the version it runs and who saved it; it
+shows the status as "Waiting on a person" while a step waits for one, the mode,
+elapsed time and trace.
+
+A waiting run's decision (`RunDecisionPanel`) sits beside every tab once the
+sheet is at least 1040 px wide and above the tab content below that, which is
+always the case in the Activity rail. It asks the same question as the inbox:
+the step, the question, the deadline ring, Approve and Deny right under it and
+what the deadline does. A tool approval adds "How it got here" from
+`GET /v1/needs-you/tool-approvals/{approvalId}` (who asked, why the workflow
+held the call, who may decide and who may not, and what follows), the exact
+call in mono on navy with hidden values marked in place, the step's write
+attempts from the map, and the agents that only read the run. The decision is
+bound to the digest of the read that rendered the parameters; until the read
+answers, the run row's requesters keep the viewer from deciding their own
+request. Other waits keep their resume, form or automatic action. Recover lists
+the same blocks.
 
 Timeline (`RunActorLanes`, a lazy chunk) draws one lane per actor on a shared
 time axis, projected purely by `src/run-actor-lanes.ts` from the loaded events,
@@ -353,8 +371,7 @@ system (trigger, steps it ran, and the next pending steps past the now-line),
 each agent step, People, every agent client that acted or watched through MCP,
 and Janusly AI. A live run gets a labelled now-line. A step that waits for a
 person leaves the system lane at its wait: the wait sits in the People lane
-with its deadline ring and decider count and opens Overview, where the
-decision is; a write step's amber "asks to write" pill links to it with a
+with its deadline ring and decider count and moves focus to the decision; a write step's amber "asks to write" pill links to it with a
 dotted line and moves focus to it. Pills that overlap at the current scale
 move right while they fit, then share one pill; a wait, a write request and
 the next steps keep their own, and waits at the same time share one pill. A

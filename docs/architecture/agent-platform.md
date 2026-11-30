@@ -528,6 +528,11 @@ workflow's last 200 runs, never under 30 seconds, or ten minutes without
 history) and `needsYou` (a person step or a tool approval a person with
 editor rank may decide, never one they caused),
 plus agent lanes from `agent.*` and `multi_agent.*` events and run totals.
+Its `run` names who started it (`startedBy`, the `run.started` actor or the
+run's creator, named like run activity; a service token reads only as
+`service-token`), the `triggerKind` an ingest or schedule recorded, and the
+`version` it runs with its number and the person who saved it (null for an
+ad-hoc run).
 `GET /needs-you` lists, for the signed-in person, tool approvals they did not
 cause, approval and form steps (both with `runs.start` and `runs.read`), agent publish
 requests (with `workflows.write`, and not to the people a second-person rule

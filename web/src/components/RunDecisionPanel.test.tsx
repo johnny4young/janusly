@@ -1,0 +1,164 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { api } from '../api'
+import { initI18n } from '../i18n'
+import type { RunMap } from '../run-map'
+import { mapNode, waitingLease, RUN_ORIGIN } from '../test/run-lanes-fixture'
+import type { RunNode } from '../types'
+import { RunDecisionPanel } from './RunDecisionPanel'
+
+vi.mock('../api', async () => {
+  const { contractApiOver } = await import('../test/contract-api-mock')
+  const api = vi.fn()
+  return { api, contractApi: contractApiOver(api) }
+})
+
+const now = Date.parse('2026-11-30T10:04:24Z')
+const person = (id: string, name: string | null = null) => ({ kind: 'person' as const, id, name })
+
+const node: RunNode = {
+  nodeId: 'refund',
+  status: 'waiting',
+  stateJson: {
+    waiting: {
+      kind: 'tool_approval', approvalId: 'a1', tool: 'stripe.refund', paramsDigest: 'row-digest',
+      params: { charge: 'ch_1' }, maskedPaths: [], requesterIds: ['marco'], eligibleApprovers: 3, requiredApprovals: 1,
+      waitingSince: '2026-11-30T10:02:39Z', deadlineAt: '2026-11-30T10:22:39Z', onTimeout: 'auto_reject',
+    },
+  },
+}
+
+function decision(patch: Record<string, unknown> = {}) {
+  return {
+    approval: {
+      id: 'a1', runId: 'run-1', nodeId: 'refund', workflowId: 'wf', workflowName: 'Customer refunds', title: 'Refund',
+      tool: 'stripe.refund', status: 'pending', params: { charge: 'ch_1', apiKey: 'secret.stripe_live' }, maskedPaths: ['apiKey'],
+      paramsDigest: 'read-digest', createdAt: '2026-11-30T10:02:38Z', expiresAt: '2026-11-30T10:22:39Z',
+      onTimeout: 'auto_reject', decidedAt: null, decidedBy: null, requester: { kind: 'agent', id: 'agent:c1', name: 'triage-agent' },
+    },
+    canDecide: true,
+    approvers: [person('viewer'), person('jon', 'jon@example.com'), person('priya', 'priya@example.com')],
+    excluded: [{ actor: person('marco', 'marco@example.com'), reason: 'saved_version' }],
+    ifDenied: 'run_fails',
+    priorSteps: { steps: [
+      { nodeId: 'get', title: 'Get charge', tool: 'stripe.charges.get', writes: false, status: 'succeeded', finishedAt: '2026-11-30T10:02:20Z' },
+      { nodeId: 'list', title: 'List disputes', tool: 'stripe.disputes.list', writes: false, status: 'succeeded', finishedAt: '2026-11-30T10:02:30Z' },
+    ], total: 2 },
+    earlierDecisions: { approved: 0, denied: 0 },
+    ...patch,
+  }
+}
+
+const runMap: RunMap = {
+  run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
+  nodes: [mapNode('refund', 'tool', waitingLease(3), { status: 'waiting' })],
+  lanes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+}
+
+const activity = {
+  entries: [
+    { id: 'c1', kind: 'mcp_call', at: null, actor: { kind: 'agent', id: 'agent:ops', name: 'ops-claude' }, tool: 'runs.get', write: false, allowed: true, askedBy: null, mode: null },
+    { id: 'c2', kind: 'mcp_call', at: null, actor: { kind: 'agent', id: 'agent:ops', name: 'ops-claude' }, tool: 'runs.status', write: false, allowed: true, askedBy: null, mode: null },
+  ],
+  truncated: false,
+}
+
+function serve(read: unknown = decision()) {
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path.endsWith('/activity')) return activity
+    if (path.endsWith('/map')) return runMap
+    if (read instanceof Error) throw read
+    return read
+  })
+}
+
+function renderPanel(props: Partial<Parameters<typeof RunDecisionPanel>[0]> = {}) {
+  const onApproveNode = vi.fn()
+  render(
+    <RunDecisionPanel runId="run-1" nodes={[node]} userId="viewer" canStartRuns
+      onApproveNode={onApproveNode} onOpenForm={vi.fn()} {...props} />,
+  )
+  return onApproveNode
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now)
+  vi.mocked(api).mockReset()
+  initI18n('en')
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('<RunDecisionPanel />', () => {
+  it('asks the question with its deadline, how the run got here and the exact call', async () => {
+    serve()
+    renderPanel()
+
+    const block = screen.getByTestId('waiting-step-refund')
+    expect(await within(block).findByText('How it got here')).toBeInTheDocument()
+    expect(block).toHaveTextContent('This run is waiting at the Refund step')
+    expect(screen.getByRole('heading', { name: 'Approve Refund?' })).toBeInTheDocument()
+    expect(within(screen.getByTestId('waiting-deadline-refund')).getByRole('img', { name: '19 minutes left' })).toBeInTheDocument()
+    expect(screen.getByTestId('waiting-deadline-sentence-refund')).toHaveTextContent(/^If nobody decides by .+, it is denied\.$/)
+    expect(block).toHaveTextContent('triage-agent asked to run stripe.refund')
+    expect(block).toHaveTextContent('after 2 reads · it may not write on its own')
+    expect(block).toHaveTextContent('stripe.refund asks a person first')
+    expect(screen.getByTestId('run-decision-deciders')).toHaveTextContent('Waiting for you, jon@example.com, or priya@example.com')
+    expect(screen.getByTestId('run-decision-deciders')).toHaveTextContent('not marco@example.com: saved the version this run uses')
+    expect(block).toHaveTextContent('a deny or the deadline fails the step, no retry')
+    expect(screen.getByTestId('tool-approval-params-refund')).toHaveTextContent('stripe.refund { "charge": "ch_1", "apiKey": "secret.stripe_live" }')
+    expect(screen.getByTestId('tool-approval-mask')).toHaveTextContent('"secret.stripe_live"')
+    expect(screen.getByTestId('run-decision-write-attempts')).toHaveTextContent('1 of 1 left · a retry asks again')
+    expect(await screen.findByTestId('run-decision-watchers')).toHaveTextContent('ops-claude read this run 2 times. Agents cannot approve.')
+  })
+
+  it('binds the decision to the digest of the parameters on screen', async () => {
+    serve()
+    const onApproveNode = renderPanel()
+    await screen.findByText('How it got here')
+
+    fireEvent.click(screen.getByTestId('tool-approval-approve-refund'))
+    fireEvent.click(screen.getByTestId('tool-approval-deny-refund'))
+    expect(onApproveNode.mock.calls).toEqual([
+      ['refund', { approvalId: 'a1', paramsDigest: 'read-digest', decision: 'approve' }],
+      ['refund', { approvalId: 'a1', paramsDigest: 'read-digest', decision: 'deny' }],
+    ])
+  })
+
+  it('decides on the run row when the read fails, and never for a requester', async () => {
+    serve(new Error('offline'))
+    const onApproveNode = renderPanel()
+    fireEvent.click(screen.getByTestId('tool-approval-approve-refund'))
+    expect(onApproveNode).toHaveBeenCalledWith('refund', { approvalId: 'a1', paramsDigest: 'row-digest', decision: 'approve' })
+    expect(screen.queryByText('How it got here')).not.toBeInTheDocument()
+  })
+
+  it('tells the viewer why they cannot decide', async () => {
+    serve(decision({ canDecide: false, excluded: [{ actor: person('viewer'), reason: 'started_run' }] }))
+    renderPanel()
+
+    expect(await screen.findByTestId('tool-approval-not-yours-refund')).toHaveTextContent('You started this run, so you can\'t decide it.')
+    expect(screen.queryByTestId('tool-approval-approve-refund')).not.toBeInTheDocument()
+    expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('not you')
+  })
+
+  it('keeps a requester from deciding before the read answers', () => {
+    vi.mocked(api).mockImplementation(() => new Promise(() => undefined))
+    renderPanel({ userId: 'marco' })
+    expect(screen.getByTestId('tool-approval-not-yours-refund')).toHaveTextContent('You can\'t decide this one.')
+  })
+
+  it('names who may decide by count without member names, in Spanish', async () => {
+    initI18n('es')
+    serve(decision({ approvers: null, ifDenied: 'error_path' }))
+    renderPanel()
+
+    expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Esperando a una de las 3 personas que pueden decidir')
+    expect(screen.getByTestId('waiting-step-refund')).toHaveTextContent('Esta ejecución espera en el paso Refund')
+    expect(screen.getByTestId('waiting-step-refund')).toHaveTextContent('llevan el paso por su ruta de error')
+  })
+})
