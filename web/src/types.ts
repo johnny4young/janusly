@@ -37,8 +37,9 @@ type WorkflowNodeData = {
   type: string
   config: JsonObject
   status?: string
-  helper?: string
   hasValidationError?: boolean
+  /** Every path into this step runs only when an earlier step fails. */
+  onErrorOnly?: boolean
   /** One-line error of a failed step while observing a run. */
   errorSummary?: string | null
   onRecover?: () => void
@@ -545,4 +546,4 @@ export type WorkflowImprovementResult = {
   aiError?: string
 }
 export type WorkflowGraphNode = Node<WorkflowNodeData>
-export type WorkflowGraphEdge = Edge<WorkflowEdgeData & { hasCondition?: boolean; hasOnError?: boolean }>
+export type WorkflowGraphEdge = Edge<WorkflowEdgeData & { hasCondition?: boolean; hasOnError?: boolean; answer?: 'yes' | 'no' | null }>

@@ -162,7 +162,7 @@ function CompareBody({ before, after, beforeLabel, afterLabel, onClose }: {
             disableKeyboardA11y
             ariaLabelConfig={ariaLabelConfig}
           >
-            <Background color="var(--we-grid-strong)" gap={24} size={1.2} variant={BackgroundVariant.Dots} />
+            <Background color="var(--we-grid-strong)" gap={20} size={1.4} variant={BackgroundVariant.Dots} />
             <Controls showInteractive={false} />
           </ReactFlow>
         </div>

@@ -213,7 +213,7 @@ describe('<VersionHistoryPanel />', () => {
     const savedBy = screen.getAllByTestId('version-row-saved-by').map(line => [
       line.querySelector('.ui-actor__name')?.textContent, line.querySelector('[data-source]')?.textContent,
     ])
-    expect(savedBy).toEqual([['ops-claude', '· MCP save'], ['You', '· rollback'], ['ana.ruiz@example.com', '· editor']])
+    expect(savedBy).toEqual([['ops-claude', '· MCP save'], ['You', '· rollback'], ['Ana R.', '· editor']])
   })
 
   it('distinguishes initial loading and failed reads from empty history and retries freshly', async () => {

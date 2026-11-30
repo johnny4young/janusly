@@ -33,6 +33,7 @@ const LOCALES = {
     validJson: 'Valid JSON.',
     defaultRoute: 'default',
     conditionPrefix: 'if ',
+    yes: 'yes',
     step: 'Step',
     productionStatus: /^Open authoring problems — Production · (?:Ready|\d+ (?:warning|warnings|blocker|blockers))$/u,
     workflowStatus: /^Workflow · \d+ \/ 100$/u,
@@ -57,6 +58,7 @@ const LOCALES = {
     validJson: 'JSON válido.',
     defaultRoute: 'predeterminado',
     conditionPrefix: 'si ',
+    yes: 'sí',
     step: 'Paso',
     productionStatus: /^Abrir problemas de autoría — Producción · (?:Lista|\d+ (?:aviso|avisos|bloqueo|bloqueos))$/u,
     workflowStatus: /^Flujo · \d+ \/ 100$/u,
@@ -213,8 +215,8 @@ for (const locale of ['en', 'es'] as const) {
     const canvas = page.locator('.canvas-frame[data-mode="author"]')
     await expect(canvas.locator('.we-edge-label[data-kind="default"]')).toHaveCount(0)
     await expect(canvas.locator(`.we-edge[role="img"][aria-label$=": ${copy.defaultRoute}"]`).first()).toBeVisible()
-    const initialConditionLabel = canvas.locator('.we-edge-label[data-kind="condition"]')
-    await expect(initialConditionLabel).toContainText(`${copy.conditionPrefix}context.gate.output.result === true`)
+    // A path that only tests its own step's result reads as a short yes.
+    await expect(canvas.locator('.we-edge-label[data-kind="answer"]')).toHaveText(copy.yes)
     await canvas.locator('.react-flow__node[data-id="gate"] .workflow-node').click()
     const nodeInspector = page.getByTestId('inspector-node-gate')
     const nodeEditor = nodeInspector.locator('section.quick-config')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getRunWorkflowSnapshot, projectVisibleEdges, projectVisibleNodes, workflowToGraph, WORKFLOW_EDGE_MARKER_END } from './canvas-projections'
+import { branchAnswer, getRunWorkflowSnapshot, layoutSteps, targetsOnlyReachedBy, projectVisibleEdges, projectVisibleNodes, workflowToGraph } from './canvas-projections'
 import type { WorkflowGraphEdge, WorkflowGraphNode } from './types'
 
 const baseEdge = (id: string, extra: Partial<WorkflowGraphEdge> = {}): WorkflowGraphEdge => ({
@@ -127,18 +127,29 @@ describe('projectVisibleEdges', () => {
     expect((projected as { label?: unknown }).label).toBeUndefined()
   })
 
-  it('omits style and reuses a stable markerEnd object so arrowheads stay visible', () => {
-    const edges = [baseEdge('a')]
-    const [first] = projectVisibleEdges(edges, 'a')
-    const [second] = projectVisibleEdges(edges, 'a')
+  it('omits style and arrowheads: a thin path reads left to right', () => {
+    const [first] = projectVisibleEdges([baseEdge('a')], 'a')
     expect((first as { style?: unknown }).style).toBeUndefined()
-    expect(first.markerEnd).toBe(WORKFLOW_EDGE_MARKER_END)
-    expect(second.markerEnd).toBe(WORKFLOW_EDGE_MARKER_END)
+    expect(first.markerEnd).toBeUndefined()
+    expect(first.sourceHandle).toBeUndefined()
+  })
+
+  it('draws error routes and a branch\'s no downward, from the bottom anchor to the top one', () => {
+    const edges = [
+      { ...baseEdge('err'), data: { onError: true } },
+      { ...baseEdge('no'), source: 'gate', data: { condition: 'context.gate.output.result === false' } },
+      { ...baseEdge('yes'), source: 'gate', data: { condition: 'context.gate.output.result' } },
+    ]
+    expect(projectVisibleEdges(edges, null).map(edge => [edge.id, edge.sourceHandle, edge.targetHandle])).toEqual([
+      ['err', 'down', 'down-in'],
+      ['no', 'down', 'down-in'],
+      ['yes', undefined, undefined],
+    ])
   })
 })
 
 describe('workflowToGraph', () => {
-  it('preserves persisted order in the established deterministic authoring layout', () => {
+  it('lays steps out left to right by longest path, siblings a row apart', () => {
     const graph = workflowToGraph({
       id: 'billing',
       nodes: [
@@ -157,9 +168,9 @@ describe('workflowToGraph', () => {
 
     expect(graph.nodes.map(node => ({ id: node.id, position: node.position }))).toEqual([
       { id: 'start', position: { x: 80, y: 80 } },
-      { id: 'left', position: { x: 310, y: 200 } },
-      { id: 'right', position: { x: 540, y: 320 } },
-      { id: 'finish', position: { x: 770, y: 80 } },
+      { id: 'left', position: { x: 340, y: 80 } },
+      { id: 'right', position: { x: 340, y: 270 } },
+      { id: 'finish', position: { x: 600, y: 80 } },
     ])
     expect(graph.edges.map(edge => [edge.source, edge.target])).toEqual([
       ['start', 'left'],
@@ -179,7 +190,7 @@ describe('workflowToGraph', () => {
     })
     expect(graph.nodes.map(node => node.position)).toEqual([
       { x: 80, y: 80 },
-      { x: 310, y: 200 },
+      { x: 340, y: 80 },
     ])
   })
 
@@ -195,7 +206,7 @@ describe('workflowToGraph', () => {
 
     expect(graph.nodes[0].position).toEqual({ x: 777, y: 333 })
     expect(graph.nodes[0].data.label).toBe('Review invoice')
-    expect(graph.nodes[1].position).toEqual({ x: 310, y: 200 })
+    expect(graph.nodes[1].position).toEqual({ x: 80, y: 80 })
     expect(graph.nodes[1].data.label).toBe('')
   })
 
@@ -245,5 +256,51 @@ describe('projectVisibleNodes', () => {
     // fallback resolves the label via `getNodeLabel(type)` at render
     // time, which lets the locale-runtime dependency drop from the upstream memo.
     expect((projected.data as { label: string }).label).toBe('')
+  })
+})
+
+describe('layoutSteps', () => {
+  const link = (from: string, to: string, down = false) => ({ from, to, down })
+
+  it('puts a step reached only on a downward path under its parent, in the same column', () => {
+    const positions = layoutSteps(['branch', 'ask', 'write', 'ticket'], [
+      link('branch', 'write'), link('branch', 'ask', true), link('ask', 'write'), link('write', 'ticket', true),
+    ], {})
+    expect(Object.fromEntries(positions)).toEqual({
+      branch: { x: 80, y: 80 },
+      ask: { x: 80, y: 270 },
+      write: { x: 340, y: 80 },
+      ticket: { x: 340, y: 270 },
+    })
+  })
+
+  it('keeps stored positions and moves a new step down until it is clear of them', () => {
+    const positions = layoutSteps(['start', 'next'], [link('start', 'next')], { start: { x: 80, y: 80 }, other: { x: 340, y: 80 } })
+    expect(positions.get('start')).toEqual({ x: 80, y: 80 })
+    expect(positions.get('next')).toEqual({ x: 340, y: 80 })
+    const crowded = layoutSteps(['start', 'blocker', 'next'], [link('start', 'next')], { start: { x: 80, y: 80 }, blocker: { x: 340, y: 80 } })
+    expect(crowded.get('next')).toEqual({ x: 340, y: 270 })
+  })
+})
+
+describe('route helpers', () => {
+  it('lists the steps every incoming path reaches only one way', () => {
+    const links = [
+      { to: 'ticket', onError: true }, { to: 'both', onError: true }, { to: 'both', onError: false }, { to: 'next', onError: false },
+    ]
+    expect([...targetsOnlyReachedBy(links, link => link.onError)]).toEqual(['ticket'])
+  })
+
+  it.each([
+    ['context.gate.output.result', 'yes'],
+    ['context.gate.output.result === true', 'yes'],
+    ['context.gate.output.result  ==  true', 'yes'],
+    ['!context.gate.output.result', 'no'],
+    ['context.gate.output.result === false', 'no'],
+    ['context.gate.output.result !== false', null],
+    ['context.other.output.result', null],
+    ['input.amount < 5000', null],
+  ])('%s reads as %s', (condition, answer) => {
+    expect(branchAnswer(condition, 'gate')).toBe(answer)
   })
 })

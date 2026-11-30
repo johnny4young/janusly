@@ -160,15 +160,9 @@
 }
 
 .proposal-authority__effect code {
-  display: inline-block;
   font-family: var(--font-mono);
   font-size: 12px;
-  margin-right: 4px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .proposal-changes {
@@ -234,9 +228,9 @@
   font: 12px/1.6 var(--font-mono);
   margin: 0 0 10px;
   max-width: 100%;
-  overflow-x: auto;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
-  white-space: pre;
+  white-space: pre-wrap;
 }
 
 .proposal-diff [data-side="before"] { color: color-mix(in srgb, var(--we-danger) 50%, var(--we-on-navy)); }

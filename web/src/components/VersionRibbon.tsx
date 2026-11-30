@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
-import { actorFromView, actorName, JANUSLY_AI, type Actor } from '../lib/actors'
+import { actorName, JANUSLY_AI } from '../lib/actors'
 import { currentSavedWorkflowAuthority, ownCanvas, ownsScope } from '../lib/canvas-authority'
 import { readWorkflowVersionPage, type WorkflowVersionRow } from '../lib/list-contract'
 import { useResourceRefresh } from '../lib/query-cache'
@@ -8,7 +8,7 @@ import { useWorkflowStore } from '../store'
 import { useProposalPreview } from './proposal-preview'
 import { Button } from './ui/Button'
 import './VersionRibbon.css'
-import { togglePick, useCanvasCompare, useOpenedVersion, useOpenVersion, VERSION_TAGS, VersionSavedBy, versionActor } from './version-canvas'
+import { togglePick, useCanvasCompare, useOpenedVersion, useOpenVersion, VERSION_TAGS, VersionSavedBy, versionActor, viewerActor } from './version-canvas'
 
 // The canvas chunk loads the comparison itself rather than reaching into the authoring chunk's loader.
 const VersionCanvasCompare = lazy(() => import('./VersionCanvasCompare'))
@@ -171,9 +171,4 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
       )}
     </nav>
   )
-}
-
-function viewerActor(t: Parameters<typeof actorName>[1]): Actor {
-  const { userId, identityContext } = useWorkflowStore.getState()
-  return actorFromView({ kind: 'person', id: userId, name: identityContext?.profile.email ?? identityContext?.identity.email ?? null }, userId, t)
 }

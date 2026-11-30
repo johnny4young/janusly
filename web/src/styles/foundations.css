@@ -138,7 +138,8 @@
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
   --we-border: var(--we-line);
-  --we-grid-strong: color-mix(in srgb, var(--we-primary) 16%, transparent);
+  --we-grid-strong: color-mix(in srgb, var(--we-ink) 14%, var(--we-line-strong));
+  --we-edge: color-mix(in srgb, var(--we-ink) 22%, var(--we-line-strong));
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
   --we-text-1: var(--color-we-ink);
@@ -259,7 +260,8 @@
   --we-surface-node-summary: color-mix(in srgb, var(--we-surface) 72%, transparent);
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
-  --we-grid-strong: color-mix(in srgb, #ffffff 8%, transparent);
+  --we-grid-strong: color-mix(in srgb, #ffffff 18%, transparent);
+  --we-edge: color-mix(in srgb, #ffffff 34%, transparent);
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
   --we-text-1: var(--color-we-ink);
@@ -1038,8 +1040,9 @@ pre.we-machine-text { padding: 10px 12px; }
   display: none;
 }
 
+/* Never display: none, since React Flow measures handles to draw the run's paths. */
 .canvas-frame[data-mode="observe"] .workflow-handle {
-  display: none;
+  pointer-events: none;
 }
 
 .canvas-frame[data-mode="observe"] .react-flow__node {

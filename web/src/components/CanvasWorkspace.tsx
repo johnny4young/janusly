@@ -17,7 +17,7 @@
  */
 
 import { ReactFlowProvider, addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import type { EdgeMouseHandler, NodeMouseHandler, OnConnect, OnEdgesChange, OnNodesChange } from '@xyflow/react'
 import '../styles/canvas.css'
@@ -36,8 +36,9 @@ import { useProposalPreview } from './proposal-preview'
 import { buildProposalPreview } from './proposal-canvas'
 import { ProposalCanvasBanner } from './ProposalCanvasBanner'
 import { VersionRibbon } from './VersionRibbon'
+import { CanvasStepFactsContext, useStepAuthors, useStepCatalog } from './canvas-step-facts'
 import { useT } from '../i18n'
-import type { RunNode, RunSummary, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
+import type { RunNode, RunSummary, ToolSchema, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
 
 // From the run panel's chunk, which the run map always shows beside the canvas.
 const HumanFormDialog = lazy(() => import('./RunsPanel').then(module => ({ default: module.HumanFormDialog })))
@@ -92,29 +93,50 @@ function useProposalCanvas() {
       edges: projectVisibleEdges(preview.edges, null),
     }
   }, [getWorkflowJson, proposal])
-  return { proposal, shown: hidden ? null : graph }
+  // The drawn graph keeps only React Flow's measurements, which the minimap needs.
+  const [measured, setMeasured] = useState<{ source: WorkflowGraphNode[]; nodes: WorkflowGraphNode[] } | null>(null)
+  const onNodesChange = useCallback<OnNodesChange<WorkflowGraphNode>>((changes) => {
+    const sizes = changes.filter(change => change.type === 'dimensions')
+    if (!graph || sizes.length === 0) return
+    setMeasured(current => ({
+      source: graph.nodes,
+      nodes: applyNodeChanges(sizes, current?.source === graph.nodes ? current.nodes : graph.nodes),
+    }))
+  }, [graph])
+  const shown = hidden || !graph ? null : {
+    nodes: measured?.source === graph.nodes ? measured.nodes : graph.nodes,
+    edges: graph.edges,
+    onNodesChange,
+  }
+  return { proposal, shown }
 }
 
 /** Wrap the editor canvas in its React Flow provider; props pass straight
  *  through to `WorkflowCanvas`. A proposal under review replaces the graph
  *  and keeps the editor read-only until it is applied or dropped. */
-export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
+export function CanvasWorkspace({ tools, ...props }: ComponentProps<typeof WorkflowCanvas> & { tools?: readonly ToolSchema[] }) {
   const active = props.active !== false
   const nodes = useEditorRunMapNodes(props.nodes, active)
   const { proposal, shown } = useProposalCanvas()
   const banner = useMemo(() => <ProposalCanvasBanner active={active} />, [active])
   const ribbon = useMemo(() => <VersionRibbon active={active} />, [active])
+  const catalog = useStepCatalog(tools, active)
+  const authors = useStepAuthors(props.nodes, active)
+  const facts = useMemo(() => ({ catalog, authors }), [authors, catalog])
   return (
     <ReactFlowProvider>
-      <WorkflowCanvas
-        {...props}
-        nodes={nodes}
-        {...(shown && { ...PROPOSAL_REVIEW, nodes: shown.nodes, edges: shown.edges })}
-        readOnly={props.readOnly || shown !== null}
-        refitKey={proposal ? String(shown !== null) : undefined}
-        notice={proposal ? banner : null}
-        footer={ribbon}
-      />
+      <CanvasStepFactsContext.Provider value={facts}>
+        <WorkflowCanvas
+          {...props}
+          nodes={nodes}
+          {...(shown && { ...PROPOSAL_REVIEW, ...shown })}
+          readOnly={props.readOnly || shown !== null}
+          hideToolbar={shown !== null}
+          refitKey={proposal ? String(shown !== null) : undefined}
+          notice={proposal ? banner : null}
+          footer={ribbon}
+        />
+      </CanvasStepFactsContext.Provider>
     </ReactFlowProvider>
   )
 }
@@ -136,8 +158,9 @@ const PROPOSAL_REVIEW = {
  * never alter authoring selection, graph state, or the saved editor viewport.
  * The run map adds time, cost, stuck and the decisions the viewer can take.
  */
-export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, permissions = NO_PERMISSIONS, execution }: {
+export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, permissions = NO_PERMISSIONS, execution, tools }: {
   run: RunSummary
+  tools?: readonly ToolSchema[]
   runNodes: RunNode[]
   panel: ReactNode
   onRecoverNode?: (nodeId: string) => void
@@ -146,6 +169,9 @@ export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, p
 }) {
   const { t } = useT()
   const runId = run.id
+  const catalog = useStepCatalog(tools, true)
+  // A run shows the snapshot it ran, not who saved the editor's steps.
+  const facts = useMemo(() => ({ catalog, authors: null }), [catalog])
   const graph = useMemo(() => {
     const snapshot = getRunWorkflowSnapshot(run.inputJson)
     return snapshot ? workflowToGraph(snapshot) : null
@@ -254,17 +280,19 @@ export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, p
       <section className="run-observation-map" aria-label={t('canvas.runMap')}>
         <ReactFlowProvider>
           <RunMapActionsContext.Provider value={actions}>
-            <WorkflowCanvas
-              mode="observe"
-              nodes={nodes}
-              edges={edges}
-              onNodesChange={ignoreNodeChanges}
-              onEdgesChange={ignoreEdgeChanges}
-              onConnect={ignoreConnect}
-              onNodeClick={ignoreNodeClick}
-              onEdgeClick={ignoreEdgeClick}
-              summary={summary}
-            />
+            <CanvasStepFactsContext.Provider value={facts}>
+              <WorkflowCanvas
+                mode="observe"
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={ignoreNodeChanges}
+                onEdgesChange={ignoreEdgeChanges}
+                onConnect={ignoreConnect}
+                onNodeClick={ignoreNodeClick}
+                onEdgeClick={ignoreEdgeClick}
+                summary={summary}
+              />
+            </CanvasStepFactsContext.Provider>
           </RunMapActionsContext.Provider>
         </ReactFlowProvider>
       </section>

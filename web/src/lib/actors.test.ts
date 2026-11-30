@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { t as translate } from '../i18n/runtime'
-import { actorFromId, actorFromRecovery, actorFromView, agentActor, actorName } from './actors'
+import { actorFromId, actorFromRecovery, actorFromView, agentActor, actorName, shortPersonName } from './actors'
 import { monogramOf } from './monogram'
 
 const names = {
@@ -51,5 +51,17 @@ describe('actors', () => {
     expect(actorFromRecovery('user', 'u-2', names, translate).kind).toBe('person')
     expect(actorName(actorFromRecovery('user', null, names, translate), translate)).toBe('A person')
     expect(actorName(agentActor(''), translate)).toBe('Agent')
+  })
+})
+
+describe('shortPersonName', () => {
+  it.each([
+    ['ana.ruiz@demo.test', 'Ana R.'],
+    ['Ana Ruiz', 'Ana R.'],
+    ['María José Pérez', 'María P.'],
+    ['ops@example.com', 'Ops'],
+    ['You', 'You'],
+  ])('%s reads as %s', (name, short) => {
+    expect(shortPersonName(name)).toBe(short)
   })
 })

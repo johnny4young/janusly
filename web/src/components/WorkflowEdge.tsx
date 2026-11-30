@@ -33,11 +33,12 @@ function safeConditionLabel(condition: string | undefined): string {
     .trim()
 }
 
-/** Render one workflow edge with the cobalt selection state encoded via CSS. */
+/** Render one workflow edge as a thin path, with selection encoded via CSS. */
 export function WorkflowEdge(props: EdgeProps<WorkflowGraphEdge>) {
-  const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data, markerEnd } = props
+  const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data } = props
   const { t } = useT()
   const { getNode } = useReactFlow()
+  // Steps on one row join with a straight line; others with a soft S, so crossing routes stay apart.
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -49,12 +50,14 @@ export function WorkflowEdge(props: EdgeProps<WorkflowGraphEdge>) {
   const hasCondition = Boolean(data?.hasCondition)
   const hasOnError = Boolean(data?.hasOnError)
   const condition = safeConditionLabel(data?.condition)
-  const kind = hasOnError ? 'error' : hasCondition && condition ? 'condition' : 'default'
-  const routeLabel = kind === 'error'
-    ? t('canvas.edge.onError')
-    : kind === 'condition'
-      ? t('canvas.edge.conditionValue', { condition })
-      : t('canvas.edge.default')
+  const answer = data?.answer
+  const kind = hasOnError ? 'error' : answer ? 'answer' : hasCondition && condition ? 'condition' : 'default'
+  const routeLabel = {
+    error: () => t('canvas.edge.onError'),
+    answer: () => t(`canvas.edge.${answer}`),
+    condition: () => t('canvas.edge.conditionValue', { condition }),
+    default: () => t('canvas.edge.default'),
+  }[kind]()
   // Directed "from → to" label so the connection is reachable without seeing the
   // arrow (screen readers, dense graphs). Endpoint labels resolve at render time
   // via getNodeLabel so a locale toggle re-renders the edge, not the projection.
@@ -72,7 +75,6 @@ export function WorkflowEdge(props: EdgeProps<WorkflowGraphEdge>) {
         data-selected={selected ? 'true' : 'false'}
         data-on-error={hasOnError ? 'true' : 'false'}
         data-proposal={data?.proposalMark}
-        markerEnd={markerEnd}
         aria-label={connectionLabel}
         role="img"
       />
@@ -81,6 +83,7 @@ export function WorkflowEdge(props: EdgeProps<WorkflowGraphEdge>) {
           className="we-edge-label"
           data-kind={kind}
           data-selected={selected ? 'true' : 'false'}
+          data-proposal={data?.proposalMark}
           title={routeLabel}
           aria-hidden="true"
           style={{

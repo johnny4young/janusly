@@ -8,8 +8,7 @@
 .canvas-frame {
   height: 100%;
   position: relative;
-  background:
-    linear-gradient(135deg, var(--we-surface) 0%, var(--we-surface-muted) 100%);
+  background: var(--we-surface-muted);
 }
 
 .canvas-flow-surface {
