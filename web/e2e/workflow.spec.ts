@@ -56,7 +56,7 @@ test('human form pauses a run, validates input, and resumes with submitted outpu
   await expect(page.getByRole('button', { name: /Fill form/i })).toBeVisible({ timeout: 30_000 })
 
   await page.getByRole('button', { name: /Fill form/i }).click()
-  await expect(page.getByRole('heading', { name: 'Collect request details' })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Collect request details' })).toBeVisible()
   await page.getByLabel('requester').fill('Ada')
   await page.getByLabel('reason').fill('PTO request')
   await page.getByRole('button', { name: /Submit form/i }).click()
@@ -124,7 +124,7 @@ test('human form presents schema-valid initial values for operator review', asyn
   await expect.poll(() => history.getByRole('article').filter({ hasText: runPrefix }).count())
     .toBeGreaterThan(0)
   await page.getByRole('button', { name: `Open timeline for run ${startedBody.runId}` }).click()
-  await expect(page.getByTestId('run-overview')).toContainText(String(startedBody.runId).slice(0, 12))
+  await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', String(startedBody.runId))
   await openWorkspaceSection(page, 'Activity', 'Recover')
   await expect(page.getByRole('button', { name: /Fill form/i })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: /Fill form/i }).click()

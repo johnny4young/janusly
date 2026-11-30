@@ -56,7 +56,7 @@ export function RunSheetHeader({
       <div className="we-run-overview__header">
         <div className="we-run-overview__title">
           <h2>{identity?.name ?? identity?.id ?? t('rightPanel.runs.activeRun')}</h2>
-          <code className="we-run-overview__id" title={runId}>{t('runSheet.runId', { id: runId.slice(0, 8) })}</code>
+          <code className="we-run-overview__id" title={runId} data-testid="run-sheet-id">{t('runSheet.runId', { id: runId.slice(0, 8) })}</code>
           <span className="we-run-overview__status" data-testid="run-sheet-status">
             {!run
               ? t('rightPanel.runs.activeRunLoading')

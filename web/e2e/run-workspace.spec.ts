@@ -117,7 +117,7 @@ async function openRun(page: Page, runId: string, locale: Locale): Promise<void>
   const row = history.getByRole('article').filter({ hasText: prefix }).first()
   await expect(row).toBeVisible()
   await row.locator('button.list-card-row').click()
-  await expect(page.getByTestId('run-overview')).toContainText(runId.slice(0, 12))
+  await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
 }
 
 async function capture(page: Page, name: string): Promise<void> {

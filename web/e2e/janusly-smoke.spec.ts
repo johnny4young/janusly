@@ -324,7 +324,7 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   await page.getByTestId(`activity-row-run:${startedRunId}`).click()
   await expect(page.getByRole('button', { name: /Fill form/i })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('button', { name: /Fill form/i }).click()
-  await expect(page.getByRole('heading', { name: 'Collect request details' })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Collect request details' })).toBeVisible()
   await page.getByLabel('requester').fill('Ada')
   await page.getByLabel('reason').fill('PTO request')
   await page.getByRole('button', { name: /Submit form/i }).click()

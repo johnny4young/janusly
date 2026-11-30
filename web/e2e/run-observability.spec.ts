@@ -95,7 +95,7 @@ async function openRunFromHistory(
     const card = rows.filter({ hasText: prefix }).first()
     if (await card.isVisible().catch(() => false)) {
       await card.getByRole('button').first().click()
-      await expect(page.getByTestId('run-overview')).toContainText(runId.slice(0, 12))
+      await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
       return
     }
     const reachedEnd = await history.evaluate((element, rowOffset) => {
