@@ -429,6 +429,12 @@ a { color: var(--we-primary-text); }
   max-width: 220px;
 }
 
+/* The section a run's page belongs to: it leads back to that list. */
+.top-bar-breadcrumb__link {
+  color: var(--we-ink);
+  font-weight: 600;
+}
+
 .top-bar-env {
   display: inline-flex;
   align-items: center;
@@ -700,6 +706,15 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
   max-width: 1680px;
 }
 
+/* A run's page sits on the plain page color, without the shell's grid. */
+.workspace-main:has(> [data-layout="contextual"][data-page="run"]) {
+  background: var(--we-bg);
+}
+
+.workspace-main > [data-layout="contextual"][data-page="run"] {
+  padding: 24px;
+}
+
 /* Workspace chunks and the secondary locale namespace load inside the stable
    shell. Reserve the same content measure as contextual panels instead of
    replacing navigation and status chrome with a full-screen boot surface. */
@@ -771,6 +786,7 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
    minimal padding so the content owns the viewport edge to edge. */
 @media (max-width: 760px) {
   .workspace-main > [data-layout="contextual"],
+  .workspace-main > [data-layout="contextual"][data-page="run"],
   .workspace-main > .workspace-area-loading {
     padding: 16px;
   }

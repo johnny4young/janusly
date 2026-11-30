@@ -273,7 +273,7 @@ visible inside tables that scroll.
 ## Routing
 
 The workspace URL is a hash route owned by `src/lib/route.ts`: `#/<tab>` for
-a tab, `#/recoveryCase/<id>` for one case, `#/runs/dlq[/<deadLetterId>]` for
+a tab, `#/runs/<runId>` for one run's page, `#/recoveryCase/<id>` for one case, `#/runs/dlq[/<deadLetterId>]` for
 the recovery queue (heading or one failure), `#/runs/day/<YYYY-MM-DD>` for a
 day filter, `#/operations/<section>` for an Operations sub-section and
 `#/publishRequests/<id>` for one agent publish request. Hash
@@ -341,18 +341,30 @@ alone, and cells carry `aria-colindex` because an empty step cell is not
 rendered. Below a feed width of 960 px the row folds into two lines and the
 column headers stay available only to assistive technology.
 
-Opening a run shows one run sheet (`RunWorkspace`). `RunsPanel` owns the header
-(`RunSheetHeader`) and its dialogs, so they stay available on every tab;
-`RunWorkspace` owns the tabs Overview, Timeline, Steps, Events and Ask and
-lays both out through `renderSheet`, and changing the run returns to Overview.
-The header reads the shared run map feed for who started the run (a system
-start is named after its trigger), the version it runs and who saved it; it
-shows the status as "Waiting on a person" while a step waits for one, the mode,
-elapsed time and trace.
+Opening a run on Activity shows that run's own page (`RunWorkspace`) in place
+of the list, without the workflow snapshot; the snapshot canvas
+(`RunObservationWorkspace`) stays on the Reasoning view. `openRun` pushes
+`#/runs/<runId>`, and `useRunPageRoute` keeps the hash and the open run in step:
+once the tenant is ready a linked run opens, browser navigation to a run page
+opens it and back to the bare list closes it, and an open run on Activity
+writes its own hash. The top bar names the run last in the breadcrumb, where
+Runs leads back to the list; the page hides the Activity section tabs and sits
+on the plain page color. `RunsPanel` owns the header (`RunSheetHeader`) and its
+dialogs, so they stay available on every tab; `RunWorkspace` owns the tabs
+Overview, Timeline, Steps, Events and Ask and lays both out through
+`renderSheet`, and changing the run returns to Overview. The header reads the
+shared run map feed for who started the run (a system start is named after its
+trigger), the version it runs and who saved it; it shows the status as
+"Waiting on a person" with the time left to the soonest deadline (as the
+deadline ring reads it) while a step waits for one, labelled actions, and one line for the mode, elapsed time
+and trace, which copies on click.
 
-A waiting run's decision (`RunDecisionPanel`) sits beside every tab once the
-sheet is at least 1040 px wide and above the tab content below that, which is
-always the case in the Activity rail. It asks the same question as the inbox:
+A waiting run's decision (`RunDecisionPanel`) sits in a 460 px column beside
+every tab once the page is at least 1040 px wide and above the tab content
+below that. On the run page, A and D press Approve and Deny of a lone tool
+approval while focus is inside the page and not in a field or dialog; the
+handler lives on the page, so nothing is intercepted elsewhere. Open in inbox
+goes to Home. It asks the same question as the inbox:
 the step, the question, the deadline ring, Approve and Deny right under it and
 what the deadline does. A tool approval adds "How it got here" from
 `GET /v1/needs-you/tool-approvals/{approvalId}` (who asked, why the workflow
@@ -367,11 +379,12 @@ the same blocks.
 Timeline (`RunActorLanes`, a lazy chunk) draws one lane per actor on a shared
 time axis, projected purely by `src/run-actor-lanes.ts` from the loaded events,
 the `run_nodes` rows, the run map and `GET /v1/runs/{runId}/activity`: the
-system (trigger, steps it ran, and the next pending steps past the now-line),
+system (trigger, steps it ran by their snapshot label, and the next pending steps past the now-line),
 each agent step, People, every agent client that acted or watched through MCP,
-and Janusly AI. A live run gets a labelled now-line. A step that waits for a
+and Janusly AI. Run-scoped MCP calls read as what they did ("read the run",
+"read status"); other tools keep their name. A live run gets a labelled now-line. A step that waits for a
 person leaves the system lane at its wait: the wait sits in the People lane
-with its deadline ring and decider count and moves focus to the decision; a write step's amber "asks to write" pill links to it with a
+with its deadline ring, decider count and minutes left and moves focus to the decision; a write step's amber "asks to write" pill links to it with a
 dotted line and moves focus to it. Pills that overlap at the current scale
 move right while they fit, then share one pill; a wait, a write request and
 the next steps keep their own, and waits at the same time share one pill. A
@@ -689,8 +702,7 @@ and its parameters (`ToolApprovalDetails`, the same block the run panel shows)
 and submit the approval id and digest read when it opened; if the live
 request differs on confirm, nothing is sent, the map refreshes and the dialog
 opens again on the new request. The form and rerun dialogs and the approval
-details load from the run panel's chunk, which the run map always shows
-beside the canvas.
+details load on demand from the run panel's chunk.
 
 ## Data invalidation
 

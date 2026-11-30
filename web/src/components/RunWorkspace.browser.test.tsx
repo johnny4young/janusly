@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   RunWorkspaceNavigation,
@@ -16,9 +16,7 @@ function NavigationFixture({ activeRun = true }: { activeRun?: boolean }) {
         hasActiveRun={activeRun}
         stepCount={3}
         eventCount={12}
-        agentEventCount={4}
         onSelectView={setView}
-        onOpenFullView={vi.fn()}
       />
       <div id={`run-workspace-panel-${view}`} role="tabpanel">{view}</div>
     </div>

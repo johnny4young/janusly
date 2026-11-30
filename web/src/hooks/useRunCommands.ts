@@ -10,6 +10,7 @@ import { isTerminalRunStatus } from '@/lib/status'
 import { parseRunStatusSnapshot } from '../lib/run-status-contract'
 import type { AppCommandsOptions } from './app-command-types'
 import { isGetRunResponse } from '../lib/api-guards/operations/GetRun'
+import { readRoute, writeRoute } from '../lib/route'
 
 type WorkflowCommands = {
   validateWorkflow: () => Promise<boolean>
@@ -169,7 +170,10 @@ export function useRunCommands(
     if (!canReadRuns) return
     const requestId = runTransitionGuard.begin()
     setActivityRecoveryId(null)
-    setActiveTab(targetTab ?? 'runs')
+    const tab = targetTab ?? 'runs'
+    // A run opened on Activity is its own page; Back returns to where it was opened from.
+    if (tab === 'runs' && readRoute()?.runId !== id) writeRoute({ tab, runId: id })
+    setActiveTab(tab)
     const basis = useWorkflowStore.getState().runNodes
     try {
       const payload = await contractApi('GET /run', `/run?runId=${encodeURIComponent(id)}`, undefined, { guard: isGetRunResponse })

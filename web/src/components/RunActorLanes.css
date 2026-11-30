@@ -1,7 +1,7 @@
 /* Styles for RunActorLanes.tsx: shipped with the lazy chunk that renders it. */
 
 .we-actor-lanes {
-  --label-w: 168px;
+  --label-w: 200px;
   --lane-h: 64px;
   --pill-center: calc(var(--lane-h) / 2);
   --pill-h: 24px;
@@ -85,6 +85,8 @@
   flex-wrap: wrap;
   gap: 2px 6px;
   min-width: 0;
+  position: relative;
+  z-index: 2;
 }
 
 .we-actor-lane__who .ui-actor {
@@ -367,7 +369,26 @@ button.we-lane-item:focus-visible {
     align-items: center;
   }
 
+  /* Stacked above its track, a lane's name sits over the dotted write link. */
+  .we-actor-lane__who .ui-actor {
+    background: var(--we-surface);
+    border-radius: 4px;
+    padding-right: 4px;
+  }
+
   .we-actor-lanes__overlay {
     inset: 0;
   }
+}
+
+.we-actor-lanes__failed {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+/* Lanes and steps name agents in the reading face, as people and steps are. */
+.we-actor-lane__who .ui-actor__name[data-kind="agent"] {
+  font-family: var(--font-sans);
 }

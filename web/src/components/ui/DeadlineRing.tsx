@@ -1,5 +1,6 @@
 import { useNow } from '../../hooks/useNow'
 import { useT } from '../../i18n'
+import type { Translate } from '../../i18n/resources'
 import './DeadlineRing.css'
 
 const MINUTE_MS = 60_000
@@ -26,6 +27,18 @@ export function deadlineState(deadlineMs: number, nowMs: number, windowMs = DEFA
   return { tone, value: Math.ceil(remaining / MINUTE_MS), unit: 'min', fraction }
 }
 
+function leftLabel(state: DeadlineState, t: Translate): string {
+  return t(state.unit === 'h' ? 'deadline.hoursLeft' : 'deadline.minutesLeft', { count: state.value })
+}
+
+/** The time left as the ring reads it ("18 minutes left"); null without a deadline or once it passed. */
+export function deadlineLeftLabel(deadlineAt: string | null | undefined, nowMs: number, t: Translate): string | null {
+  const deadlineMs = deadlineAt ? Date.parse(deadlineAt) : Number.NaN
+  if (!Number.isFinite(deadlineMs)) return null
+  const state = deadlineState(deadlineMs, nowMs)
+  return state.tone === 'expired' ? null : leftLabel(state, t)
+}
+
 type DeadlineRingProps = {
   deadlineAt: string
   /** When the request was made; the ring empties over that window. */
@@ -50,7 +63,7 @@ export function DeadlineRing({ deadlineAt, startedAt, now, size = 44, expiredLab
   const expired = state.tone === 'expired'
   const label = expired
     ? expiredLabel ?? t('deadline.expired')
-    : t(state.unit === 'h' ? 'deadline.hoursLeft' : 'deadline.minutesLeft', { count: state.value })
+    : leftLabel(state, t)
   return (
     <span className="ui-deadline" data-tone={state.tone} data-testid={testId}>
       <span className="ui-deadline__ring" role="img" aria-label={label} style={{ width: size, height: size }}>

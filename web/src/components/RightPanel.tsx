@@ -171,8 +171,8 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
       className="workspace-panel-stack"
       data-destination={destination}
     >
-      {/* The Build layout shows this navigation in the top bar. */}
-      {!isCanvasTab(props.tab) && (
+      {/* The Build layout shows this navigation in the top bar; a run's page leads back through its breadcrumb. */}
+      {!isCanvasTab(props.tab) && !(props.tab === 'runs' && props.execution.activeRunId) && (
         <WorkspaceSectionNav
           activeTab={props.tab}
           permissions={props.permissions}
@@ -382,7 +382,6 @@ function RightPanelRouter(props: RightPanelProps) {
       onLoadOlderEvents={execution.onLoadOlderEvents}
       onLoadRunUsage={loadRunUsage}
       onReplayDecision={execution.activeRunId ? replayDecision : undefined}
-      onOpenFullView={navigation.onOpenTab}
       onSelectRecovery={execution.onSelectRecovery}
       onClearActiveRun={execution.onClearActiveRun}
       onOpenRecoveryTools={() => navigation.onOpenTab('recover')}

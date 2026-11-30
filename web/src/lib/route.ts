@@ -5,6 +5,7 @@
  *
  *   #/<tab>                       a workspace tab
  *   #/recoveryCase/<caseId>       one recovery case
+ *   #/runs/<runId>                one run's page
  *   #/runs/dlq                    the recovery queue, heading focused
  *   #/runs/dlq/<deadLetterId>     the recovery queue focused on one failure
  *   #/runs/day/<YYYY-MM-DD>       the recovery queue filtered to one UTC day
@@ -32,6 +33,7 @@ void routesCoverEveryTab
 
 export type WorkspaceRoute = {
   tab: ActiveTab
+  runId?: string
   recoveryCaseId?: string
   queueFocus?: boolean
   deadLetterId?: string
@@ -78,6 +80,10 @@ export function parseRoute(hash: string): WorkspaceRoute | null {
     return id ? { tab, recoveryCaseId: id } : null
   }
   if (tab === 'runs' && kind === 'dlq' && rest.length === 0) return { tab, queueFocus: true }
+  if (tab === 'runs' && kind !== 'day' && rest.length === 0) {
+    const id = segment(kind)
+    return id ? { tab, runId: id } : null
+  }
   if (tab === 'runs' && rest.length === 1) {
     const id = segment(rest[0])
     if (!id) return null
@@ -107,6 +113,7 @@ export function parseRoute(hash: string): WorkspaceRoute | null {
 
 export function formatRoute(route: WorkspaceRoute): string {
   if (route.tab === 'recoveryCase' && route.recoveryCaseId) return `#/recoveryCase/${encodeURIComponent(route.recoveryCaseId)}`
+  if (route.tab === 'runs' && route.runId) return `#/runs/${encodeURIComponent(route.runId)}`
   if (route.tab === 'runs' && route.deadLetterId) return `#/runs/dlq/${encodeURIComponent(route.deadLetterId)}`
   if (route.tab === 'runs' && route.queueFocus) return '#/runs/dlq'
   if ((route.tab === 'runs' || route.tab === 'recover') && route.focusDay) return `#/${route.tab}/day/${route.focusDay}`

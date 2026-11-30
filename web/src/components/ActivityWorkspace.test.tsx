@@ -13,11 +13,8 @@ vi.mock('../lib/dead-letter-contract', async (importOriginal) => ({
 }))
 
 vi.mock('./RunWorkspace', () => ({
-  RunWorkspace: ({ runsPanelVariant, onClose }: { runsPanelVariant?: string; onClose?: () => void }) => (
-    <div data-testid="run-detail-projection">
-      {runsPanelVariant ?? 'standalone'}
-      {onClose && <button type="button" onClick={onClose}>Close sheet</button>}
-    </div>
+  RunWorkspace: ({ runsPanelVariant }: { runsPanelVariant?: string }) => (
+    <div data-testid="run-detail-projection">{runsPanelVariant ?? 'standalone'}</div>
   ),
 }))
 
@@ -37,7 +34,6 @@ const handlers = {
   onCancelActiveRun: vi.fn(),
   onReplayDeadLetter: vi.fn(),
   onResolveDeadLetter: vi.fn(),
-  onOpenFullView: vi.fn(),
   onSelectRecovery: vi.fn(),
   onClearActiveRun: vi.fn(),
   onOpenRecoveryTools: vi.fn(),
@@ -178,8 +174,8 @@ describe('<ActivityWorkspace />', () => {
     expect(handlers.onRefreshPlatform).toHaveBeenCalledOnce()
   })
 
-  it('opens detailed history without discarding the active run context', async () => {
-    render(<ActivityWorkspace {...props({ activeRunId: 'run-live' })} />)
+  it('opens detailed history without touching the run selection', async () => {
+    render(<ActivityWorkspace {...props()} />)
 
     fireEvent.click(screen.getByTestId('activity-open-run-history'))
 
@@ -187,31 +183,28 @@ describe('<ActivityWorkspace />', () => {
     expect(handlers.onClearActiveRun).not.toHaveBeenCalled()
   })
 
-  it('opens run and recovery detail in context while preserving the feed', async () => {
+  it('opens a run as its own page in place of the list, and a recovery beside the list', async () => {
     const view = render(<ActivityWorkspace {...props()} />)
 
     fireEvent.click(screen.getByTestId('activity-open-run:run-live'))
     expect(handlers.onOpenRun).toHaveBeenCalledWith('run-live')
+    expect(screen.getByTestId('run-page')).toHaveTextContent('Loading')
+    expect(screen.queryByTestId('activity-feed-list')).not.toBeInTheDocument()
 
     view.rerender(<ActivityWorkspace {...props({ activeRunId: 'run-live' })} />)
     expect(await screen.findByTestId('run-detail-projection')).toHaveTextContent('activity-detail')
-    expect(screen.getByTestId('activity-feed-list')).toBeVisible()
+    expect(screen.getByTestId('run-page')).toHaveFocus()
+    expect(screen.queryByTestId('activity-feed-list')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('activity-detail')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId('activity-open-recovery:dead-letter-1'))
     view.rerender(<ActivityWorkspace {...props({ activeRecoveryId: 'dead-letter-1' })} />)
     expect(await screen.findByTestId('recovery-detail-projection')).toHaveTextContent('notify_finance')
+    expect(screen.getByTestId('activity-feed-list')).toBeVisible()
+    expect(screen.queryByTestId('run-page')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('activity-open-recovery:dead-letter-1'))
     expect(handlers.onSelectRecovery).toHaveBeenCalledWith('dead-letter-1')
     expect(handlers.onClearActiveRun).toHaveBeenCalled()
-    expect(screen.getByTestId('activity-feed-list')).toBeVisible()
-  })
-
-  it('closes the run sheet and returns focus to the feed heading', async () => {
-    render(<ActivityWorkspace {...props({ activeRunId: 'run-failed' })} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Close sheet' }))
-
-    expect(handlers.onClearActiveRun).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Recent activity' })).toHaveFocus())
   })
 
   it('adopts a recovery attention handoff into the needs-action filter', async () => {

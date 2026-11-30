@@ -1,15 +1,14 @@
 /**
- * One run sheet: `RunsPanel` owns identity and actions, this component the tabs.
+ * One run's page: `RunsPanel` owns identity and actions, this component the tabs.
  *
  * Used by:
- * - `ActivityWorkspace.tsx` for the run detail and the detailed run history.
+ * - `ActivityWorkspace.tsx` for a run's page and the detailed run history.
  *
  * Invariants:
  * - A waiting run's decision sits beside every tab, before the tab's content.
  * - Every tab reuses the loaded run projections; Timeline and Steps also read
- *   the run map feed the canvas shares, and Timeline reads the run activity.
- * - The legacy Reasoning and Multi-agent tabs remain directly reachable from
- *   the command palette and the explicit "full view" action.
+ *   the run map feed, and Timeline reads the run activity.
+ * - A and D decide the one open decision only while focus is inside the page.
  * - Changing the active run resets to Overview so controls for a prior run
  *   cannot remain visually selected against a new identity.
  */
@@ -23,14 +22,13 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react'
-import { ExternalLink } from 'lucide-react'
 
+import { isKeyboardShortcutTypingTarget } from '../keyboard-shortcut-target'
 import type { RunEvent } from '../types'
 import { useT } from '../i18n'
 import { PanelChrome } from './panel-primitives'
 import { RerunStepDialog, RunExplainChat, RunsPanel, type RunsPanelProps } from './RunsPanel'
 import './RunWorkspace.css'
-import { Button } from './ui/Button'
 
 const ReasoningPanel = lazy(() => import('./ReasoningPanel').then(module => ({ default: module.ReasoningPanel })))
 const RunActorLanes = lazy(() => import('./RunActorLanes').then(module => ({ default: module.RunActorLanes })))
@@ -47,7 +45,6 @@ export type RunWorkspaceProps = Omit<
 > & {
   eventsHasMore?: boolean
   onLoadOlderEvents?: () => void | Promise<void>
-  onOpenFullView: (tab: 'reasoning' | 'multiAgent') => void
   onLoadRunUsage?: LoadRunUsage
   onReplayDecision?: ReplayDecision
   runsPanelVariant?: RunsPanelProps['variant']
@@ -56,18 +53,12 @@ export type RunWorkspaceProps = Omit<
 const VIEW_ORDER: readonly RunWorkspaceView[] = ['overview', 'timeline', 'steps', 'events', 'ask']
 const EMPTY_RUN_EVENTS: RunEvent[] = []
 
-function countAgentEvents(events: RunEvent[]): number {
-  return events.filter(event => event.type.startsWith('agent.') || event.type.startsWith('multi_agent.')).length
-}
-
 export type RunWorkspaceNavigationProps = {
   activeView: RunWorkspaceView
   hasActiveRun: boolean
   stepCount: number
   eventCount: number
-  agentEventCount: number
   onSelectView: (view: RunWorkspaceView) => void
-  onOpenFullView: (tab: 'reasoning' | 'multiAgent') => void
 }
 
 /** Accessible inner navigation shared by the Runs workspace and browser tests. */
@@ -76,9 +67,7 @@ export function RunWorkspaceNavigation({
   hasActiveRun,
   stepCount,
   eventCount,
-  agentEventCount,
   onSelectView,
-  onOpenFullView,
 }: RunWorkspaceNavigationProps) {
   const { t } = useT()
   const tabRefs = useRef<Partial<Record<RunWorkspaceView, HTMLButtonElement | null>>>({})
@@ -107,11 +96,6 @@ export function RunWorkspaceNavigation({
     steps: stepCount,
     events: eventCount,
   }
-  const fullView = activeView === 'timeline' && agentEventCount > 0
-    ? 'multiAgent'
-    : activeView === 'timeline' || activeView === 'steps' || activeView === 'events' ? 'reasoning' : null
-  const fullViewLabel = t(fullView === 'multiAgent' ? 'runWorkspace.openFullAgents' : 'runWorkspace.openFullTimeline')
-
   return (
     <div className="we-run-workspace__controls">
       <div className="we-run-workspace__tabs" role="tablist" aria-label={t('runWorkspace.tabsAria')}>
@@ -141,26 +125,12 @@ export function RunWorkspaceNavigation({
           )
         })}
       </div>
-
-      {fullView && (
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={fullViewLabel}
-          title={fullViewLabel}
-          data-testid="run-workspace-full-view"
-          onClick={() => onOpenFullView(fullView)}
-        >
-          <ExternalLink size={13} aria-hidden="true" />
-        </Button>
-      )}
     </div>
   )
 }
 
 /** Run sheet with accessible, keyboard-navigable tabs. */
 export function RunWorkspace({
-  onOpenFullView,
   onLoadRunUsage,
   onReplayDecision,
   eventsHasMore,
@@ -176,7 +146,6 @@ export function RunWorkspace({
     askOpened?: boolean
   }>({ runId: activeRunId, view: 'overview' })
   const events = runsProps.runEvents ?? EMPTY_RUN_EVENTS
-  const agentEventCount = useMemo(() => countAgentEvents(events), [events])
   const stepCount = useMemo(() => new Set([
     ...runsProps.runNodes.map(node => node.nodeId),
     ...events.flatMap(event => event.nodeId ?? []),
@@ -225,9 +194,7 @@ export function RunWorkspace({
       hasActiveRun={hasActiveRun}
       stepCount={stepCount}
       eventCount={events.length}
-      agentEventCount={agentEventCount}
       onSelectView={selectView}
-      onOpenFullView={onOpenFullView}
     />
   )
   const panels = (
@@ -288,8 +255,19 @@ export function RunWorkspace({
     </>
   )
 
+  // Scoped to the page: nothing is intercepted while focus is elsewhere or in a field or dialog.
+  const decideByKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const key = event.key.toLowerCase()
+    if ((key !== 'a' && key !== 'd') || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (isKeyboardShortcutTypingTarget(event.target) || (event.target as HTMLElement).closest?.('[role="dialog"]')) return
+    const button = bodyRef.current?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${key}"]:not(:disabled)`)
+    if (!button) return
+    event.preventDefault()
+    button.click()
+  }
+
   return (
-    <div className="we-run-workspace" data-testid="run-workspace">
+    <div className="we-run-workspace" data-testid="run-workspace" onKeyDown={decideByKey}>
       <RunsPanel
         {...runsProps}
         variant={runsPanelVariant}

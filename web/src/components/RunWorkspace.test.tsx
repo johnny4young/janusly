@@ -2,7 +2,7 @@
  * Regression coverage for the run sheet's tabs.
  *
  * The heavy child projections are mocked so these tests own only view
- * selection, run-identity reset, counts, and full-view handoffs.
+ * selection, run-identity reset, counts, and the page's decision keys.
  */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -10,6 +10,8 @@ import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RunWorkspace, type RunWorkspaceProps } from './RunWorkspace'
+
+const decided = vi.hoisted(() => vi.fn())
 
 vi.mock('./RunsPanel', () => ({
   RunExplainChat: ({ runId }: { runId: string }) => <textarea data-testid="ask-projection" defaultValue={runId} />,
@@ -21,7 +23,12 @@ vi.mock('./RunsPanel', () => ({
     renderSheet({
       header: <div data-testid="sheet-header-projection" />,
       overview: <div data-testid="overview-projection" />,
-      decision: runNodes.some(node => node.status === 'waiting') ? <section tabIndex={-1} className="we-run-decision" data-testid="waiting-steps" /> : null,
+      decision: runNodes.some(node => node.status === 'waiting') ? (
+        <section tabIndex={-1} className="we-run-decision" data-testid="waiting-steps">
+          <button type="button" aria-keyshortcuts="a" onClick={() => decided('approve')}>Approve</button>
+          <button type="button" aria-keyshortcuts="d" onClick={() => decided('deny')}>Deny</button>
+        </section>
+      ) : null,
     })
   ),
 }))
@@ -52,7 +59,6 @@ const handlers = {
   onCancelActiveRun: vi.fn(),
   onReplayDeadLetter: vi.fn(),
   onResolveDeadLetter: vi.fn(),
-  onOpenFullView: vi.fn(),
 }
 
 function workspaceProps(overrides: Partial<RunWorkspaceProps> = {}): RunWorkspaceProps {
@@ -76,6 +82,7 @@ function workspaceProps(overrides: Partial<RunWorkspaceProps> = {}): RunWorkspac
 describe('<RunWorkspace />', () => {
   beforeEach(() => {
     for (const handler of Object.values(handlers)) handler.mockClear()
+    decided.mockClear()
   })
 
   it('starts on Overview and exposes counts through accessible tab names', () => {
@@ -102,22 +109,16 @@ describe('<RunWorkspace />', () => {
     expect(await screen.findByTestId('steps-projection')).toHaveAttribute('data-can-rerun', 'false')
   })
 
-  it('keeps the sheet header on every tab and hands off the full views', async () => {
+  it('keeps the sheet header on every tab', async () => {
     render(<RunWorkspace {...workspaceProps()} />)
-
-    expect(screen.queryByTestId('run-workspace-full-view')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('run-workspace-tab-timeline'))
     expect(await screen.findByTestId('timeline-projection')).toHaveTextContent('run-1')
     expect(screen.queryByTestId('overview-projection')).not.toBeInTheDocument()
     expect(screen.getByTestId('sheet-header-projection')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open full agent view' }))
-    expect(handlers.onOpenFullView).toHaveBeenLastCalledWith('multiAgent')
 
     fireEvent.click(screen.getByTestId('run-workspace-tab-steps'))
     expect(await screen.findByTestId('steps-projection')).toHaveTextContent('4')
-    fireEvent.click(screen.getByRole('button', { name: 'Open full timeline' }))
-    expect(handlers.onOpenFullView).toHaveBeenLastCalledWith('reasoning')
 
     fireEvent.click(screen.getByTestId('run-workspace-tab-events'))
     expect(await screen.findByTestId('events-projection')).toBeInTheDocument()
@@ -125,15 +126,30 @@ describe('<RunWorkspace />', () => {
 
     fireEvent.click(screen.getByTestId('run-workspace-tab-ask'))
     expect(await screen.findByTestId('ask-projection')).toBeVisible()
-    expect(screen.queryByTestId('run-workspace-full-view')).not.toBeInTheDocument()
   })
 
-  it('opens the full timeline from a run without agents', async () => {
-    render(<RunWorkspace {...workspaceProps({ runEvents: [{ id: 'event-1', type: 'run.started' }] })} />)
-    fireEvent.click(screen.getByTestId('run-workspace-tab-timeline'))
-    await screen.findByTestId('timeline-projection')
-    fireEvent.click(screen.getByRole('button', { name: 'Open full timeline' }))
-    expect(handlers.onOpenFullView).toHaveBeenLastCalledWith('reasoning')
+  it('decides with A and D only while focus is inside the page and outside a field', async () => {
+    render(
+      <>
+        <input data-testid="outside" />
+        <RunWorkspace {...workspaceProps({ runNodes: [{ nodeId: 'refund', status: 'waiting' }] })} />
+      </>,
+    )
+    fireEvent.keyDown(screen.getByTestId('outside'), { key: 'a' })
+    expect(decided).not.toHaveBeenCalled()
+
+    const tab = screen.getByRole('tab', { name: 'Overview' })
+    fireEvent.keyDown(tab, { key: 'a', metaKey: true })
+    fireEvent.keyDown(tab, { key: 'd', repeat: true })
+    expect(decided).not.toHaveBeenCalled()
+    fireEvent.keyDown(tab, { key: 'A' })
+    expect(decided).toHaveBeenLastCalledWith('approve')
+    fireEvent.keyDown(tab, { key: 'd' })
+    expect(decided).toHaveBeenLastCalledWith('deny')
+
+    fireEvent.click(screen.getByTestId('run-workspace-tab-ask'))
+    fireEvent.keyDown(await screen.findByTestId('ask-projection'), { key: 'a' })
+    expect(decided).toHaveBeenCalledTimes(2)
   })
 
   it('sends the wait pill to the decision on Overview', async () => {
