@@ -110,4 +110,22 @@ func TestF1SweepReadClosures(t *testing.T) {
 		!strings.Contains(listed, "writeSideCount:1") {
 		t.Fatalf("mcp list must carry descriptor counts: %s", listed)
 	}
+
+	// A disabled connection shows the AI nothing, whatever its tools say.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO mcp_connections (id, org_id, alias, transport, enabled, status, expose_to_ai)
+		 VALUES ($1, $2, 'f1off', 'stdio', false, 'disabled', true)`, "mcpc-off-"+suffix, h.org); err != nil {
+		t.Fatalf("seed disabled connection: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO mcp_tool_descriptors (id, connection_id, name, enabled, expose_to_ai) VALUES ($1, $2, 'echo', true, true)`,
+		"mcpt-off-"+suffix, "mcpc-off-"+suffix); err != nil {
+		t.Fatalf("seed disabled descriptor: %v", err)
+	}
+	res = h.call("GET", "/mcp/connections", nil, "")
+	for _, raw := range res.body["connections"].([]any) {
+		if connection := raw.(map[string]any); connection["alias"] == "f1off" && connection["shownToAiCount"] != float64(0) {
+			t.Fatalf("a disabled connection must show the AI nothing: %v", connection)
+		}
+	}
 }

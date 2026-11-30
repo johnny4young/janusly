@@ -81,6 +81,11 @@ function listed(names: readonly string[], t: Translate): string {
 
 type Scoped = { key: KeyState; result: Result }
 
+/** The result for an actor with no write tool: a server or organization key that is off comes first. */
+function keyFirst(kindResult: Result): Result {
+  return kindResult === 'blocked_by_server' || kindResult === 'blocked_by_consent' ? kindResult : 'blocked_by_ceiling'
+}
+
 /** Key 3 and the result for the focused actor alone; null when the focus is not on this row. */
 function scopedKey(data: WriteKeys, kind: Kind, focus: WriteKeysFocus | undefined, t: Translate): Scoped | null {
   if (!focus || focus.kind !== kind) return null
@@ -92,14 +97,13 @@ function scopedKey(data: WriteKeys, kind: Kind, focus: WriteKeysFocus | undefine
       key: tools.length > 0
         ? { on: true, label: t('writeKeys.actor.mcp.inCeiling'), detail: t('writeKeys.actor.mcp.writeTools', { count: tools.length }) }
         : { on: false, label: t('writeKeys.actor.mcp.readOnlyOne') },
-      result: gate?.result ?? 'blocked_by_ceiling',
+      // A client the keys do not list (revoked or expired) writes nothing; the first two keys still name their own refusal.
+      result: gate?.result ?? keyFirst(data.mcp.result),
     }
   }
   if (focus.kind === 'client') {
     const tools = data.client.tools.filter(tool => tool.connection === focus.connection).map(tool => tool.tool)
-    const result = data.client.result === 'blocked_by_server' || data.client.result === 'blocked_by_consent' || tools.length > 0
-      ? data.client.result
-      : 'blocked_by_ceiling'
+    const result = tools.length > 0 ? data.client.result : keyFirst(data.client.result)
     return {
       key: tools.length > 0
         ? { on: true, label: t('writeKeys.actor.client.on', { count: tools.length }) }

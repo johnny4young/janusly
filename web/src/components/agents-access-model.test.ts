@@ -60,8 +60,9 @@ describe('agents access model', () => {
       openRequests: null,
     } as unknown as AgentClientDetail
     const touch = clientTouch(detail, ['read', 'propose', 'operate', 'report'], ['runs.start'])
+    // runs.cancel is a write the creator lost: it is neither a live write nor a read.
     expect(touch.writeTools).toEqual(['runs.start'])
-    expect(touch.readTools).toEqual(['dlq.list', 'runs.cancel', 'runs.status', 'workflows.list'])
+    expect(touch.readTools).toEqual(['dlq.list', 'runs.status', 'workflows.list'])
     expect(touch.notGranted).toEqual(['propose', 'report'])
     expect(touch.lost).toEqual([{ capability: 'operate', permissions: ['runs.cancel'] }])
     expect(clientTouch(detail, [], null).writeTools).toEqual(['runs.cancel', 'runs.start'])

@@ -96,21 +96,23 @@ export type ClientTouch = {
 }
 
 /**
- * What a client may touch: its tools split into business writes (the write
- * keys' list when the viewer can read it, else the server's per-capability
- * list) and the rest, plus the capabilities it was not given.
+ * What a client may touch: its read tools, and the business writes it can
+ * still make (the write keys' list, which drops what the creator lost, when
+ * the viewer can read it, else the server's per-capability list), plus the
+ * capabilities it was not given.
  */
 export function clientTouch(
   detail: AgentClientDetail,
   catalog: readonly AgentCapability[],
-  writeTools: readonly string[] | null,
+  liveWriteTools: readonly string[] | null,
 ): ClientTouch {
   const tools = [...new Set(detail.capabilities.flatMap((capability) => capability.tools))].sort()
-  const writes = new Set(writeTools ?? detail.capabilities.flatMap((capability) => capability.writeTools))
+  const writes = new Set(detail.capabilities.flatMap((capability) => capability.writeTools))
+  const live = liveWriteTools && new Set(liveWriteTools)
   const granted = new Set(detail.client.capabilities)
   return {
     readTools: tools.filter((tool) => !writes.has(tool)),
-    writeTools: tools.filter((tool) => writes.has(tool)),
+    writeTools: tools.filter((tool) => writes.has(tool) && (!live || live.has(tool))),
     notGranted: catalog.filter((capability) => !granted.has(capability)),
     lost: detail.capabilities
       .filter((capability) => capability.missingPermissions.length > 0)

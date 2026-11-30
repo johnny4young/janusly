@@ -420,6 +420,87 @@ describe('<AgentsAccessPanel />', () => {
     expect(screen.queryByTestId('agent-client-c-stale')).not.toBeInTheDocument()
   })
 
+  it('keeps paging until the server has no next page', async () => {
+    routeApi({
+      'GET /v1/agent-clients': (path) => {
+        if (path.includes('cursor=page-2')) return { ...listPayload([client({ id: 'c-2', name: 'Second' })]), nextCursor: 'page-3' }
+        if (path.includes('cursor=page-3')) return { ...listPayload([client({ id: 'c-3', name: 'Third' })]), nextCursor: null }
+        return { ...listPayload([client()]), nextCursor: 'page-2' }
+      },
+    })
+    renderPanel()
+    await screen.findByTestId('agent-client-c-own')
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await screen.findByTestId('agent-client-c-2')
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await screen.findByTestId('agent-client-c-3')
+    expect(screen.getByTestId('agent-client-c-2')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
+
+  it('drops later pages when a change re-reads the first, so no row stays stale', async () => {
+    let second = client({ id: 'c-2', name: 'Second' })
+    routeApi({
+      'GET /v1/agent-clients': (path) => path.includes('cursor=page-2')
+        ? { ...listPayload([second]), nextCursor: null }
+        : { ...listPayload([client()]), nextCursor: 'page-2' },
+    })
+    renderPanel()
+    await screen.findByTestId('agent-client-c-own')
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await screen.findByTestId('agent-client-c-2')
+    second = client({ id: 'c-2', name: 'Second', status: 'revoked', revokedAt: '2026-11-07T10:00:00Z' })
+    act(() => useWorkflowStore.getState().bumpPlatformVersion(['agent-clients']))
+    await waitFor(() => expect(screen.queryByTestId('agent-client-c-2')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    expect(await screen.findByTestId('agent-client-c-2')).toHaveAttribute('data-dimmed', 'true')
+  })
+
+  it('shows a revoked client changing nothing, whatever its ceiling says', async () => {
+    const revoked = client({ status: 'revoked', revokedAt: '2026-11-07T10:00:00Z' })
+    routeApi({
+      'GET /v1/agent-clients': () => listPayload([revoked]),
+      'GET /v1/agent-clients/c-own': (path) => detailPayload(path, { client: revoked }),
+      'GET /v1/write-keys': () => writeKeys({ mcp: { ...writeKeys().mcp, server: { on: false, setting: 'JANUSLY_MCP_WRITES_ENABLED' }, result: 'blocked_by_server', agents: [] } }),
+      'GET /mcp/connections': () => CONNECTIONS,
+    })
+    renderPanel(EVERYTHING)
+    const panel = await screen.findByTestId('agent-client-detail-c-own')
+    expect(await within(panel).findByTestId('agents-touch-change')).toHaveTextContent('nothing')
+    expect(await within(panel).findByTestId('write-keys-result-mcp')).toHaveTextContent('Blocked by server')
+  })
+
+  it("shows a creator who cannot read the audit trail their client's latest calls", async () => {
+    routeApi({
+      'GET /v1/agent-clients': () => listPayload([client()]),
+      'GET /v1/agent-clients/c-own': (path) => detailPayload(path, {
+        recentCalls: [{ tool: 'runs.start', allowed: false, at: '2026-11-07T10:00:00Z' }, { tool: 'runs.list', allowed: true, at: null }],
+      }),
+    })
+    renderPanel()
+    const calls = await screen.findByTestId('agent-client-calls-c-own')
+    expect(calls).toHaveTextContent('runs.startDenied')
+    expect(calls).toHaveTextContent('runs.listAllowed')
+    expect(screen.queryByTestId('agents-activity')).not.toBeInTheDocument()
+  })
+
+  it('lists no write tool for a connection that is off, and none shown to the AI', async () => {
+    routeApi({
+      'GET /v1/agent-clients': () => listPayload([]),
+      'GET /v1/write-keys': () => writeKeys(),
+      'GET /mcp/connections': () => ({ connections: [{ ...CONNECTIONS.connections[0], enabled: false, status: 'disabled' }] }),
+      'GET /mcp/connections/stripe-prod/tools': () => ({ tools: [
+        { id: 't1', connectionId: 'mc-1', name: 'charges.list', description: null, inputSchema: null, writeSide: false, enabled: true, exposeToAi: true },
+        { id: 't2', connectionId: 'mc-1', name: 'refunds.create', description: null, inputSchema: null, writeSide: true, enabled: true, exposeToAi: false },
+      ] }),
+    })
+    renderPanel(EVERYTHING)
+    fireEvent.click(within(await screen.findByTestId('agents-access-connection-mc-1')).getByRole('button'))
+    const server = await screen.findByTestId('agents-access-connection-detail-mc-1')
+    expect(await within(server).findByTestId('agents-touch-shown')).toHaveTextContent('nothing')
+    expect(within(server).getByTestId('agents-touch-change')).toHaveTextContent('nothing')
+  })
+
   it('blocks creating when the person cannot grant read, which every client gets', async () => {
     const payload = listPayload([])
     payload.capabilities = payload.capabilities.map((capability) => capability.name === 'read'
@@ -508,7 +589,7 @@ describe('<AgentsAccessPanel />', () => {
             { id: 'a2', orgId: 'org', userId: 'agent:c-own', action: 'mcp.tool.invoked', targetType: 'mcp_tool', targetId: 'runs.start',
               createdAt: '2026-11-30T09:12:00Z', metadata: { allowed: false, write: true, phase: 'rate_limit' } },
             { id: 'a3', orgId: 'org', userId: 'agent:c-own', action: 'mcp.tool.invoked', targetType: 'mcp_tool', targetId: 'workflows.pause',
-              createdAt: '2026-11-30T09:00:00Z', metadata: { allowed: false, write: true, refusedBy: { result: 'blocked_by_consent', key: 'mcp.writeConsent' } } },
+              createdAt: new Date(Date.now() - 20 * 60 * 60 * 1000 - 5 * 60 * 60 * 1000).toISOString(), metadata: { allowed: false, write: true, refusedBy: { result: 'blocked_by_consent', key: 'mcp.writeConsent' } } },
           ],
           nextCursor: null,
           hasMore: false,
@@ -524,6 +605,8 @@ describe('<AgentsAccessPanel />', () => {
     expect(rows[0]).toHaveAttribute('data-outcome', 'read')
     expect(rows[1]).toHaveTextContent('rate limit reached')
     expect(rows[2]).toHaveTextContent('Blocked by consent · mcp.writeConsent')
+    // A call from an earlier day names its day.
+    expect(within(rows[2]).getByRole('time').textContent).toMatch(/[A-Z][a-z]{2} \d{1,2}/)
     expect(screen.getByTestId('agent-client-detail-c-own')).toHaveTextContent('MCP agent client · stdio')
     const trail = new URL(reads.find((path) => path.startsWith('/v1/audit?'))!, 'http://x').searchParams
     expect(trail.get('actor')).toBe('agent:c-own')

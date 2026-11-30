@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 693.3,
+  "artifactGzipKiB": 693.4,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 642.3
+    "maxGzipKiB": 642.4
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -83,8 +83,8 @@
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
     "AgentClientDialogs.js": 3.16,
-    "AgentsAccessPanel.css": 2.48,
-    "AgentsAccessPanel.js": 10.81,
+    "AgentsAccessPanel.css": 2.47,
+    "AgentsAccessPanel.js": 11.03,
     "AiGuidanceSettingsPanel.js": 1.31,
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,

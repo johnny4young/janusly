@@ -39,6 +39,7 @@ import { Button } from './ui/Button'
 import { WriteKeysPanel } from './WriteKeysPanel'
 
 const DETAIL_TAGS = [PLATFORM_TAG, 'agent-clients'] as const
+const MCP_TAGS = [PLATFORM_TAG, 'mcp'] as const
 const OUTCOME_TONE: Record<ActivityEntry['outcome'], string> = { read: 'neutral', write: 'primary', refused: 'danger', request: 'neutral' }
 
 type Viewer = { userId: string | null; isAdmin: boolean; isEditor: boolean }
@@ -178,7 +179,10 @@ function ClientDetail({ client, catalog, keys, writeKeys, names, canWrite, viewe
         ...client.scope.tags.map((tag) => `#${tag}`),
       ].filter(Boolean).join(' · ')
   const gate = keys?.mcp.agents.find((agent) => agent.id === client.id)
-  const touch = load.kind === 'ready' ? clientTouch(load.data, catalog, gate?.writeTools ?? null) : null
+  // A revoked or expired client writes nothing, whatever its ceiling says.
+  const live = state !== 'revoked' && state !== 'expired'
+  const touch = load.kind === 'ready' ? clientTouch(load.data, catalog, live ? gate?.writeTools ?? null : []) : null
+  const activityCard = activity(agentActorId(client.id), client.name, setTransport)
 
   return (
     <div className="we-agents__panel" data-testid={`agent-client-detail-${client.id}`}>
@@ -263,7 +267,22 @@ function ClientDetail({ client, catalog, keys, writeKeys, names, canWrite, viewe
           </ul>
         </section>
       )}
-      {activity(agentActorId(client.id), client.name, setTransport)}
+      {activityCard || (load.kind === 'ready' && load.data.recentCalls !== null && load.data.recentCalls.length > 0 && (
+        <section className="we-agents__card" aria-labelledby={`${client.id}-calls`} data-testid={`agent-client-calls-${client.id}`}>
+          <h4 id={`${client.id}-calls`}>{t('agentClients.detail.calls')}</h4>
+          <ul className="we-agents__requests">
+            {load.data.recentCalls.map((call, index) => (
+              <li key={`${call.at ?? ''}-${index}`}>
+                <code className="we-agents__code">{call.tool}</code>
+                <span className="we-pill" data-tone={call.allowed ? 'neutral' : 'danger'}>
+                  {t(call.allowed ? 'agentClients.detail.allowed' : 'agentClients.detail.denied')}
+                </span>
+                <Muted>{formatWhen(call.at)}</Muted>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   )
 }
@@ -352,12 +371,14 @@ function ConnectionDetail({ connection, writeKeys }: { connection: OutboundConne
     const data = await api(`/mcp/connections/${encodeURIComponent(connection.alias)}/tools`) as { tools?: McpToolDescriptor[] } | null
     return Array.isArray(data?.tools) ? data.tools : []
   }, [connection.alias])
-  const { state: tools } = useRead(read, DETAIL_TAGS, 'agentsAccess.outbound.toolsError')
+  const { state: tools } = useRead(read, MCP_TAGS, 'agentsAccess.outbound.toolsError')
 
   const list = tools.kind === 'ready' ? tools.data : []
   const enabled = list.filter((tool) => tool.enabled)
-  const shown = connection.exposeToAi ? enabled.filter((tool) => tool.exposeToAi).map((tool) => tool.name) : []
-  const writes = enabled.filter((tool) => tool.writeSide).map((tool) => tool.name)
+  const shown = connection.enabled && connection.exposeToAi ? enabled.filter((tool) => tool.exposeToAi).map((tool) => tool.name) : []
+  // Only an enabled, healthy connection's tools are callable, as the write keys count them.
+  const callable = connection.enabled && connection.status === 'active'
+  const writes = callable ? enabled.filter((tool) => tool.writeSide).map((tool) => tool.name) : []
   const off = list.filter((tool) => !tool.enabled).map((tool) => tool.name)
   return (
     <div className="we-agents__panel" data-testid={`agents-access-connection-detail-${connection.id}`}>
@@ -420,7 +441,13 @@ function ActivityCard({ actor, label, workflowNames, onTransport }: {
   useEffect(() => { onTransport?.(transport) }, [onTransport, transport])
 
   const locale = getResolvedLocale()
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), [locale])
+  const when = useMemo(() => {
+    const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const dated = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const today = new Date().toDateString()
+    // The window spans two days, so a call from yesterday names its day.
+    return (at: string) => (new Date(at).toDateString() === today ? time : dated).format(new Date(at))
+  }, [locale])
 
   return (
     <section className="we-agents__card we-agents__activity" aria-labelledby="agents-activity-title" data-testid="agents-activity">
@@ -448,7 +475,7 @@ function ActivityCard({ actor, label, workflowNames, onTransport }: {
         <ul className="we-agents__activity-rows">
           {load.data.entries.map((entry) => (
             <li key={entry.id} data-testid="agents-activity-row" data-outcome={entry.outcome}>
-              <time className="we-agents__code" dateTime={entry.at ?? undefined}>{entry.at ? time.format(new Date(entry.at)) : '—'}</time>
+              <time className="we-agents__code" dateTime={entry.at ?? undefined}>{entry.at ? when(entry.at) : '—'}</time>
               <code className="we-agents__code">{entry.name}</code>
               <span className="we-agents__activity-subject">{subjectText(entry, workflowNames, t)}</span>
               <span className="we-pill" data-tone={OUTCOME_TONE[entry.outcome]}>{t(`agentsAccess.activity.outcome.${entry.outcome}`)}</span>

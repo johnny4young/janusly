@@ -30,6 +30,7 @@ import {
   sameSelection,
   stepsSummary,
   type AgentClient,
+  type AgentClientList,
   type AgentClientState,
   type OutboundConnection,
   type Selection,
@@ -108,7 +109,8 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
   const { state: budget } = useRead(readBudget, BUDGET_TAGS, 'budget.errorLoad')
   const showActivity = permissions.readKeys && viewer.isAdmin
   const { state: workflowList } = useRead(showActivity ? readWorkflowNames : null, WORKFLOW_TAGS, 'agentsAccess.activity.error')
-  const [pages, setPages] = useState<{ cursor: string; clients: AgentClient[] } | null>(null)
+  // Later pages belong to the first page they followed; re-reading it after a change drops them.
+  const [pages, setPages] = useState<{ base: AgentClientList; clients: AgentClient[]; nextCursor: string | null } | null>(null)
   const [selected, setSelectedState] = useState<Selection | null>(null)
   const detailRef = useRef<HTMLDivElement | null>(null)
   // In one column the detail sits under the roster, so a pick brings it into view.
@@ -129,10 +131,10 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
   const firstPage = clients.kind === 'ready' ? clients.data : null
   const catalog = firstPage?.capabilities ?? []
   const workflowNames = workflowList.kind === 'ready' ? workflowList.data : NO_NAMES
-  // A refresh replaces the first page; pages read after an older one no longer follow it.
-  const extra = pages && firstPage?.nextCursor === pages.cursor ? pages.clients : []
+  const following = pages !== null && pages.base === firstPage
+  const extra = following ? pages.clients : []
   const clientRows = firstPage ? [...firstPage.clients, ...extra] : []
-  const nextCursor = extra.length > 0 ? null : firstPage?.nextCursor ?? null
+  const nextCursor = following ? pages.nextCursor : firstPage?.nextCursor ?? null
   const keyData = keys.kind === 'ready' ? keys.data : null
   const operator = keyData?.mcp.operator ?? null
   const connectionRows = connections.kind === 'ready' ? connections.data : []
@@ -152,12 +154,13 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
   const refresh = useCallback(() => bumpPlatformVersion(AGENT_CLIENT_MUTATION_TAGS), [bumpPlatformVersion])
 
   const loadMore = async () => {
-    if (!nextCursor) return
+    if (!nextCursor || !firstPage) return
+    const base = firstPage
     setLoadingMore(true)
     try {
       const next = await contractApi('GET /agent-clients', `/v1/agent-clients?cursor=${encodeURIComponent(nextCursor)}`,
         undefined, { guard: isGetAgentClientsResponse })
-      setPages({ cursor: nextCursor, clients: next.clients })
+      setPages({ base, clients: [...extra, ...next.clients], nextCursor: next.nextCursor })
     } catch (error) {
       addToast(tApiError(error) || t('agentClients.error.load'), 'error')
     } finally {
@@ -351,7 +354,10 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
                   connection.transport,
                   t('agentsAccess.outbound.tools', { count: connection.toolCount ?? 0 }),
                   t('agentsAccess.outbound.shown', { count: connection.shownToAiCount ?? 0 }),
-                  (connection.writeSideCount ?? 0) > 0 ? t('agentsAccess.outbound.writeSide', { count: connection.writeSideCount }) : null,
+                  // Only an enabled, healthy connection's write tools can be called.
+                  connection.enabled && connection.status === 'active' && (connection.writeSideCount ?? 0) > 0
+                    ? t('agentsAccess.outbound.writeSide', { count: connection.writeSideCount })
+                    : null,
                 ]}
                 testId={`agents-access-connection-${connection.id}`}
                 badge={(

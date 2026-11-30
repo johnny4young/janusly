@@ -68,7 +68,9 @@ was not given and what its creator lost follow, then its open publish requests
 (people with `workflows.read`). For admins the detail adds the last 24 hours
 from the audit trail: the counts, the latest five tool calls with what each was
 about and why a refused one was refused, and a link to the audit log filtered
-to the client. An index on audit rows by actor keeps that read bounded.
+to the client; the creator who is not an admin sees the client's latest calls
+instead. A revoked or expired client changes nothing, so its write tools are not
+listed. An index on audit rows by actor keeps that read bounded.
 The token is shown once with paste-ready remote MCP setup for Claude Code and
 Codex; closing asks first and drops the only copy the page held, which never
 reaches the store, browser storage, the request cache or a clipboard
