@@ -61,6 +61,11 @@ func (n Names) Actor(id string) map[string]any {
 	case domain.ActorPerson:
 		view["id"] = id
 		view["name"] = optional(n.members[id])
+	case domain.ActorAI:
+		view["id"] = id
+		if id == domain.JanuslyAIActorID {
+			view["name"] = domain.JanuslyAIName
+		}
 	}
 	return view
 }

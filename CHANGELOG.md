@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- When Janusly AI cannot finish a workflow draft without an answer, it now
+  asks a person instead of failing: `POST /v1/ai/workflow-proposals` returns
+  202 with a handoff holding its question, the question appears in
+  `GET /v1/needs-you` as a `handoff` from Janusly AI, and
+  `POST /v1/handoffs/{handoffId}/answer` resumes the draft, opening the next
+  question or storing the finished proposal for the requester to read with
+  `GET /v1/handoffs/{handoffId}`. Answers count in the day's decisions.
+
 - A run opens as its own full-width page at `#/runs/<runId>`, named last in
   the breadcrumb Activity › Runs › id; Runs leads back to the list, and Back
   and Forward move between the list and the page. The page leaves out the

@@ -180,6 +180,27 @@ transport retries. Best-effort audit failures never fail an otherwise valid copy
   carrying a stale catalog version never reaches the provider, budget gate, or
   AI rate bucket: it returns a neutral, explicitly unappliable local proposal
   bound to the current catalog version so the operator can rebuild safely.
+- A `POST /ai/workflow-proposals` brief that still needs clarification never
+  reaches a provider. It opens a handoff instead (202, `{handoff}`): Janusly AI
+  (`ai:janusly`) asks a person its first open question, keeping the request as
+  it was asked (prompt, structured brief, current workflow, catalog version,
+  model, experience edits). Asking again with the same context returns the same open handoff, and
+  one requester keeps at most 25 open (`handoff_limit`, 429; a concurrent request
+from the same requester gets `rate_limited` while one opens). A service token
+is the requester as itself (`service-token:<suffix>`), not the free-form user
+header. Text with a NUL character is refused (400). A brief with no
+  question to ask still returns `authoring_brief_incomplete` (422).
+  `POST /handoffs/{id}/answer` (a person with editor rank and `ai.write`)
+  appends the answer as `Clarification N:` the way AI Studio does (an answer may
+use only the room the 4000-character prompt has left; past it, 400
+`handoff_answer_invalid` with that room as `max`) and
+  recompiles: a complete brief runs the same proposal path as the caller and
+  stores the finished proposal as the outcome; otherwise the next question opens
+  as a new handoff for the same requester. The first answer wins (409 after);
+  when drafting fails (budget, rate limit) nothing is recorded and the question
+  stays open. `GET /handoffs/{id}` (`ai.write`) is how the requester reads the
+  outcome. `handoff.created` and `handoff.answered` are audited; the answer text
+  stays on the row, not in the audit metadata.
 - `workflows.propose` keeps an incomplete MCP brief as a bounded clarification
   response with no speculative DAG. A caller-supplied draft may still be
   inspected and bound, but remains unappliable until the brief is complete.

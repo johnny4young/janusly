@@ -14,9 +14,12 @@ export type ActorNames = {
 }
 
 const AGENT_PREFIX = 'agent:'
+const SYSTEM_PREFIXES = ['system:', 'service-token:']
 
-/** A stored actor id: a member's user id or `agent:<clientId>`. */
+/** A stored actor id: a member's user id, `agent:<clientId>`, `ai:<name>` or an automation id. */
 export function actorFromId(id: string, names: ActorNames, t: Translate): Actor {
+  if (id.startsWith('ai:')) return JANUSLY_AI
+  if (!id || SYSTEM_PREFIXES.some((prefix) => id.startsWith(prefix))) return SYSTEM_ACTOR
   if (id.startsWith(AGENT_PREFIX)) {
     const clientId = id.slice(AGENT_PREFIX.length)
     return clientActor(clientId, names.agents?.get(clientId), t)
@@ -48,7 +51,7 @@ export function requesterActor(
 
 /** An actor the server already named; the viewer reads as "You". */
 export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
-  if (view.kind === 'system' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
+  if (view.kind === 'system' || view.kind === 'ai' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
   if (view.kind === 'agent') return clientActor(view.id.slice(AGENT_PREFIX.length), view.name, t)
   return personActor(view.id, view.name, userId, t)
 }

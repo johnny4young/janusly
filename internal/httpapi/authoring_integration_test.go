@@ -376,7 +376,7 @@ func TestWorkflowProposalPagerDutyUnresolvedCredentials(t *testing.T) {
 	}
 }
 
-func TestWorkflowProposalRejectsIncompleteBriefBeforeProvider(t *testing.T) {
+func TestWorkflowProposalHandsOffIncompleteBriefBeforeProvider(t *testing.T) {
 	var calls atomic.Int64
 	simulator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -392,9 +392,9 @@ func TestWorkflowProposalRejectsIncompleteBriefBeforeProvider(t *testing.T) {
 	h := newAPIHarnessWithoutWorkers(t)
 
 	res := h.call("POST", "/ai/workflow-proposals", map[string]any{"prompt": "Draft a flow"}, "")
-	params, _ := res.body["params"].(map[string]any)
-	questions, _ := params["clarifyingQuestions"].([]any)
-	if res.status != http.StatusUnprocessableEntity || res.body["code"] != "authoring_brief_incomplete" ||
+	handoff, _ := res.body["handoff"].(map[string]any)
+	questions, _ := handoff["questions"].([]any)
+	if res.status != http.StatusAccepted || handoff["status"] != "open" ||
 		len(questions) == 0 || len(questions) > 3 || calls.Load() != 0 {
 		t.Fatalf("incomplete brief reached provider: status=%d calls=%d body=%+v", res.status, calls.Load(), res.body)
 	}
@@ -404,9 +404,9 @@ func TestWorkflowProposalRejectsIncompleteBriefBeforeProvider(t *testing.T) {
 		"objective": pagerDutyIntent, "trigger": "pagerduty", "expectedOutcome": pagerDutyIntent,
 		"externalEffects": []any{}, "language": "en",
 	}}, "")
-	params, _ = res.body["params"].(map[string]any)
-	questions, _ = params["clarifyingQuestions"].([]any)
-	if res.status != http.StatusUnprocessableEntity || res.body["code"] != "authoring_brief_incomplete" ||
+	handoff, _ = res.body["handoff"].(map[string]any)
+	questions, _ = handoff["questions"].([]any)
+	if res.status != http.StatusAccepted ||
 		len(questions) != 1 || !strings.Contains(fmt.Sprint(questions), "Declare both external effects") || calls.Load() != 0 {
 		t.Fatalf("undeclared PagerDuty effects reached provider: status=%d calls=%d body=%+v", res.status, calls.Load(), res.body)
 	}

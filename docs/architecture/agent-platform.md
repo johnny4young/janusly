@@ -539,17 +539,19 @@ requests (with `workflows.write`, and not to the people a second-person rule
 excludes), agent gates (with `agents.read` and `agents.write`) and recovery
 patches awaiting approval at the case's current revision (with
 `recovery.read`, `recovery.write` and `runs.read`, never to the creator of an
-agent that prepared the patch or its validation). Every item is one the
+agent that prepared the patch or its validation), and questions Janusly AI
+is waiting on to finish a draft (`handoff`, with `ai.write`; `askedBy` is who
+asked for the draft). Every item is one the
 viewer may decide. Each carries a `title` from the workflow's own data (an
 approval's title, the step label, the tool or the workflow name), the
-`workflowName`, a `requester` (`person`, `agent` or `system`, named only when
-the viewer holds `members.read` or `agents.read`), `since`, `expiresAt` and
+`workflowName`, a `requester` (`person`, `agent`, `system` or `ai`, named only when
+the viewer holds `members.read` or `agents.read`; `ai` is always Janusly AI), `since`, `expiresAt` and
 `onTimeout`; a run a service token started names the token as `system`.
 Items with a deadline come first, soonest on top, then the oldest. `decidedToday` counts decisions taken since `dayStart` (the caller's
 start of day, at most 48 hours back; midnight UTC by default) on tool
 approvals, publish requests, agent gates, recovery approvals (once per case
-revision) and approval or form steps a member resumed (the resume route's
-audit entries), split between the viewer and others.
+revision), approval or form steps a member resumed (the resume route's
+audit entries) and answered handoffs, split between the viewer and others.
 `GET /needs-you/tool-approvals/{approvalId}` (`runs.read`) returns one tool
 approval as an approver reviews it: the parameters masked when the request
 was raised and their digest, `canDecide`, the eligible `approvers` (null
@@ -560,7 +562,7 @@ is never retried), the latest 20 steps the run finished before the request
 with their tool and whether it writes, and the approved and denied counts
 for the same step across the workflow's last 200 runs. All of these are in
 the versioned contract (`/v1/runs/{runId}/map`, `/v1/needs-you`,
-`/v1/needs-you/tool-approvals/{approvalId}`). A lane step carries only its type, time and the string or
+`/v1/needs-you/tool-approvals/{approvalId}`, `/v1/handoffs/{handoffId}`). A lane step carries only its type, time and the string or
 integer fields `tool`, `status`, `agent` (a crew agent's `name`) and
 `iteration`. A lane keeps its latest 200 events; `truncated` says it dropped
 older ones, and the Timeline's agent activity says so.

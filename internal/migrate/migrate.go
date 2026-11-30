@@ -125,6 +125,7 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		"public.workflow_drafts",
 		"public.draft_qualifications",
 		"public.publish_requests",
+		"public.handoffs",
 		"public.agent_sessions",
 		"public.agent_session_events",
 		"public.agent_session_gates",
