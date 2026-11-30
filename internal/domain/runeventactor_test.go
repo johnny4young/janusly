@@ -6,7 +6,7 @@ func TestRunEventActorKindOf(t *testing.T) {
 	for id, want := range map[string]string{
 		"user-1": ActorPerson, "agent:ops": ActorAgent, AgentStepActorID("triage"): ActorAgentStep,
 		JanuslyAIActorID: ActorAI, EngineActorID: ActorSystem, "system:scheduler": ActorSystem,
-		"service-token:ab12": ActorSystem, RunEventActorID(""): ActorSystem,
+		"service-token:ab12": ActorSystem, RunEventActorID(""): ActorSystem, StdioOperatorActorID: ActorSystem,
 	} {
 		if got := RunEventActorKindOf(id); got != want {
 			t.Fatalf("%q: %s, want %s", id, got, want)

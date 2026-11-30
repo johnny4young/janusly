@@ -40,8 +40,8 @@ func TestRunEventArchivalExportsBeforeDeleting(t *testing.T) {
 	expired := time.Now().UTC().AddDate(0, 0, -40)
 	const expiredEvents = 12
 	for i := range expiredEvents {
-		if _, err := pool.Exec(ctx, `INSERT INTO run_events (id, run_id, node_id, type, payload, created_at)
-			VALUES ($1, $2, 'step', 'node.succeeded', $3::jsonb, $4)`,
+		if _, err := pool.Exec(ctx, `INSERT INTO run_events (id, run_id, node_id, type, payload, created_at, actor)
+			VALUES ($1, $2, 'step', 'node.succeeded', $3::jsonb, $4, 'agent:archived')`,
 			fmt.Sprintf("%s-ev-%d", runID, i), runID,
 			fmt.Sprintf(`{"index":%d}`, i), expired); err != nil {
 			t.Fatalf("seed events: %v", err)
@@ -113,11 +113,12 @@ func TestRunEventArchivalExportsBeforeDeleting(t *testing.T) {
 				NodeID  string          `json:"nodeId"`
 				Type    string          `json:"type"`
 				Payload json.RawMessage `json:"payload"`
+				Actor   string          `json:"actor"`
 			}
 			if err := json.Unmarshal([]byte(line), &record); err != nil {
 				t.Fatalf("archived line is not JSON: %v", err)
 			}
-			if record.RunID != runID || record.NodeID != "step" || record.Type != "node.succeeded" {
+			if record.RunID != runID || record.NodeID != "step" || record.Type != "node.succeeded" || record.Actor != "agent:archived" {
 				t.Fatalf("archived record lost its identity: %+v", record)
 			}
 			if len(record.Payload) == 0 {

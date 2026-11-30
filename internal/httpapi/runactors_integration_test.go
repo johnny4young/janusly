@@ -149,6 +149,11 @@ func TestRunMapWriteLease(t *testing.T) {
 	if got := lease(nodes(), "triage"); got != `{"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}` {
 		t.Fatalf("a spent agent lease: %s", got)
 	}
+	// Queued for a redrive, the step's next execution has its whole lease.
+	exec(`UPDATE run_nodes SET status = 'queued' WHERE run_id = $1 AND node_id = 'notify'`, runID)
+	if got := lease(nodes(), "notify"); got != `{"attemptsAllowed":1,"attemptsLeft":1,"attemptsUsed":0,"deciders":null,"waitingForPerson":false}` {
+		t.Fatalf("a step queued for a redrive: %s", got)
+	}
 }
 
 func TestRunActivityListsMCPCallsAndAskAnswers(t *testing.T) {
@@ -208,5 +213,50 @@ func TestRunActivityListsMCPCallsAndAskAnswers(t *testing.T) {
 	}
 	if res := h.call("GET", "/v1/runs/"+runID+"/activity", nil, "another-org-"+suffix); res.status == 200 {
 		t.Fatalf("another organization read the run's activity: %v", res.body)
+	}
+}
+
+// A service token is credited as the token, never as the user id its caller
+// claims, and readers see it without its suffix.
+func TestServiceTokenRunEventsCreditTheToken(t *testing.T) {
+	t.Setenv("JANUSLY_API_SERVICE_TOKEN", "svc-actor-token-ab12")
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	seedMemberRow(t, pool, h.org, "claimed-member", "claimed@example.test", "admin")
+	asToken := map[string]string{"Authorization": "Bearer svc-actor-token-ab12", "x-user-id": "claimed-member"}
+	storedActor := func(runID, kind string) string {
+		t.Helper()
+		var actor string
+		if err := pool.QueryRow(t.Context(), `SELECT actor FROM run_events WHERE run_id = $1 AND type = $2 ORDER BY seq DESC LIMIT 1`, runID, kind).Scan(&actor); err != nil {
+			t.Fatalf("%s actor: %v", kind, err)
+		}
+		return actor
+	}
+
+	wfID := "wf-hook-actor-" + h.org
+	if res := h.call("POST", "/v1/workflows/save", webhookWorkflow(wfID, "actors.v1"), ""); res.status != 200 {
+		t.Fatalf("save: %+v", res.body)
+	}
+	ingested := h.callWithHeaders("POST", "/triggers/webhook/ingest", map[string]any{
+		"endpointKey": "actors.v1", "eventId": "actor-event-1", "eventType": "alert.opened", "payload": map[string]any{"total": 7.0},
+	}, "", asToken)
+	if ingested.status != 200 || ingested.body["runId"] == nil {
+		t.Fatalf("ingest: %d %v", ingested.status, ingested.body)
+	}
+	hookRun := ingested.body["runId"].(string)
+	if got := storedActor(hookRun, "run.started"); got != "service-token:ab12" {
+		t.Fatalf("an ingest by the service token credited %q", got)
+	}
+	if actors := eventActorsByType(t, h.call("GET", "/v1/run?runId="+hookRun, nil, "").body)["run.started"]; actors[0]["id"] != "service-token" || actors[0]["kind"] != "system" {
+		t.Fatalf("a service token is shown without its suffix: %v", actors)
+	}
+
+	failed := failRun(t, h, "actors-redrive-"+h.org)
+	letter := conformanceDeadLetter(t, h, failed)
+	if res := h.callWithHeaders("POST", "/v1/dlq/replay", map[string]any{"deadLetterId": letter}, "", asToken); res.status != 200 {
+		t.Fatalf("replay: %d %v", res.status, res.body)
+	}
+	if got := storedActor(failed, "node.redriven"); got != "service-token:ab12" {
+		t.Fatalf("a redrive by the service token credited %q", got)
 	}
 }

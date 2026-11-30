@@ -89,8 +89,10 @@ a member's user id, `agent:<clientId>`, `service-token:<suffix>`,
 or an automation id such as `system:engine` or `system:scheduler`. The engine
 writes it on every insert: who started, resumed, decided, cancelled or redrove
 the run, the step for agent events, and `system:engine` for everything it does
-on its own. The column defaults to `system:engine` for raw inserts and refuses
-an empty actor.
+on its own. A service token is credited as `service-token:<suffix>` even when
+its caller names a user id, and the stdio MCP server's own principal (`mcp`)
+counts as the system. The column defaults to `system:engine` for raw inserts,
+refuses an empty actor, and archived events keep it.
 
 History pages order run events by `(created_at, id)`, and `created_at` has
 millisecond precision. Event ids are UUIDv7, which ascend in generation

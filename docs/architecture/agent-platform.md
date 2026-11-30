@@ -562,9 +562,10 @@ older ones, and the Agents tab says so.
 Each map node carries a `writeLease` when the step can write once per
 execution (a write-side `tool` or `http` step, an `mcp_tool` step, or an agent
 or crew with `allowWriteTools`; a `for_each` loop has none): one attempt
-allowed, the attempts spent since the step's latest claim, the attempts left
-(none once the step finished), whether it waits for a person, and `deciders`,
-how many people can decide its live tool approval. A spent attempt is a
+allowed, the attempts spent since the step's latest claim (none while it is
+queued for its next one), the attempts left (none once the step finished),
+whether it waits for a person, and `deciders`, how many people can decide its
+live tool approval. A spent attempt is a
 `node.write.attempted` event the dispatcher writes right before a write
 step's call, or the `*.write.attempted` event an agent writes when it takes
 its lease.

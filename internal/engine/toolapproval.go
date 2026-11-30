@@ -372,6 +372,15 @@ func ApprovalActorID(actor *auth.Context) string {
 	return actor.UserID
 }
 
+// runEventActorOf is who a run event credits: a service token without a
+// suffix is a server-side principal named by its user id, like stdio MCP.
+func runEventActorOf(actor *auth.Context) string {
+	if actor != nil && actor.Mode == auth.ModeServiceToken && actor.ServiceTokenSuffix == "" {
+		return actor.UserID
+	}
+	return ApprovalActorID(actor)
+}
+
 // recordRunActor bars actor from approving the calls their action affects.
 func recordRunActor(ctx context.Context, q *store.Queries, runID, nodeID, role, actor string) error {
 	if actor == "" {

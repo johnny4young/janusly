@@ -6,7 +6,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,7 +217,7 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 		ID: newEventID(), RunID: deadLetter.RunID,
 		NodeID: pgtype.Text{String: deadLetter.NodeID, Valid: true},
 		Type:   "node.redriven", Payload: payload, CreatedAt: &redrivenAt,
-		Actor: domain.RunEventActorID(cmp.Or(opts.RequestedBy, opts.Actor)),
+		Actor: domain.RunEventActorID(actor),
 	}); err != nil {
 		return fmt.Errorf("insert node.redriven: %w", err)
 	}

@@ -111,6 +111,9 @@ type StartInput struct {
 	// Input is the caller's payload; nil means none was supplied.
 	Input     any
 	CreatedBy string
+	// StartedBy is who run.started credits when the caller is not CreatedBy,
+	// such as the service token behind a trigger ingest.
+	StartedBy string
 	// ServicePrincipal names the service token that started the run; such a
 	// run has no person behind it for tool-approval purposes.
 	ServicePrincipal string
@@ -390,7 +393,7 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 	// COPY, like the completion path's event buffer.
 	eventRows := []store.InsertRunEventsParams{{
 		ID: newEventID(), RunID: runID, Type: "run.started", Payload: startedPayload,
-		CreatedAt: &startedAt, Actor: domain.RunEventActorID(cmp.Or(in.ServicePrincipal, in.CreatedBy)),
+		CreatedAt: &startedAt, Actor: domain.RunEventActorID(cmp.Or(in.StartedBy, in.ServicePrincipal, in.CreatedBy)),
 	}}
 	rootIndex := 0
 	for _, node := range in.Workflow.Nodes {

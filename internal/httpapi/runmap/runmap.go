@@ -366,10 +366,14 @@ var (
 const toolApprovalKind = "tool_approval"
 
 // writeLease is what is left of a write step's lease in its current
-// execution; a finished step has none left.
+// execution; a finished step has none left, and a step queued for a retry or
+// redrive has its next execution's whole lease.
 func writeLease(holds bool, status, waitingKind string, used int32, deciders pgtype.Int4) any {
 	if !holds {
 		return nil
+	}
+	if status == "pending" || status == "queued" {
+		used = 0
 	}
 	left := max(executors.WriteAttemptsPerExecution-int(used), 0)
 	if !slices.Contains(liveStatuses, status) {

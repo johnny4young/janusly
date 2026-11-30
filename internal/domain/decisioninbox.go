@@ -9,6 +9,9 @@ const (
 	ActorSystem = "system"
 )
 
+// StdioOperatorActorID is the stdio MCP server's own principal.
+const StdioOperatorActorID = "mcp"
+
 // ActorKinds is the vocabulary of decision requesters.
 var ActorKinds = []string{ActorPerson, ActorAgent, ActorSystem}
 
@@ -18,7 +21,7 @@ func ActorKindOf(id string) string {
 	switch {
 	case strings.HasPrefix(id, "agent:"):
 		return ActorAgent
-	case id == "", strings.HasPrefix(id, "system:"), strings.HasPrefix(id, "service-token:"):
+	case id == "", id == StdioOperatorActorID, strings.HasPrefix(id, "system:"), strings.HasPrefix(id, "service-token:"):
 		return ActorSystem
 	}
 	return ActorPerson

@@ -181,7 +181,7 @@ func TestAgentAuthorizedWriteAttemptExecutesAtMostOnce(t *testing.T) {
 	}
 	steps := output.(map[string]any)["steps"].([]map[string]any)
 	if calls.Load() != 1 || len(steps) != 1 || attempted != 1 {
-		t.Fatalf("deterministic write repeated: calls=%d steps=%+v", calls.Load(), steps)
+		t.Fatalf("deterministic write repeated: calls=%d attempted=%d steps=%+v", calls.Load(), attempted, steps)
 	}
 }
 
