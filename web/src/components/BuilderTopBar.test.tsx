@@ -49,10 +49,12 @@ const proposal = (added: string[]) => ({
 
 describe('nextVersion', () => {
   it('names one past the newest saved version the canvas knows of', () => {
-    expect(nextVersion(false, null, null)).toBe(1)
-    expect(nextVersion(true, 4, null)).toBe(5)
-    expect(nextVersion(true, 2, 7)).toBe(8)
-    expect(nextVersion(true, 9, 7)).toBe(10)
+    expect(nextVersion(null, null)).toBe(1)
+    expect(nextVersion(4, null)).toBe(5)
+    expect(nextVersion(2, 7)).toBe(8)
+    expect(nextVersion(9, 7)).toBe(10)
+    // An AI apply leaves the canvas unsaved with no version, yet Save still adds to the workflow's history.
+    expect(nextVersion(null, 7)).toBe(8)
   })
 })
 

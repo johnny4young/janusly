@@ -180,6 +180,8 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
       ])
       const committedVersion = workflowVersionIdentity(result, workflow.id ?? '')
       if (!committedVersion) throw new Error(t('apiErrors.workflows_version_malformed'))
+      // The version exists even when edits during the save keep the canvas unsaved.
+      useWorkflowStore.getState().noteSavedVersion(workflow.id ?? '', committedVersion.version)
       if (canvasAuthorityMatches(authorityAtSave)) {
         markWorkflowSaved(committedVersion)
       } else {

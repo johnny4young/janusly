@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { contractApi } from '../api'
 import { invalidateTags } from '../lib/query-cache'
+import { useWorkflowStore } from '../store'
 import { useNeedsYouCount } from './useNeedsYouCount'
 
 vi.mock('../api', () => ({ contractApi: vi.fn() }))
@@ -31,6 +32,22 @@ describe('useNeedsYouCount', () => {
     expect(contractApi).toHaveBeenCalledTimes(1)
     await act(async () => { vi.advanceTimersByTime(60_000) })
     expect(contractApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('never shows the previous workspace count after a switch', async () => {
+    useWorkflowStore.setState({ orgId: 'org-a' })
+    let resolveB: (value: ReturnType<typeof inbox>) => void = () => {}
+    vi.mocked(contractApi)
+      .mockResolvedValueOnce(inbox(4))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveB = resolve }) as ReturnType<typeof contractApi>)
+    const { result, unmount } = renderHook(() => useNeedsYouCount(true))
+    await waitFor(() => expect(result.current).toBe(4))
+    act(() => useWorkflowStore.setState({ orgId: 'org-b' }))
+    expect(result.current).toBeNull()
+    await act(async () => { resolveB(inbox(1)) })
+    expect(result.current).toBe(1)
+    unmount()
+    useWorkflowStore.setState({ orgId: null })
   })
 
   it('hides the count when the read fails and never reads while disabled', async () => {

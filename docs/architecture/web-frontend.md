@@ -305,9 +305,9 @@ The Builder (`inspector`, `ai-studio`) has no sidebar and uses the full width.
 `BuilderTopBar` shows `Workflows › name`, a chip for what the canvas holds
 (`v4`, `Draft · v4`, `+ N proposed changes` while a proposal is drawn) and the
 actions Validate, Test draft (`POST /runs/draft-test`, validation mode, so
-writes are skipped), Save as vN and Run. Save names one past the newest version
-the version ribbon read (`lib/latest-version.ts`). Readiness, the workflow
-score, sandbox/production mode and the AI mode live under Workflow details; the
+writes are skipped), Save as vN and Run. Save names one past the newest saved
+version the store knows (`newestSavedVersion`, fed by open, save and the version
+ribbon's read). Readiness, the workflow score, sandbox/production mode and the AI mode live under Workflow details; the
 readiness check keeps running from the bar and feeds the canvas and Problems.
 
 ## Routing

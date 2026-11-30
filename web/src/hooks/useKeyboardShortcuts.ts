@@ -84,7 +84,9 @@ export function useKeyboardShortcuts({
         onToggleShortcuts()
         return
       }
-      if (event.key === '/' && !isTypingInForm && !event.metaKey && !event.ctrlKey) {
+      // An open modal owns the keyboard; Quick jump does not open over it.
+      if (event.key === '/' && !isTypingInForm && !event.metaKey && !event.ctrlKey
+        && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault()
         onOpenPalette()
         return

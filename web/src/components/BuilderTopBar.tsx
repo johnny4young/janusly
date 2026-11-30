@@ -36,9 +36,9 @@ export type BuilderTopBarProps = {
   onReadinessResult: (result: ReadinessResult | null) => void
 }
 
-/** The version Save makes: one past the newest saved version this canvas knows of. */
-export function nextVersion(saved: boolean, onCanvas: number | null, newest: number | null): number {
-  return saved ? Math.max(onCanvas ?? 0, newest ?? 0) + 1 : 1
+/** The version Save makes: one past the newest saved version known for this workflow, even when an AI apply left it unsaved. */
+export function nextVersion(onCanvas: number | null, newest: number | null): number {
+  return Math.max(onCanvas ?? 0, newest ?? 0) + 1
 }
 
 export function BuilderTopBar(props: BuilderTopBarProps) {
@@ -122,7 +122,7 @@ export function BuilderTopBar(props: BuilderTopBarProps) {
             <span className="builder-action__note">{t('topbar.builder.testDraftNote')}</span>
           </>
         ))}
-        {action('save', props.onSave, canWrite, t('topbar.builder.saveAs', { version: nextVersion(workflowSaved, workflowVersion, newest) }))}
+        {action('save', props.onSave, canWrite, t('topbar.builder.saveAs', { version: nextVersion(workflowVersion, newest) }))}
         {action('run', props.onStart, canStart, busy === 'run' ? t('topbar.builder.running') : t('topbar.builder.run'))}
         <BuilderDetails
           permissions={permissions}

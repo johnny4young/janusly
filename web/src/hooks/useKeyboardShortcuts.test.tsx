@@ -76,6 +76,13 @@ describe('useKeyboardShortcuts — Cmd/Ctrl+S', () => {
     pressKey('/', {}, input)
     expect(handlers.onOpenPalette).toHaveBeenCalledTimes(1)
     input.remove()
+
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    document.body.appendChild(modal)
+    expect(pressKey('/').defaultPrevented).toBe(false)
+    expect(handlers.onOpenPalette).toHaveBeenCalledTimes(1)
+    modal.remove()
   })
 
   it('navigates with the advertised Cmd/Ctrl+1 through Cmd/Ctrl+4 shortcuts', () => {

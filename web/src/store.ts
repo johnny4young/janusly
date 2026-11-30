@@ -393,6 +393,7 @@ function clearedWorkflowProjection(workflowRevision: number) {
     currentWorkflowName: t('workflow.defaultName'),
     currentWorkflowSaved: false,
     currentWorkflowVersion: null,
+    newestSavedVersion: null,
     currentWorkflowSaveSource: 'editor' as const,
     currentWorkflowSaveSourceRevision: workflowRevision + 1,
     workflowDirty: false,
