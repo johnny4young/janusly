@@ -115,9 +115,29 @@ function stubApiByPath(handlers: Record<string, unknown>) {
   })
 }
 
+function barTabs(): HTMLElement[] {
+  return within(screen.getByTestId('settings-section-bar')).getAllByRole('button')
+}
+
+function barSections(): Array<string | undefined> {
+  return barTabs().map((tab) => tab.dataset.section)
+}
+
+function currentSections(): Array<string | undefined> {
+  return barTabs().filter((tab) => tab.getAttribute('aria-current') === 'page').map((tab) => tab.dataset.section)
+}
+
+function dottedSections(): Array<string | undefined> {
+  return barTabs().filter((tab) => within(tab).queryByRole('img') !== null).map((tab) => tab.dataset.section)
+}
+
+function contentCards(container: HTMLElement): Element[] {
+  return Array.from(container.querySelector('.we-operations-page__content')!.children)
+}
+
 async function openInfrastructureSettings(): Promise<void> {
-  await screen.findByTestId('settings-index-infrastructure')
-  fireEvent.click(screen.getByTestId('operations-rail-tab-infrastructure'))
+  await screen.findByTestId('settings-section-infrastructure')
+  fireEvent.click(screen.getByTestId('settings-section-infrastructure'))
 }
 
 describe('<OperationsPage />', () => {
@@ -136,7 +156,7 @@ describe('<OperationsPage />', () => {
     vi.useRealTimers()
   })
 
-  it('defaults to the Overview sub-tab when localStorage is empty', async () => {
+  it('defaults to the first section in bar order when nothing is stored', async () => {
     stubApiByPath({
       '/recovery/metrics': healthyMetrics,
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
@@ -144,19 +164,67 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
-    expect(screen.getByTestId('operations-rail-tab-overview')).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('heading', { name: 'Workspace settings' })).toBeInTheDocument()
-    expect(screen.getByTestId('settings-index-organization')).toHaveTextContent('Organization')
-    expect(screen.getByTestId('settings-index-integrations')).toBeInTheDocument()
-    expect(screen.getByTestId('settings-index-integrations')).toHaveTextContent('Connections')
-    expect(screen.getByTestId('settings-index-ai')).toBeInTheDocument()
-    expect(screen.getByTestId('settings-index-ai')).toHaveTextContent('AI configuration')
-    expect(screen.getByTestId('settings-index-ai')).toHaveTextContent('Health unavailable')
-    // Focused settings panels stay dormant until their area is opened.
+    expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
+    expect(barSections()).toEqual([
+      'organization', 'access', 'agents', 'integrations', 'ai', 'reliability', 'usage', 'infrastructure',
+    ])
+    expect(currentSections()).toEqual(['organization'])
+    expect(screen.getByTestId('settings-section-organization')).toHaveTextContent('Organization')
+    expect(screen.getByTestId('settings-section-integrations')).toHaveTextContent('Connections')
+    expect(screen.getByTestId('settings-section-ai')).toHaveTextContent('AI configuration')
+    // Panels of the other sections stay dormant until their section is opened.
     expect(screen.queryByTestId('stub-FailureClustersCard')).toBeNull()
     expect(screen.queryByTestId('stub-BudgetSettingsPanel')).toBeNull()
     expect(screen.queryByTestId('stub-AlertPoliciesPanel')).toBeNull()
+    expect(screen.queryByTestId('stub-AuthPolicySettingsPanel')).toBeNull()
+    await waitFor(() => expect(window.localStorage.getItem(STORAGE_KEY)).toBe('organization'))
+  })
+
+  it('defaults a narrower viewer to the first section they may open and lists only theirs', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={['mcp.connections.read', 'agents.read']} />)
+
+    expect(await screen.findByTestId('stub-AgentsAccessPanel')).toBeInTheDocument()
+    expect(barSections()).toEqual(['agents', 'integrations'])
+    expect(currentSections()).toEqual(['agents'])
+    expect(screen.queryByTestId('stub-McpConnectionsPanel')).toBeNull()
+    expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
+  })
+
+  it('renders no bar and no panel for a viewer with no settings permission', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={[]} />)
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/health'))
+    expect(screen.queryByTestId('settings-section-bar')).toBeNull()
+    expect(screen.queryByTestId(/^stub-/)).toBeNull()
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it('offers the section bar as the only navigation', async () => {
+    stubApiByPath({
+      '/recovery/metrics': healthyMetrics,
+      '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
+    })
+
+    render(<OperationsPage />)
+
+    await screen.findByTestId('stub-MemoryGovernancePanel')
+    expect(screen.getAllByRole('navigation')).toHaveLength(1)
+    expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBe(screen.getByTestId('settings-section-bar'))
+    expect(screen.queryByTestId('operations-rail')).toBeNull()
+    expect(screen.queryByTestId('settings-section-overview')).toBeNull()
+    expect(screen.queryByText(/Find a setting/)).toBeNull()
+    expect(screen.queryByText(/Workspace configuration/)).toBeNull()
+    expect(screen.queryByLabelText('Search settings…')).toBeNull()
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+    // The shell reads no per-area counts; only an opened section fetches its own data.
+    const paths = vi.mocked(api).mock.calls.map(([path]) => path)
+    for (const areaRead of ['/alerts/policies', '/dlq/clusters', '/org/roles', '/org/config', '/credentials', '/mcp/connections']) {
+      expect(paths).not.toContain(areaRead)
+    }
   })
 
   it('shows prompt-cache efficiency and per-provider cache tokens', async () => {
@@ -201,8 +269,8 @@ describe('<OperationsPage />', () => {
 
     const onOpenTab = vi.fn()
     render(<OperationsPage onOpenTab={onOpenTab} />)
-    await screen.findByTestId('settings-index-usage')
-    fireEvent.click(screen.getByTestId('operations-rail-tab-usage'))
+    await screen.findByTestId('settings-section-usage')
+    fireEvent.click(screen.getByTestId('settings-section-usage'))
 
     const summary = await screen.findByLabelText('Prompt cache efficiency')
     expect(summary).toHaveTextContent('Input served from cache50%')
@@ -237,7 +305,7 @@ describe('<OperationsPage />', () => {
       return null
     })
     render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-usage'))
+    fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByTestId(testId)).toHaveTextContent(copy)
     expect(screen.queryByText('No AI usage in the last 30 days')).toBeNull()
     expect(screen.getByTestId('settings-usage-open-cost-steps')).toBeInTheDocument()
@@ -249,7 +317,7 @@ describe('<OperationsPage />', () => {
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
     render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-usage'))
+    fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByText('No AI usage in the last 30 days')).toBeInTheDocument()
     expect(screen.getByText(/Only AI calls are priced/)).toBeInTheDocument()
     expect(screen.getByTestId('settings-usage-open-cost-steps')).toBeInTheDocument()
@@ -274,13 +342,13 @@ describe('<OperationsPage />', () => {
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
     const { unmount } = render(<OperationsPage permissions={['recovery.read']} />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-usage'))
+    fireEvent.click(await screen.findByTestId('settings-section-usage'))
     await screen.findByTestId('settings-usage-cost-table')
     expect(screen.queryByTestId('settings-usage-open-cost-steps')).toBeNull()
     unmount()
 
     render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-usage'))
+    fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByTestId('settings-usage-open-cost-steps')).toBeInTheDocument()
   })
 
@@ -292,8 +360,8 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
-    fireEvent.click(screen.getByTestId('operations-rail-tab-reliability'))
+    await screen.findByTestId('settings-section-reliability')
+    fireEvent.click(screen.getByTestId('settings-section-reliability'))
 
     expect(await screen.findByTestId('stub-AlertPoliciesPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-RecentAlertsCard')).toBeInTheDocument()
@@ -312,8 +380,8 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
-    fireEvent.click(screen.getByTestId('operations-rail-tab-access'))
+    await screen.findByTestId('settings-section-reliability')
+    fireEvent.click(screen.getByTestId('settings-section-access'))
 
     await waitFor(() => {
       expect(window.localStorage.getItem(STORAGE_KEY)).toBe('access')
@@ -331,7 +399,7 @@ describe('<OperationsPage />', () => {
 
     expect(await screen.findByTestId('stub-McpConnectionsPanel')).toBeInTheDocument()
     expect(await screen.findByTestId('stub-SlackInteractionsPanel')).toBeInTheDocument()
-    expect(screen.getByTestId('operations-rail-tab-integrations')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('settings-section-integrations')).toHaveAttribute('aria-current', 'page')
     // Reliability panels are NOT mounted because we hydrated to integrations.
     expect(screen.queryByTestId('stub-FailureClustersCard')).toBeNull()
   })
@@ -344,17 +412,17 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
+    await screen.findByTestId('settings-section-reliability')
     act(() => requestOperationsSection('ai'))
 
     await screen.findByTestId('stub-BudgetSettingsPanel')
     expect(screen.getByTestId('stub-AiGuidanceSettingsPanel')).toBeInTheDocument()
-    expect(screen.getByTestId('operations-rail-tab-ai')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('settings-section-ai')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('stub-FailureClustersCard')).toBeNull()
   })
 
-  it('falls back to overview when localStorage holds an unknown section', async () => {
-    window.localStorage.setItem(STORAGE_KEY, 'bogus-tab')
+  it.each(['bogus-tab', 'overview'])('falls back to the first section when localStorage holds %s', async (stored) => {
+    window.localStorage.setItem(STORAGE_KEY, stored)
     stubApiByPath({
       '/recovery/metrics': healthyMetrics,
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
@@ -362,8 +430,9 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
-    expect(screen.getByTestId('operations-rail-tab-overview')).toHaveAttribute('aria-current', 'page')
+    expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
+    expect(currentSections()).toEqual(['organization'])
+    await waitFor(() => expect(window.localStorage.getItem(STORAGE_KEY)).toBe('organization'))
   })
 
   it('lights the Infrastructure dot when the rate-limiter is degraded', async () => {
@@ -382,16 +451,16 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
+    await screen.findByTestId('settings-section-reliability')
     await waitFor(() => {
-      expect(screen.getByTestId('operations-rail-dot-infrastructure')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-section-dot-infrastructure')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('operations-rail-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
-    // No dot on overview (metrics are healthy), no dot on access/integrations
-    // (those sub-tabs have no page-level signal source).
-    expect(screen.queryByTestId('operations-rail-dot-overview')).toBeNull()
-    expect(screen.queryByTestId('operations-rail-dot-access')).toBeNull()
-    expect(screen.queryByTestId('operations-rail-dot-integrations')).toBeNull()
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
+    // Healthy metrics light nothing else; access/integrations have no page-level signal.
+    expect(screen.queryByTestId('settings-section-dot-reliability')).toBeNull()
+    expect(screen.queryByTestId('settings-section-dot-usage')).toBeNull()
+    expect(screen.queryByTestId('settings-section-dot-access')).toBeNull()
+    expect(screen.queryByTestId('settings-section-dot-integrations')).toBeNull()
   })
 
   it('shows admin queue pressure and lights Infrastructure only above the threshold', async () => {
@@ -415,7 +484,7 @@ describe('<OperationsPage />', () => {
     const fleet = screen.getByTestId('worker-fleet-row')
     expect(fleet).toHaveTextContent('Some execution workers have stopped reporting.')
     expect(fleet).not.toHaveTextContent(/live|stale|instance|commit/i)
-    expect(screen.getByTestId('operations-rail-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
   })
 
   it('shows maintenance pressure independently from a clear workflow queue', async () => {
@@ -443,7 +512,7 @@ describe('<OperationsPage />', () => {
     const maintenance = screen.getByTestId('maintenance-queue-lag-chip')
     expect(maintenance).toHaveAttribute('data-state', 'delayed')
     expect(maintenance).toHaveTextContent('Maintenance delayed')
-    expect(screen.getByTestId('operations-rail-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
   })
 
   it('attributes an explicit null maintenance snapshot to the queue store, not transport', async () => {
@@ -480,7 +549,7 @@ describe('<OperationsPage />', () => {
     const chip = await screen.findByTestId('queue-lag-chip')
     expect(chip).toHaveAttribute('data-state', 'unavailable')
     expect(chip).toHaveTextContent('Queue status unavailable — the queue store could not be read')
-    expect(screen.getByTestId('operations-rail-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
   })
 
   it('does not diagnose an initial queue request failure as a queue-store failure', async () => {
@@ -517,7 +586,7 @@ describe('<OperationsPage />', () => {
     await openInfrastructureSettings()
     await waitFor(() => expect(queueCalls).toBe(1))
     expect(screen.queryByTestId('queue-lag-chip')).toBeNull()
-    expect(screen.queryByTestId('operations-rail-dot-infrastructure')).toBeNull()
+    expect(screen.queryByTestId('settings-section-dot-infrastructure')).toBeNull()
 
     await act(async () => {
       vi.advanceTimersByTime(40_000)
@@ -569,32 +638,82 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    await screen.findByTestId('settings-index-reliability')
+    await screen.findByTestId('settings-section-reliability')
     await waitFor(() => {
-      expect(screen.getByTestId('operations-rail-dot-ai')).toHaveAttribute('data-severity', 'danger')
+      expect(screen.getByTestId('settings-section-dot-ai')).toHaveAttribute('data-severity', 'danger')
     })
   })
 
-  it('searches configuration areas and routes direct settings pages', async () => {
+  it('starts Access with the Team entry and opens the members page from it', async () => {
     const onOpenTab = vi.fn()
     stubApiByPath({
       '/recovery/metrics': healthyMetrics,
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
 
-    render(<OperationsPage onOpenTab={onOpenTab} />)
+    const { container } = render(<OperationsPage onOpenTab={onOpenTab} />)
 
-    const search = await screen.findByLabelText('Search settings…')
-    fireEvent.change(search, { target: { value: 'queue' } })
-    expect(screen.getByTestId('settings-index-infrastructure')).toBeInTheDocument()
-    expect(screen.queryByTestId('settings-index-reliability')).toBeNull()
+    fireEvent.click(await screen.findByTestId('settings-section-access'))
+    await screen.findByTestId('stub-PermissionGrantsPanel')
+    const entry = screen.getByTestId('settings-entry-members')
+    expect(contentCards(container)[0]).toBe(entry)
+    expect(entry).toHaveTextContent('Manage members, roles, and access')
+    expect(onOpenTab).not.toHaveBeenCalled()
 
-    fireEvent.change(search, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Open Connections' }))
-    expect(onOpenTab).toHaveBeenCalledWith('credentials')
+    fireEvent.click(within(entry).getByRole('button', { name: 'Open Team' }))
+    expect(onOpenTab).toHaveBeenCalledTimes(1)
+    expect(onOpenTab).toHaveBeenCalledWith('members')
   })
 
-  it('separates organization policy from access and names each focused area', async () => {
+  it('hides the Team entry from a viewer who cannot read members', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={['org.config.write']} />)
+
+    fireEvent.click(await screen.findByTestId('settings-section-access'))
+    expect(await screen.findByTestId('stub-AuthPolicySettingsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-entry-members')).toBeNull()
+  })
+
+  it('opens Connections with the credentials entry and closes it with the Tools entry', async () => {
+    const onOpenTab = vi.fn()
+    stubApiByPath({
+      '/recovery/metrics': healthyMetrics,
+      '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
+    })
+
+    const { container } = render(<OperationsPage onOpenTab={onOpenTab} />)
+
+    fireEvent.click(await screen.findByTestId('settings-section-integrations'))
+    await screen.findByTestId('stub-McpConnectionsPanel')
+    const credentials = screen.getByTestId('settings-entry-credentials')
+    const tools = screen.getByTestId('settings-entry-marketplace')
+    const cards = contentCards(container)
+    expect(cards[0]).toBe(credentials)
+    expect(cards[cards.length - 1]).toBe(tools)
+    expect(cards.length).toBeGreaterThan(2)
+
+    fireEvent.click(within(credentials).getByRole('button', { name: 'Open Connections' }))
+    expect(onOpenTab).toHaveBeenLastCalledWith('credentials')
+    fireEvent.click(within(tools).getByRole('button', { name: 'Open Tools' }))
+    expect(onOpenTab).toHaveBeenLastCalledWith('marketplace')
+    expect(onOpenTab).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers each Connections entry only with its own permission', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    const { rerender } = render(<OperationsPage permissions={['mcp.connections.read']} />)
+    expect(await screen.findByTestId('stub-McpConnectionsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-entry-credentials')).toBeNull()
+    expect(screen.queryByTestId('settings-entry-marketplace')).toBeNull()
+
+    rerender(<OperationsPage permissions={['mcp.connections.read', 'workflows.read']} />)
+    expect(await screen.findByTestId('settings-entry-marketplace')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-entry-credentials')).toBeNull()
+  })
+
+  it('separates organization policy from access and marks each opened section on the bar', async () => {
     stubApiByPath({
       '/recovery/metrics': healthyMetrics,
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
@@ -602,31 +721,35 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage />)
 
-    fireEvent.click(await screen.findByTestId('settings-index-organization'))
-    expect(screen.getByRole('heading', { name: 'Organization' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('settings-section-organization'))
     expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-AuditLogPanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-AuthPolicySettingsPanel')).toBeNull()
+    expect(currentSections()).toEqual(['organization'])
 
-    fireEvent.click(screen.getByTestId('operations-rail-tab-access'))
-    expect(screen.getByRole('heading', { name: 'Access' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('settings-section-access'))
     expect(await screen.findByTestId('stub-AuthPolicySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-ScimDirectorySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-PermissionGrantsPanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-AgentsAccessPanel')).toBeNull()
     expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
     expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
+    expect(currentSections()).toEqual(['access'])
 
-    fireEvent.click(screen.getByTestId('operations-rail-tab-agents'))
-    expect(screen.getByRole('heading', { name: 'Agents & access' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('settings-section-agents'))
     expect(await screen.findByTestId('stub-AgentsAccessPanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-PermissionGrantsPanel')).toBeNull()
+    expect(currentSections()).toEqual(['agents'])
 
-    fireEvent.click(screen.getByTestId('operations-rail-tab-integrations'))
-    expect(screen.getByRole('heading', { name: 'Connections' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('settings-section-integrations'))
+    expect(await screen.findByTestId('stub-McpConnectionsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('stub-AgentsAccessPanel')).toBeNull()
+    expect(currentSections()).toEqual(['integrations'])
 
-    fireEvent.click(screen.getByTestId('operations-rail-tab-ai'))
-    expect(screen.getByRole('heading', { name: 'AI configuration' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('settings-section-ai'))
+    expect(await screen.findByTestId('stub-BudgetSettingsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('stub-McpConnectionsPanel')).toBeNull()
+    expect(currentSections()).toEqual(['ai'])
   })
 
   it('keeps an area visible when any contained capability is granted', async () => {
@@ -637,8 +760,8 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={['recovery.read', 'mcp.connections.read']} />)
 
-    expect(await screen.findByTestId('settings-index-integrations')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('settings-index-integrations'))
+    expect(await screen.findByTestId('settings-section-integrations')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('settings-section-integrations'))
     expect(await screen.findByTestId('stub-McpConnectionsPanel')).toBeInTheDocument()
   })
 
@@ -650,8 +773,8 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={['recovery.read', 'agents.read']} />)
 
-    expect(screen.queryByTestId('settings-index-access')).toBeNull()
-    fireEvent.click(await screen.findByTestId('settings-index-agents'))
+    expect(screen.queryByTestId('settings-section-access')).toBeNull()
+    fireEvent.click(await screen.findByTestId('settings-section-agents'))
     expect(JSON.parse((await screen.findByTestId('stub-AgentsAccessPanel')).dataset.permissions!)).toEqual({
       readClients: true, writeClients: false, readMembers: false, readKeys: false, readConnections: false,
     })
@@ -676,7 +799,7 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={['credentials.read']} />)
 
-    expect(await screen.findByTestId('operations-rail-tab-integrations'))
+    expect(await screen.findByTestId('settings-section-integrations'))
       .toHaveAttribute('aria-current', 'page')
     expect(api).not.toHaveBeenCalledWith('/recovery/metrics')
     expect(screen.queryByText(/Recovery metrics are temporarily unavailable/)).toBeNull()
@@ -696,7 +819,7 @@ describe('<OperationsPage />', () => {
       />,
     )
 
-    fireEvent.click(await screen.findByTestId('settings-index-integrations'))
+    fireEvent.click(await screen.findByTestId('settings-section-integrations'))
     fireEvent.click(await screen.findByRole('button', { name: 'Open Connections' }))
     expect(onOpenTab).toHaveBeenCalledWith('credentials')
   })
@@ -711,11 +834,11 @@ describe('<OperationsPage />', () => {
       <OperationsPage permissions={['recovery.read', 'credentials.write']} />,
     )
 
-    fireEvent.click(await screen.findByTestId('settings-index-integrations'))
+    fireEvent.click(await screen.findByTestId('settings-section-integrations'))
     expect(await screen.findByTestId('stub-SlackInteractionsPanel')).toBeInTheDocument()
 
     rerender(<OperationsPage permissions={['recovery.read']} />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-organization'))
+    fireEvent.click(await screen.findByTestId('settings-section-organization'))
     expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
   })
 
@@ -728,11 +851,12 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={['recovery.read']} />)
 
-    expect(await screen.findByTestId('operations-rail-tab-overview'))
-      .toHaveAttribute('aria-current', 'page')
+    expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
+    expect(currentSections()).toEqual(['organization'])
+    expect(screen.queryByTestId('settings-section-integrations')).toBeNull()
     expect(screen.queryByTestId('stub-McpConnectionsPanel')).toBeNull()
     expect(screen.queryByTestId('stub-SlackInteractionsPanel')).toBeNull()
-    await waitFor(() => expect(window.localStorage.getItem(STORAGE_KEY)).toBe('overview'))
+    await waitFor(() => expect(window.localStorage.getItem(STORAGE_KEY)).toBe('organization'))
   })
 
   it('rejects inaccessible section requests without persisting them', async () => {
@@ -742,13 +866,13 @@ describe('<OperationsPage />', () => {
     })
 
     render(<OperationsPage permissions={['recovery.read']} />)
-    await screen.findByTestId('settings-index-organization')
+    await screen.findByTestId('settings-section-organization')
 
     act(() => requestOperationsSection('integrations'))
 
-    expect(screen.getByTestId('operations-rail-tab-overview'))
-      .toHaveAttribute('aria-current', 'page')
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('overview')
+    expect(currentSections()).toEqual(['organization'])
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('organization')
+    expect(window.location.hash).toBe('#/operations/organization')
     expect(screen.queryByTestId('stub-McpConnectionsPanel')).toBeNull()
   })
 })
@@ -757,7 +881,7 @@ describe('<OperationsPage /> pane route', () => {
   const healthy = { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } }
 
   beforeEach(() => {
-    window.history.replaceState(null, '', '/#/operations/overview')
+    window.history.replaceState(null, '', '/#/operations/organization')
     window.localStorage.removeItem(STORAGE_KEY)
     vi.mocked(api).mockReset()
     useWorkflowStore.setState({ ...initialState, budgetBlocked: null }, true)
@@ -774,33 +898,57 @@ describe('<OperationsPage /> pane route', () => {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   })
 
+  it.each(['#/operations/overview', '#/operations/nonsense', '#/operations'])(
+    'opens the first section for %s and rewrites the hash to it',
+    async (hash) => {
+      window.history.replaceState(null, '', `/${hash}`)
+
+      render(<OperationsPage />)
+
+      expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
+      expect(currentSections()).toEqual(['organization'])
+      await waitFor(() => expect(window.location.hash).toBe('#/operations/organization'))
+    },
+  )
+
+  it('rewrites a hash naming a closed section to the first one the viewer may open', async () => {
+    window.history.replaceState(null, '', '/#/operations/organization')
+
+    render(<OperationsPage permissions={['agents.read']} />)
+
+    expect(await screen.findByTestId('stub-AgentsAccessPanel')).toBeInTheDocument()
+    expect(currentSections()).toEqual(['agents'])
+    await waitFor(() => expect(window.location.hash).toBe('#/operations/agents'))
+  })
+
   it('follows a hash changed while the page is open', async () => {
     render(<OperationsPage />)
-    await screen.findByTestId('settings-index-reliability')
+    await screen.findByTestId('settings-section-reliability')
 
     goToHash('#/operations/access')
 
-    expect(screen.getByTestId('operations-rail-tab-access')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('settings-section-access')).toHaveAttribute('aria-current', 'page')
     expect(screen.getByTestId('stub-PermissionGrantsPanel')).toBeInTheDocument()
   })
 
-  it.each(['#/operations/nonsense', '#/operations'])('rewrites %s to the open pane', async (hash) => {
+  it.each(['#/operations/nonsense', '#/operations/overview', '#/operations'])('rewrites %s to the open pane', async (hash) => {
     render(<OperationsPage />)
-    fireEvent.click(await screen.findByTestId('operations-rail-tab-usage'))
+    fireEvent.click(await screen.findByTestId('settings-section-usage'))
 
     goToHash(hash)
 
     expect(window.location.hash).toBe('#/operations/usage')
-    expect(screen.getByTestId('operations-rail-tab-usage')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('settings-section-usage')).toHaveAttribute('aria-current', 'page')
   })
 
   it('refuses a hash naming a pane the viewer cannot open', async () => {
     render(<OperationsPage permissions={['recovery.read']} />)
-    await screen.findByTestId('settings-index-organization')
+    await screen.findByTestId('settings-section-organization')
 
     goToHash('#/operations/integrations')
 
-    expect(window.location.hash).toBe('#/operations/overview')
+    expect(window.location.hash).toBe('#/operations/organization')
+    expect(currentSections()).toEqual(['organization'])
     expect(screen.queryByTestId('stub-McpConnectionsPanel')).toBeNull()
   })
 
@@ -808,7 +956,7 @@ describe('<OperationsPage /> pane route', () => {
     const push = vi.spyOn(window.history, 'pushState')
     render(<OperationsPage />)
 
-    fireEvent.click(await screen.findByTestId('settings-index-reliability'))
+    fireEvent.click(await screen.findByTestId('settings-section-reliability'))
 
     expect(window.location.hash).toBe('#/operations/reliability')
     expect(push).toHaveBeenCalledTimes(1)
@@ -816,125 +964,22 @@ describe('<OperationsPage /> pane route', () => {
 
   it('exposes the routed pane to the shell breadcrumb', () => {
     const { result } = renderHook(() => useRouteOpsSection())
-    expect(result.current).toBe('overview')
+    expect(result.current).toBe('organization')
 
     goToHash('#/operations/access')
     expect(result.current).toBe('access')
 
+    goToHash('#/operations/overview')
+    expect(result.current).toBeNull()
+
     goToHash('#/operations/nonsense')
+    expect(result.current).toBeNull()
+
+    goToHash('#/operations')
     expect(result.current).toBeNull()
 
     goToHash('#/runs')
     expect(result.current).toBeNull()
-  })
-})
-
-describe('<OperationsPage /> settings index status lines', () => {
-  const healthy = { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } }
-  const areaReads = {
-    '/alerts/policies': { policies: [] },
-    '/dlq/clusters': { clusters: [{ signature: 'a' }] },
-    '/org/roles': { roles: [{}, {}, {}] },
-    '/org/config': { config: [{ key: 'auth.mfaRequired', value: true }] },
-    '/credentials': [{}, {}],
-    '/mcp/connections': { connections: [{}] },
-    '/memory/consent-status': { enabled: false, processEnabled: true, tenantEnabled: false },
-  }
-  const status = (area: string) => screen.queryByTestId(`settings-index-status-${area}`)
-
-  beforeEach(() => {
-    window.history.replaceState(null, '', '/')
-    window.localStorage.removeItem(STORAGE_KEY)
-    vi.mocked(api).mockReset()
-    useWorkflowStore.setState({ ...initialState, budgetBlocked: null }, true)
-  })
-
-  it('shows counts read from the existing endpoints', async () => {
-    stubApiByPath({
-      ...areaReads,
-      '/recovery/metrics': {
-        ...healthyMetrics,
-        costThisWindow: { ...healthyMetrics.costThisWindow, value: 12.5, display: '$12.50', providers: [{ provider: 'p', model: 'm' }] },
-      },
-      '/health': healthy,
-      '/system/queue': { waiting: 3, active: 1, oldestWaitingSeconds: 5, warnSeconds: 60 },
-    })
-
-    render(<OperationsPage />)
-
-    await waitFor(() => expect(status('reliability')).toHaveTextContent('0 alert policies · 1 failure pattern'))
-    expect(status('access')).toHaveTextContent('3 roles · MFA required')
-    expect(status('integrations')).toHaveTextContent('2 credentials · 1 MCP connection')
-    expect(status('usage')).toHaveTextContent('$12.50 in 30 days')
-    await waitFor(() => expect(status('infrastructure')).toHaveTextContent('3 jobs queued'))
-  })
-
-  it('omits a count whose read failed and the line when none was read', async () => {
-    vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path === '/recovery/metrics') return healthyMetrics
-      if (path === '/health') return healthy
-      if (path === '/alerts/policies') return { policies: [{}] }
-      if (path === '/org/roles') return { unexpected: true }
-      if (path === '/org/config') return { unexpected: true }
-      throw new Error('boom')
-    })
-
-    render(<OperationsPage />)
-
-    await waitFor(() => expect(status('reliability')).toHaveTextContent(/^1 alert policy$/))
-    expect(status('access')).toBeNull()
-    expect(status('integrations')).toBeNull()
-    expect(status('organization')).toBeNull()
-  })
-
-  it('never reads a count the viewer may not see', async () => {
-    stubApiByPath({ ...areaReads, '/recovery/metrics': healthyMetrics, '/health': healthy })
-
-    render(<OperationsPage permissions={['recovery.read', 'alerts.read']} />)
-
-    await waitFor(() => expect(status('reliability')).toHaveTextContent(/^0 alert policies$/))
-    const paths = vi.mocked(api).mock.calls.map(([path]) => path)
-    for (const denied of ['/dlq/clusters', '/org/roles', '/org/config', '/credentials', '/mcp/connections']) {
-      expect(paths).not.toContain(denied)
-    }
-  })
-
-  it('stays quiet about usage on an unreadable payload and says so when there is none', async () => {
-    stubApiByPath({ '/recovery/metrics': {}, '/health': healthy })
-    const { unmount } = render(<OperationsPage />)
-    await screen.findByTestId('settings-index-reliability')
-    expect(status('usage')).toBeNull()
-    unmount()
-
-    stubApiByPath({ '/recovery/metrics': healthyMetrics, '/health': healthy })
-    render(<OperationsPage />)
-    await waitFor(() => expect(status('usage')).toHaveTextContent('No usage in 30 days'))
-  })
-
-  it('reports clear queues only once they were checked', async () => {
-    stubApiByPath({ '/recovery/metrics': healthyMetrics, '/health': healthy, '/system/queue': clearQueue })
-    render(<OperationsPage />)
-    await waitFor(() => expect(status('infrastructure')).toHaveTextContent('All queues clear'))
-  })
-
-  it('says nothing about queues the viewer cannot check', async () => {
-    stubApiByPath({ '/recovery/metrics': healthyMetrics, '/health': healthy })
-    render(<OperationsPage permissions={['recovery.read']} />)
-    await waitFor(() => expect(status('usage')).toHaveTextContent('No usage in 30 days'))
-    expect(status('infrastructure')).toBeNull()
-  })
-
-  it('drops the previous workspace counts when the organization changes', async () => {
-    stubApiByPath({ ...areaReads, '/recovery/metrics': healthyMetrics, '/health': healthy })
-    render(<OperationsPage />)
-    await waitFor(() => expect(status('access')).toHaveTextContent('3 roles'))
-
-    let release: (value: unknown) => void = () => undefined
-    vi.mocked(api).mockImplementation(() => new Promise((resolve) => { release = resolve }))
-    act(() => useWorkflowStore.setState({ orgId: 'other-org' }))
-
-    expect(status('access')).toBeNull()
-    release(null)
   })
 })
 
@@ -949,11 +994,53 @@ describe('<OperationsPage /> attention dot reasons', () => {
   })
 
   const expectReason = async (section: string, reason: string | RegExp) => {
-    await waitFor(() => expect(screen.getByTestId(`operations-rail-dot-${section}`)).toHaveAccessibleName(reason))
-    expect(screen.getByTestId(`operations-rail-tab-${section}`).title).toMatch(reason)
+    await waitFor(() => expect(screen.getByTestId(`settings-section-dot-${section}`)).toHaveAccessibleName(reason))
+    expect(screen.getByTestId(`settings-section-${section}`).title).toMatch(reason)
   }
 
-  it('explains the Reliability and index dots with the unhealthy metric', async () => {
+  it('keeps the dots while their section is not the open one and lights none when all is well', async () => {
+    stubApiByPath({ '/recovery/metrics': healthyMetrics, '/health': healthy })
+    const { unmount } = render(<OperationsPage />)
+    await screen.findByTestId('stub-MemoryGovernancePanel')
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/system/queue'))
+    expect(dottedSections()).toEqual([])
+    unmount()
+
+    stubApiByPath({
+      '/recovery/metrics': {
+        ...healthyMetrics,
+        successRate: { ...healthyMetrics.successRate, severity: 'unhealthy' },
+        costThisWindow: { ...healthyMetrics.costThisWindow, severity: 'unhealthy' },
+      },
+      '/health': healthy,
+      '/system/queue': null,
+    })
+    render(<OperationsPage />)
+    await waitFor(() => expect(dottedSections()).toEqual(['reliability', 'usage', 'infrastructure']))
+    fireEvent.click(screen.getByTestId('settings-section-usage'))
+    expect(currentSections()).toEqual(['usage'])
+    expect(dottedSections()).toEqual(['reliability', 'usage', 'infrastructure'])
+  })
+
+  it('raises no dot for an empty workspace whatever its zero bands say', async () => {
+    stubApiByPath({
+      '/recovery/metrics': {
+        ...healthyMetrics,
+        terminalRuns: 0,
+        successRate: { ...healthyMetrics.successRate, severity: 'unhealthy' },
+        costThisWindow: { ...healthyMetrics.costThisWindow, severity: 'unhealthy' },
+      },
+      '/health': healthy,
+    })
+
+    render(<OperationsPage />)
+
+    await screen.findByTestId('stub-MemoryGovernancePanel')
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/system/queue'))
+    expect(dottedSections()).toEqual([])
+  })
+
+  it('explains the Reliability dot with the unhealthy metric', async () => {
     stubApiByPath({
       '/recovery/metrics': {
         ...healthyMetrics,
@@ -973,12 +1060,12 @@ describe('<OperationsPage /> attention dot reasons', () => {
 
     const reason = '71.4% — 5 of 7 terminal runs succeeded.'
     await expectReason('reliability', reason)
-    await expectReason('overview', reason)
-    expect(screen.queryByTestId('operations-rail-dot-usage')).toBeNull()
-    expect(screen.getByTestId('operations-rail-tab-usage')).not.toHaveAttribute('title')
+    expect(screen.getByTestId('settings-section-dot-reliability')).toHaveAttribute('data-severity', 'warning')
+    expect(dottedSections()).toEqual(['reliability'])
+    expect(screen.getByTestId('settings-section-usage')).not.toHaveAttribute('title')
   })
 
-  it('explains the Usage dot and adds it to the index dot', async () => {
+  it('explains the Usage dot with the unhealthy cost', async () => {
     stubApiByPath({
       '/recovery/metrics': {
         ...healthyMetrics,
@@ -990,8 +1077,8 @@ describe('<OperationsPage /> attention dot reasons', () => {
     render(<OperationsPage />)
 
     await expectReason('usage', '$900 — Over budget.')
-    await expectReason('overview', '$900 — Over budget.')
-    expect(screen.queryByTestId('operations-rail-dot-reliability')).toBeNull()
+    expect(screen.getByTestId('settings-section-dot-usage')).toHaveAttribute('data-severity', 'warning')
+    expect(dottedSections()).toEqual(['usage'])
   })
 
   it('explains the AI dot with the blocked budget scope', async () => {
@@ -1003,7 +1090,8 @@ describe('<OperationsPage /> attention dot reasons', () => {
     render(<OperationsPage />)
 
     await expectReason('ai', /workflow budget exceeded/)
-    expect(screen.getByTestId('operations-rail-dot-ai')).toHaveAttribute('data-severity', 'danger')
+    expect(screen.getByTestId('settings-section-dot-ai')).toHaveAttribute('data-severity', 'danger')
+    expect(dottedSections()).toEqual(['ai'])
   })
 
   it('explains the Infrastructure dot for each issue', async () => {
@@ -1030,7 +1118,8 @@ describe('<OperationsPage /> attention dot reasons', () => {
     await expectReason('infrastructure', /Rate limiter degraded — 1 bucket failing open/)
     await expectReason('infrastructure', /Workflow queue delayed; work is waiting for a worker/)
     await expectReason('infrastructure', /Maintenance queue delayed; maintenance workers are still processing/)
-    expect(screen.getByTestId('settings-index-status-infrastructure')).toHaveTextContent(/Rate limiter degraded/)
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).toHaveAttribute('data-severity', 'warning')
+    expect(dottedSections()).toEqual(['infrastructure'])
   })
 
   it('names an unreadable queue instead of calling it clear', async () => {
@@ -1044,12 +1133,14 @@ describe('<OperationsPage /> attention dot reasons', () => {
     render(<OperationsPage />)
 
     await expectReason('infrastructure', /Queue status unavailable — request failed/)
-    expect(screen.getByTestId('settings-index-status-infrastructure')).not.toHaveTextContent('All queues clear')
+    expect(screen.getByTestId('settings-section-dot-infrastructure')).not.toHaveAccessibleName(/clear/i)
   })
 })
 
 describe('<OperationsPage /> survives payloads the contract did not promise', () => {
   beforeEach(() => {
+    window.history.replaceState(null, '', '/')
+    window.localStorage.removeItem(STORAGE_KEY)
     vi.mocked(api).mockReset()
     useWorkflowStore.setState({ ...initialState, budgetBlocked: null }, true)
   })
@@ -1064,14 +1155,22 @@ describe('<OperationsPage /> survives payloads the contract did not promise', ()
     ['array instead of object', []],
     ['string body', 'garbage'],
   ] as const) {
-    it(`renders the overview with ${label}`, async () => {
+    it(`renders the bar and the default section with ${label}`, async () => {
       stubApiByPath({
         '/recovery/metrics': payload,
         '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
       })
       render(<OperationsPage />)
-      await screen.findByTestId('settings-index-reliability')
-      expect(screen.getByTestId('operations-rail-tab-overview')).toHaveAttribute('aria-current', 'page')
+      expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
+      expect(barSections()).toHaveLength(8)
+      expect(currentSections()).toEqual(['organization'])
+      expect(screen.queryByTestId('settings-section-dot-reliability')).toBeNull()
+      expect(screen.queryByTestId('settings-section-dot-usage')).toBeNull()
+
+      // Usage reads the same payload: it states the gap instead of throwing.
+      fireEvent.click(screen.getByTestId('settings-section-usage'))
+      expect(currentSections()).toEqual(['usage'])
+      expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
     })
   }
 })

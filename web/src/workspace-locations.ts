@@ -1,3 +1,4 @@
+import type { OpsSection } from './components/operations-section-bus'
 import { canOpenTab } from './tab-permissions'
 import type { ActiveTab } from './types'
 
@@ -14,6 +15,8 @@ export type WorkspaceSection = {
   hidden?: boolean
   /** Internal modes that should keep this visible section highlighted. */
   activeAliases?: readonly ActiveTab[]
+  /** A Settings page with its own route: the section bar fills this section above it. */
+  settingsSection?: OpsSection
 }
 
 export type WorkspaceDestinationDefinition = {
@@ -135,16 +138,19 @@ export const WORKSPACE_DESTINATION_DEFINITIONS: readonly WorkspaceDestinationDef
         tab: 'credentials',
         labelKey: 'workspace.section.credentials.label',
         helperKey: 'workspace.section.credentials.helper',
+        settingsSection: 'integrations',
       },
       {
         tab: 'members',
         labelKey: 'workspace.section.members.label',
         helperKey: 'workspace.section.members.helper',
+        settingsSection: 'access',
       },
       {
         tab: 'marketplace',
         labelKey: 'workspace.section.marketplace.label',
         helperKey: 'workspace.section.marketplace.helper',
+        settingsSection: 'integrations',
       },
     ],
   },

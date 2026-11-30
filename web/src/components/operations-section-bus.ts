@@ -1,7 +1,6 @@
 /**
- * Cross-component bus for the Operations sub-section
- * (overview plus eight focused settings areas), spelled as the route
- * `#/operations/<section>`.
+ * Cross-component bus for the Settings section (eight focused areas), spelled
+ * as the route `#/operations/<section>`.
  *
  * Lives in its own tiny module so deep-linkers (BudgetBlockedBanner,
  * UserMenu) can request a section WITHOUT statically importing the heavy
@@ -16,16 +15,15 @@
 import { useSyncExternalStore } from 'react'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 
-/** Closed-enum sub-section value shared by the Settings index, deep links,
- *  persisted navigation, and the active-only panel dispatcher. */
+/** Closed-enum section value shared by the section bar (in its order), deep
+ *  links, persisted navigation, and the active-only panel dispatcher. */
 export const OPERATIONS_SUB_SECTIONS = [
-  'overview',
   'organization',
-  'reliability',
-  'integrations',
   'access',
   'agents',
+  'integrations',
   'ai',
+  'reliability',
   'usage',
   'infrastructure',
 ] as const
@@ -37,8 +35,8 @@ export function isOpsSection(value: unknown): value is OpsSection {
   return typeof value === 'string' && (OPERATIONS_SUB_SECTIONS as readonly string[]).includes(value)
 }
 
-/** The section the URL names, else the last one the operator was on. */
-export function loadStoredOpsSection(): OpsSection {
+/** The section the URL names, else the last one the operator was on, else null. */
+export function loadStoredOpsSection(): OpsSection | null {
   const route = readRoute()
   if (route?.tab === 'operations' && isOpsSection(route.opsSection)) return route.opsSection
   try {
@@ -47,7 +45,7 @@ export function loadStoredOpsSection(): OpsSection {
   } catch {
     // private mode / quota errors / non-browser exec; fall through.
   }
-  return 'overview'
+  return null
 }
 
 /** Remember the section and, while Operations is the open tab, spell it in

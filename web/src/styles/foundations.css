@@ -138,7 +138,6 @@
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
   --we-border: var(--we-line);
-  --we-grid: color-mix(in srgb, var(--we-primary) 8%, transparent);
   --we-grid-strong: color-mix(in srgb, var(--we-primary) 16%, transparent);
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
@@ -260,7 +259,6 @@
   --we-surface-node-summary: color-mix(in srgb, var(--we-surface) 72%, transparent);
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
-  --we-grid: color-mix(in srgb, #ffffff 4%, transparent);
   --we-grid-strong: color-mix(in srgb, #ffffff 8%, transparent);
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
@@ -338,11 +336,7 @@ a { color: var(--we-primary-text); }
   grid-template-rows: 56px 1fr;
   height: 100vh;
   overflow: hidden;
-  background:
-    linear-gradient(90deg, var(--we-grid) 1px, transparent 1px),
-    linear-gradient(0deg, var(--we-grid) 1px, transparent 1px),
-    var(--we-bg);
-  background-size: 48px 48px;
+  background: var(--we-bg);
 }
 
 .app-shell--with-status {
@@ -702,17 +696,10 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
   width: 100%;
 }
 
-/* A roster beside a detail with a five-column table (Agents & access). */
-.workspace-main > [data-layout="contextual"][data-width="wide"] {
+/* Pages that use the whole width: Settings (a roster beside a five-column
+   table on Agents & access) and a run's page. */
+.workspace-main > [data-layout="contextual"][data-page] {
   max-width: 1680px;
-}
-
-/* A run's page sits on the plain page color, without the shell's grid. */
-.workspace-main:has(> [data-layout="contextual"][data-page="run"]) {
-  background: var(--we-bg);
-}
-
-.workspace-main > [data-layout="contextual"][data-page="run"] {
   padding: 24px;
 }
 
@@ -787,7 +774,7 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
    minimal padding so the content owns the viewport edge to edge. */
 @media (max-width: 760px) {
   .workspace-main > [data-layout="contextual"],
-  .workspace-main > [data-layout="contextual"][data-page="run"],
+  .workspace-main > [data-layout="contextual"][data-page],
   .workspace-main > .workspace-area-loading {
     padding: 16px;
   }

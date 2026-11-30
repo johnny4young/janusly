@@ -9,6 +9,7 @@ import {
   writeBadge,
   stepsSummary,
   toolAreas,
+  writeGroups,
   type AgentClient,
   type AgentClientDetail,
   type AuditRow,
@@ -91,5 +92,20 @@ describe('agents access model', () => {
     expect(sameSelection({ kind: 'client', id: 'a' }, { kind: 'client', id: 'b' })).toBe(false)
     expect(sameSelection({ kind: 'ai' }, { kind: 'ai' })).toBe(true)
     expect(sameSelection(null, { kind: 'ai' })).toBe(false)
+  })
+
+  it('groups write tools under one verb each and keeps an unknown tool by its id', () => {
+    expect(writeGroups([
+      'workflows.resume', 'runs.cancel', 'stripe.refund', 'recovery.cases.apply', 'workflows.pause',
+      'recovery.cases.diagnose', 'runs.start', 'workflows.save',
+    ])).toEqual([
+      { verb: 'saveWorkflows', tools: ['workflows.save'] },
+      { verb: 'startRuns', tools: ['runs.start'] },
+      { verb: 'cancelRuns', tools: ['runs.cancel'] },
+      { verb: 'applyRecovery', tools: ['recovery.cases.diagnose', 'recovery.cases.apply'] },
+      { verb: 'pauseWorkflows', tools: ['workflows.pause', 'workflows.resume'] },
+      { verb: null, tools: ['stripe.refund'] },
+    ])
+    expect(writeGroups([])).toEqual([])
   })
 })

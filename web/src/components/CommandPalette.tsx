@@ -50,6 +50,8 @@ import { rankPaletteMatches } from '../command-palette-search'
 import { formatStatusLabel } from '../constants'
 import { parseRunQuery, workflowSlug } from '../lib/run-query'
 import type { RunSummary } from '../types'
+import { listOpenSettingsSections } from '../settings-sections'
+import { requestOperationsSection } from './operations-section-bus'
 import { PaletteRunFilters, formatRunTime, runRequestFor, usePaletteRunResults } from './CommandPaletteRuns'
 import './CommandPalette.css'
 import {
@@ -73,8 +75,8 @@ type Command = {
   labelKey: string
   hintKey?: string
   icon: React.ReactNode
-  /** Display section grouping: nav (view jump) / action (do thing) / system (theme, sign out). */
-  group: 'nav' | 'action' | 'system'
+  /** Display section grouping: nav (view jump) / settings (one Settings section) / action (do thing) / system (theme, sign out). */
+  group: 'nav' | 'settings' | 'action' | 'system'
   shortcut?: string
   /** Effective tenant permission required to expose this command. */
   permission?: string
@@ -177,6 +179,18 @@ function buildCommands(
     { id: 'go.credentials', labelKey: 'palette.nav.credentials', icon: <KeyRound size={14} />, group: 'nav', permission: 'credentials.read', run: ({ openTab }) => { openTab('credentials') } },
   ]
 
+  // Each Settings section, so a setting is one jump away.
+  const settingsCommands = listOpenSettingsSections(permissions).map<Command>((section) => ({
+      id: `settings.${section}`,
+      labelKey: `operations.section.${section}.label`,
+      icon: <Gauge size={14} />,
+      group: 'settings',
+      run: ({ openTab }) => {
+        requestOperationsSection(section)
+        openTab('operations')
+      },
+    }))
+
   const actionCommands: Command[] = [
     { id: 'action.new', labelKey: 'palette.action.new', icon: <SquarePlus size={14} />, group: 'action', permission: 'workflows.write', run: ({ onNew }) => { onNew() } },
     { id: 'action.validate', labelKey: 'palette.action.validate', icon: <CheckCircle2 size={14} />, group: 'action', permission: 'workflows.write', run: ({ onValidate }) => { onValidate() } },
@@ -213,11 +227,12 @@ function buildCommands(
     { id: 'system.signOut', labelKey: 'palette.system.signOut', icon: <LogOut size={14} />, group: 'system', run: ({ onSignOut }) => { onSignOut() } },
   ]
 
-  return [...destinationCommands, ...navCommands, ...actionCommands, ...systemCommands]
+  return [...destinationCommands, ...navCommands, ...settingsCommands, ...actionCommands, ...systemCommands]
 }
 
 const GROUP_KEY_LABELS: Record<Command['group'] | 'dynamic', string> = {
   nav: 'palette.group.nav',
+  settings: 'palette.group.settings',
   action: 'palette.group.action',
   system: 'palette.group.system',
   dynamic: 'palette.group.open',

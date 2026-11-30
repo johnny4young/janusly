@@ -971,25 +971,10 @@
   gap: 5px;
 }
 
-@media (max-width: 900px) {
-  .we-settings-index__heading {
-    align-items: stretch;
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (max-width: 620px) {
   .we-connections-inventory .we-card__header {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .we-settings-index__grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .we-settings-index__card {
-    min-height: 104px;
   }
 
   .we-connections-inventory .we-card__header .ui-button,

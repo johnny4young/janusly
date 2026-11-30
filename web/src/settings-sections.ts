@@ -1,18 +1,6 @@
-import type { OpsSection } from './components/operations-section-bus'
-
-export const SETTINGS_AREAS = [
-  'organization',
-  'access',
-  'agents',
-  'integrations',
-  'ai',
-  'reliability',
-  'usage',
-  'infrastructure',
-] as const satisfies readonly Exclude<OpsSection, 'overview'>[]
+import { OPERATIONS_SUB_SECTIONS, type OpsSection } from './components/operations-section-bus'
 
 const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
-  overview: ['recovery.read'],
   organization: ['org.config.write', 'recovery.read'],
   reliability: ['alerts.read', 'upstream.read', 'dlq.read'],
   integrations: [
@@ -35,4 +23,14 @@ export function canOpenSettingsSection(
   if (permissions === undefined) return true
   return SETTINGS_SECTION_PERMISSIONS[section].some((permission) =>
     permissions.includes(permission))
+}
+
+/** The sections the viewer may open, in bar order. */
+export function listOpenSettingsSections(permissions: readonly string[] | undefined): OpsSection[] {
+  return OPERATIONS_SUB_SECTIONS.filter((section) => canOpenSettingsSection(section, permissions))
+}
+
+/** The first section the viewer may open; null when none. */
+export function firstOpenSettingsSection(permissions: readonly string[] | undefined): OpsSection | null {
+  return listOpenSettingsSections(permissions)[0] ?? null
 }

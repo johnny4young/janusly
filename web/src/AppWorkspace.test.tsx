@@ -96,7 +96,6 @@ describe('<AppWorkspace /> run page', () => {
     expect(crumb).toHaveAttribute('title', 'c3685b92-0b93-4dab-b752-d9bcc46d0a06')
     const page = container.querySelector('[data-layout="contextual"]')
     expect(page).toHaveAttribute('data-page', 'run')
-    expect(page).toHaveAttribute('data-width', 'wide')
 
     fireEvent.click(screen.getByRole('button', { name: 'Runs' }))
     expect(onCloseRun).toHaveBeenCalledOnce()
@@ -107,6 +106,11 @@ describe('<AppWorkspace /> run page', () => {
     expect(screen.queryByTestId('workspace-breadcrumb-run')).not.toBeInTheDocument()
     expect(screen.getByTestId('workspace-breadcrumb-section').tagName).toBe('B')
     expect(container.querySelector('[data-page="run"]')).toBeNull()
+  })
+
+  it.each(['operations', 'credentials', 'members', 'marketplace'] as const)('gives the Settings page %s the full width', (tab) => {
+    const { container } = renderWorkspace(tab)
+    expect(container.querySelector('[data-layout="contextual"]')).toHaveAttribute('data-page', 'settings')
   })
 })
 

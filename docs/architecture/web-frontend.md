@@ -453,10 +453,14 @@ chunk or render failure and offers an in-place retry; navigation changes reset
 only the failed area. Full-screen boot UI is reserved for application bootstrap,
 not route-level loading.
 
-Settings keeps one workspace destination and a permission-aware focused-area
-rail. The configuration-first order is Organization, Access, Agents & access,
-Connections and AI configuration, followed by Reliability, Usage and
-Infrastructure. Organization owns workspace-wide data governance and audit
+Settings keeps one workspace destination and one permission-aware section bar
+(`SettingsSectionBar`) with the current section filled. The configuration-first
+order is Organization, Access, Agents & access, Connections and AI configuration,
+followed by Reliability, Usage and Infrastructure; Settings opens on the first
+section the viewer may open, and Quick jump lists each one. Settings pages with
+their own route (`#/credentials`, `#/members`, `#/marketplace`) render under the
+same bar with their section filled (`SETTINGS_TAB_SECTION`: Connections, Access,
+Connections) and open from an entry card in that section. Organization owns workspace-wide data governance and audit
 history; Access owns membership, roles, authentication, SSO and SCIM; Agents &
 access owns the actors that are not people. Access's permission matrix holds unsaved grants
 per role apart from server state and drops a draft once it matches that state,
@@ -479,8 +483,10 @@ Janusly AI, agent steps behind `org.config.write`, outbound MCP servers behind
 `WriteKeysPanel` with a `focus` that scopes the actor's row to it, and, for an
 admin, reads its last 24 hours from `GET /v1/audit/activity` and `GET /v1/audit`;
 "Open the audit log" hands the actor to `AuditLogPanel` through
-`audit-filter-bus`. The area widens the content measure while it is open, and the
-write keys table stacks by container width. The write keys table reads
+`audit-filter-bus`. Settings uses the wide content measure; the roster takes up
+to 380px, "Can change" names write tools as verbs with the exact tool ids as
+their tooltip and screen-reader text, and the write keys table moves the kind of
+write above its keys at mid container widths and stacks each row when narrow. The write keys table reads
 `GET /v1/write-keys` and refreshes on organization config, agent client, MCP and
 workflow changes; an organization consent switch posts to `/org/config`, and
 the always-ask-a-person row edits the tool approval policy one tool at a time
@@ -489,16 +495,13 @@ client create and token dialogs live in a second chunk that loads when one
 opens. An issued token stays
 in the panel's state while its dialog is open and is copied only through the
 Clipboard API; the issuing requests carry a private abort signal so request
-dedup never holds their response. Focused areas expose their own heading,
-remain horizontally reachable on narrow screens and mount only their active
-cards. The hash owns the open area: `OperationsPage` follows
+dedup never holds their response. The section bar scrolls sideways on narrow
+screens, and only the active section's cards mount. The hash owns the open area: `OperationsPage` follows
 `#/operations/<section>` while mounted, opening an area pushes a history entry,
 a hash naming no openable area is rewritten to the one on screen, and the shell
 breadcrumb names the routed area (the `operations.section.*` copy stays in the
-core catalog so it paints before the workspace catalog loads). The Find a setting
-index reads the counts on its cards only while it is open, each behind the
-permission of its panel; a denied or failed read omits that count. Attention dots
-carry their reason in the rail tab's `title` and the dot's accessible name. The AI budget card meters spend from `/billing/budget` and reads workflow overrides one visible row at a time, because no list endpoint exists. Its filter searches the 100 workflows `GET /workflows` returns by default, and says so when a full list has no match. On narrow Connections views, the primary action stacks
+core catalog so it paints before the workspace catalog loads). Attention dots
+carry their reason in the bar tab's `title` and the dot's accessible name. The AI budget card meters spend from `/billing/budget` and reads workflow overrides one visible row at a time, because no list endpoint exists. Its filter searches the 100 workflows `GET /workflows` returns by default, and says so when a full list has no match. On narrow Connections views, the primary action stacks
 inside the card. The inventory is a virtualized table (name, type, health, used
 by, last used, expiry, owner) that scrolls sideways on its own, with Rotate and
 Revoke pinned to the right edge above phone width. A header counts connections
@@ -511,8 +514,7 @@ as the usage rows behind it, so an older use reads as none in 30 days, not never
 The API has no rotation timestamp (`updated_at` also moves on expiry edits), so
 the header has no not-rotated count. Create, Rotate and Revoke load together as
 one lazy chunk on first open; the first requested dialog wins while it loads, and
-the trigger keeps focus until the dialog takes it. The overview no longer presents a credential-only count as if
-it represented every connection type.
+the trigger keeps focus until the dialog takes it.
 
 Rotate and Revoke share `AffectedWorkflowList`. Revoke reads
 `referencingWorkflowIds` from a fresh `GET /credentials/health` when its dialog

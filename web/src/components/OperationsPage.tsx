@@ -1,35 +1,22 @@
 /**
- * Settings workspace shell with a searchable index, focused sections, and an
- * active-only content column.
+ * Settings shell: one section bar above an active-only content column.
  *
  * Inactive sections do not render, so their self-fetching cards stay dormant.
- * The index exposes current posture first and routes operators to one focused
- * configuration area instead of presenting a wall of forms.
  *
- * The active sub-tab is spelled in the route (`#/operations/<section>`) and
+ * The active section is spelled in the route (`#/operations/<section>`) and
  * mirrored to localStorage under `janusly:operations:section` so the operator
- * lands where they left off. A defensive `isSection()` guard collapses unknown
- * values back to `overview`.
+ * lands where they left off. An unknown or closed section falls back to the
+ * first one the viewer may open.
  *
  * Wired into `RightPanel.tsx` for the `'operations'` tab — this shell owns
  * the mounted settings experience.
  */
 
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import {
-  BrainCircuit,
-  Bot,
-  Building2,
-  ChartNoAxesCombined,
-  LayoutGrid,
-  Plug,
-  RefreshCw,
-  ServerCog,
-  ShieldCheck,
-} from 'lucide-react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { api, contractApi, isForbiddenApiError } from '../api'
 import { onRouteChange } from '../lib/route'
-import { canOpenSettingsSection } from '../settings-sections'
+import { canOpenSettingsSection, firstOpenSettingsSection } from '../settings-sections'
+import { canOpenTab } from '../tab-permissions'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab, AiHealth } from '../types'
 import {
@@ -40,7 +27,7 @@ import {
 } from './QueueLagChip'
 import { AiRuntimeStatusCard } from './AiRuntimeStatusCard'
 import { SettingsInfrastructureSection, type WorkerFleet } from './SettingsInfrastructureSection'
-import { SettingsOverview } from './SettingsOverview'
+import { SettingsSectionBar, type SectionDots } from './SettingsSectionBar'
 import { SettingsUsageSection } from './SettingsUsageSection'
 import {
   parseRecoveryMetrics,
@@ -51,7 +38,6 @@ import {
   isOpsSection as isSection,
   loadStoredOpsSection as loadStoredSection,
   persistOpsSection as persistSection,
-  requestOperationsSection,
   type OpsSection,
 } from './operations-section-bus'
 import { tRecoveryMetricRationale, useT } from '../i18n'
@@ -100,9 +86,6 @@ type HealthPayload = {
   rateLimiter?: RateLimiterHealth
 }
 
-
-/** Why a rail section carries an attention dot; no entry means no dot. */
-type DotReasons = Partial<Record<OpsSection, string>>
 
 type QueueSignalState = {
   workflow: QueueHealth | null
@@ -154,11 +137,10 @@ export function OperationsPage({
   const [queueSignal, setQueueSignal] = useState<QueueSignalState | undefined>(undefined)
   const [queueCheckedAt, setQueueCheckedAt] = useState<number | null>(null)
   const [workerFleet, setWorkerFleet] = useState<WorkerFleet | null>(null)
-  const [section, setSection] = useState<OpsSection>(() => loadStoredSection())
-  const effectiveSection = canOpenSettingsSection(section, permissions)
+  const [section, setSection] = useState<OpsSection | null>(() => loadStoredSection())
+  const effectiveSection = section && canOpenSettingsSection(section, permissions)
     ? section
-    : RAIL_ITEMS.find((item) => canOpenSettingsSection(item.section, permissions))?.section
-      ?? 'overview'
+    : firstOpenSettingsSection(permissions)
 
   useEffect(() => {
     if (section !== effectiveSection) setSection(effectiveSection)
@@ -166,7 +148,7 @@ export function OperationsPage({
 
   // Persist on every section change. Tiny write — no debounce needed.
   useEffect(() => {
-    persistSection(effectiveSection)
+    if (effectiveSection) persistSection(effectiveSection)
   }, [effectiveSection])
 
   // The URL owns the open pane: a typed link, Back and in-app requests all land
@@ -177,7 +159,7 @@ export function OperationsPage({
       setSection(route.opsSection)
       return
     }
-    persistSection(effectiveSection)
+    if (effectiveSection) persistSection(effectiveSection)
   }), [effectiveSection, permissions])
 
   useEffect(() => {
@@ -291,7 +273,6 @@ export function OperationsPage({
   const usageReason = operational ? unhealthyReason([operational.costThisWindow]) : ''
   const queueHealth = queueSignal?.workflow
   const maintenanceQueueHealth = queueSignal?.maintenance
-  const queued = (queueHealth?.waiting ?? 0) + (maintenanceQueueHealth?.waiting ?? 0)
 
   const infrastructureIssues = [
     rateLimiterHealth && !rateLimiterHealth.healthy
@@ -304,8 +285,7 @@ export function OperationsPage({
   // Dot-badge derivation is intentionally limited to page-level signals.
   // Reading child-card health here would force those cards to fetch while
   // inactive, which would break the lazy-mount traffic reduction.
-  const dotReasons: DotReasons = {
-    overview: [reliabilityReason, usageReason].filter(Boolean).join(' '),
+  const dotReasons: SectionDots = {
     reliability: reliabilityReason,
     usage: usageReason,
     infrastructure: infrastructureIssues,
@@ -315,172 +295,50 @@ export function OperationsPage({
         })
       : '',
   }
-  // A malformed payload parses to a neutral metric with a null value: no line, not "no usage".
-  const usageStatus = !metrics || metrics.costThisWindow.value === null
-    ? null
-    : metrics.costThisWindow.providers.length === 0
-      ? t('operations.status.usageNone', { days: metrics.windowDays })
-      : t('operations.status.usage', { cost: metrics.costThisWindow.display, days: metrics.windowDays })
-  const infrastructureStatus = infrastructureIssues
-    || (queueHealth === undefined
-      ? null
-      : queued > 0
-        ? t('operations.status.queued', { count: queued })
-        : t('operations.status.queuesClear'))
-
   return (
-    <div className="we-operations-page">
-      <OperationsHeader
-        windowDays={metrics?.windowDays ?? 30}
-        error={error}
-      />
-      <div className="we-operations-page__body">
-        <OperationsRail section={effectiveSection} onChange={requestOperationsSection} dotReasons={dotReasons} permissions={permissions} />
-        <div className="we-operations-page__content" data-section={effectiveSection}>
-          {effectiveSection !== 'overview' && (
-            <header className="we-card__header">
-              <h3>{t(`operations.section.${effectiveSection}.label`)}</h3>
-            </header>
+    <div>
+      <h2 className="we-sr-only">{t('operations.title')}</h2>
+      <SettingsSectionBar active={effectiveSection} permissions={permissions} dots={dotReasons} />
+      <div className="we-operations-page__content" data-section={effectiveSection ?? undefined}>
+        {error && (
+          <section className="we-card">
+            <p className="helper-text">{t('operations.metricsUnavailable', { detail: error })}</p>
+          </section>
+        )}
+        <Suspense fallback={<p className="helper-text" role="status">{t('common.working')}</p>}>
+          {effectiveSection === 'reliability' && <ReliabilitySection permissions={permissions} />}
+          {effectiveSection === 'organization' && <OrganizationSection permissions={permissions} />}
+          {effectiveSection === 'integrations' && (
+            <ConnectionsSection permissions={permissions} onOpenTab={onOpenTab} />
           )}
-          <Suspense fallback={<p className="helper-text" role="status">{t('common.working')}</p>}>
-            {effectiveSection === 'overview' && (
-              <SettingsOverview
-                permissions={permissions}
-                aiHealth={aiHealth}
-                usageStatus={usageStatus}
-                infrastructureStatus={infrastructureStatus}
-                onOpenSection={requestOperationsSection}
-                onOpenTab={onOpenTab}
-              />
-            )}
-            {effectiveSection === 'reliability' && <ReliabilitySection permissions={permissions} />}
-            {effectiveSection === 'organization' && <OrganizationSection permissions={permissions} />}
-            {effectiveSection === 'integrations' && (
-              <ConnectionsSection permissions={permissions} onOpenTab={onOpenTab} />
-            )}
-            {effectiveSection === 'access' && <AccessSection permissions={permissions} />}
-            {effectiveSection === 'agents' && <AgentsSection permissions={permissions} />}
-            {effectiveSection === 'ai' && <AiSection permissions={permissions} aiHealth={aiHealth} />}
-            {effectiveSection === 'usage' && (
-              <SettingsUsageSection
-                cost={metrics && metrics.costThisWindow}
-                windowDays={metrics?.windowDays ?? 30}
-                onOpenCostSteps={hasPermission(permissions, 'recovery.read') && hasPermission(permissions, 'runs.read')
-                  ? () => onOpenTab('reports')
-                  : undefined}
-              />
-            )}
-            {effectiveSection === 'infrastructure' && (
-              <SettingsInfrastructureSection
-                rateLimiterHealth={rateLimiterHealth}
-                queueHealth={queueHealth}
-                maintenanceQueueHealth={maintenanceQueueHealth}
-                queueCheckedAt={queueCheckedAt}
-                queueUnavailableReason={queueSignal?.workflowUnavailableReason}
-                maintenanceQueueUnavailableReason={queueSignal?.maintenanceUnavailableReason}
-                workerFleet={workerFleet}
-              />
-            )}
-          </Suspense>
-        </div>
+          {effectiveSection === 'access' && <AccessSection permissions={permissions} onOpenTab={onOpenTab} />}
+          {effectiveSection === 'agents' && <AgentsSection permissions={permissions} />}
+          {effectiveSection === 'ai' && <AiSection permissions={permissions} aiHealth={aiHealth} />}
+          {effectiveSection === 'usage' && (
+            <SettingsUsageSection
+              cost={metrics && metrics.costThisWindow}
+              windowDays={metrics?.windowDays ?? 30}
+              onOpenCostSteps={hasPermission(permissions, 'recovery.read') && hasPermission(permissions, 'runs.read')
+                ? () => onOpenTab('reports')
+                : undefined}
+            />
+          )}
+          {effectiveSection === 'infrastructure' && (
+            <SettingsInfrastructureSection
+              rateLimiterHealth={rateLimiterHealth}
+              queueHealth={queueHealth}
+              maintenanceQueueHealth={maintenanceQueueHealth}
+              queueCheckedAt={queueCheckedAt}
+              queueUnavailableReason={queueSignal?.workflowUnavailableReason}
+              maintenanceQueueUnavailableReason={queueSignal?.maintenanceUnavailableReason}
+              workerFleet={workerFleet}
+            />
+          )}
+        </Suspense>
       </div>
     </div>
   )
 }
-function OperationsHeader({
-  windowDays,
-  error,
-}: {
-  windowDays: number
-  error: string | null
-}) {
-  const { t } = useT()
-  return (
-    <header className="we-operations-header">
-      <h2 className="we-sr-only">{t('operations.title')}</h2>
-      <p className="we-operations-header__intro">{t('operations.intro', { days: windowDays })}</p>
-
-      {error && (
-        <section className="we-card">
-          <p className="helper-text">{t('operations.metricsUnavailable', { detail: error })}</p>
-        </section>
-      )}
-
-    </header>
-  )
-}
-
-const RAIL_ITEMS: Array<{ section: OpsSection; icon: ReactNode }> = [
-  { section: 'overview', icon: <LayoutGrid size={14} aria-hidden="true" /> },
-  { section: 'organization', icon: <Building2 size={14} aria-hidden="true" /> },
-  { section: 'access', icon: <ShieldCheck size={14} aria-hidden="true" /> },
-  { section: 'agents', icon: <Bot size={14} aria-hidden="true" /> },
-  { section: 'integrations', icon: <Plug size={14} aria-hidden="true" /> },
-  { section: 'ai', icon: <BrainCircuit size={14} aria-hidden="true" /> },
-  { section: 'reliability', icon: <RefreshCw size={14} aria-hidden="true" /> },
-  { section: 'usage', icon: <ChartNoAxesCombined size={14} aria-hidden="true" /> },
-  { section: 'infrastructure', icon: <ServerCog size={14} aria-hidden="true" /> },
-]
-
-function OperationsRail({
-  section,
-  onChange,
-  dotReasons,
-  permissions,
-}: {
-  section: OpsSection
-  onChange: (next: OpsSection) => void
-  dotReasons: DotReasons
-  permissions?: readonly string[]
-}) {
-  const { t } = useT()
-  const visibleItems = RAIL_ITEMS.filter(({ section: candidate }) =>
-    canOpenSettingsSection(candidate, permissions))
-
-  return (
-    <nav
-      className="we-operations-rail"
-      aria-label={t('operations.section.railLabel')}
-      data-testid="operations-rail"
-    >
-      <ul>
-        {visibleItems.map((item) => {
-          const isActive = item.section === section
-          const dotReason = dotReasons[item.section]
-          return (
-            <li key={item.section}>
-              <button
-                type="button"
-                className="we-operations-rail__tab"
-                aria-current={isActive ? 'page' : undefined}
-                data-active={isActive ? 'true' : undefined}
-                data-section={item.section}
-                data-testid={`operations-rail-tab-${item.section}`}
-                title={dotReason || undefined}
-                onClick={() => onChange(item.section)}
-              >
-                <span className="we-operations-rail__icon" aria-hidden="true">{item.icon}</span>
-                <span className="we-operations-rail__label">
-                  {t(`operations.section.${item.section}.label`)}
-                </span>
-                {dotReason && (
-                  <span
-                    className="we-operations-rail__dot"
-                    data-severity={item.section === 'ai' ? 'danger' : 'warning'}
-                    data-testid={`operations-rail-dot-${item.section}`}
-                    role="img"
-                    aria-label={dotReason}
-                  />
-                )}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-    </nav>
-  )
-}
-
 function ReliabilitySection({ permissions }: { permissions?: readonly string[] }) {
   return (
     <>
@@ -496,9 +354,30 @@ function ReliabilitySection({ permissions }: { permissions?: readonly string[] }
   )
 }
 
-function AccessSection({ permissions }: { permissions?: readonly string[] }) {
+/** A settings page with its own route, opened from the section it belongs to. */
+function PageEntry({ tab, permissions, onOpenTab }: {
+  tab: 'credentials' | 'members' | 'marketplace'
+  permissions?: readonly string[]
+  onOpenTab: (tab: ActiveTab) => void
+}) {
+  const { t } = useT()
+  if (permissions && !canOpenTab(tab, permissions)) return null
+  return (
+    <section className="we-card" data-testid={`settings-entry-${tab}`}>
+      <div className="we-card__header">
+        <p className="helper-text">{t(`workspace.section.${tab}.helper`)}</p>
+        <Button size="sm" onClick={() => onOpenTab(tab)}>
+          {t('palette.group.open')} {t(`workspace.section.${tab}.label`)}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+function AccessSection({ permissions, onOpenTab }: { permissions?: readonly string[]; onOpenTab: (tab: ActiveTab) => void }) {
   return (
     <>
+      <PageEntry tab="members" permissions={permissions} onOpenTab={onOpenTab} />
       {hasPermission(permissions, 'org.config.write') && <AuthPolicySettingsPanel />}
       {hasPermission(permissions, 'members.read') && (
         <ScimDirectorySettingsPanel
@@ -546,19 +425,9 @@ function ConnectionsSection({
   permissions?: readonly string[]
   onOpenTab: (tab: ActiveTab) => void
 }) {
-  const { t } = useT()
   return (
     <>
-      {hasPermission(permissions, 'credentials.read') && (
-        <section className="we-card">
-          <div className="we-card__header">
-            <p className="helper-text">{t('workspace.section.credentials.helper')}</p>
-            <Button size="sm" onClick={() => onOpenTab('credentials')}>
-              {t('palette.group.open')} {t('workspace.section.credentials.label')}
-            </Button>
-          </div>
-        </section>
-      )}
+      <PageEntry tab="credentials" permissions={permissions} onOpenTab={onOpenTab} />
       {hasPermission(permissions, 'external-runtimes.read') && (
         <ExternalRuntimePanel canWrite={hasPermission(permissions, 'external-runtimes.write')} />
       )}
@@ -566,6 +435,7 @@ function ConnectionsSection({
       {hasPermission(permissions, 'mcp.connections.read') && (
         <McpConnectionsPanel canWrite={hasPermission(permissions, 'mcp.connections.write')} />
       )}
+      <PageEntry tab="marketplace" permissions={permissions} onOpenTab={onOpenTab} />
     </>
   )
 }

@@ -215,15 +215,25 @@ describe('<RightPanel /> recovery task space', () => {
     expect(screen.queryAllByTestId('pack-connect-p-c')).toHaveLength(connects ? 1 : 0)
   })
 
-  it('filters contextual sections with the same effective permissions as global navigation', () => {
-    render(<RightPanel {...props({
-      tab: 'credentials',
-      permissions: ['credentials.read'],
-    })} />)
+  it.each([
+    ['credentials', ['credentials.read'], 'integrations', ['integrations']],
+    ['marketplace', ['workflows.read', 'recovery.read'], 'integrations', ['organization', 'ai', 'usage', 'infrastructure']],
+    ['members', ['members.read', 'recovery.read'], 'access', ['organization', 'access', 'ai', 'usage', 'infrastructure']],
+  ] as const)('shows %s under the Settings section bar, its section filled, with only the sections the viewer may open', async (tab, permissions, active, sections) => {
+    render(<RightPanel {...props({ tab, permissions: [...permissions] })} />)
 
-    const sectionNav = screen.getByTestId('workspace-section-nav')
-    expect(within(sectionNav).getAllByRole('button')).toHaveLength(1)
-    expect(within(sectionNav).getByRole('button', { name: /^Connections$/ }))
-      .toHaveAttribute('aria-current', 'page')
+    const bar = await screen.findByTestId('settings-section-bar')
+    expect(screen.queryByTestId('workspace-section-nav')).toBeNull()
+    expect(within(bar).getAllByRole('button').map((button) => button.dataset.section)).toEqual(sections)
+    const current = within(bar).queryByRole('button', { current: 'page' })
+    if ((sections as readonly string[]).includes(active)) expect(current).toHaveAttribute('data-section', active)
+    else expect(current).toBeNull()
+  })
+
+  it('opens a section from the bar through its route', async () => {
+    render(<RightPanel {...props({ tab: 'credentials', permissions: ['credentials.read', 'members.read'] })} />)
+
+    fireEvent.click(await screen.findByTestId('settings-section-access'))
+    expect(window.location.hash).toBe('#/operations/access')
   })
 })
