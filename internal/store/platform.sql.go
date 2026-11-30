@@ -200,7 +200,7 @@ func (q *Queries) CompleteWeeklyDigest(ctx context.Context, arg CompleteWeeklyDi
 }
 
 const countAuditAICalls = `-- name: CountAuditAICalls :one
-SELECT count(*) FILTER (WHERE action <> 'ai.generation.candidates_backoff')::int AS calls,
+SELECT count(*) FILTER (WHERE action NOT IN ('ai.generation.candidates_backoff', 'ai.workflow.proposal_guarded'))::int AS calls,
   count(*) FILTER (WHERE action = 'ai.workflow.proposal_guarded')::int AS refused
 FROM audit_logs
 WHERE org_id = $1 AND action LIKE $2::text || '%' AND created_at >= $3 AND created_at < $4
@@ -219,8 +219,8 @@ type CountAuditAICallsRow struct {
 }
 
 // Janusly AI's requests in a window. It only proposes, so it has no writes; a
-// proposal the server guarded is a refusal, and a backoff row annotates a
-// request already counted.
+// proposal the server guarded is a refusal. Guard and backoff rows annotate a
+// generation already counted.
 func (q *Queries) CountAuditAICalls(ctx context.Context, arg CountAuditAICallsParams) (CountAuditAICallsRow, error) {
 	row := q.db.QueryRow(ctx, countAuditAICalls,
 		arg.OrgID,
@@ -591,8 +591,8 @@ func (q *Queries) InsertAlertPolicy(ctx context.Context, arg InsertAlertPolicyPa
 }
 
 const insertAuditLogRow = `-- name: InsertAuditLogRow :exec
-INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, date_trunc('milliseconds', now()))
 `
 
 type InsertAuditLogRowParams struct {
@@ -605,6 +605,7 @@ type InsertAuditLogRowParams struct {
 	Metadata   json.RawMessage
 }
 
+// Milliseconds, like audit.Writer: the trail cursor carries no finer time.
 func (q *Queries) InsertAuditLogRow(ctx context.Context, arg InsertAuditLogRowParams) error {
 	_, err := q.db.Exec(ctx, insertAuditLogRow,
 		arg.ID,
@@ -1304,7 +1305,7 @@ func (q *Queries) PurgeExpiredSoftDeletedWorkflowsForOrg(ctx context.Context, ar
 const queryAuditLogs = `-- name: QueryAuditLogs :many
 SELECT id, org_id, user_id, action, target_type, target_id, metadata, created_at, hold_until FROM audit_logs
 WHERE org_id = $1
-  AND ($2::text IS NULL OR action LIKE $2 || '%')
+  AND ($2::text IS NULL OR action LIKE replace(replace(replace($2, '\', '\\'), '%', '\%'), '_', '\_') || '%')
   AND ($3::text IS NULL OR user_id = $3)
   AND ($4::timestamptz IS NULL OR created_at >= $4)
   AND (created_at < $5

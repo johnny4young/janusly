@@ -79,7 +79,7 @@ SELECT value_json FROM org_configs WHERE org_id = $1 AND key = $2;
 -- name: QueryAuditLogs :many
 SELECT * FROM audit_logs
 WHERE org_id = $1
-  AND (sqlc.narg(action_prefix)::text IS NULL OR action LIKE sqlc.narg(action_prefix) || '%')
+  AND (sqlc.narg(action_prefix)::text IS NULL OR action LIKE replace(replace(replace(sqlc.narg(action_prefix), '\', '\\'), '%', '\%'), '_', '\_') || '%')
   AND (sqlc.narg(actor)::text IS NULL OR user_id = sqlc.narg(actor))
   AND (sqlc.narg(since)::timestamptz IS NULL OR created_at >= sqlc.narg(since))
   AND (created_at < @before_created_at
@@ -98,10 +98,10 @@ WHERE org_id = @org_id AND user_id = @actor::text AND action = 'mcp.tool.invoked
   AND created_at >= @since AND created_at < @until;
 
 -- Janusly AI's requests in a window. It only proposes, so it has no writes; a
--- proposal the server guarded is a refusal, and a backoff row annotates a
--- request already counted.
+-- proposal the server guarded is a refusal. Guard and backoff rows annotate a
+-- generation already counted.
 -- name: CountAuditAICalls :one
-SELECT count(*) FILTER (WHERE action <> 'ai.generation.candidates_backoff')::int AS calls,
+SELECT count(*) FILTER (WHERE action NOT IN ('ai.generation.candidates_backoff', 'ai.workflow.proposal_guarded'))::int AS calls,
   count(*) FILTER (WHERE action = 'ai.workflow.proposal_guarded')::int AS refused
 FROM audit_logs
 WHERE org_id = @org_id AND action LIKE @action_prefix::text || '%' AND created_at >= @since AND created_at < @until;
@@ -286,9 +286,10 @@ FROM bucketed
 GROUP BY aggregated, provider, model
 ORDER BY aggregated, usd DESC, tokens DESC, provider, model;
 
+-- Milliseconds, like audit.Writer: the trail cursor carries no finer time.
 -- name: InsertAuditLogRow :exec
-INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, date_trunc('milliseconds', now()));
 
 -- name: TripWorkflowCircuitBreaker :execrows
 UPDATE workflows SET status = 'paused_circuit_breaker', paused_reason = sqlc.arg(reason)

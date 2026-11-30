@@ -10,6 +10,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/store"
 )
 
 // The audit-trail reader: keyset pages reassemble the exact trail with no
@@ -122,6 +123,8 @@ func TestAuditTrailActorWindowAndActivity(t *testing.T) {
 	seed("agent:c1", "workflow.saved", time.Hour, `{}`)
 	seed("agent:c2", "mcp.tool.invoked", time.Hour, `{"write": false, "allowed": false}`)
 	seed("api-tester", "ai.workflow.generated", time.Hour, `{}`)
+	// A guarded proposal annotates the generation it guarded.
+	seed("api-tester", "ai.workflow.generated", 2*time.Hour, `{}`)
 	seed("api-tester", "ai.workflow.proposal_guarded", 2*time.Hour, `{}`)
 	seed("api-tester", "ai.generation.candidates_backoff", 2*time.Hour, `{}`)
 	seed("api-tester", "ai.run.explained", 26*time.Hour, `{}`)
@@ -142,9 +145,12 @@ func TestAuditTrailActorWindowAndActivity(t *testing.T) {
 		"/audit?actor=agent:c1&until=" + iso(90*time.Minute):                                 3,
 		"/audit?actor=agent:c1&since=" + iso(24*time.Hour) + "&until=" + iso(90*time.Minute): 2,
 		"/audit?actor=agent:c1&action=workflow.":                                             1,
-		"/audit?actor=ai:janusly":                                                            4,
-		"/audit?actor=ai:janusly&action=ai.workflow":                                         2,
-		"/audit?actor=ai:janusly&action=a":                                                   4,
+		"/audit?actor=ai:janusly":                                                            5,
+		"/audit?actor=ai:janusly&action=ai.workflow":                                         3,
+		"/audit?actor=ai:janusly&action=a":                                                   5,
+		"/audit?actor=ai:janusly&action=ai_":                                                 0,
+		"/audit?action=ai_":                                                                  0,
+		"/audit?action=ai.workflow.":                                                         3,
 		"/audit?actor=ai:janusly&action=org":                                                 0,
 		"/audit?actor=nobody":                                                                0,
 	} {
@@ -202,5 +208,25 @@ func TestAuditTrailActorWindowAndActivity(t *testing.T) {
 		if denied := h.callWithHeaders("GET", path, nil, "", map[string]string{"x-user-id": "u-act-viewer"}); denied.status != 403 {
 			t.Fatalf("viewer must not read %s: %d", path, denied.status)
 		}
+	}
+}
+
+// The trail cursor is millisecond precision, so every writer stamps
+// milliseconds; a microsecond row could fall between two cursors.
+func TestAuditRowsStampMilliseconds(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	q := store.New(pool)
+	for i := range 20 {
+		if err := q.InsertAuditLogRow(t.Context(), store.InsertAuditLogRowParams{
+			ID: fmt.Sprintf("ms-%s-%d", h.org, i), OrgID: h.org, Action: "credential.created",
+		}); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	var sub int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_logs
+		WHERE org_id = $1 AND created_at <> date_trunc('milliseconds', created_at)`, h.org).Scan(&sub); err != nil || sub != 0 {
+		t.Fatalf("rows below a millisecond: %d %v", sub, err)
 	}
 }
