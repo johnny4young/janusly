@@ -1,0 +1,154 @@
+---
+import { t, type Locale } from '../lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = t(locale);
+const w = copy.workflows;
+---
+
+<section id="workflows" class="section g2 g2m ground-surface" aria-labelledby="workflows-heading">
+  <div class="wrap">
+    <div class="group wf-band">
+      <div class="section-head">
+        <h2 id="workflows-heading">{w.title}</h2>
+      </div>
+      <div class="grid grid--middle">
+        <article class="card card--row card--open wf-card span-6">
+          <div class="panel ui ui-preview wf-panel">
+            <div class="wf-ui">
+              <div class="wf-ui__head">
+                <span class="wf-ui__head-id">
+                  <img class="ic ic-16" src="/assets/icons/ui-bot.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+                  <span>{w.design.uiBadge}</span>
+                </span>
+                <span class="wf-badge">{w.design.uiStatus}</span>
+              </div>
+              <div class="wf-box">
+                <p class="wf-prompt">{w.design.uiPrompt}</p>
+                <div class="wf-chain" aria-hidden="true">
+                  {w.design.uiNodes.map((node, i) => (
+                    <>
+                      <span class="wf-node">{node}</span>
+                      {i < w.design.uiNodes.length - 1 && <span>-&gt;</span>}
+                    </>
+                  ))}
+                </div>
+              </div>
+              <div class="wf-foot">
+                <span>{w.design.uiMeta}</span>
+                <span class="wf-badge wf-badge--accent">{w.design.uiAction}</span>
+              </div>
+            </div>
+          </div>
+          <div class="card__body">
+            <h3>{w.design.title}</h3>
+            <p>{w.design.body}</p>
+          </div>
+        </article>
+
+        <article class="card card--row card--open wf-card span-6">
+          <div class="panel ui ui-preview wf-panel">
+            <div class="wf-ui">
+              <div class="wf-ui__head">
+                <span class="wf-ui__head-id">
+                  <img class="ic ic-16" src="/assets/icons/postgres.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+                  <span>{w.run.uiBadge}</span>
+                </span>
+                <span class="wf-badge wf-badge--accent">{w.run.uiStatus}</span>
+              </div>
+              <div class="wf-box">
+                {w.run.uiRows.map((row) => (
+                  <div class="wf-row">
+                    <span class="wf-mono">{row.step}</span>
+                    <span class="wf-badge">{row.state}</span>
+                  </div>
+                ))}
+              </div>
+              <div class="wf-foot">
+                <span>{w.run.uiMeta}</span>
+              </div>
+            </div>
+          </div>
+          <div class="card__body">
+            <h3>{w.run.title}</h3>
+            <p>{w.run.body}</p>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="group wf-band">
+      <div class="grid grid--middle">
+        <article class="card card--row card--open wf-card span-6">
+          <div class="panel ui ui-preview wf-panel">
+            <div class="wf-ui">
+              <div class="wf-ui__head">
+                <span class="wf-ui__head-id">
+                  <img class="ic ic-16" src="/assets/icons/pagerduty.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+                  <span>{w.recover.uiBadge}</span>
+                </span>
+                <span class="wf-badge wf-badge--ok">{w.recover.uiStatus}</span>
+              </div>
+              <div class="wf-box">
+                <div class="wf-row">
+                  <span class="wf-mono">{w.recover.uiCluster}</span>
+                </div>
+                <div class="wf-row">
+                  <span class="wf-ui__head-id">
+                    <img class="ic ic-16" src="/assets/icons/ui-shield-check.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+                    <span>{w.recover.uiCheck}</span>
+                  </span>
+                </div>
+              </div>
+              <div class="wf-foot">
+                <span>{w.recover.uiMeta}</span>
+              </div>
+            </div>
+          </div>
+          <div class="card__body">
+            <h3>{w.recover.title}</h3>
+            <p>{w.recover.body}</p>
+          </div>
+        </article>
+
+        <article class="card card--row card--open wf-card span-6">
+          <div class="panel ui ui-preview wf-panel">
+            <div class="wf-ui">
+              <div class="wf-ui__head">
+                <span class="wf-ui__head-id">
+                  <img class="ic ic-16" src="/assets/icons/opentelemetry.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
+                  <span>{w.operate.uiBadge}</span>
+                </span>
+                <span class="wf-switch" aria-hidden="true">
+                  <span class="wf-switch__knob"></span>
+                </span>
+              </div>
+              <div class="wf-box">
+                {w.operate.uiRows.map((row) => (
+                  <div class="wf-row">
+                    <span>{row.control}</span>
+                    <span class="wf-mono">{row.value}</span>
+                  </div>
+                ))}
+              </div>
+              <div class="wf-foot">
+                <span>{w.operate.uiMeta}</span>
+              </div>
+            </div>
+          </div>
+          <div class="card__body">
+            <h3>{w.operate.title}</h3>
+            <p>{w.operate.body}</p>
+          </div>
+        </article>
+      </div>
+      <div class="wf-cta">
+        <a class="link" href="#product">{copy.common.compareSurfaces}</a>
+      </div>
+    </div>
+  </div>
+</section>
