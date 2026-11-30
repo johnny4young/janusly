@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A run's Timeline draws one lane per actor on a time axis: the system, each
+  agent step, People, agents watching through MCP and Janusly AI, with a
+  labelled now-line on a live run. A write step that waits for a person shows
+  an amber "asks to write" that links to the waiting pill and its deadline
+  ring in the People lane; the pill opens the decision. Test and validation
+  runs are hatched and say "would ask a person". The Agents tab folds into
+  these lanes, and a new Steps tab lists each step with who ran it, its
+  attempts, how long it took and its status.
+
 - Every run event names who wrote it: the person who started, answered,
   decided, cancelled or redrove the run, the agent client or service token
   behind an API or MCP call, the agent step for its own events, or the system.

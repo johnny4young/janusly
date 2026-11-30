@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatRunCost, laneStepLabel, liveElapsedMs, projectAgentLanes, projectRunMapOverlays, type RunMap, type RunMapSnapshot } from './run-map'
+import { agentStepName, formatRunCost, isAgentStepType, laneStepLabel, liveElapsedMs, projectAgentLanes, projectRunMapOverlays, type RunMap, type RunMapSnapshot } from './run-map'
 import type { RunNode } from './types'
 
 type MapNode = RunMap['nodes'][number]
@@ -134,5 +134,21 @@ describe('formatRunCost', () => {
   it('keeps two significant digits for small costs without rounding away dollars', () => {
     expect(formatRunCost(0.0125, 'en')).toBe('$0.013')
     expect(formatRunCost(1234.56, 'en')).toBe('$1,234.56')
+  })
+})
+
+describe('agent step helpers', () => {
+  it('knows agent steps and names a single agent from its lane', () => {
+    expect([isAgentStepType('agent'), isAgentStepType('multi_agent'), isAgentStepType('tool'), isAgentStepType(undefined)]).toEqual([true, true, false, false])
+    const map = {
+      run: { id: 'r', status: 'running', workflowVersionId: 'v', parentRunId: null }, nodes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+      lanes: [
+        { nodeId: 'triage', kind: 'agent', truncated: false, steps: [{ type: 'agent.step.started', at: null }, { type: 'agent.started', at: null, name: 'triage-agent' }] },
+        { nodeId: 'crew', kind: 'multi_agent', truncated: false, steps: [{ type: 'multi_agent.agent.started', at: null, name: 'Analyst' }] },
+      ],
+    } satisfies RunMap
+    expect(agentStepName(map, 'triage')).toBe('triage-agent')
+    expect(agentStepName(map, 'crew')).toBeNull()
+    expect(agentStepName(null, 'triage')).toBeNull()
   })
 })

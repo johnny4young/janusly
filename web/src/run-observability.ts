@@ -130,6 +130,13 @@ export type ToolApprovalDecision = {
 }
 
 /** The exact call an approver decides on; null unless every binding field is present. */
+const PERSON_WAITS = new Set<RunWaitKind>(['approval', 'tool_approval', 'human_form'])
+
+/** The step waits for a person's approval or answer, not a timer, webhook or child run. */
+export function waitsForPerson(node: RunNode): boolean {
+  return node.status === 'waiting' && PERSON_WAITS.has(getRunWaitingInfo(node).kind)
+}
+
 export function getToolApprovalRequest(node: RunNode): ToolApprovalRequest | null {
   const waiting = asObject(asObject(node.stateJson)?.waiting)
   if (waiting?.kind !== 'tool_approval') return null

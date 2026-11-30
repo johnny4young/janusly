@@ -510,8 +510,9 @@ What exists: `RunObservationWorkspace` overlays the run map on a read-only
 canvas built from the run's snapshot; the editor canvas shows the same facts,
 without actions, for the open run of the workflow on screen; the run stream
 (`GET /runs/{runId}/stream`) pages by commit-ordered sequence with
-`Last-Event-ID` resume and LISTEN/NOTIFY wake-ups; the Agents tab draws a lane
-per `agent` and `multi_agent` step from the map; cost lives in `usage_events`
+`Last-Event-ID` resume and LISTEN/NOTIFY wake-ups; the run's Timeline tab draws a lane
+per `agent` and `multi_agent` step from the map, beside the system, people,
+watching agents and Janusly AI; cost lives in `usage_events`
 with the node id in metadata.
 
 ### Run map
@@ -557,7 +558,7 @@ the versioned contract (`/v1/runs/{runId}/map`, `/v1/needs-you`,
 `/v1/needs-you/tool-approvals/{approvalId}`). A lane step carries only its type, time and the string or
 integer fields `tool`, `status`, `agent` (a crew agent's `name`) and
 `iteration`. A lane keeps its latest 200 events; `truncated` says it dropped
-older ones, and the Agents tab says so.
+older ones, and the Timeline's agent activity says so.
 
 Each map node carries a `writeLease` when the step can write once per
 execution (a write-side `tool` or `http` step, an `mcp_tool` step, or an agent
@@ -592,10 +593,10 @@ approval step resumes through `POST /resume` (there is no reject route for an
 approval step), and a form opens the existing form dialog bound to the
 step's resume token: the dialog closes when the step stops waiting or its
 token changes, and never reopens by itself. Rerun uses the
-existing preview and side-effect acknowledgement. The Agents tab reads the
-same feed. Not built yet: expanding a child run inline (the node links to
-it), the MCP activity lane, and recovery approvals and publish requests on
-the canvas.
+existing preview and side-effect acknowledgement. The Timeline tab reads the
+same feed and draws a lane per agent client from the run activity. Not built
+yet: expanding a child run inline (the node links to it), and recovery
+approvals and publish requests on the canvas.
 
 - **Agent and subworkflow lanes.** An `agent` or `multi_agent` node expands
   into a lane of its steps and tool calls from its `agent.*` events. A

@@ -141,4 +141,12 @@ describe('projectRunSteps', () => {
 
     expect(steps).toEqual([])
   })
+
+  it('takes a step without a row from its last attempt', () => {
+    const failed = projectRunSteps([event('node.running', 0), event('node.failed', 5)], []).steps[0]
+    const retried = projectRunSteps([event('node.running', 0), event('node.retry', 5)], []).steps[0]
+    const waiting = projectRunSteps([event('node.running', 0), event('node.waiting', 5)], []).steps[0]
+
+    expect([failed?.status, retried?.status, waiting?.status]).toEqual(['failed', 'queued', 'waiting'])
+  })
 })

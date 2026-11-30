@@ -99,6 +99,18 @@ export function formatTokenCount(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale, { notation: 'compact', maximumFractionDigits: 1 })
 }
 
+const AGENT_STEP_TYPES = new Set(['agent', 'multi_agent'])
+
+export function isAgentStepType(type: string | null | undefined): boolean {
+  return AGENT_STEP_TYPES.has(type ?? '')
+}
+
+/** A single agent step's configured name, from its lane; crews have none. */
+export function agentStepName(map: RunMap | null | undefined, nodeId: string): string | null {
+  const lane = map?.lanes.find(candidate => candidate.nodeId === nodeId)
+  return lane?.kind === 'agent' ? lane.steps.find(step => step.name)?.name ?? null : null
+}
+
 /** The step shape run lanes and observed-session lanes share. */
 export type LaneStep = Pick<RunMapLaneStep, 'type' | 'tool' | 'status' | 'agent' | 'name' | 'iteration' | 'index'> & { at?: string | null }
 export type LaneInput = {

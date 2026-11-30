@@ -343,14 +343,31 @@ column headers stay available only to assistive technology.
 
 Opening a run shows one run sheet (`RunWorkspace`). `RunsPanel` owns the header
 (identity, actions, data row) and its dialogs, so they stay available on every
-tab; `RunWorkspace` owns the tabs Overview, Timeline, Events, Agents and Ask and
-lays both out through `renderSheet`. Timeline (`RunStepTimeline`, a lazy chunk)
-projects the loaded events and `run_nodes` rows with `projectRunSteps`: attempts
-grouped by step on one scale, with the row as the authority for the attempt in
-progress. No tab adds a fetch, and changing the run returns to Overview.
-Timeline offers Rerun from this step on finished production runs. `RunWorkspace`
-injects `RerunStepDialog`, which ships with the `RunsPanel` chunk, so the lazy
-timeline does not preload what the panel needs; see `run-model.md`.
+tab; `RunWorkspace` owns the tabs Overview, Timeline, Steps, Events and Ask and
+lays both out through `renderSheet`, and changing the run returns to Overview.
+
+Timeline (`RunActorLanes`, a lazy chunk) draws one lane per actor on a shared
+time axis, projected purely by `src/run-actor-lanes.ts` from the loaded events,
+the `run_nodes` rows, the run map and `GET /v1/runs/{runId}/activity`: the
+system (trigger, steps it ran, and the next pending steps past the now-line),
+each agent step, People, every agent client that acted or watched through MCP,
+and Janusly AI. A live run gets a labelled now-line. A step that waits for a
+person leaves the system lane at its wait: the wait sits in the People lane
+with its deadline ring and decider count and opens Overview, where the
+decision is; a write step's amber "asks to write" pill links to it with a
+dotted line and moves focus to it. Pills that overlap at the current scale
+move right while they fit, then share one pill; a wait, a write request and
+the next steps keep their own. Test and validation runs are hatched and say
+"would ask a person". Agent steps' tool calls stay behind a disclosure under
+the lanes, and observed agent sessions link from the top. Below a 480 px
+container each lane's name sits above its track.
+
+Steps (`RunStepsTable`) lists each step with who ran it, its attempts, how long
+it took (to now while it runs or waits) and its status, from `projectRunSteps`
+with the row as the authority for the attempt in progress. It offers Rerun from
+a step on finished production runs. `RunWorkspace` injects `RerunStepDialog`,
+which ships with the `RunsPanel` chunk, so the lazy table does not preload what
+the panel needs; see `run-model.md`.
 
 The Inspector's Test data section (`NodeTestData`, in the authoring chunk) lists
 the output of the selected step and of every step it reads from, taken from the
@@ -635,11 +652,12 @@ measured operator need.
 
 ## Run map
 
-The run canvas and the Agents tab read `GET /v1/runs/{runId}/map` through
+The run canvas and the Timeline and Steps tabs read `GET /v1/runs/{runId}/map` through
 `contractApi` and its generated guard, sharing one feed per run
 (`src/hooks/useRunMap.ts`; the refetch rules are in
 `docs/architecture/agent-platform.md`). `src/run-map.ts` projects it purely:
-node facts and the decision a step offers, and the agent lanes. Facts render
+node facts and the decision a step offers, and the agent lanes;
+`src/run-actor-lanes.ts` builds the Timeline's actor lanes on top of it. Facts render
 inside `WorkflowStepNode`, so the editor shows them too; actions come from
 `RunMapActionsContext`, which only `RunObservationWorkspace` provides. Each
 action button is named after its step, and focusing one pans an off-screen

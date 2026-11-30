@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 693.5,
+  "artifactGzipKiB": 701.9,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 642.5
+    "maxGzipKiB": 650.7
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -190,6 +190,10 @@
     "WorkflowRolloutPanel.css": 0.4,
     "WorkflowRolloutPanel.js": 2.9,
     "WorkflowSloPanel.js": 1.22,
-    "WorkflowStatusPageCard.js": 1.19
+    "WorkflowStatusPageCard.js": 1.19,
+    "RunActorLanes.js": 5.54,
+    "RunActorLanes.css": 1.71,
+    "RunStepsTable.js": 1.36,
+    "RunStepsTable.css": 0.73
   }
 }
