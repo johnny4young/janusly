@@ -1395,7 +1395,9 @@ CREATE TABLE public.run_events (
     payload jsonb,
     created_at timestamp with time zone DEFAULT now(),
     hold_until timestamp with time zone,
-    seq bigint NOT NULL
+    seq bigint NOT NULL,
+    actor text DEFAULT 'system:engine'::text NOT NULL,
+    CONSTRAINT run_events_actor_check CHECK ((actor <> ''::text))
 );
 
 
@@ -2971,6 +2973,13 @@ CREATE INDEX audit_logs_org_created_id_idx ON public.audit_logs USING btree (org
 
 
 --
+-- Name: audit_logs_org_mcp_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX audit_logs_org_mcp_run_idx ON public.audit_logs USING btree (org_id, ((metadata #>> '{subject,runId}'::text[])), created_at DESC, id DESC) WHERE ((action = 'mcp.tool.invoked'::text) AND ((metadata #>> '{subject,runId}'::text[]) IS NOT NULL));
+
+
+--
 -- Name: audit_logs_org_target_created_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3759,6 +3768,13 @@ CREATE INDEX run_events_run_created_id_idx ON public.run_events USING btree (run
 --
 
 CREATE UNIQUE INDEX run_events_run_seq_idx ON public.run_events USING btree (run_id, seq);
+
+
+--
+-- Name: run_events_write_attempts_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX run_events_write_attempts_idx ON public.run_events USING btree (run_id, node_id, seq) WHERE ((type = 'node.running'::text) OR (type ~~ '%.write.attempted'::text));
 
 
 --

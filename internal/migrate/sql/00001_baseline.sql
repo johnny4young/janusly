@@ -1070,7 +1070,9 @@ CREATE TABLE public.run_events (
     payload jsonb,
     created_at timestamp with time zone DEFAULT now(),
     hold_until timestamp with time zone,
-    seq bigint NOT NULL
+    seq bigint NOT NULL,
+    actor text DEFAULT 'system:engine' NOT NULL,
+    CONSTRAINT run_events_actor_check CHECK (actor <> '')
 );
 
 
@@ -3895,5 +3897,12 @@ CREATE INDEX tool_approval_requests_org_decided_idx ON public.tool_approval_requ
 CREATE INDEX publish_requests_org_decided_idx ON public.publish_requests (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
 CREATE INDEX agent_session_gates_org_decided_idx ON public.agent_session_gates (org_id, decided_at) INCLUDE (decided_by) WHERE decided_at IS NOT NULL;
 CREATE INDEX recovery_approval_grants_org_created_idx ON public.recovery_approval_grants (org_id, created_at) INCLUDE (case_id, case_revision, granted_by);
+
+-- A run's claims and write attempts, for the run map's write leases.
+CREATE INDEX run_events_write_attempts_idx ON public.run_events (run_id, node_id, seq)
+    WHERE type = 'node.running' OR type LIKE '%.write.attempted';
+-- MCP calls that named a run, for the run's own activity read.
+CREATE INDEX audit_logs_org_mcp_run_idx ON public.audit_logs (org_id, (metadata #>> '{subject,runId}'), created_at DESC, id DESC)
+    WHERE action = 'mcp.tool.invoked' AND (metadata #>> '{subject,runId}') IS NOT NULL;
 
 -- +goose StatementEnd

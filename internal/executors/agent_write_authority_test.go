@@ -154,6 +154,7 @@ func TestAgentStableHTTPRequestAndDryRunDenialsTerminateAfterOneStep(t *testing.
 }
 
 func TestAgentAuthorizedWriteAttemptExecutesAtMostOnce(t *testing.T) {
+	attempted := 0
 	registry := tools.NewRegistry()
 	var calls atomic.Int32
 	registry.Register(tools.Definition{
@@ -168,13 +169,19 @@ func TestAgentAuthorizedWriteAttemptExecutesAtMostOnce(t *testing.T) {
 			"planner": "rules", "tool": "test.mutate", "maxSteps": float64(3),
 		},
 		AgentWritesAuthorized: true,
+		Emit: func(eventType string, payload map[string]any) string {
+			if eventType == "agent.write.attempted" && payload["tool"] == "test.mutate" {
+				attempted++
+			}
+			return ""
+		},
 	})
 	if err != nil {
 		t.Fatalf("authorized write: %v", err)
 	}
 	steps := output.(map[string]any)["steps"].([]map[string]any)
-	if calls.Load() != 1 || len(steps) != 1 {
-		t.Fatalf("deterministic write repeated: calls=%d steps=%+v", calls.Load(), steps)
+	if calls.Load() != 1 || len(steps) != 1 || attempted != 1 {
+		t.Fatalf("deterministic write repeated: calls=%d attempted=%d steps=%+v", calls.Load(), attempted, steps)
 	}
 }
 
@@ -195,18 +202,25 @@ func TestParallelMultiAgentSharesOneWriteAttemptBudget(t *testing.T) {
 			"maxSteps": float64(3),
 		}
 	}
+	var attempted atomic.Int32
 	output, err := NewMultiAgentExecutor(registry, nil)(context.Background(), Input{
 		Config: map[string]any{
 			"mode": "parallel", "aggregation": "all",
 			"agents": []any{agent("first"), agent("second")},
 		},
 		AgentWritesAuthorized: true,
+		Emit: func(eventType string, _ map[string]any) string {
+			if strings.HasPrefix(eventType, "multi_agent.agent.") && strings.HasSuffix(eventType, ".write.attempted") {
+				attempted.Add(1)
+			}
+			return ""
+		},
 	})
 	if err != nil {
 		t.Fatalf("parallel crew: %v", err)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("parallel crew dispatched %d writes, want exactly one", calls.Load())
+	if calls.Load() != 1 || attempted.Load() != 1 {
+		t.Fatalf("parallel crew dispatched %d writes and recorded %d attempts, want exactly one", calls.Load(), attempted.Load())
 	}
 	agents := output.(map[string]any)["agents"].([]any)
 	exhausted := 0

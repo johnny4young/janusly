@@ -23,6 +23,7 @@ import (
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/boot"
 	"github.com/johnny4young/janusly/internal/config"
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/mcpclient"
@@ -104,7 +105,7 @@ func run() error {
 	})
 	deps := mcpserver.Deps{
 		Audit:  auditWriter,
-		Engine: eng, Pool: pool, OrgID: org, UserID: "mcp", NewID: uuid.NewString,
+		Engine: eng, Pool: pool, OrgID: org, UserID: domain.StdioOperatorActorID, NewID: uuid.NewString,
 		Permissions: permissions, CatalogSource: mcpclient.New(pool, limiter, auditWriter), Limiter: limiter,
 		Transport: "stdio", WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"), Logger: logger,
 	}

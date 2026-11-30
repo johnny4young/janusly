@@ -72,6 +72,7 @@ func (r iteratorForInsertRunEvents) Values() ([]interface{}, error) {
 		r.rows[0].Type,
 		r.rows[0].Payload,
 		r.rows[0].CreatedAt,
+		r.rows[0].Actor,
 	}, nil
 }
 
@@ -83,7 +84,7 @@ func (r iteratorForInsertRunEvents) Err() error {
 // same columns and payload bytes as InsertRunEventAt, one
 // round trip instead of one per event.
 func (q *Queries) InsertRunEvents(ctx context.Context, arg []InsertRunEventsParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"run_events"}, []string{"id", "run_id", "org_id", "node_id", "type", "payload", "created_at"}, &iteratorForInsertRunEvents{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"run_events"}, []string{"id", "run_id", "org_id", "node_id", "type", "payload", "created_at", "actor"}, &iteratorForInsertRunEvents{rows: arg})
 }
 
 // iteratorForInsertRunNodes implements pgx.CopyFromSource.

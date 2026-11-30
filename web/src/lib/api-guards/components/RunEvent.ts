@@ -2,10 +2,14 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isAny, isShape, isString, nullable } from "../../guards"
+import { isAny, isShape, isString, literal, nullable, shape } from "../../guards"
 
 export function isRunEvent(value: unknown): value is Api.RunEvent {
   return isShape(value, {
+    actor: shape({
+      id: isString,
+      kind: literal("person", "agent", "agent_step", "ai", "system"),
+    }),
     createdAt: nullable(isString),
     holdUntil: nullable(isString),
     id: isString,

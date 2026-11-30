@@ -132,6 +132,10 @@ the existing 500-row maximum; this does not impose a new graph-size limit.
 Extensible input/output/state/error/event JSON remains a JSON value rather than
 an invented closed business schema. Unit fixtures and actual PostgreSQL-backed
 responses (including pagination and tenancy errors) protect the wire shape.
+Every event, here and in the event stream's `run-event` frames, carries an
+`actor` with a `kind` (`person`, `agent`, `agent_step`, `ai` or `system`) and
+the stored `id`, except that a service token is shown as `service-token`
+without its suffix.
 
 The browser uses the generated pagination types and one validated run display
 projection for polling, history, Replay Lab and recovery validation. An unreadable,

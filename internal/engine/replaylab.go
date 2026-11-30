@@ -81,7 +81,7 @@ func (e *Engine) ReplayRunAsValidation(
 	})
 	if err := txq.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID,
-		Type: "run.started.replay-lab", Payload: payload, CreatedAt: &startedAt,
+		Type: "run.started.replay-lab", Payload: payload, CreatedAt: &startedAt, Actor: domain.RunEventActorID(createdBy),
 	}); err != nil {
 		return "", fmt.Errorf("insert run.started.replay-lab: %w", err)
 	}
@@ -219,7 +219,7 @@ func (e *Engine) ReplayRunAsValidationFork(
 	})
 	if err := txq.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID,
-		Type: "run.started.replay-lab-fork", Payload: payload, CreatedAt: &startedAt,
+		Type: "run.started.replay-lab-fork", Payload: payload, CreatedAt: &startedAt, Actor: domain.RunEventActorID(createdBy),
 	}); err != nil {
 		return ReplayLabForkResult{}, fmt.Errorf("insert run.started.replay-lab-fork: %w", err)
 	}

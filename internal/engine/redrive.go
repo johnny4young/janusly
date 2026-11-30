@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -216,6 +217,7 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 		ID: newEventID(), RunID: deadLetter.RunID,
 		NodeID: pgtype.Text{String: deadLetter.NodeID, Valid: true},
 		Type:   "node.redriven", Payload: payload, CreatedAt: &redrivenAt,
+		Actor: domain.RunEventActorID(actor),
 	}); err != nil {
 		return fmt.Errorf("insert node.redriven: %w", err)
 	}
@@ -290,7 +292,7 @@ func (e *Engine) RedriveRunNode(ctx context.Context, orgID, runID, nodeID, actor
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID,
 		NodeID: pgtype.Text{String: nodeID, Valid: true},
-		Type:   "node.redriven", Payload: payload, CreatedAt: &redrivenAt,
+		Type:   "node.redriven", Payload: payload, CreatedAt: &redrivenAt, Actor: domain.RunEventActorID(actor),
 	}); err != nil {
 		return fmt.Errorf("insert node.redriven: %w", err)
 	}

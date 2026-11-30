@@ -416,7 +416,7 @@ func (d Deps) cancelRun(ctx context.Context, args runCancelArgs) (*mcp.CallToolR
 	if text := boundedMCPText(args.Reason, maxMCPErrorSummaryRunes); text != "" {
 		reason = text
 	}
-	if err := d.Engine.CancelRun(ctx, args.RunID, reason); err != nil {
+	if err := d.Engine.CancelRun(ctx, args.RunID, d.UserID, reason); err != nil {
 		if errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			return expected("run already finished; nothing to cancel")
 		}

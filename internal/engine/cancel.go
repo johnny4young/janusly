@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -22,7 +23,7 @@ var ErrRunAlreadyTerminal = errors.New("run is already terminal")
 // completion lock. The write itself is a CAS: the API's status pre-read
 // happens outside this lock, so a completion can commit in between —
 // losing that race must never regress a terminal run to cancelled.
-func (e *Engine) CancelRun(ctx context.Context, runID string, reason any) error {
+func (e *Engine) CancelRun(ctx context.Context, runID, actor string, reason any) error {
 	if reason == nil {
 		reason = map[string]any{}
 	}
@@ -60,7 +61,7 @@ func (e *Engine) CancelRun(ctx context.Context, runID string, reason any) error 
 	// Last write before commit: the insert holds the run's event sequence row.
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: terminalEventID, RunID: runID, Type: "run.cancelled",
-		Payload: eventJSON, CreatedAt: &cancelledAt,
+		Payload: eventJSON, CreatedAt: &cancelledAt, Actor: domain.RunEventActorID(actor),
 	}); err != nil {
 		return fmt.Errorf("insert run.cancelled: %w", err)
 	}

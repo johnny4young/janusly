@@ -908,6 +908,7 @@ type RunEvent struct {
 	CreatedAt *time.Time
 	HoldUntil *time.Time
 	Seq       int64
+	Actor     string
 }
 
 type RunEventSequence struct {

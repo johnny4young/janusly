@@ -48,7 +48,7 @@ func (e *Engine) archiveExpiredRunEvents(
 	for _, row := range rows {
 		record := map[string]any{
 			"id": row.ID, "runId": row.RunID, "seq": row.Seq, "type": row.Type,
-			"payload": json.RawMessage(row.Payload),
+			"payload": json.RawMessage(row.Payload), "actor": row.Actor,
 		}
 		if row.NodeID.Valid {
 			record["nodeId"] = row.NodeID.String

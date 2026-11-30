@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -28,13 +29,18 @@ type runEventBuffer struct {
 // scope records the tenant every later add carries.
 func (b *runEventBuffer) scope(orgID string) { b.orgID = orgID }
 
-// add appends one event with a node scope.
+// add appends one event the engine wrote on its own, with a node scope.
 func (b *runEventBuffer) add(id, runID, nodeID, kind string, payload json.RawMessage, at time.Time) {
+	b.addAs(domain.EngineActorID, id, runID, nodeID, kind, payload, at)
+}
+
+// addAs appends one event someone caused; an empty actor is the engine.
+func (b *runEventBuffer) addAs(actor, id, runID, nodeID, kind string, payload json.RawMessage, at time.Time) {
 	created := at
 	b.rows = append(b.rows, store.InsertRunEventsParams{
 		ID: id, RunID: runID, OrgID: b.orgID,
 		NodeID: pgtype.Text{String: nodeID, Valid: nodeID != ""},
-		Type:   kind, Payload: payload, CreatedAt: &created,
+		Type:   kind, Payload: payload, CreatedAt: &created, Actor: domain.RunEventActorID(actor),
 	})
 }
 

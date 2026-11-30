@@ -1209,8 +1209,8 @@ func (q *Queries) InsertRun(ctx context.Context, arg InsertRunParams) error {
 }
 
 const insertRunEvent = `-- name: InsertRunEvent :exec
-INSERT INTO run_events (id, run_id, org_id, node_id, type, payload)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, actor)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type InsertRunEventParams struct {
@@ -1220,6 +1220,7 @@ type InsertRunEventParams struct {
 	NodeID  pgtype.Text
 	Type    string
 	Payload json.RawMessage
+	Actor   string
 }
 
 func (q *Queries) InsertRunEvent(ctx context.Context, arg InsertRunEventParams) error {
@@ -1230,13 +1231,14 @@ func (q *Queries) InsertRunEvent(ctx context.Context, arg InsertRunEventParams) 
 		arg.NodeID,
 		arg.Type,
 		arg.Payload,
+		arg.Actor,
 	)
 	return err
 }
 
 const insertRunEventAt = `-- name: InsertRunEventAt :exec
-INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at, actor)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 `
 
 type InsertRunEventAtParams struct {
@@ -1247,6 +1249,7 @@ type InsertRunEventAtParams struct {
 	Type      string
 	Payload   json.RawMessage
 	CreatedAt *time.Time
+	Actor     string
 }
 
 func (q *Queries) InsertRunEventAt(ctx context.Context, arg InsertRunEventAtParams) error {
@@ -1258,6 +1261,7 @@ func (q *Queries) InsertRunEventAt(ctx context.Context, arg InsertRunEventAtPara
 		arg.Type,
 		arg.Payload,
 		arg.CreatedAt,
+		arg.Actor,
 	)
 	return err
 }
@@ -1270,6 +1274,7 @@ type InsertRunEventsParams struct {
 	Type      string
 	Payload   json.RawMessage
 	CreatedAt *time.Time
+	Actor     string
 }
 
 type InsertRunNodesParams struct {
@@ -1776,7 +1781,7 @@ func (q *Queries) ListRunEvents(ctx context.Context, arg ListRunEventsParams) ([
 }
 
 const listRunEventsAfterSeqForOrg = `-- name: ListRunEventsAfterSeqForOrg :many
-SELECT id, run_id, node_id, type, payload, created_at, seq
+SELECT id, run_id, node_id, type, payload, created_at, seq, actor
 FROM run_events
 WHERE run_id = $1 AND org_id = $2 AND seq > $3::bigint
 ORDER BY seq
@@ -1798,6 +1803,7 @@ type ListRunEventsAfterSeqForOrgRow struct {
 	Payload   json.RawMessage
 	CreatedAt *time.Time
 	Seq       int64
+	Actor     string
 }
 
 // Ascending page for the SSE catch-up in commit order: everything strictly
@@ -1824,6 +1830,7 @@ func (q *Queries) ListRunEventsAfterSeqForOrg(ctx context.Context, arg ListRunEv
 			&i.Payload,
 			&i.CreatedAt,
 			&i.Seq,
+			&i.Actor,
 		); err != nil {
 			return nil, err
 		}
@@ -1836,7 +1843,7 @@ func (q *Queries) ListRunEventsAfterSeqForOrg(ctx context.Context, arg ListRunEv
 }
 
 const listRunEventsForOrg = `-- name: ListRunEventsForOrg :many
-SELECT id, run_id, node_id, type, payload, created_at
+SELECT id, run_id, node_id, type, payload, created_at, actor
 FROM run_events
 WHERE run_id = $1 AND org_id = $2
   AND (created_at, id) < ($3::timestamptz, $4::text)
@@ -1859,6 +1866,7 @@ type ListRunEventsForOrgRow struct {
 	Type      string
 	Payload   json.RawMessage
 	CreatedAt *time.Time
+	Actor     string
 }
 
 func (q *Queries) ListRunEventsForOrg(ctx context.Context, arg ListRunEventsForOrgParams) ([]ListRunEventsForOrgRow, error) {
@@ -1883,6 +1891,7 @@ func (q *Queries) ListRunEventsForOrg(ctx context.Context, arg ListRunEventsForO
 			&i.Type,
 			&i.Payload,
 			&i.CreatedAt,
+			&i.Actor,
 		); err != nil {
 			return nil, err
 		}
@@ -2531,7 +2540,7 @@ func (q *Queries) RunNodeSupersededByRerun(ctx context.Context, arg RunNodeSuper
 }
 
 const selectExpiredRunEventsBatch = `-- name: SelectExpiredRunEventsBatch :many
-SELECT re.id, re.run_id, re.node_id, re.type, re.payload, re.created_at, re.seq
+SELECT re.id, re.run_id, re.node_id, re.type, re.payload, re.created_at, re.seq, re.actor
 FROM run_events re
 JOIN runs r ON r.id = re.run_id
 WHERE r.org_id = $1::text
@@ -2555,6 +2564,7 @@ type SelectExpiredRunEventsBatchRow struct {
 	Payload   json.RawMessage
 	CreatedAt *time.Time
 	Seq       int64
+	Actor     string
 }
 
 // Archival reads the EXACT batch it will hand to the object store, and the
@@ -2577,6 +2587,7 @@ func (q *Queries) SelectExpiredRunEventsBatch(ctx context.Context, arg SelectExp
 			&i.Payload,
 			&i.CreatedAt,
 			&i.Seq,
+			&i.Actor,
 		); err != nil {
 			return nil, err
 		}

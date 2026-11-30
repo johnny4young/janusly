@@ -86,7 +86,7 @@ func (g Gate) StartFixtureRuns(ctx context.Context, orgID, actor string, wf *dom
 			// No receipt will judge the runs already started, so stop them.
 			for _, run := range runs {
 				if run.RunID != "" {
-					_ = g.Engine.CancelRun(context.WithoutCancel(ctx), run.RunID, "fixture run abandoned")
+					_ = g.Engine.CancelRun(context.WithoutCancel(ctx), run.RunID, "", "fixture run abandoned")
 				}
 			}
 			return nil, err
@@ -154,7 +154,7 @@ func (g Gate) Settle(ctx context.Context, receipt store.DraftQualification, fixt
 	}
 	// A judged fixture run is evidence, not work: never leave it waiting.
 	for _, runID := range open {
-		if err := g.Engine.CancelRun(ctx, runID, "fixture judged"); err != nil && !errors.Is(err, engine.ErrRunAlreadyTerminal) {
+		if err := g.Engine.CancelRun(ctx, runID, "", "fixture judged"); err != nil && !errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			return receipt, err
 		}
 	}

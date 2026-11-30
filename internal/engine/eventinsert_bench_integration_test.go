@@ -43,7 +43,7 @@ func BenchmarkRunEventInsert(b *testing.B) {
 		if err != nil {
 			b.Fatalf("start: %v", err)
 		}
-		if err := eng.CancelRun(ctx, runID, nil); err != nil {
+		if err := eng.CancelRun(ctx, runID, "", nil); err != nil {
 			b.Fatalf("cancel: %v", err)
 		}
 		return runID
@@ -53,7 +53,7 @@ func BenchmarkRunEventInsert(b *testing.B) {
 		return q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 			ID: newEventID(), RunID: runID, OrgID: org,
 			NodeID: pgtype.Text{String: "first", Valid: true},
-			Type:   "node.tick", Payload: json.RawMessage(`{"attempt":1}`), CreatedAt: &at,
+			Type:   "node.tick", Payload: json.RawMessage(`{"attempt":1}`), CreatedAt: &at, Actor: "system:engine",
 		})
 	}
 	const workers = 8
@@ -105,7 +105,7 @@ func BenchmarkRunEventInsert(b *testing.B) {
 						rows[index] = store.InsertRunEventsParams{
 							ID: newEventID(), RunID: runID, OrgID: org,
 							NodeID: pgtype.Text{String: "first", Valid: true},
-							Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+							Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 						}
 					}
 					_, err := store.New(tx).InsertRunEvents(ctx, rows)

@@ -29,7 +29,7 @@ var drillProvenance = closedObj(map[string]any{
 var drillOutcome = closedObj(map[string]any{
 	"status":    map[string]any{"enum": []any{"awaiting_action", "replay_in_progress", "recovered", "accepted_loss", "measurement_incomplete"}},
 	"startedAt": nullableString(), "completedAt": nullableString(),
-	"elapsedMs":          map[string]any{"type": []any{"integer", "null"}, "minimum": 0},
+	"elapsedMs":          nullableCountT(),
 	"evidence":           map[string]any{"enum": []any{nil, "terminal_impact", "explicit_resolution"}},
 	"attemptCount":       map[string]any{"type": "integer", "minimum": 0},
 	"latestDeadLetterId": str(), "chainCapped": boolT(),

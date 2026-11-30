@@ -39,7 +39,7 @@ func TestCancelFlipsRunAndCancellableNodes(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	if err := eng.CancelRun(ctx, runID, map[string]any{"by": "tester"}); err != nil {
+	if err := eng.CancelRun(ctx, runID, "tester", map[string]any{"by": "tester"}); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	var runStatus, gateStatus, afterStatus string
@@ -54,9 +54,10 @@ func TestCancelFlipsRunAndCancellableNodes(t *testing.T) {
 		t.Fatalf("cancel reason must persist under state_json.cancelled: %s", gateState)
 	}
 	var events int
-	_ = pool.QueryRow(ctx, "select count(*) from run_events where run_id=$1 and type='run.cancelled'", runID).Scan(&events)
-	if events != 1 {
-		t.Fatalf("expected one run.cancelled event, got %d", events)
+	var actor string
+	_ = pool.QueryRow(ctx, "select count(*), min(actor) from run_events where run_id=$1 and type='run.cancelled'", runID).Scan(&events, &actor)
+	if events != 1 || actor != "tester" {
+		t.Fatalf("expected one run.cancelled event by tester, got %d by %q", events, actor)
 	}
 
 	// A resume after cancellation loses the CAS cleanly.
@@ -77,7 +78,7 @@ func TestCancelRefusesTerminalRuns(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update runs set status='succeeded' where id=$1", runID); err != nil {
 		t.Fatalf("force terminal: %v", err)
 	}
-	if err := eng.CancelRun(ctx, runID, nil); !errors.Is(err, ErrRunAlreadyTerminal) {
+	if err := eng.CancelRun(ctx, runID, "", nil); !errors.Is(err, ErrRunAlreadyTerminal) {
 		t.Fatalf("cancel of a terminal run must report the conflict, got: %v", err)
 	}
 	var status string
@@ -130,7 +131,7 @@ func TestRunningNodeFinishesNaturallyAfterCancel(t *testing.T) {
 		where run_id=$1 and node_id='first' returning id`, runID).Scan(&rowID); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	if err := eng.CancelRun(ctx, runID, nil); err != nil {
+	if err := eng.CancelRun(ctx, runID, "", nil); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	claim := ClaimedNode{RowID: rowID, RunID: runID, NodeID: "first", Attempt: 1}
@@ -178,7 +179,7 @@ func TestCancelDoesNotHoldEventSequenceWhileWaitingOnCases(t *testing.T) {
 	}
 
 	cancelled := make(chan error, 1)
-	go func() { cancelled <- eng.CancelRun(ctx, runID, nil) }()
+	go func() { cancelled <- eng.CancelRun(ctx, runID, "", nil) }()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var waiting bool
@@ -198,7 +199,7 @@ func TestCancelDoesNotHoldEventSequenceWhileWaitingOnCases(t *testing.T) {
 	defer cancelInsert()
 	at := time.Now()
 	if err := store.New(pool).InsertRunEventAt(insertCtx, store.InsertRunEventAtParams{
-		ID: newEventID(), RunID: runID, OrgID: org, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+		ID: newEventID(), RunID: runID, OrgID: org, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 	}); err != nil {
 		t.Fatalf("an event insert must not wait for a cancel blocked on a case lock: %v", err)
 	}

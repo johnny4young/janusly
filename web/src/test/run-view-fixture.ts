@@ -25,7 +25,7 @@ export function runView(value: Row): Row {
       attempts: null, startedAt: null, finishedAt: null, ...node,
     })),
     events: ((value.events ?? []) as Row[]).map(event => ({
-      runId, nodeId: null, payload: null, createdAt: null, holdUntil: null, ...event,
+      runId, nodeId: null, payload: null, createdAt: null, holdUntil: null, actor: { kind: 'system', id: 'system:engine' }, ...event,
     })),
   }
 }

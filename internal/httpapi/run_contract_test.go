@@ -97,7 +97,7 @@ func runSnapshotFixture(t *testing.T) map[string]any {
 	view := RunSnapshotView{
 		Run:    newRunView(store.GetRunRow{ID: "run", OrgID: "org", WorkflowVersionID: "version", Status: "running"}),
 		Nodes:  []RunNodeView{{ID: "row", RunID: "run", NodeID: "node", Status: "pending"}},
-		Events: []RunEventView{{ID: "event", RunID: "run", Type: "run.started"}},
+		Events: []RunEventView{{ID: "event", RunID: "run", Type: "run.started", Actor: runEventActor("user-1")}},
 	}
 	raw, err := json.Marshal(view)
 	if err != nil {

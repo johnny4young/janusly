@@ -83,6 +83,17 @@ variants that scope by the row's own `org_id`: a run id alone, however it was
 obtained, never returns another organization's rows. Engine-internal reads
 stay run-scoped because the claim already carries the tenant.
 
+Every run event stores its `actor`, with the ids the rest of the schema uses:
+a member's user id, `agent:<clientId>`, `service-token:<suffix>`,
+`agent-step:<nodeId>` for an agent or crew step's own events, `ai:janusly`,
+or an automation id such as `system:engine` or `system:scheduler`. The engine
+writes it on every insert: who started, resumed, decided, cancelled or redrove
+the run, the step for agent events, and `system:engine` for everything it does
+on its own. A service token is credited as `service-token:<suffix>` even when
+its caller names a user id, and the stdio MCP server's own principal (`mcp`)
+counts as the system. The column defaults to `system:engine` for raw inserts,
+refuses an empty actor, and archived events keep it.
+
 History pages order run events by `(created_at, id)`, and `created_at` has
 millisecond precision. Event ids are UUIDv7, which ascend in generation
 order within one process, so a step's events written within one millisecond

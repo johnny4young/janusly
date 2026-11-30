@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -54,6 +56,12 @@ func Mount(mux *http.ServeMux, deps Deps) {
 	deps.Routes.Route(mux, "GET /v1/runs/{runId}/map", read, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
 		httpkit.WriteVersioned(w, rc.ID, s.runMap(r, rc))
 	})
+	deps.Routes.Route(mux, "GET /runs/{runId}/activity", read, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
+		httpkit.WriteUnversioned(w, s.runActivity(r, rc))
+	})
+	deps.Routes.Route(mux, "GET /v1/runs/{runId}/activity", read, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
+		httpkit.WriteVersioned(w, rc.ID, s.runActivity(r, rc))
+	})
 	deps.Routes.Route(mux, "GET /needs-you", inbox, func(w http.ResponseWriter, r *http.Request, rc httpkit.Request) {
 		httpkit.WriteUnversioned(w, s.needsYou(r, rc))
 	})
@@ -70,10 +78,7 @@ func Mount(mux *http.ServeMux, deps Deps) {
 
 type workflowSnapshot struct {
 	Workflow struct {
-		Nodes []struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
-		} `json:"nodes"`
+		Nodes []domain.Node `json:"nodes"`
 	} `json:"workflow"`
 }
 
@@ -91,8 +96,12 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	var snapshot workflowSnapshot
 	_ = json.Unmarshal(run.InputJson, &snapshot)
 	types := map[string]string{}
+	writeSteps := map[string]bool{}
 	for _, node := range snapshot.Workflow.Nodes {
 		types[node.ID] = node.Type
+		if executors.HoldsWriteLease(node) {
+			writeSteps[node.ID] = true
+		}
 	}
 	nodes, err := q.ListRunMapNodes(ctx, store.ListRunMapNodesParams{OrgID: rc.OrgID, RunID: runID})
 	if err != nil {
@@ -120,13 +129,28 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return internalError()
 	}
 	requesters := map[string][]string{}
+	deciders := map[string]pgtype.Int4{}
 	for _, row := range pending {
 		requesters[row.NodeID] = append([]string{}, row.RequesterIds...)
+		deciders[row.NodeID] = row.EligibleApprovers
+	}
+	attempts := map[string]int32{}
+	if len(writeSteps) > 0 {
+		spent, err := q.ListRunWriteAttempts(ctx, store.ListRunWriteAttemptsParams{OrgID: rc.OrgID, RunID: runID})
+		if err != nil {
+			return internalError()
+		}
+		for _, row := range spent {
+			attempts[row.NodeID] = row.Attempts
+		}
 	}
 	now := s.now()
 	views := make([]map[string]any, 0, len(nodes))
 	for _, node := range nodes {
-		views = append(views, s.nodeView(node, types[node.NodeID], costByNode[node.NodeID], typical, permissions, requesters[node.NodeID], rc.UserID, now))
+		view := s.nodeView(node, types[node.NodeID], costByNode[node.NodeID], typical, permissions, requesters[node.NodeID], rc.UserID, now)
+		kind, _ := view["waitingKind"].(string)
+		view["writeLease"] = writeLease(writeSteps[node.NodeID], node.Status, kind, attempts[node.NodeID], deciders[node.NodeID])
+		views = append(views, view)
 	}
 	lanes, err := s.lanes(r, rc, runID, types)
 	if err != nil {
@@ -194,7 +218,7 @@ func (s *service) nodeView(node store.ListRunMapNodesRow, nodeType string, cost 
 	_ = json.Unmarshal(node.StateJson, &state)
 	// A redriven or reclaimed step keeps its previous attempt's finished_at.
 	finishedAt := node.FinishedAt
-	if slices.Contains([]string{"pending", "queued", "running", "waiting"}, node.Status) {
+	if slices.Contains(liveStatuses, node.Status) {
 		finishedAt = nil
 	}
 	view := map[string]any{
@@ -247,7 +271,7 @@ func canDecide(kind string, permissions map[string]bool, requesters []string, vi
 	switch kind {
 	case "approval", "human_form":
 		return true
-	case "tool_approval":
+	case toolApprovalKind:
 		return requesters != nil && !slices.Contains(requesters, viewer)
 	}
 	return false
@@ -331,4 +355,36 @@ func optionalTime(at *time.Time) any {
 
 func internalError() httpkit.Result {
 	return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+}
+
+// Step states before a step finishes, and the waiting kinds a person decides.
+var (
+	liveStatuses       = []string{"pending", "queued", "running", "waiting"}
+	personWaitingKinds = []string{"approval", "human_form", toolApprovalKind}
+)
+
+const toolApprovalKind = "tool_approval"
+
+// writeLease is what is left of a write step's lease in its current
+// execution; a finished step has none left, and a step queued for a retry or
+// redrive has its next execution's whole lease.
+func writeLease(holds bool, status, waitingKind string, used int32, deciders pgtype.Int4) any {
+	if !holds {
+		return nil
+	}
+	if status == "pending" || status == "queued" {
+		used = 0
+	}
+	left := max(executors.WriteAttemptsPerExecution-int(used), 0)
+	if !slices.Contains(liveStatuses, status) {
+		left = 0
+	}
+	lease := map[string]any{
+		"attemptsAllowed": executors.WriteAttemptsPerExecution, "attemptsUsed": used, "attemptsLeft": left,
+		"waitingForPerson": slices.Contains(personWaitingKinds, waitingKind), "deciders": nil,
+	}
+	if waitingKind == toolApprovalKind && deciders.Valid {
+		lease["deciders"] = deciders.Int32
+	}
+	return lease
 }
