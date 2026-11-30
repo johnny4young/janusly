@@ -225,3 +225,20 @@
   font: 600 10px/1 var(--font-mono);
   padding: 2px 4px;
 }
+
+.canvas-footer {
+  bottom: 16px;
+  left: 16px;
+  pointer-events: none;
+  position: absolute;
+  right: 16px;
+  z-index: 4;
+}
+
+.canvas-footer > * {
+  pointer-events: auto;
+}
+
+.canvas-frame > .canvas-flow-surface :is(.react-flow__controls, .react-flow__minimap, .react-flow__attribution) {
+  margin-bottom: var(--canvas-footer-clearance, 15px);
+}

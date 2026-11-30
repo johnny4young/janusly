@@ -35,6 +35,7 @@ import { useAliveRef } from '../hooks/useAliveRef'
 import { useProposalPreview } from './proposal-preview'
 import { buildProposalPreview } from './proposal-canvas'
 import { ProposalCanvasBanner } from './ProposalCanvasBanner'
+import { VersionRibbon } from './VersionRibbon'
 import { useT } from '../i18n'
 import type { RunNode, RunSummary, WorkflowGraphEdge, WorkflowGraphNode } from '../types'
 
@@ -102,6 +103,7 @@ export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
   const nodes = useEditorRunMapNodes(props.nodes, active)
   const { proposal, shown } = useProposalCanvas()
   const banner = useMemo(() => <ProposalCanvasBanner active={active} />, [active])
+  const ribbon = useMemo(() => <VersionRibbon active={active} />, [active])
   return (
     <ReactFlowProvider>
       <WorkflowCanvas
@@ -111,6 +113,7 @@ export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
         readOnly={props.readOnly || shown !== null}
         refitKey={proposal ? String(shown !== null) : undefined}
         notice={proposal ? banner : null}
+        footer={ribbon}
       />
     </ReactFlowProvider>
   )

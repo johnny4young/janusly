@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The workflow canvas shows its saved versions along the bottom: each with who
+  saved it and how, the version on the canvas outlined and an unsaved draft
+  dashed. Click a version to open it, or pick any two, the draft included, to
+  compare them on the canvas. Version History outlines the version on the
+  canvas too.
+
 - Version History names who saved each version and how: a person or agent
   client, then editor, MCP save, AI apply, rollback or recovery patch.
   `GET /v1/workflows/versions` and `GET /v1/workflows/latest` return the
