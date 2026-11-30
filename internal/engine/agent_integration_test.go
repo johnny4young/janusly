@@ -209,6 +209,28 @@ func TestAgentLoopRulesPlanner(t *testing.T) {
 	if result := governedRun("wf-agent-governed-write", true, true); result["ok"] != true || governedHits.Load() != 1 {
 		t.Fatalf("fully governed write must execute once: result=%+v hits=%d", result, governedHits.Load())
 	}
+	// Each refusal is audited with the first key that is off: organization,
+	// then the step's own approval or opt-in. The governed write has none.
+	for workflowID, want := range map[string]string{
+		"wf-agent-no-tenant-consent":  `{"key": "ai.agentWriteConsent", "result": "blocked_by_consent"}`,
+		"wf-agent-no-approval":        `{"key": "approvalOnEveryPath", "result": "blocked_by_ceiling"}`,
+		"wf-agent-no-workflow-opt-in": `{"key": "allowWriteTools", "result": "blocked_by_ceiling"}`,
+		"wf-agent-runtime-opt-in":     `{"key": "allowWriteTools", "result": "blocked_by_ceiling"}`,
+		"wf-agent-governed-write":     "",
+	} {
+		var got string
+		if err := pool.QueryRow(ctx, `SELECT coalesce(string_agg((metadata->'refusedBy')::text || ' ' || target_id, ','), '')
+			FROM audit_logs WHERE org_id = $1 AND action = 'agent.write.refused' AND metadata->>'workflowId' = $2`,
+			org, workflowID).Scan(&got); err != nil {
+			t.Fatalf("refusal rows for %s: %v", workflowID, err)
+		}
+		if want != "" {
+			want += " http.request"
+		}
+		if got != want {
+			t.Fatalf("%s refusal: got %q want %q", workflowID, got, want)
+		}
+	}
 }
 
 // The LLM planner matrix: no client / malformed / unavailable tool /

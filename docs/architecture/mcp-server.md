@@ -77,6 +77,16 @@ at 200 rows. `approvalRequired` lists the tools the policy
 holds for a person. Settings are named, never their values, and no credential
 or token field appears.
 
+A refused write names the key that refused it in its audit row, as
+`refusedBy: {result, key}`: the setting, the consent key, or the actor's own
+key (`capabilities` for an agent client, the missing permission for the stdio
+ceiling, `allowWriteTools` or `approvalOnEveryPath` for an agent step). MCP
+calls carry it on `mcp.tool.invoked`, naming the check that fired in guard
+order; a read or rate-limit refusal names none. Agent steps write
+`agent.write.refused` and outbound tools `mcp.client.write_refused`, both with
+the run, workflow and step, and both name the first key that is off in table
+order.
+
 Settings > Agents & access draws this as a table: one row per kind, the keys
 numbered 1 to 3 in the order above, then the result, and a fourth row for the
 tools that always ask a person first. An admin turns the organization consents

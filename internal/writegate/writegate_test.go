@@ -106,6 +106,30 @@ func TestAgentStepWritesNeedsLiteralOptInAndApprovalOnEveryPath(t *testing.T) {
 	if AgentStepOptedIn(domain.Node{ID: "settle", Type: "http", Config: map[string]any{"allowWriteTools": true}}) {
 		t.Fatal("only agent steps opt into write tools")
 	}
+	for id, want := range map[string]string{"settle": "", "side": CeilingApproval} {
+		if got := AgentStepCeiling(wf, domain.Node{ID: id, Type: "agent", Config: map[string]any{"allowWriteTools": true}}); got != want {
+			t.Fatalf("%s ceiling: %q", id, got)
+		}
+	}
+	if got := AgentStepCeiling(wf, domain.Node{ID: "settle", Type: "agent"}); got != CeilingStepOptIn {
+		t.Fatalf("an unopted step names its opt-in: %q", got)
+	}
+}
+
+func TestRefusedByNamesTheKeyBehindEachResult(t *testing.T) {
+	for result, want := range map[Result]string{
+		BlockedByServer:  Client.Setting,
+		BlockedByConsent: Client.Consent,
+		BlockedByCeiling: CeilingCapabilities,
+	} {
+		got := Client.RefusedBy(result, CeilingCapabilities)
+		if got["result"] != string(result) || got["key"] != want {
+			t.Fatalf("%s: %+v", result, got)
+		}
+	}
+	if got := Client.RefusedBy(Allowed, CeilingCapabilities); got != nil {
+		t.Fatalf("an allowed write names no key: %+v", got)
+	}
 }
 
 func TestMCPWriteToolsFollowTheCeiling(t *testing.T) {

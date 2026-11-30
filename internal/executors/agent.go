@@ -323,6 +323,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 			break
 		}
 		if writeSide && !in.AgentWritesAuthorized {
+			if in.WriteRefused != nil {
+				in.WriteRefused(plan.Tool)
+			}
 			result := map[string]any{
 				"ok": false, "tool": plan.Tool,
 				"error":  "agent_write_not_authorized",

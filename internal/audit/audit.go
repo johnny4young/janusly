@@ -145,6 +145,16 @@ func (w Writer) SystemWriteInTx(ctx context.Context, tx TxExecer, orgID, actor s
 	}, orgID, "", action, opts, nil)
 }
 
+// EngineActor writes the audit rows a run causes without a person.
+const EngineActor = "system:engine"
+
+// JanuslyAIActor names Janusly AI in audit filters. Its rows are written for
+// the person who asked, so it is found by its action prefix.
+const (
+	JanuslyAIActor        = "ai:janusly"
+	JanuslyAIActionPrefix = "ai."
+)
+
 // TxAudit is the tx-bound audit function handed to WithAuditTx handlers.
 type TxAudit func(action Action, opts Options) error
 

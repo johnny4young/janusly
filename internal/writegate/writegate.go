@@ -41,8 +41,11 @@ const (
 	BlockedByCeiling Result = "blocked_by_ceiling"
 )
 
-// Results is the wire vocabulary.
-var Results = []string{string(Allowed), string(BlockedByServer), string(BlockedByConsent), string(BlockedByCeiling)}
+// RefusedResults names a refusal; Results adds the allowed write.
+var (
+	RefusedResults = []string{string(BlockedByServer), string(BlockedByConsent), string(BlockedByCeiling)}
+	Results        = append([]string{string(Allowed)}, RefusedResults...)
+)
 
 // ServerOn reports the operator's process switch.
 func (g Gate) ServerOn() bool { return os.Getenv(g.Setting) == "true" }
@@ -65,6 +68,44 @@ func (r Result) WithCeiling(inCeiling bool) Result {
 		return BlockedByCeiling
 	}
 	return r
+}
+
+// The actor's own key a write can lack: an agent client's capabilities, or an
+// agent step's opt-in or a person's approval on every path into it. An MCP
+// permission is named by itself.
+const (
+	CeilingCapabilities = "capabilities"
+	CeilingStepOptIn    = "allowWriteTools"
+	CeilingApproval     = "approvalOnEveryPath"
+)
+
+// RefusedBy names the key behind a closed result for the refused write's
+// audit row, or nil when the write is allowed. ceiling is the actor's own key.
+func (g Gate) RefusedBy(r Result, ceiling string) map[string]any {
+	key := ""
+	switch r {
+	case BlockedByServer:
+		key = g.Setting
+	case BlockedByConsent:
+		key = g.Consent
+	case BlockedByCeiling:
+		key = ceiling
+	default:
+		return nil
+	}
+	return map[string]any{"result": string(r), "key": key}
+}
+
+// AgentStepCeiling names the agent step key that keeps it from writing, or ""
+// when it may write once both gate keys are on.
+func AgentStepCeiling(wf *domain.Workflow, node domain.Node) string {
+	switch {
+	case !AgentStepOptedIn(node):
+		return CeilingStepOptIn
+	case !AgentStepWrites(wf, node):
+		return CeilingApproval
+	}
+	return ""
 }
 
 // AgentStepOptedIn reports an agent step whose author opted into write tools.

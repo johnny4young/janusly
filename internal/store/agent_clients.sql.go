@@ -317,7 +317,7 @@ type ListAgentClientToolCallsRow struct {
 	CreatedAt *time.Time
 }
 
-// Served by the partial tool-call index on (org_id, user_id).
+// Served by the actor index on (org_id, user_id).
 func (q *Queries) ListAgentClientToolCalls(ctx context.Context, arg ListAgentClientToolCallsParams) ([]ListAgentClientToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listAgentClientToolCalls, arg.OrgID, arg.Actor)
 	if err != nil {

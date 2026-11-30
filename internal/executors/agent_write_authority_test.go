@@ -24,9 +24,15 @@ func TestAgentWriteToolsFailClosedWithoutDispatchAuthority(t *testing.T) {
 		"planner": "rules", "tool": "test.mutate", "maxSteps": float64(agentMaxSteps),
 	}
 
-	output, err := execute(context.Background(), Input{Config: config})
+	var refused []string
+	output, err := execute(context.Background(), Input{Config: config, WriteRefused: func(tool string) {
+		refused = append(refused, tool)
+	}})
 	if err != nil {
 		t.Fatalf("denied write: %v", err)
+	}
+	if len(refused) != 1 || refused[0] != "test.mutate" {
+		t.Fatalf("the refusal must be reported once with its tool: %q", refused)
 	}
 	if fired {
 		t.Fatal("write tool executed without dispatcher authority")

@@ -1826,6 +1826,10 @@ export interface ApiRequests {
   "GET /agent-sessions": undefined
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": undefined
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": undefined
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": undefined
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": undefined
   /** Bounded registered experience provenance for a saved workflow */
@@ -2200,6 +2204,35 @@ export interface ApiResponses {
   }
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": AgentSessionMap
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": {
+    "hasMore": boolean
+    "nextCursor": string | null
+    "rows": ({
+      "action": string
+      "createdAt": string | null
+      "id": string
+      "metadata": {
+        "refusedBy"?: {
+          "key": string
+          "result": "blocked_by_server" | "blocked_by_consent" | "blocked_by_ceiling"
+        }
+      } | null
+      "orgId": string
+      "targetId": string | null
+      "targetType": string | null
+      "userId": string | null
+    })[]
+  }
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": {
+    "actor": string
+    "calls": number
+    "refused": number
+    "since": string
+    "until": string
+    "writes": number
+  }
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": AuthoringCapabilities
   /** Bounded registered experience provenance for a saved workflow */
@@ -2814,6 +2847,10 @@ export interface ApiSuccessStatuses {
   "GET /agent-sessions": 200
   /** Agent lanes, totals and Janusly references of one observed session */
   "GET /agent-sessions/{sessionId}/map": 200
+  /** One page of the organization's audit trail, newest first, by action prefix, actor and time window */
+  "GET /audit": 200
+  /** An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours */
+  "GET /audit/activity": 200
   /** Exact tenant-safe capability catalog for workflow authoring */
   "GET /authoring/capabilities": 200
   /** Bounded registered experience provenance for a saved workflow */

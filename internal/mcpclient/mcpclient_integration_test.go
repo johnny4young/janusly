@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -104,7 +106,7 @@ func TestMcpClientHTTPTransport(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	org := fmt.Sprintf("org-mcpcli-%d", time.Now().UnixNano())
-	client := New(pool, nil)
+	client := New(pool, nil, audit.Writer{})
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "")
 
 	// 1. SSRF: a private/loopback URL is refused BEFORE construction.
@@ -192,6 +194,26 @@ func TestMcpClientHTTPTransport(t *testing.T) {
 	if envelope.OK || envelope.Error != "mcp_client_writes_disabled (tenant)" {
 		t.Fatalf("tenant consent: %+v", envelope)
 	}
+	// Each refusal is audited with the key that refused it; the dry run is not.
+	refusals, err := pool.Query(ctx, `SELECT (metadata->'refusedBy')::text, metadata->>'connectionAlias' FROM audit_logs
+		WHERE org_id = $1 AND action = 'mcp.client.write_refused' AND target_id = 'mutate' ORDER BY created_at, id`, org)
+	if err != nil {
+		t.Fatalf("refusal rows: %v", err)
+	}
+	var keys []string
+	for refusals.Next() {
+		var refusedBy, alias string
+		if err := refusals.Scan(&refusedBy, &alias); err != nil || alias != "real" {
+			t.Fatalf("refusal row: %v %q", err, alias)
+		}
+		keys = append(keys, refusedBy)
+	}
+	if want := []string{
+		`{"key": "JANUSLY_MCP_CLIENT_WRITES_ENABLED", "result": "blocked_by_server"}`,
+		`{"key": "mcp.clientWriteConsent", "result": "blocked_by_consent"}`,
+	}; !slices.Equal(keys, want) {
+		t.Fatalf("refusals must name their keys: %q", keys)
+	}
 
 	// 6. Missing env ref: generic message, never the env-var name.
 	refs := seedConnection(t, pool, org, "refs", "http", "", nil, fixture.URL,
@@ -217,7 +239,7 @@ func TestMcpClientStdioSandbox(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	org := fmt.Sprintf("org-mcpstdio-%d", time.Now().UnixNano())
-	client := New(pool, nil)
+	client := New(pool, nil, audit.Writer{})
 
 	seed := func(key, valueJSON, valueType string) {
 		if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
@@ -269,7 +291,7 @@ func TestMcpDiscoveryAndExposure(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	org := fmt.Sprintf("org-mcpdisc-%d", time.Now().UnixNano())
-	client := New(pool, nil)
+	client := New(pool, nil, audit.Writer{})
 	client.SetHTTPOptions(executors.HTTPOptions{AllowPrivate: func() bool { return true }})
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0.0.1"}, nil)

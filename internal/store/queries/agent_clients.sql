@@ -109,7 +109,7 @@ WHERE dl.org_id = $1 AND dl.id = $2;
 -- name: GetRecoveryCaseWorkflowForOrg :one
 SELECT coalesce(workflow_id, '')::text FROM recovery_cases WHERE org_id = $1 AND id = $2;
 
--- Served by the partial tool-call index on (org_id, user_id).
+-- Served by the actor index on (org_id, user_id).
 -- name: ListAgentClientToolCalls :many
 SELECT target_id, metadata, created_at FROM audit_logs
 WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(actor)::text AND action = 'mcp.tool.invoked'

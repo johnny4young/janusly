@@ -9994,6 +9994,220 @@
         "summary": "Build a capability-bound workflow proposal without applying it"
       }
     },
+    "/audit": {
+      "get": {
+        "operationId": "get_v1_audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "hasMore": {
+                              "type": "boolean"
+                            },
+                            "nextCursor": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "rows": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "action": {
+                                    "type": "string"
+                                  },
+                                  "createdAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "metadata": {
+                                    "anyOf": [
+                                      {
+                                        "properties": {
+                                          "refusedBy": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "key": {
+                                                "type": "string"
+                                              },
+                                              "result": {
+                                                "enum": [
+                                                  "blocked_by_server",
+                                                  "blocked_by_consent",
+                                                  "blocked_by_ceiling"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "result",
+                                              "key"
+                                            ],
+                                            "type": "object"
+                                          }
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "orgId": {
+                                    "type": "string"
+                                  },
+                                  "targetId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "targetType": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "userId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "orgId",
+                                  "userId",
+                                  "action",
+                                  "targetType",
+                                  "targetId",
+                                  "metadata",
+                                  "createdAt"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "rows",
+                            "nextCursor",
+                            "hasMore"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "One page of the organization's audit trail, newest first, by action prefix, actor and time window"
+      }
+    },
+    "/audit/activity": {
+      "get": {
+        "operationId": "get_v1_audit_activity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "actor": {
+                              "type": "string"
+                            },
+                            "calls": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "refused": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "since": {
+                              "type": "string"
+                            },
+                            "until": {
+                              "type": "string"
+                            },
+                            "writes": {
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "actor",
+                            "since",
+                            "until",
+                            "calls",
+                            "writes",
+                            "refused"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "An agent's or Janusly AI's calls, allowed writes and refusals in the last 24 hours"
+      }
+    },
     "/authoring/capabilities": {
       "get": {
         "operationId": "get_v1_authoring_capabilities",

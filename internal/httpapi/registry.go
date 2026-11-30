@@ -252,7 +252,9 @@ var baseRouteAuthz = map[string]routeGate{
 	"GET /recovery/metrics":                                          {auth.RoleViewer, "dlq.read"},
 
 	// Audit trail: admin-only compliance surface (reference pair verbatim).
-	"GET /audit": {auth.RoleAdmin, "org.config.write"},
+	"GET /audit":             {auth.RoleAdmin, "org.config.write"},
+	"GET /v1/audit":          {auth.RoleAdmin, "org.config.write"},
+	"GET /v1/audit/activity": {auth.RoleAdmin, "org.config.write"},
 
 	// Org config: the read is auth-only (every member sees effective
 	// settings); the write is the admin pair from the contract.

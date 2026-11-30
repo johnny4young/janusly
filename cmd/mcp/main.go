@@ -105,7 +105,7 @@ func run() error {
 	deps := mcpserver.Deps{
 		Audit:  auditWriter,
 		Engine: eng, Pool: pool, OrgID: org, UserID: "mcp", NewID: uuid.NewString,
-		Permissions: permissions, CatalogSource: mcpclient.New(pool, limiter), Limiter: limiter,
+		Permissions: permissions, CatalogSource: mcpclient.New(pool, limiter, auditWriter), Limiter: limiter,
 		Transport: "stdio", WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"), Logger: logger,
 	}
 	if token := os.Getenv("JANUSLY_AGENT_TOKEN"); token != "" {
