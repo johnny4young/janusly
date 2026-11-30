@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 680.2,
+  "artifactGzipKiB": 685.9,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 630.4
+    "maxGzipKiB": 635.5
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -104,7 +104,7 @@
     "CanvasWorkspace.js": 58.89,
     "catalog-en.js": 47,
     "catalog-es.js": 52.29,
-    "CommandPalette.js": 6.08,
+    "CommandPalette.js": 6.11,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
     "ExperimentsPanel.css": 1.05,
@@ -188,6 +188,8 @@
     "WorkflowRolloutPanel.css": 0.4,
     "WorkflowRolloutPanel.js": 2.9,
     "WorkflowSloPanel.js": 1.22,
-    "WorkflowStatusPageCard.js": 1.19
+    "WorkflowStatusPageCard.js": 1.19,
+    "WriteKeysPanel.css": 1.13,
+    "WriteKeysPanel.js": 2.84
   }
 }

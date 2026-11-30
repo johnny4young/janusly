@@ -3,6 +3,7 @@ import type { OpsSection } from './components/operations-section-bus'
 export const SETTINGS_AREAS = [
   'organization',
   'access',
+  'agents',
   'integrations',
   'ai',
   'reliability',
@@ -20,7 +21,8 @@ const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
     'mcp.connections.read',
     'external-runtimes.read',
   ],
-  access: ['members.read', 'org.config.write', 'org.permissions.write', 'agents.read'],
+  access: ['members.read', 'org.config.write', 'org.permissions.write'],
+  agents: ['agents.read', 'org.config.write'],
   ai: ['recovery.read', 'org.config.write'],
   usage: ['recovery.read'],
   infrastructure: ['recovery.read'],

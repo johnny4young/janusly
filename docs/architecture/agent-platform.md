@@ -51,7 +51,7 @@ it is refused with `agent_client_expired`, and the person creates a new
 client. Only the creator rotates: the new token acts with
 the creator's authority, so nobody else may hold it.
 
-Settings > Access lists the clients with their capabilities, scope, expiry,
+Settings > Agents & access lists the clients with their capabilities, scope, expiry,
 creator and one state, in text and an icon: active, expires soon (seven days
 or less), expired, revoked, no owner (the creator left, so the token is
 refused) or reduced permissions (the creator lost a permission a capability
@@ -338,7 +338,7 @@ authorization flow. It exists only with `JANUSLY_MCP_HTTP_ENABLED=true` and a
 3. `POST /oauth/register` (RFC 7591): public clients only, no secret.
 4. `GET /oauth/authorize` with `code_challenge` (`S256`), `state`, `scope` and
    `resource`. It stores the request and sends the browser to the web app.
-5. **Consent**, in Settings → Access of the signed-in app. Anyone can
+5. **Consent**, in Settings → Agents & access of the signed-in app. Anyone can
    register a client under any name and send a person the consent link, so
    the screen is the defence: the name is plain ASCII and marked unverified,
    the address the code goes to is shown (with a warning when it is not this

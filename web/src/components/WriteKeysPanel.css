@@ -1,0 +1,188 @@
+/* Styles for WriteKeysPanel.tsx, shipped with its lazy chunk. */
+
+.we-write-keys {
+  display: grid;
+  gap: 12px;
+}
+
+.we-write-keys__header {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.we-write-keys__header h4 {
+  font-size: 17px;
+  font-weight: 760;
+  margin: 0;
+}
+
+.we-write-keys__header p {
+  color: var(--we-muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.we-write-keys__table {
+  background: var(--we-surface);
+  border: 1px solid var(--we-line);
+  border-collapse: separate;
+  border-radius: var(--we-radius-md);
+  border-spacing: 0;
+  overflow: hidden;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.we-write-keys__table th,
+.we-write-keys__table td {
+  border-bottom: 1px solid var(--we-line);
+  font-size: 12.5px;
+  padding: 11px 14px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.we-write-keys__table tbody tr:last-child > * { border-bottom: 0; }
+
+.we-write-keys__table thead th {
+  color: var(--we-ink);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding-block: 9px;
+}
+
+.we-write-keys__table thead th:first-child { width: 21%; }
+.we-write-keys__table thead th:last-child { width: 17%; }
+
+.we-write-keys__table tbody th { font-weight: 400; }
+
+.we-write-keys__kind {
+  align-items: center;
+  color: var(--we-ink);
+  display: flex;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.we-write-keys__detail {
+  color: var(--we-muted);
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.we-write-keys__detail code {
+  color: var(--we-text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.we-write-keys__note {
+  color: var(--we-warning-text);
+  display: block;
+}
+
+.we-write-keys__step {
+  align-items: center;
+  border: 1px solid var(--we-line);
+  border-radius: var(--we-radius-pill);
+  color: var(--we-text-2);
+  display: inline-flex;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  height: 18px;
+  justify-content: center;
+  width: 18px;
+}
+
+.we-write-keys__table thead .we-write-keys__step { margin-right: 6px; }
+
+.we-write-keys__key {
+  align-items: flex-start;
+  display: flex;
+  gap: 8px;
+}
+
+.we-write-keys__icon {
+  color: var(--we-success-text);
+  flex: none;
+  margin-top: 1px;
+}
+
+.we-write-keys__key[data-on="false"] .we-write-keys__icon {
+  color: var(--we-danger-text);
+  fill: var(--we-danger-soft);
+}
+
+.we-write-keys__key[data-on="false"] .we-write-keys__key-label,
+.we-write-keys__consent[data-on="false"] .ui-switch-field__label {
+  color: var(--we-danger-text);
+  font-weight: 650;
+}
+
+.we-write-keys__key-label {
+  color: var(--we-ink);
+  font-weight: 500;
+}
+
+.we-write-keys__table .we-pill { font-weight: 600; white-space: nowrap; }
+
+.we-write-keys__approval > * { background: var(--we-surface-muted); }
+
+.we-write-keys__tools {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.we-write-keys__tool {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+}
+
+.we-write-keys__add {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.we-write-keys__applies {
+  color: var(--we-muted);
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.we-write-keys__add .ui-control { min-height: 30px; min-width: 180px; padding-block: 4px; width: auto; }
+
+/* Narrow panes stack each row; every cell names its key. */
+@media (max-width: 860px) {
+  .we-write-keys__table,
+  .we-write-keys__table tbody,
+  .we-write-keys__table tr,
+  .we-write-keys__table th,
+  .we-write-keys__table td { display: block; width: auto; }
+
+  .we-write-keys__table thead { display: none; }
+
+  .we-write-keys__table tbody tr { border-bottom: 1px solid var(--we-line); padding: 6px 0; }
+  .we-write-keys__table tbody tr:last-child { border-bottom: 0; }
+  .we-write-keys__table tbody tr > * { border-bottom: 0; padding: 6px 14px; }
+
+  .we-write-keys__table td[data-label]::before {
+    color: var(--we-muted);
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+}

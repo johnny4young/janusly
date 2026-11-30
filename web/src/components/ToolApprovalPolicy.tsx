@@ -3,6 +3,7 @@ import { api } from '../api'
 import { useT } from '../i18n'
 import { sessionCan } from '../identity-context'
 import { orgConfigValue } from '../lib/org-config-model'
+import { setToolApprovalRequired } from '../lib/tool-approval-policy'
 import { useWorkflowStore } from '../store'
 import { SwitchField } from './ui/SwitchField'
 
@@ -45,10 +46,7 @@ export function ToolApprovalPolicy({ tool }: { tool: string }) {
       onChange={async event => {
         setSaving(true)
         try {
-          // The server adds or removes this one tool, so a stale list never overwrites another admin's change.
-          const result = await api('/org/tool-approval-policy', { method: 'POST', body: JSON.stringify({ tool, required: event.target.checked }) })
-          const tools = (result as { tools?: unknown } | undefined)?.tools
-          setListed(Array.isArray(tools) ? tools.filter((name): name is string => typeof name === 'string') : listed)
+          setListed(await setToolApprovalRequired(tool, event.target.checked) ?? listed)
         } catch (error) {
           addToast(error instanceof Error ? error.message : t('rightPanel.quickConfig.toolApprovalPolicyFailed'), 'error')
         } finally {

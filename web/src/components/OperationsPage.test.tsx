@@ -63,6 +63,12 @@ vi.mock('./McpConnectionsPanel', () => ({
 vi.mock('./SlackInteractionsPanel', () => ({
   SlackInteractionsPanel: () => <section data-testid="stub-SlackInteractionsPanel">SlackInteractions</section>,
 }))
+vi.mock('./WriteKeysPanel', () => ({
+  WriteKeysPanel: () => <section data-testid="stub-WriteKeysPanel">WriteKeys</section>,
+}))
+vi.mock('./OAuthConsentPanel', () => ({
+  default: () => <section data-testid="stub-OAuthConsentPanel">OAuthConsent</section>,
+}))
 vi.mock('./AgentClientsPanel', () => ({
   AgentClientsPanel: ({ canWrite }: { canWrite: boolean }) => (
     <section data-testid="stub-AgentClientsPanel" data-can-write={String(canWrite)}>AgentClients</section>
@@ -610,9 +616,15 @@ describe('<OperationsPage />', () => {
     expect(await screen.findByTestId('stub-AuthPolicySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-ScimDirectorySettingsPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-PermissionGrantsPanel')).toBeInTheDocument()
-    expect(screen.getByTestId('stub-AgentClientsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('stub-AgentClientsPanel')).toBeNull()
     expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
     expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('operations-rail-tab-agents'))
+    expect(screen.getByRole('heading', { name: 'Agents & access' })).toBeInTheDocument()
+    expect(await screen.findByTestId('stub-WriteKeysPanel')).toBeInTheDocument()
+    expect(screen.getByTestId('stub-AgentClientsPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('stub-PermissionGrantsPanel')).toBeNull()
 
     fireEvent.click(screen.getByTestId('operations-rail-tab-integrations'))
     expect(screen.getByRole('heading', { name: 'Connections' })).toBeInTheDocument()
@@ -634,7 +646,7 @@ describe('<OperationsPage />', () => {
     expect(await screen.findByTestId('stub-McpConnectionsPanel')).toBeInTheDocument()
   })
 
-  it('opens Access for agent readers and gates agent writes', async () => {
+  it('opens Agents & access for agent readers without the admin-only write keys', async () => {
     stubApiByPath({
       '/recovery/metrics': healthyMetrics,
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
@@ -642,9 +654,22 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={['recovery.read', 'agents.read']} />)
 
-    fireEvent.click(await screen.findByTestId('settings-index-access'))
+    expect(screen.queryByTestId('settings-index-access')).toBeNull()
+    fireEvent.click(await screen.findByTestId('settings-index-agents'))
     expect(await screen.findByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'false')
-    expect(screen.queryByTestId('stub-PermissionGrantsPanel')).toBeNull()
+    expect(screen.queryByTestId('stub-WriteKeysPanel')).toBeNull()
+  })
+
+  it('shows an OAuth consent request in Agents & access to an agent writer without Access', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+    window.history.replaceState(null, '', '/?oauth_request=r1#/operations/agents')
+    try {
+      render(<OperationsPage permissions={['agents.read', 'agents.write']} />)
+      expect(await screen.findByTestId('stub-OAuthConsentPanel')).toBeInTheDocument()
+      expect(screen.getByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'true')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
   })
 
   it('does not request recovery metrics for a settings-only permission scope', async () => {

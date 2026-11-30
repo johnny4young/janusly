@@ -9,8 +9,8 @@ function users(stamp: string): Record<Role, string> {
   return { admin: `ac-admin-${stamp}`, editor: `ac-editor-${stamp}`, peer: `ac-peer-${stamp}`, viewer: `ac-viewer-${stamp}` }
 }
 
-/** Opens Settings > Access as one member: every browser call carries their id. */
-async function openAccessAs(page: Page, orgId: string, userId: string) {
+/** Opens Settings > Agents & access as one member: every browser call carries their id. */
+async function openAgentsAs(page: Page, orgId: string, userId: string) {
   await page.addInitScript((activeOrg) => {
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
   }, orgId)
@@ -19,7 +19,7 @@ async function openAccessAs(page: Page, orgId: string, userId: string) {
     if (!headers['x-user-id']) return route.continue()
     return route.continue({ headers: { ...headers, 'x-user-id': userId } })
   })
-  await page.goto('/#/operations/access')
+  await page.goto('/#/operations/agents')
   await expect(page.getByTestId('agent-clients-panel')).toBeVisible({ timeout: 30_000 })
 }
 
@@ -37,7 +37,7 @@ test.describe('agent clients by role', () => {
 
     // The editor creates one; the token appears once and leaves the DOM on close.
     const editor = await browser.newPage()
-    await openAccessAs(editor, orgId, member.editor)
+    await openAgentsAs(editor, orgId, member.editor)
     await editor.getByTestId('agent-client-new').click()
     const create = editor.getByTestId('agent-client-create-dialog')
     await create.getByLabel(/^Name/).fill('Claude Code e2e')
@@ -68,7 +68,7 @@ test.describe('agent clients by role', () => {
 
     // A viewer sees the row but is offered no way to create or change it, and the API agrees.
     const viewer = await browser.newPage()
-    await openAccessAs(viewer, orgId, member.viewer)
+    await openAgentsAs(viewer, orgId, member.viewer)
     await expect(viewer.getByTestId(`agent-client-${clientId}`)).toBeVisible()
     await expect(viewer.getByTestId('agent-client-new')).toHaveCount(0)
     await expect(viewer.getByTestId(`agent-client-${clientId}`).getByRole('button', { name: /Rotate|Revoke/ })).toHaveCount(0)
@@ -78,7 +78,7 @@ test.describe('agent clients by role', () => {
 
     // Another editor sees it but is not offered a rotation, and the API agrees.
     const peer = await browser.newPage()
-    await openAccessAs(peer, orgId, member.peer)
+    await openAgentsAs(peer, orgId, member.peer)
     const peerRow = peer.getByTestId(`agent-client-${clientId}`)
     await expect(peerRow).toBeVisible()
     await expect(peerRow.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
@@ -90,7 +90,7 @@ test.describe('agent clients by role', () => {
 
     // An admin revokes someone else's client; the confirmation names what stops working.
     const admin = await browser.newPage()
-    await openAccessAs(admin, orgId, member.admin)
+    await openAgentsAs(admin, orgId, member.admin)
     const adminRow = admin.getByTestId(`agent-client-${clientId}`)
     await expect(adminRow.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
     await adminRow.getByRole('button', { name: 'Revoke Claude Code e2e' }).click()
@@ -102,5 +102,42 @@ test.describe('agent clients by role', () => {
     const after = await request.get(`${API_URL}/v1/agent-clients/${clientId}`, { headers: as('viewer') })
     expect((await after.json()).data.client.status).toBe('revoked')
     await admin.close()
+  })
+})
+
+test.describe('write keys', () => {
+  test('an admin sees every key, turns a consent on and edits who always asks a person', async ({ browser, request }) => {
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const orgId = `write-keys-${stamp}`
+    const admin = `wk-admin-${stamp}`
+    await execPostgresSql(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ('m-${admin}', '${orgId}', '${admin}', 'admin')`)
+    const headers = { 'Content-Type': 'application/json', 'x-org-id': orgId, 'x-user-id': admin, 'x-janusly-csrf': '1' }
+
+    const page = await browser.newPage()
+    await openAgentsAs(page, orgId, admin)
+    const mcp = page.getByTestId('write-keys-row-mcp')
+    await expect(mcp.getByTestId('write-keys-server-mcp')).toContainText('JANUSLY_MCP_WRITES_ENABLED')
+    await expect(mcp.getByTestId('write-keys-result-mcp')).toHaveText('Blocked by server')
+
+    const consent = mcp.getByTestId('write-keys-consent-mcp')
+    await expect(consent).not.toBeChecked()
+    // The switch follows the saved value, so it flips only after the write lands.
+    await mcp.getByText('MCP write consent is off').click()
+    await expect(consent).toBeChecked()
+    await expect(mcp.getByText('MCP write consent is off')).toHaveCount(0)
+    const keys = await (await request.get(`${API_URL}/v1/write-keys`, { headers })).json()
+    expect(keys.data.mcp.consent).toEqual({ key: 'mcp.writeConsent', on: true })
+
+    await page.getByTestId('write-keys-approval-edit').click()
+    await page.getByTestId('write-keys-approval-pick').selectOption('slack.post')
+    await page.getByTestId('write-keys-approval-add').click()
+    await expect(page.getByTestId('write-keys-approval-tool')).toHaveText(['slack.post'])
+    const policy = await (await request.get(`${API_URL}/v1/write-keys`, { headers })).json()
+    expect(policy.data.approvalRequired).toEqual(['slack.post'])
+
+    await page.reload()
+    await expect(page.getByTestId('write-keys-approval-tool')).toHaveText(['slack.post'])
+    await expect(page.getByTestId('write-keys-consent-mcp')).toBeChecked()
+    await page.close()
   })
 })
