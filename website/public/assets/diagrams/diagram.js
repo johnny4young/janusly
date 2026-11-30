@@ -79,7 +79,7 @@ const reducedMQ = typeof matchMedia === 'function' ? matchMedia('(prefers-reduce
 const phoneMQ = typeof matchMedia === 'function' ? matchMedia('(max-width: 639px)') : { matches: false };
 let uid = 0;
 // kind other (product, service, place: a cafe, a shop, a studio, a firm): nothing moves by itself and no pattern or glow
-// ground sits under a drawing (MO-07, backgrounds.md "Other kinds stay flat"), the same test as system.js, ui.js and layout.js
+// ground sits under a drawing (backgrounds.md "Other kinds stay flat"), the same test as system.js, ui.js and layout.js
 const kindOther = () => {
   if (typeof document === 'undefined') return false;
   const m = document.querySelector('meta[name="site-kind"]');

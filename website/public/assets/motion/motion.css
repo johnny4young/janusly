@@ -104,7 +104,7 @@ html:not([data-motion="off"]) .link, html:not([data-motion="off"]) .link:is(:hov
 html:not([data-motion="off"]) .footer ul a:hover { color: var(--ink); }
 
 /* ---------------------------------------------------------------- navigation */
-/* the nav words take no pill (ST-08, ST-11): system.css draws the underline under a word from the left on hover and focus, and
+/* the nav words take no pill: system.css draws the underline under a word from the left on hover and focus, and
    takes it away to the right; the page you are on keeps its still bar (system.css draws it, at the same inset) */
 @media (min-width: 1024px) {
   /* the full-width panel: fades and settles 6px in 200ms with its columns together (one surface, read
@@ -232,7 +232,7 @@ html:not([data-motion="off"]) .field :is(input, select, textarea):focus, .m-inpu
 .m-check:checked::before { opacity: 1; transform: rotate(-45deg) scale(1); }
 
 /* ---------------------------------------------------------------- FAQ
-   Every answer stays open (ST-47, system.css): nothing here opens, closes or animates its height. */
+   Every answer stays open (system.css): nothing here opens, closes or animates its height. */
 
 /* ---------------------------------------------------------------- numbers that tick once */
 [data-m-count] { font-variant-numeric: tabular-nums; }

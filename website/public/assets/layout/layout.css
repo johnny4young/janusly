@@ -8,12 +8,12 @@
   Hero      <section class="hero hero--<type>"><div class="wrap"><div class="hero-text ..">..</div></div>
             first in main: exactly the first screen, the fixed header over its top.
   Edges     one container; no one-sided bleed (a block stands on the lines or runs edge to edge).
-  Type      start.mjs deals the pairing (VI-02) and prints --font-*, --display-weight (400; 400 to 500
+  Type      start.mjs deals the pairing and prints --font-*, --display-weight (400; 400 to 500
             on tech) and --display-tracking; a page may add --display-stretch, --display-axes and
             --ly-scale (the face's optical size against the default grotesk, 1 when unsure).
   Place     a place's hero is never dealt: always hero--place (Recipe 3: the photograph under the
             header, the words under it on the ground). Nothing is laid over a photograph to make
-            words readable, on any type: no scrim, gradient or veil (PH-31, VI-49).
+            words readable, on any type: no scrim, gradient or veil.
 
   Every number here is in references/layout-v4.md with what it was measured on; change it there first.
 */
@@ -105,7 +105,7 @@ main > .section .section-head { margin-bottom: var(--ly-head-gap); }
 .ly-float {
   position: absolute; z-index: 2; left: var(--s-5); bottom: var(--s-5); width: min(300px, calc(100% - 2 * var(--s-5)));
   display: grid; gap: var(--s-1); padding: var(--s-4); border-radius: var(--r-md);
-  background: var(--bg); color: var(--ink); border: 1px solid var(--line);   /* flat: no shadow at rest (ST-97) */
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line);   /* flat: no shadow at rest */
 }
 .ly-float--tr { left: auto; bottom: auto; right: var(--s-5); top: var(--s-5); }
 .ly-float__row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); font-size: var(--t-small); color: var(--muted); }
@@ -113,7 +113,7 @@ main > .section .section-head { margin-bottom: var(--ly-head-gap); }
 .ly-live { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-label); color: var(--ink); }
 .ly-live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 50%, transparent); animation: ly-pulse 2.4s ease-out infinite; }
 @keyframes ly-pulse { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
-/* kind other (a cafe, a shop, a studio) and a place: nothing moves by itself (MO-07) */
+/* kind other (a cafe, a shop, a studio) and a place: nothing moves by itself */
 :root:is([data-type="place"], :has(meta[name="site-kind"][content="other"])) .ly-live::before { animation: none; }
 
 /* 1. hero--split: text on span-5, the picture on span-6 start-7, ending on the right line (never out
@@ -135,7 +135,7 @@ main > .section .section-head { margin-bottom: var(--ly-head-gap); }
       words on its calm side, in a solid box in the page's own colours (the default), or with
       data-box="none" straight on a calm part of the photograph that is dark (data-tone="dark") or
       light (data-tone="light") and empty at the desktop crop. Nothing is laid over the photograph:
-      no scrim, gradient or veil (PH-31, VI-49). From 1023 down the photograph is a layer under the
+      no scrim, gradient or veil. From 1023 down the photograph is a layer under the
       header (--photo) and the words sit under it on the ground. On a place see hero--place. */
 .hero--photo { color: var(--ink); background: #1b1b1b; }
 .hero--photo > .hero__bg { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: var(--ly-pos, 50% 50%); }
@@ -175,7 +175,7 @@ html:is([data-buttons="arrow"], [data-buttons="block"]) .hero--photo[data-box="n
 }
 @media (max-width: 639px) { .hero--photo { --photo: 42svh; } }
 
-/* 0. hero--place: the only place hero, never dealt (local-business Recipe 3; ST-53, PH-47, PH-81).
+/* 0. hero--place: the only place hero, never dealt (local-business Recipe 3).
       The client's photograph full-bleed under the header (--photo: 480 at 1440x900, y 72-552, at most
       53% of the screen; on a phone a 4:3 crop, 390x292, or with data-phone-fill grown to what the words leave, up to
       4:5), nothing on it. On the ground below, --hgap
@@ -335,7 +335,7 @@ html:is([data-buttons="arrow"], [data-buttons="block"]) .hero--photo[data-box="n
 /* 4. hero--editorial: the headline IS the picture. Three lines of big left-aligned type (128px at
       1440, 52 at 390) across the whole container, with one or two photographs set in the line as
       pills (.ly-pic, 0.8em tall, 1.9em wide), whole on the first frame (no opening, no settle: the
-      h1 never reflows after load, MO-62); the lead and the buttons dock to the foot under a
+      h1 never reflows after load); the lead and the buttons dock to the foot under a
       hairline. No frame under it: the type fills the screen. */
 .hero--editorial .hero__in { justify-content: space-between; }
 .hero--editorial h1 { font-size: var(--ly-h1-mega); line-height: .98; letter-spacing: var(--display-tracking-xl, -0.04em); max-width: none; margin-block: auto; padding-block: var(--s-6); text-wrap: initial; }
@@ -416,7 +416,7 @@ h1.ly-locked { white-space: nowrap; text-wrap: nowrap; }
       the whole first screen less 16px (1280 x 804 at 1440x900); the headline, the line and the
       buttons stand in a solid box of the page's inverse ground at the frame's lower left, the play
       control and its label (a solid pill) at its right foot (x.ai's film card). Nothing is laid
-      over the film to make words readable: no scrim or gradient (PH-31). */
+      over the film to make words readable: no scrim or gradient. */
 .hero--film { padding-block: var(--s-4); }
 .hero--film .hero__media { flex: 1 1 auto; min-height: 520px; background: #000; color: #fff; display: flex; flex-direction: column; justify-content: flex-end; }
 .hero__over { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--s-6); padding: var(--s-6); }
@@ -528,7 +528,7 @@ h1.ly-locked { white-space: nowrap; text-wrap: nowrap; }
 
 /* ---------------------------------------------------------------- micro-interactions the heroes share */
 /* buttons keep the page's one hover (system.css, motion.css: the fill steps, the arrow moves 3px, the
-   press sinks 1px; no shadow on a button, ST-105); a text link draws its underline from the left */
+   press sinks 1px; no shadow on a button); a text link draws its underline from the left */
 .ly-link { position: relative; font-weight: 500; text-decoration: none; background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .28s var(--ease); }
 .ly-link:hover, .ly-link:focus-visible { background-size: 100% 1px; }
 
@@ -537,7 +537,7 @@ h1.ly-locked { white-space: nowrap; text-wrap: nowrap; }
 [data-ly-steps] [data-step].is-off { opacity: 0; transform: translateY(6px); }
 
 /* ---------------------------------------------------------------- no entrance
-   the hero is set on its first frame on every kind: no entrance fade, rise or opening (MO-62) */
+   the hero is set on its first frame on every kind: no entrance fade, rise or opening */
 @media (prefers-reduced-motion: reduce) {
   .ly-live::before { animation: none; }
   .ly-word > span, .ly-collage__set, .ly-collage.is-cycling > .ly-collage__set, .ly-letters .ly-l { transition: none; }

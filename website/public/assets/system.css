@@ -73,7 +73,7 @@
   /* straight lines from the phone size at 390 to the desktop size at 1440 (system.md's table) */
   --t-h2: clamp(30px, 1.72vw + 23.3px, 48px);
   --t-h1: clamp(38px, 3.24vw + 25.4px, 72px);
-  /* a big number stays a step under the h2 (VI-11): 38 at 1440, 28 at 390, so it never reads as a
+  /* a big number stays a step under the h2: 38 at 1440, 28 at 390, so it never reads as a
      section heading; a stats row and a price set their own, smaller still */
   --t-stat: clamp(28px, .952vw + 24.29px, 38px);
 
@@ -116,7 +116,7 @@ html[data-radius] .panel { --p-r: var(--r-md); }
   /* a place (and a local service): the 1200 column at x 120-1320 */
   html[data-type="place"] { --gut: 120px; --container: 1200px; }
 }
-/* a place (VI-06, ST-96, PH-23): its own smaller type (h1 48/53 and 32/37, h2 32/40 and 24/30, titles
+/* a place: its own smaller type (h1 48/53 and 32/37, h2 32/40 and 24/30, titles
    and the sub-line 20 and 18), the Recipe 3 hero's gap under its photograph (40, 24 on a phone),
    square photographs and cards and 2px buttons, whatever data-radius and data-buttons say */
 :root[data-type="place"] {
@@ -564,7 +564,7 @@ html[data-buttons="arrow"] { --btn-glyph: url("data:image/svg+xml,%3Csvg xmlns='
 html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) { --action: var(--p-action); --action-ink: var(--p-action-ink); }
 /* a card on a photograph (a booking form over the room): the card holds the page's colours */
 .frame--photo:has(> .card) { padding: clamp(var(--s-5), 5vw, var(--s-8)) clamp(var(--s-4), 4vw, var(--s-7)); }
-.frame--photo > .card { position: relative; z-index: 1; width: min(100%, 480px); }   /* flat: no shadow at rest (ST-97) */
+.frame--photo > .card { position: relative; z-index: 1; width: min(100%, 480px); }   /* flat: no shadow at rest */
 .frame--cta > .frame__fx { opacity: .85; }
 .frame--lit > .frame__text { z-index: 2; align-self: flex-end; margin-right: auto; width: min(100%, 360px); display: grid; gap: var(--s-5); }
 /* 2:1 on a desktop; a phone gets 2:3, the words at the top and the object smaller and low under
@@ -675,7 +675,7 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
   .nav__link::before, .nav__link[aria-current="page"]::after { left: var(--s-2); right: var(--s-2); }
   .nav__links { gap: 0; }
 }
-/* the words take no pill or fill (ST-08, ST-11): a 2px line draws under the word from the left on hover and focus and leaves to the right */
+/* the words take no pill or fill: a 2px line draws under the word from the left on hover and focus and leaves to the right */
 .nav__link::before { content: ""; position: absolute; left: var(--s-3); right: var(--s-3); bottom: -2px; height: 2px; border-radius: 2px; background: currentColor;
   transform: scaleX(0); transform-origin: right; transition: transform var(--dur) var(--ease); pointer-events: none; }
 .nav__link:hover::before, .nav__link:focus-visible::before, .nav__item:hover > .nav__link::before, .nav__item:focus-within > .nav__link::before { transform: scaleX(1); transform-origin: left; }
@@ -685,7 +685,7 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 .nav__link[aria-current="page"]::after { content: ""; position: absolute; left: var(--s-3); right: var(--s-3); bottom: -2px; height: 2px; border-radius: 2px; background: currentColor; }
 .nav__expand { display: none; }
 .nav__actions { display: flex; align-items: center; gap: var(--s-4); flex: none; }
-/* the bar's button: the page's primary at the one button height (44, 48 with data-buttons="block"; ST-09) */
+/* the bar's button: the page's primary at the one button height (44, 48 with data-buttons="block") */
 .nav__actions .btn { height: var(--btn-h); padding-inline: var(--s-5); font-size: 15px; }
 .nav__actions > .nav__link { padding-inline: var(--s-2); }
 .nav__toggle { display: none; }
@@ -751,7 +751,7 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
   .nav.is-open .nav__actions .nav__link { display: inline-flex; order: 2; justify-content: center; height: var(--btn-h); font-size: var(--t-body); }
   body.nav-locked { overflow: hidden; }
 }
-/* a tablet and a phone (1023 and below, ST-15): the main button stays in the bar, at the right line
+/* a tablet and a phone (1023 and below): the main button stays in the bar, at the right line
    with the menu button 12px after it; the plain words go to the sheet */
 @media (max-width: 1023px) {
   .nav__bar { gap: var(--s-3); }
@@ -835,7 +835,7 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 .person { display: flex; align-items: center; gap: var(--s-3); }
 .person img, .person .avatar { width: 40px; height: 40px; border-radius: 999px; object-fit: cover; background: var(--surface); flex: none; }
 .person .avatar { display: grid; place-items: center; font: 500 var(--t-small)/1 var(--font-text); color: var(--muted); }
-/* the number beside a quote (quote-stat): below 1024 it sits under the quote, by space alone (ST-43) */
+/* the number beside a quote (quote-stat): below 1024 it sits under the quote, by space alone */
 @media (max-width: 1023px) { .stat-aside { margin-top: var(--s-7); } }
 /* a stats row: two to four short facts, the number above its label (data-m-count on a count) */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--s-5) var(--gutter); margin: 0; }
@@ -855,7 +855,7 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 }
 .tab:hover { color: var(--ink); border-color: var(--line-strong); }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-/* the panel shown at load is there on the first frame (MO-62); system.js fades a chosen one in */
+/* the panel shown at load is there on the first frame; system.js fades a chosen one in */
 [role="tabpanel"][hidden] { display: none; }
 
 /* ---------------------------------------------------------------- pricing */
@@ -869,10 +869,10 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 .card--plan h3 .badge { margin-left: var(--s-2); }
 
 /* ---------------------------------------------------------------- FAQ
-   Every answer is open, always (ST-47, MO-70): no accordion, no +/- marker, nothing changes height.
+   Every answer is open, always: no accordion, no +/- marker, nothing changes height.
      <div class="faq"><div class="faq__item"><h3>[Question]</h3><p>[Answer]</p></div> ...</div>
    Older <details> markup shows its answer open too (system.js also sets [open]). */
-.faq > :is(.faq__item, details) { display: grid; gap: var(--s-2); padding: var(--s-5) 0; border-bottom: 1px solid var(--line); }   /* each row closes with its rule (ST-43) */
+.faq > :is(.faq__item, details) { display: grid; gap: var(--s-2); padding: var(--s-5) 0; border-bottom: 1px solid var(--line); }   /* each row closes with its rule */
 .faq > :is(.faq__item, details):first-child { padding-top: 0; }
 .faq :is(.faq__item > h3, summary) { display: block; font: 500 var(--t-lead)/1.4 var(--font-text); letter-spacing: 0; list-style: none; cursor: text; }
 .faq summary { pointer-events: none; }
@@ -1068,7 +1068,7 @@ html[data-buttons] .btn--xl::after { width: 0.6em; height: 0.6em; }
    .photo-band: one photograph (or film) and a few words. Three uses: the older photo hero
    (.photo-band--hero.photo-band--bleed), one media band mid-page (rhythm media-band) and the close
    (closing-photo). Nothing is laid over the photograph to make words readable: no scrim, gradient,
-   veil or blurred panel (PH-31, VI-49). From 640 the words stand in a solid box in the section's own
+   veil or blurred panel. From 640 the words stand in a solid box in the section's own
    colours, lower left on the photograph (.photo-band--left: centred on the left side; --light is the
    same box, kept for old markup). On a phone, and on a place at every width (a place photograph
    carries no words), the photograph stands alone and the words go under it on the ground. */
@@ -1111,7 +1111,7 @@ main > .photo-band--hero:first-child > .photo-band__text { padding-top: calc(var
 :root[data-type="place"] .photo-band__text { padding: var(--s-6) 0 0; }
 :root[data-type="place"] .photo-band--bleed > .photo-band__text { padding-inline: max(var(--gut), (100% - var(--container)) / 2); }
 
-/* .pl-photo: every single in-flow photograph on a place (visit, menu, story, booking, close; PH-80).
+/* .pl-photo: every single in-flow photograph on a place (visit, menu, story, booking, close).
    It keeps its ratio (--pl-r as a number: 1.3333 for 4:3, .8 for 4:5, 1 for 1:1) and its column, and
    when the screen is short it gets shorter, narrowing from its column's outer edge (.pl-photo--end
    for a photograph in the right-hand column). Square corners, nothing on it.
@@ -1209,7 +1209,7 @@ main > .photo-band--hero:first-child > .photo-band__text { padding-top: calc(var
      <ul class="rows span-6 start-7"><li data-peek-to="garden">..</li><li data-peek-to="kitchen">..</li></ul>
    </div> */
 /* every row's words stay on the left line; the row on show darkens its rule to ink and marks its name
-   with a dot after it. The photograph swaps at once (MO-07). The list runs as tall as the photograph
+   with a dot after it. The photograph swaps at once. The list runs as tall as the photograph
    (the row's two boxes match), its rows from the top. */
 [data-peek] > .rows { align-self: stretch; }
 [data-peek-to] { cursor: default; transition: border-color var(--dur) var(--ease); }
@@ -1223,7 +1223,7 @@ main > .photo-band--hero:first-child > .photo-band__text { padding-top: calc(var
 
 /* .rows: a list read across, a name (and a line) left, a value right, hairlines between: a menu, a
    price list, services with prices, specs, hours. Never cards for these. */
-.rows { border-top: 0; }   /* each row closes with its own rule; no rule above the first (ST-43) */
+.rows { border-top: 0; }   /* each row closes with its own rule; no rule above the first */
 .rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-5); padding-block: var(--s-4); border-bottom: 1px solid var(--line); }
 /* no rule above the first row, so no padding either: its words start on the line beside it (a photograph's top) */
 .rows > li:first-child { padding-top: 0; }
@@ -1301,8 +1301,8 @@ main > .photo-band--hero:first-child > .photo-band__text { padding-top: calc(var
 [data-placeholder] { outline: 2px dashed #d92d20; outline-offset: 2px; }
 
 /* ---------------------------------------------------------------- highlight + entrance + motion */
-/* data-hl (older markup) is plain ink from the first frame: nothing on the page changes colour on load
-   (MO-62); a heading's second half in .muted is the one highlight */
+/* data-hl (older markup) is plain ink from the first frame: nothing on the page changes colour on load;
+   a heading's second half in .muted is the one highlight */
 /* the hero's words are set on the first frame: no entrance (.enter stays a no-op for old markup) */
 .enter { animation: none; }
 @keyframes fade { from { opacity: 0; } }
