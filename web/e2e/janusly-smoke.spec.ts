@@ -209,6 +209,9 @@ test('operator loop against Go: redrive and approve through the real UI', async 
     await expect(page.getByTestId('failed-node-call')).toBeHidden({ timeout: 15_000 })
 
     // ── T-065: approve and resume from the run panel ──────────────────
+    // A run opens as its own page; its breadcrumb leads back to the list.
+    await page.getByTestId('workspace-breadcrumb-section').click()
+    await expect(page.getByTestId('activity-workspace')).toBeVisible()
     await page.getByTestId(`activity-row-run:${gateRunId}`).click()
     await expect(page.getByTestId('waiting-step-gate')).toBeVisible()
     await page.getByRole('button', { name: 'Approve and resume' }).click()

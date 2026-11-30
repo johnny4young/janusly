@@ -28,7 +28,7 @@
 
 .we-run-overview__title h2 {
   color: var(--we-ink);
-  font-size: 24px;
+  font-size: 28px;
   font-weight: 750;
   letter-spacing: -0.02em;
   line-height: 1.2;
@@ -38,7 +38,7 @@
 .we-run-overview__id {
   color: var(--we-ink-muted);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -50,15 +50,11 @@
   gap: 6px;
 }
 
-.we-run-overview__actions .ui-button--icon {
-  min-height: var(--we-control-sm);
-  width: var(--we-control-sm);
-}
-
 .we-run-overview > .we-run-overview__facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 22px;
+  gap: 6px 24px;
+  margin: 0;
 }
 
 .we-run-overview > .we-run-overview__facts > div {
@@ -72,7 +68,7 @@
 
 .we-run-overview > .we-run-overview__facts dt {
   color: var(--we-ink-soft);
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
@@ -82,15 +78,13 @@
   align-items: center;
   display: inline-flex;
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   gap: 4px;
 }
 
-.we-run-overview__trace dd {
-  align-items: center;
-  display: flex;
-  gap: 5px;
+.we-run-overview__copy {
+  cursor: copy;
 }
 
 .we-run-overview__payloads {

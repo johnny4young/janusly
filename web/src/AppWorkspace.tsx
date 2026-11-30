@@ -135,6 +135,8 @@ type AppWorkspaceProps = {
   onOpenHelp: () => void
   onOpenRecovery: () => void
   onRecoverRunNode: (runId: string, nodeId: string) => void
+  /** Leaves an open run's page for the Activity list. */
+  onCloseRun: () => void
   onReadinessResult: (result: ReadinessResult | null) => void
   onOpenPalette: () => void
   onCloseShortcuts: () => void
@@ -167,6 +169,8 @@ function WorkspaceContent(props: AppWorkspaceProps) {
   const canReadRecovery = permissions.includes('recovery.read')
   const canReadDlq = permissions.includes('dlq.read')
   const canReadRuns = permissions.includes('runs.read')
+  // An open run on Activity is a page of its own, named last in the breadcrumb.
+  const runPage = activeTab === 'runs' && observedRun ? observedRun : null
 
   const rightPanelElement = (
     <ErrorBoundary
@@ -231,7 +235,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           </div>
         )}
         {visibility.contextualSlot && (
-          (activeTab === 'runs' || activeTab === 'reasoning') && observedRun ? (
+          activeTab === 'reasoning' && observedRun ? (
             <Suspense fallback={<WorkspaceAreaLoading />}>
               <RunObservationWorkspace
                 key={observedRun.id}
@@ -244,7 +248,13 @@ function WorkspaceContent(props: AppWorkspaceProps) {
               />
             </Suspense>
           ) : (
-            <div data-layout="contextual" data-width={activeTab === 'operations' && settingsPane === 'agents' ? 'wide' : undefined}>{rightPanelElement}</div>
+            <div
+              data-layout="contextual"
+              data-width={(activeTab === 'operations' && settingsPane === 'agents') || runPage ? 'wide' : undefined}
+              data-page={runPage ? 'run' : undefined}
+            >
+              {rightPanelElement}
+            </div>
           )
         )}
       </>
@@ -294,7 +304,22 @@ function WorkspaceContent(props: AppWorkspaceProps) {
               {!authoringMode && activeTab !== 'home' && sectionLabel && sectionLabel !== destinationLabel && (
                 <>
                   <ChevronRight size={12} aria-hidden="true" />
-                  <b data-testid="workspace-breadcrumb-section">{sectionLabel}</b>
+                  {runPage ? (
+                    <button
+                      type="button"
+                      className="ui-text-button top-bar-breadcrumb__link"
+                      data-testid="workspace-breadcrumb-section"
+                      onClick={props.onCloseRun}
+                    >
+                      {sectionLabel}
+                    </button>
+                  ) : <b data-testid="workspace-breadcrumb-section">{sectionLabel}</b>}
+                </>
+              )}
+              {runPage && (
+                <>
+                  <ChevronRight size={12} aria-hidden="true" />
+                  <b aria-current="page" title={runPage.id} data-testid="workspace-breadcrumb-run">{runPage.id.slice(0, 8)}</b>
                 </>
               )}
               {authoringMode && (

@@ -81,6 +81,38 @@
   background: color-mix(in srgb, var(--we-danger) 14%, var(--we-surface));
 }
 
+/* Text that acts: a breadcrumb step or a value to copy. No chrome until hovered or focused. */
+.ui-text-button {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+
+.ui-text-button:hover {
+  text-decoration: underline;
+}
+
+.ui-text-button:focus-visible {
+  box-shadow: var(--we-focus-ring);
+  outline: none;
+}
+
+/* A destructive action that sits beside a primary one stays quiet until hovered. */
+.ui-button--danger-outline {
+  border-color: var(--we-danger-border-30);
+  background: var(--we-surface);
+  color: var(--we-danger-text);
+  box-shadow: none;
+}
+
+.ui-button--danger-outline:hover:not(:disabled) {
+  border-color: var(--we-danger);
+  background: var(--we-danger-soft);
+}
+
 .ui-button--sm { min-height: var(--we-control-sm); padding-inline: var(--we-space-3); font-size: 12px; }
 .ui-button--lg { min-height: var(--we-control-lg); padding-inline: var(--we-space-6); }
 .ui-button--icon { width: var(--we-control-md); min-height: var(--we-control-md); padding: 0; }

@@ -17,6 +17,7 @@ describe('workspace route', () => {
     const cases = [
       { tab: 'recoveryCase', recoveryCaseId: 'case 42/x' },
       { tab: 'runs', queueFocus: true },
+      { tab: 'runs', runId: 'c3685b92-0b93-4dab-b752-d9bcc46d0a06' },
       { tab: 'runs', deadLetterId: 'dl-7' },
       { tab: 'runs', focusDay: '2026-09-04' },
       { tab: 'recover', focusDay: '2026-09-04' },
@@ -29,12 +30,15 @@ describe('workspace route', () => {
       expect(parseRoute(formatRoute(route))).toEqual(route)
     }
     expect(formatRoute({ tab: 'recoveryCase', recoveryCaseId: 'case 42/x' })).toBe('#/recoveryCase/case%2042%2Fx')
+    expect(formatRoute({ tab: 'runs', runId: 'run 1' })).toBe('#/runs/run%201')
+    // The queue keeps its own spelling; a run page never shadows it.
+    expect(parseRoute('#/runs/dlq')).toEqual({ tab: 'runs', queueFocus: true })
   })
 
   it('refuses anything it did not spell', () => {
     for (const hash of ['', '#', '#/', '#/nope', '/runs', '#/runs/dlq/a/b', '#/runs/day', '#/runs/day/tomorrow', '#/recover/day/tomorrow', '#/recover/dlq/x',
       '#/runs/other/x', '#/publishRequests/a/b', '#/multiAgent/sessions/a/b', '#/multiAgent/other', '#/recoveryCase', '#/recoveryCase/',
-      '#/home/extra', '#/runs/dlq/%E0%A4%A',
+      '#/home/extra', '#/runs/dlq/%E0%A4%A', '#/runs/%E0%A4%A', `#/runs/${'x'.repeat(257)}`,
       `#/recoveryCase/${'x'.repeat(257)}`]) {
       expect(parseRoute(hash), hash).toBeNull()
     }

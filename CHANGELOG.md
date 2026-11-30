@@ -10,6 +10,19 @@
   question or storing the finished proposal for the requester to read with
   `GET /v1/handoffs/{handoffId}`. Answers count in the day's decisions.
 
+- A run opens as its own full-width page at `#/runs/<runId>`, named last in
+  the breadcrumb Activity › Runs › id; Runs leads back to the list, and Back
+  and Forward move between the list and the page. The page leaves out the
+  run list and the workflow snapshot, which stays on the Reasoning view. The
+  header names the run, its id and "Waiting on a person" with the time left, with
+  Open in Lab, Export, Send and Cancel run as labelled actions and one line
+  for who started it, the version, mode, elapsed time and trace (click it to
+  copy). While the run waits, its decision sits beside every tab and stacks
+  first on narrow screens. Approve names the action, and A and D decide it
+  while focus is on the page; Open in inbox goes to Home. Timeline and Steps
+  name steps by their label, read MCP calls as what they did ("read the
+  run", "read status") and say how much time is left on the People pill. A run map that fails to load says so and offers Retry.
+
 - A waiting run asks its question beside its tabs, the way the inbox does: the
   step, the question, the deadline ring, Approve and Deny right under it and
   what happens if nobody decides. A tool approval also shows how the run got

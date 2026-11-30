@@ -10,6 +10,7 @@ import { isTerminalRunStatus } from '@/lib/status'
 import { parseRunStatusSnapshot } from '../lib/run-status-contract'
 import type { AppCommandsOptions } from './app-command-types'
 import { isGetRunResponse } from '../lib/api-guards/operations/GetRun'
+import { readRoute, writeRoute } from '../lib/route'
 
 type WorkflowCommands = {
   validateWorkflow: () => Promise<boolean>
@@ -169,11 +170,17 @@ export function useRunCommands(
     if (!canReadRuns) return
     const requestId = runTransitionGuard.begin()
     setActivityRecoveryId(null)
-    setActiveTab(targetTab ?? 'runs')
+    const tab = targetTab ?? 'runs'
+    // A run opened on Activity is its own page; Back returns to where it was opened from.
+    if (tab === 'runs' && readRoute()?.runId !== id) writeRoute({ tab, runId: id })
+    setActiveTab(tab)
     const basis = useWorkflowStore.getState().runNodes
     try {
       const payload = await contractApi('GET /run', `/run?runId=${encodeURIComponent(id)}`, undefined, { guard: isGetRunResponse })
       if (!runTransitionGuard.isCurrent(requestId)) return
+      // Back or Forward while it loaded moved the page elsewhere; the run that answers late stays closed.
+      const route = readRoute()
+      if (tab === 'runs' && route?.tab === 'runs' && route.runId !== id) return
       const data = parseRunStatusSnapshot(payload, id)
       if (!data) throw new Error(t('api.error.malformedResponse'))
       setRunId(id)
@@ -184,6 +191,11 @@ export function useRunCommands(
       setEventsPagination(data.eventsCursor, data.eventsHasMore)
     } catch (error) {
       if (!runTransitionGuard.isCurrent(requestId)) return
+      // The URL names the run on screen, not the one that failed to open.
+      if (tab === 'runs' && readRoute()?.runId === id) {
+        const shown = useWorkflowStore.getState().runId
+        writeRoute(shown ? { tab, runId: shown } : { tab }, 'replace')
+      }
       addToast(error instanceof Error ? error.message : t('toasts.runOpenFailed'), 'error')
     }
   }, [

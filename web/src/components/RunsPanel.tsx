@@ -36,7 +36,7 @@ import { PanelChrome } from './panel-primitives'
 import { UsageSummaryCard } from './UsageSummaryCard'
 import { VitalSignsStrip, withSeverityLabels, type VitalSignsTile } from './VitalSignsStrip'
 import { pickErrorMessage } from './recovery-dialog/recovery-dialog-model'
-import { getRunFinishedAt, getRunTerminalAt, getRunTriggerInput, readHumanFormWaiting, type ToolApprovalDecision } from '../run-observability'
+import { getRunFinishedAt, getRunStepTitles, getRunTerminalAt, getRunTriggerInput, readHumanFormWaiting, type ToolApprovalDecision } from '../run-observability'
 import { RunHistoryList } from './RunHistoryList'
 import { RunDecisionPanel } from './RunDecisionPanel'
 import { RunSheetHeader } from './RunSheetHeader'
@@ -69,7 +69,6 @@ export type RunsPanelProps = {
   canUseRecovery?: boolean
   canReadAutoHealing?: boolean
   canDecideAutoHealing?: boolean
-  onClose?: () => void
   /** Lays out the sheet: the host places the header and overview between its tabs. */
   renderSheet?: (parts: { header: ReactNode; overview: ReactNode; decision: ReactNode }) => ReactNode
 }
@@ -110,7 +109,6 @@ export function RunsPanel({
   canUseRecovery = true,
   canReadAutoHealing = true,
   canDecideAutoHealing = true,
-  onClose,
   renderSheet,
 }: RunsPanelProps) {
   const { t } = useT()
@@ -150,6 +148,9 @@ export function RunsPanel({
   // Cancellable when the active run is in a non-terminal status.
   const activeRun = activeRunId ? runs.find(run => run.id === activeRunId) : null
   const activeRunInput = activeRun ? getRunTriggerInput(activeRun) : undefined
+  // Keyed on the snapshot, so a polled summary leaves the memoized decision alone.
+  const activeRunSnapshot = activeRun?.inputJson
+  const stepTitle = useMemo(() => getRunStepTitles({ inputJson: activeRunSnapshot }), [activeRunSnapshot])
   const activeRunFinishedAt = getRunTerminalAt(runEvents) ?? getRunFinishedAt(runNodes)
   const [clockNow, setClockNow] = useState(() => Date.now())
   const shouldTickClock =
@@ -245,7 +246,6 @@ export function RunsPanel({
           onOpenLab={setLabSourceRun}
           onSend={setDeliveryRun}
           onOpenRun={onOpenRun}
-          onClose={onClose}
         />
       )
     : null
@@ -261,6 +261,8 @@ export function RunsPanel({
           canStartRuns={canStartRuns}
           onApproveNode={onApproveNode}
           onOpenForm={openForm}
+          shortcuts={!recoveryMode}
+          stepTitle={stepTitle}
         />
       )
     : null

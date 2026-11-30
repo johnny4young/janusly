@@ -2,6 +2,7 @@
 
 .we-run-workspace {
   container-type: inline-size;
+  outline: none;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -10,24 +11,19 @@
 
 .we-run-sheet {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   grid-template-columns: minmax(0, 1fr);
-  padding: 16px 18px 0;
+  padding: 18px 22px 0;
 }
 
 .we-run-overview__actions {
   flex-shrink: 0;
 }
 
-.we-run-overview + .we-run-workspace__controls {
-  border-top: 1px solid var(--we-line);
-}
-
 .we-run-workspace__controls {
   align-items: center;
   display: flex;
-  gap: 8px;
-  justify-content: space-between;
+  min-width: 0;
 }
 
 .we-run-workspace__tabs {
@@ -44,15 +40,15 @@
   border: 0;
   color: var(--we-ink-soft);
   display: inline-flex;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 550;
   gap: 5px;
-  min-height: 36px;
-  padding: 6px 9px;
+  min-height: 44px;
+  padding: 8px 16px;
   white-space: nowrap;
 }
 
-.we-run-workspace__tab:hover:not(:disabled) {
+.we-run-workspace__tab:hover:not(:disabled, [aria-selected="true"]) {
   color: var(--we-ink);
 }
 
@@ -72,15 +68,8 @@
 }
 
 .we-run-workspace__tab > span {
-  background: var(--we-surface-glass);
-  border: 1px solid var(--we-line);
-  border-radius: var(--we-radius-pill);
   color: currentColor;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  min-width: 18px;
-  padding: 1px 5px;
-  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .we-run-workspace__body {
@@ -95,26 +84,35 @@
   min-width: 0;
 }
 
+/* Beside the tabs, the decision takes about a third of the page, and both columns
+   share one height so neither leaves a gap below it. */
 @container (min-width: 1040px) {
   .we-run-workspace__body[data-decision] {
-    align-items: start;
-    grid-template-columns: minmax(0, 1fr) 400px;
+    grid-template-columns: minmax(0, 1fr) clamp(380px, 30%, 460px);
   }
 
   .we-run-workspace__body[data-decision] > .we-run-decision {
     grid-column: 2;
     grid-row: 1;
-    position: sticky;
-    top: 0;
   }
 
   .we-run-workspace__body[data-decision] > .we-run-workspace__view {
+    display: grid;
     grid-column: 1;
     grid-row: 1;
   }
+
+  .we-run-workspace__body[data-decision] > .we-run-workspace__view > [role="tabpanel"]:not([hidden]) {
+    display: grid;
+  }
+
+  /* The tab's card fills the column; its own rows stay at their height. */
+  .we-run-workspace__body[data-decision] > .we-run-workspace__view > [role="tabpanel"] > * {
+    align-content: start;
+  }
 }
 
-.we-activity-detail [role="tabpanel"] .panel-stack {
+.we-run-page [role="tabpanel"] .panel-stack {
   padding: 0;
 }
 
@@ -133,11 +131,7 @@
   }
 
   .we-run-workspace__tab {
-    min-height: 44px;
+    font-size: 13px;
     padding-inline: 7px;
-  }
-
-  .we-run-workspace__tab > span {
-    display: none;
   }
 }

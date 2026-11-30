@@ -61,6 +61,24 @@ async function assertRunObservationMap(
   return map
 }
 
+/** A run's page has no canvas: its snapshot map stays on the run's Reasoning view. */
+async function openRunMap(
+  page: Page,
+  nodeId: string,
+  status: string,
+  locale: 'en' | 'es',
+): Promise<Locator> {
+  await expect(page.getByTestId('run-page')).toBeVisible()
+  await expect(page.getByTestId('run-observation-canvas')).toHaveCount(0)
+  await page.evaluate(() => { window.location.hash = '#/reasoning' })
+  return assertRunObservationMap(page, nodeId, status, locale)
+}
+
+async function backToRunPage(page: Page): Promise<void> {
+  await page.goBack()
+  await expect(page.getByTestId('run-page')).toBeVisible()
+}
+
 function matchesRunsFilter(rawUrl: string, workflowId: string, status: string): boolean {
   const url = new URL(rawUrl)
   return url.pathname.endsWith('/runs')
@@ -196,7 +214,7 @@ test('a real running node pulses, honors reduced motion, and cannot mutate the a
     await refreshResponse
     await page.getByTestId('activity-filter-running').click()
     await openRunFromHistory(page, runId, 'activity-feed-list')
-    const englishMap = await assertRunObservationMap(page, 'held_request', 'running', 'en')
+    const englishMap = await openRunMap(page, 'held_request', 'running', 'en')
     const runningNode = englishMap.locator('.react-flow__node[data-id="held_request"] .workflow-node')
     await expect.poll(() => runningNode.evaluate(element => getComputedStyle(element).animationName)).toContain('we-running-node-pulse')
     await captureElement(englishMap, 'web-en-run-map-running-pulse')
@@ -232,7 +250,7 @@ test('a real running node pulses, honors reduced motion, and cannot mutate the a
     await openWorkspaceDestination(page, 'Actividad')
     await page.getByTestId('activity-filter-running').click()
     await openRunFromHistory(page, runId, 'activity-feed-list')
-    const spanishMap = await assertRunObservationMap(page, 'held_request', 'running', 'es')
+    const spanishMap = await openRunMap(page, 'held_request', 'running', 'es')
     await expect.poll(() => spanishMap.locator('.workflow-node[data-status="running"]').evaluate(element => getComputedStyle(element).animationName)).toContain('we-running-node-pulse')
     await captureElement(spanishMap, 'web-es-run-map-running-pulse')
 
@@ -313,9 +331,9 @@ test('active runs explain identity, trigger, chronology, and waits in both local
   await expect(englishOverview).toContainText(failedName)
   await expect(englishOverview).toContainText('Needs attention')
   await expect(englishOverview).toContainText('Trace')
-  await expect(page.getByRole('status', { name: /Live run connection: Polling/ })).toBeVisible()
-  const englishFailedMap = await assertRunObservationMap(page, 'fetch_invoice', 'failed', 'en')
+  const englishFailedMap = await openRunMap(page, 'fetch_invoice', 'failed', 'en')
   await captureElement(englishFailedMap, 'web-en-run-map-failed-readonly')
+  await backToRunPage(page)
   await captureElement(englishOverview, 'web-en-run-overview-failed-default')
 
   const englishInput = page.getByTestId('run-trigger-input')
@@ -326,8 +344,7 @@ test('active runs explain identity, trigger, chronology, and waits in both local
 
   await page.getByTestId('run-workspace-tab-events').click()
   const englishTimeline = page.getByTestId('run-event-timeline')
-  const englishReasoningMap = await assertRunObservationMap(page, 'fetch_invoice', 'failed', 'en')
-  await captureElement(englishReasoningMap, 'web-en-reasoning-map-failed-readonly')
+  await expect(page.getByTestId('run-observation-canvas')).toHaveCount(0)
   await expect(englishTimeline.locator('[data-tone="error"]')).not.toHaveCount(0)
   await expect(englishTimeline.locator('[data-noise="true"]')).not.toHaveCount(0)
   await expect(englishTimeline.locator('time')).not.toHaveCount(0)
@@ -364,11 +381,11 @@ test('active runs explain identity, trigger, chronology, and waits in both local
 
   await openRuns(page, 'en')
   await openRunFromHistory(page, waiting.runId)
-  const englishWaitingMap = await assertRunObservationMap(page, 'approve_refund', 'waiting', 'en')
+  const englishWaitingMap = await openRunMap(page, 'approve_refund', 'waiting', 'en')
   await captureElement(englishWaitingMap, 'web-en-run-map-waiting-readonly')
   await openWorkspaceSection(page, 'Activity', 'Recover')
   const englishWaiting = page.getByTestId('waiting-steps')
-  await expect(englishWaiting).toContainText('This run is waiting at the approve_refund step')
+  await expect(englishWaiting).toContainText('This run is waiting at the Approve refund step')
   await expect(englishWaiting).toContainText('Approve refund evidence')
   await expect(englishWaiting).toContainText('Confirm the invoice and customer history before release.')
   await expect(englishWaiting).toContainText('Waiting for')
@@ -384,8 +401,9 @@ test('active runs explain identity, trigger, chronology, and waits in both local
   const spanishOverview = page.getByTestId('run-overview')
   await expect(spanishOverview).toContainText('Necesita atención')
   await expect(spanishOverview).toContainText('Traza')
-  const spanishFailedMap = await assertRunObservationMap(page, 'fetch_invoice', 'failed', 'es')
+  const spanishFailedMap = await openRunMap(page, 'fetch_invoice', 'failed', 'es')
   await captureElement(spanishFailedMap, 'web-es-run-map-failed-readonly')
+  await backToRunPage(page)
   const spanishInput = page.getByTestId('run-trigger-input')
   await spanishInput.locator('summary').click()
   await expect(spanishInput).toContainText('Entrada que inició la ejecución')
@@ -394,7 +412,7 @@ test('active runs explain identity, trigger, chronology, and waits in both local
 
   await page.getByTestId('run-workspace-tab-events').click()
   const spanishTimeline = page.getByTestId('run-event-timeline')
-  await assertRunObservationMap(page, 'fetch_invoice', 'failed', 'es')
+  await expect(page.getByTestId('run-observation-canvas')).toHaveCount(0)
   await expect(spanishTimeline.locator('[data-tone="error"]')).not.toHaveCount(0)
   await expect(spanishTimeline.locator('[aria-label$="desde el evento anterior"]')).not.toHaveCount(0)
   await captureElement(spanishTimeline, 'web-es-run-events-failed-timeline')
@@ -422,7 +440,7 @@ test('active runs explain identity, trigger, chronology, and waits in both local
 
   await openRuns(page, 'es')
   await openRunFromHistory(page, waiting.runId)
-  const spanishWaitingMap = await assertRunObservationMap(page, 'approve_refund', 'waiting', 'es')
+  const spanishWaitingMap = await openRunMap(page, 'approve_refund', 'waiting', 'es')
   await page.setViewportSize({ width: 1150, height: 900 })
   const stackedWorkspace = page.getByTestId('run-observation-workspace')
   const stackedMapBox = await spanishWaitingMap.boundingBox()
@@ -434,7 +452,7 @@ test('active runs explain identity, trigger, chronology, and waits in both local
   await captureElement(spanishWaitingMap, 'web-es-run-map-waiting-stacked')
   await openWorkspaceSection(page, 'Actividad', 'Recuperar')
   const spanishWaiting = page.getByTestId('waiting-steps')
-  await expect(spanishWaiting).toContainText('Esta ejecución espera en el paso approve_refund')
+  await expect(spanishWaiting).toContainText('Esta ejecución espera en el paso Approve refund')
   await expect(spanishWaiting).toContainText('En espera durante')
   await expect(spanishWaiting.getByRole('button', { name: 'Aprobar y reanudar' })).toBeVisible()
   await captureElement(spanishWaiting, 'web-es-run-waiting-approval')

@@ -1,20 +1,19 @@
-import { Copy, Download, FlaskConical, Send, X } from 'lucide-react'
-
 import { downloadFromApi } from '../api'
 import { formatStatusLabel, getNodeLabel } from '../constants'
+import { useNow } from '../hooks/useNow'
 import { useRunMap } from '../hooks/useRunMap'
 import { useT } from '../i18n'
 import { getResolvedLocale } from '../i18n/runtime'
 import { actorFromRunView, actorFromView } from '../lib/actors'
 import { isTerminalRunStatus } from '../lib/status'
 import { agentStepName } from '../run-map'
-import { getRunWorkflowIdentity, waitsForPerson } from '../run-observability'
+import { getRunWorkflowIdentity, nearestPersonDeadline, waitsForPerson } from '../run-observability'
 import { useWorkflowStore } from '../store'
 import type { RunNode, RunSummary } from '../types'
-import { RunStreamChip } from './RunStreamChip'
 import { SemanticOutcomePill } from './SemanticOutcomePill'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
+import { deadlineLeftLabel } from './ui/DeadlineRing'
 import { ValidationEvidencePill } from './ValidationEvidencePill'
 
 type RunSheetHeaderProps = {
@@ -29,12 +28,11 @@ type RunSheetHeaderProps = {
   onOpenLab: (run: RunSummary) => void
   onSend: (run: RunSummary) => void
   onOpenRun: (id: string) => void
-  onClose?: () => void
 }
 
-/** The run's identity, status and actions, then who started it, the version it runs, its mode, time and trace. */
+/** The run's identity, status and actions, then one line: who started it, the version, its mode, time and trace. */
 export function RunSheetHeader({
-  runId, run, runNodes, duration, userId, canOpenLab, cancellable, onCancel, onOpenLab, onSend, onOpenRun, onClose,
+  runId, run, runNodes, duration, userId, canOpenLab, cancellable, onCancel, onOpenLab, onSend, onOpenRun,
 }: RunSheetHeaderProps) {
   const { t } = useT()
   const addToast = useWorkflowStore(state => state.addToast)
@@ -42,7 +40,9 @@ export function RunSheetHeader({
   const origin = map?.run ?? null
   const identity = run ? getRunWorkflowIdentity(run) : null
   const traceId = run?.traceId ?? null
-  const waiting = run && !isTerminalRunStatus(run.status) && runNodes.some(waitsForPerson)
+  const waiting = Boolean(run && !isTerminalRunStatus(run.status) && runNodes.some(waitsForPerson))
+  const now = useNow(waiting)
+  const left = waiting ? deadlineLeftLabel(nearestPersonDeadline(runNodes), now, t) : null
   const starter = origin && actorFromRunView(
     origin.startedBy, userId, t, origin.startedBy.id && agentStepName(map, origin.startedBy.id.replace(/^agent-step:/, '')),
   )
@@ -61,19 +61,22 @@ export function RunSheetHeader({
             {!run
               ? t('rightPanel.runs.activeRunLoading')
               : waiting
-                ? <span className="we-pill" data-tone="warning">{t('runSheet.waitingOnPerson')}</span>
+                ? (
+                    <span className="we-pill" data-tone="warning">
+                      {left ? `${t('runSheet.waitingOnPerson')} · ${left}` : t('runSheet.waitingOnPerson')}
+                    </span>
+                  )
                 : <span className="status-pill" data-status={run.status}>{formatStatusLabel(run.status)}</span>}
             {run?.outcomeStatus && <SemanticOutcomePill status={run.outcomeStatus} testId="active-run-semantic-outcome" />}
             {run?.replayMode === 'validation' && (
               <ValidationEvidencePill level={run.validationEvidenceLevel} testId="active-run-validation-evidence" />
             )}
-            <RunStreamChip />
           </span>
         </div>
         <div className="we-run-overview__actions">
           {canOpenLab && run && (
             <Button size="sm" onClick={() => onOpenLab(run)} data-testid="active-run-replay-in-lab">
-              <FlaskConical size={12} aria-hidden="true" /> {t('rightPanel.runs.openInLab')}
+              {t('rightPanel.runs.openInLab')}
             </Button>
           )}
           {run && (
@@ -91,26 +94,20 @@ export function RunSheetHeader({
                 aria-label={t('rightPanel.runs.exportAria', { id: run.id })}
                 data-testid="run-sheet-export"
               >
-                <Download size={12} aria-hidden="true" /> {t('rightPanel.runs.export')}
+                {t('rightPanel.runs.export')}
               </Button>
               <Button
-                size="icon"
+                size="sm"
                 onClick={() => onSend(run)}
                 aria-label={t('rightPanel.runs.sendAria', { id: run.id })}
-                title={t('rightPanel.runs.send')}
                 data-testid="run-sheet-send"
               >
-                <Send size={13} aria-hidden="true" />
+                {t('rightPanel.runs.send')}
               </Button>
             </>
           )}
           {cancellable && (
-            <Button size="sm" variant="danger" onClick={onCancel}>{t('rightPanel.runs.cancelRun')}</Button>
-          )}
-          {onClose && (
-            <Button size="icon" onClick={onClose} aria-label={t('common.close')} title={t('common.close')} data-testid="run-sheet-close">
-              <X size={13} aria-hidden="true" />
-            </Button>
+            <Button size="sm" variant="danger-outline" onClick={onCancel} data-testid="run-sheet-cancel">{t('rightPanel.runs.cancelRun')}</Button>
           )}
         </div>
       </div>
@@ -147,15 +144,15 @@ export function RunSheetHeader({
           <dd title={run?.createdAt ? new Date(run.createdAt).toLocaleString(getResolvedLocale()) : undefined}>{duration ?? '—'}</dd>
         </div>
         {traceId && (
-          <div className="we-run-overview__trace">
+          <div>
             <dt>{t('runSheet.trace')}</dt>
             <dd>
-              <code title={traceId}>{traceId.slice(0, 8)}…</code>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t('rightPanel.runs.copyTrace')}
+              <button
+                type="button"
+                className="ui-text-button we-run-overview__copy"
+                aria-label={t('rightPanel.runs.copyTraceAria', { id: traceId })}
                 title={t('rightPanel.runs.copyTrace')}
+                data-testid="run-sheet-trace"
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(traceId)
@@ -165,8 +162,8 @@ export function RunSheetHeader({
                   }
                 }}
               >
-                <Copy size={12} aria-hidden="true" />
-              </Button>
+                <code>{traceId.slice(0, 8)}…</code>
+              </button>
             </dd>
           </div>
         )}

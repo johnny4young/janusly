@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 707.8,
+  "artifactGzipKiB": 709.5,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 656.2
+    "maxGzipKiB": 657.8
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -79,7 +79,7 @@
   },
   "baselineGzipKiB": {
     "ActivityRecoveryDetail.js": 2.68,
-    "ActivityWorkspace.css": 1.02,
+    "ActivityWorkspace.css": 1.15,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
     "AgentClientDialogs.js": 3.16,
