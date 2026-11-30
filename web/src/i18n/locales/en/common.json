@@ -5020,6 +5020,7 @@
   "writeKeys.actor.mcp.named_other": "{{name}} · {{count}} write tools",
   "writeKeys.actor.mcp.operator_one": "Server operator · 1 write tool",
   "writeKeys.actor.mcp.operator_other": "Server operator · {{count}} write tools",
+  "writeKeys.actor.mcp.operatorOnly": "Server operator may write",
   "writeKeys.actor.mcp.off": "No agent may write",
   "writeKeys.actor.mcp.operatorOff": "Server operator is read-only",
   "writeKeys.actor.mcp.noAgents": "No agent clients yet",
@@ -5046,6 +5047,7 @@
   "writeKeys.approval.edit": "Edit list",
   "writeKeys.approval.done": "Done",
   "writeKeys.approval.pick": "Add a tool",
+  "writeKeys.approval.catalogError": "Tools could not be loaded.",
   "writeKeys.approval.add": "Add",
   "writeKeys.approval.remove": "Remove {{tool}}"
 }

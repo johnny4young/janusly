@@ -116,6 +116,19 @@ describe('<WriteKeysPanel />', () => {
     expect(screen.getByTestId('write-keys-actor-client')).toHaveTextContent('No write-side tool enabled')
   })
 
+  it('counts agent clients apart from the server operator', async () => {
+    const operator = { writeTools: ['runs.start', 'runs.cancel'], result: 'allowed' as const }
+    routeApi({ 'GET /v1/write-keys': () => keys({ mcp: { ...keys().mcp, operator } }) })
+    const { unmount } = render(<WriteKeysPanel />)
+    expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('1 agent may write')
+    expect(screen.getByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator · 2 write tools')
+    unmount()
+
+    routeApi({ 'GET /v1/write-keys': () => keys({ mcp: { ...keys().mcp, agents: [], operator } }) })
+    render(<WriteKeysPanel />)
+    expect(await screen.findByTestId('write-keys-actor-mcp')).toHaveTextContent('Server operator may write')
+  })
+
   it('turns an organization consent on in place and reads the keys again', async () => {
     let consented = false
     const posted: Record<string, unknown>[] = []
@@ -173,8 +186,12 @@ describe('<WriteKeysPanel />', () => {
     render(<WriteKeysPanel />)
 
     fireEvent.click(await screen.findByTestId('write-keys-approval-edit'))
+    const reads = () => vi.mocked(api).mock.calls.filter(([path, init]) => path === '/v1/write-keys' && !init?.method).length
+    const before = reads()
     fireEvent.click(screen.getByRole('button', { name: 'Remove email.send' }))
     await waitFor(() => expect(screen.getAllByTestId('write-keys-approval-tool').map(chip => chip.textContent)).toEqual(['http.request']))
+    // The edit reads the keys again, so an older read in flight cannot restore the removed tool.
+    await waitFor(() => expect(reads()).toBe(before + 1))
 
     const pick = screen.getByTestId('write-keys-approval-pick')
     await waitFor(() => expect(within(pick).getAllByRole('option').map(option => option.textContent)).toEqual(['Add a tool', 'email.send', 'slack.post']))
@@ -185,6 +202,34 @@ describe('<WriteKeysPanel />', () => {
 
     fireEvent.click(screen.getByTestId('write-keys-approval-edit'))
     expect(screen.queryByTestId('write-keys-approval-pick')).toBeNull()
+  })
+
+  it('keeps the chosen tool when adding it fails and reports a catalog that cannot be read', async () => {
+    let catalogDown = true
+    routeApi({
+      'GET /v1/write-keys': () => keys(),
+      'GET /tools': () => {
+        if (catalogDown) throw new ApiError('Down', { statusCode: 503 })
+        return [{ name: 'slack.post', description: '', inputFields: [], required: [], writeSide: false }]
+      },
+      'POST /org/tool-approval-policy': () => { throw new ApiError('Nope', { statusCode: 500 }) },
+    })
+    const addToast = vi.fn()
+    useWorkflowStore.setState({ addToast })
+    render(<WriteKeysPanel />)
+
+    fireEvent.click(await screen.findByTestId('write-keys-approval-edit'))
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.any(String), 'error'))
+    expect(screen.queryByTestId('write-keys-approval-pick')).toBeNull()
+
+    catalogDown = false
+    fireEvent.click(screen.getByTestId('write-keys-approval-edit'))
+    const pick = screen.getByTestId('write-keys-approval-pick')
+    await waitFor(() => expect(within(pick).getAllByRole('option')).toHaveLength(2))
+    fireEvent.change(pick, { target: { value: 'slack.post' } })
+    fireEvent.click(screen.getByTestId('write-keys-approval-add'))
+    await waitFor(() => expect(addToast).toHaveBeenCalledTimes(2))
+    expect(pick).toHaveValue('slack.post')
   })
 
   it('renders nothing for a viewer the server refuses', async () => {

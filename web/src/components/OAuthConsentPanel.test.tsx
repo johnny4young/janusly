@@ -22,7 +22,7 @@ const request = {
 beforeEach(() => {
   initI18n('en')
   vi.mocked(api).mockReset()
-  window.history.replaceState(null, '', `/?oauth_request=${request.id}#/operations/access`)
+  window.history.replaceState(null, '', `/?oauth_request=${request.id}#/operations/agents`)
 })
 
 describe('<OAuthConsentPanel />', () => {
@@ -84,9 +84,9 @@ describe('<OAuthConsentPanel />', () => {
   })
 
   it('reads only a well-formed request id from the URL', () => {
-    window.history.replaceState(null, '', `/?oauth_request=${request.id}#/operations/access`)
+    window.history.replaceState(null, '', `/?oauth_request=${request.id}#/operations/agents`)
     expect(pendingOAuthRequestId()).toBe(request.id)
-    window.history.replaceState(null, '', '/?oauth_request=../../x#/operations/access')
+    window.history.replaceState(null, '', '/?oauth_request=../../x#/operations/agents')
     expect(pendingOAuthRequestId()).toBeNull()
     const { container } = render(<OAuthConsentPanel />)
     expect(container).toBeEmptyDOMElement()

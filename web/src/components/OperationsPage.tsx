@@ -500,7 +500,6 @@ function ReliabilitySection({ permissions }: { permissions?: readonly string[] }
 function AccessSection({ permissions }: { permissions?: readonly string[] }) {
   return (
     <>
-      {location.search.includes('oauth_request') && <OAuthConsentPanel />}
       {hasPermission(permissions, 'org.config.write') && <AuthPolicySettingsPanel />}
       {hasPermission(permissions, 'members.read') && (
         <ScimDirectorySettingsPanel
@@ -518,6 +517,7 @@ function AccessSection({ permissions }: { permissions?: readonly string[] }) {
 function AgentsSection({ permissions }: { permissions?: readonly string[] }) {
   return (
     <>
+      {location.search.includes('oauth_request') && <OAuthConsentPanel />}
       {hasPermission(permissions, 'org.config.write') && <WriteKeysPanel />}
       {hasPermission(permissions, 'agents.read') && (
         <AgentClientsPanel

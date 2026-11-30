@@ -66,6 +66,9 @@ vi.mock('./SlackInteractionsPanel', () => ({
 vi.mock('./WriteKeysPanel', () => ({
   WriteKeysPanel: () => <section data-testid="stub-WriteKeysPanel">WriteKeys</section>,
 }))
+vi.mock('./OAuthConsentPanel', () => ({
+  default: () => <section data-testid="stub-OAuthConsentPanel">OAuthConsent</section>,
+}))
 vi.mock('./AgentClientsPanel', () => ({
   AgentClientsPanel: ({ canWrite }: { canWrite: boolean }) => (
     <section data-testid="stub-AgentClientsPanel" data-can-write={String(canWrite)}>AgentClients</section>
@@ -655,6 +658,18 @@ describe('<OperationsPage />', () => {
     fireEvent.click(await screen.findByTestId('settings-index-agents'))
     expect(await screen.findByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'false')
     expect(screen.queryByTestId('stub-WriteKeysPanel')).toBeNull()
+  })
+
+  it('shows an OAuth consent request in Agents & access to an agent writer without Access', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+    window.history.replaceState(null, '', '/?oauth_request=r1#/operations/agents')
+    try {
+      render(<OperationsPage permissions={['agents.read', 'agents.write']} />)
+      expect(await screen.findByTestId('stub-OAuthConsentPanel')).toBeInTheDocument()
+      expect(screen.getByTestId('stub-AgentClientsPanel')).toHaveAttribute('data-can-write', 'true')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
   })
 
   it('does not request recovery metrics for a settings-only permission scope', async () => {

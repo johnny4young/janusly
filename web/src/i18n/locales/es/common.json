@@ -5020,6 +5020,7 @@
   "writeKeys.actor.mcp.named_other": "{{name}} · {{count}} herramientas de escritura",
   "writeKeys.actor.mcp.operator_one": "Operador del servidor · 1 herramienta de escritura",
   "writeKeys.actor.mcp.operator_other": "Operador del servidor · {{count}} herramientas de escritura",
+  "writeKeys.actor.mcp.operatorOnly": "El operador del servidor puede escribir",
   "writeKeys.actor.mcp.off": "Ningún agente puede escribir",
   "writeKeys.actor.mcp.operatorOff": "El operador del servidor es de solo lectura",
   "writeKeys.actor.mcp.noAgents": "Aún no hay clientes de agente",
@@ -5046,6 +5047,7 @@
   "writeKeys.approval.edit": "Editar lista",
   "writeKeys.approval.done": "Listo",
   "writeKeys.approval.pick": "Agregar una herramienta",
+  "writeKeys.approval.catalogError": "No se pudieron cargar las herramientas.",
   "writeKeys.approval.add": "Agregar",
   "writeKeys.approval.remove": "Quitar {{tool}}"
 }

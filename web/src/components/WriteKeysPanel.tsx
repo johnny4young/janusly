@@ -37,7 +37,7 @@ const COLUMNS = [
   { step: 2, label: 'writeKeys.column.organization' },
   { step: 3, label: 'writeKeys.column.actor' },
 ] as const
-const WRITE_KEY_TAGS = [PLATFORM_TAG, 'org-config', 'agent-clients'] as const
+const WRITE_KEY_TAGS = [PLATFORM_TAG, 'org-config', 'agent-clients', 'mcp', 'workflows'] as const
 const LISTED = 2
 
 const RESULT_TONE: Record<Result, string> = {
@@ -76,12 +76,15 @@ function listed(names: readonly string[], t: Translate): string {
 function actorKey(data: WriteKeys, kind: Kind, t: Translate): KeyState {
   if (kind === 'mcp') {
     const { agents, operator } = data.mcp
-    const writers = agents.filter(agent => agent.writeTools.length > 0)
-      .map(agent => t('writeKeys.actor.mcp.named', { name: agent.name, count: agent.writeTools.length }))
+    const clients = agents.filter(agent => agent.writeTools.length > 0)
+    const writers = clients.map(agent => t('writeKeys.actor.mcp.named', { name: agent.name, count: agent.writeTools.length }))
     if (operator && operator.writeTools.length > 0) {
       writers.unshift(t('writeKeys.actor.mcp.operator', { count: operator.writeTools.length }))
     }
-    if (writers.length > 0) return { on: true, label: t('writeKeys.actor.mcp.on', { count: writers.length }), detail: listed(writers, t) }
+    if (writers.length > 0) {
+      const label = clients.length > 0 ? t('writeKeys.actor.mcp.on', { count: clients.length }) : t('writeKeys.actor.mcp.operatorOnly')
+      return { on: true, label, detail: listed(writers, t) }
+    }
     const detail = operator?.setting
       ? <>{t('writeKeys.actor.mcp.operatorOff')} · <Setting name={operator.setting} /></>
       : agents.length === 0 ? t('writeKeys.actor.mcp.noAgents') : t('writeKeys.actor.mcp.readOnly', { count: agents.length })
@@ -133,12 +136,14 @@ export function WriteKeysPanel() {
 
   if (load.kind === 'forbidden') return null
 
-  const save = async (write: () => Promise<void>) => {
+  const save = async (write: () => Promise<void>): Promise<boolean> => {
     setBusy(true)
     try {
       await write()
+      return true
     } catch (error) {
       addToast(tApiError(error) || t('writeKeys.error.save'), 'error')
+      return false
     } finally {
       setBusy(false)
     }
@@ -153,6 +158,8 @@ export function WriteKeysPanel() {
   const setApprovalRequired = (tool: string, required: boolean) => save(async () => {
     const tools = await setToolApprovalRequired(tool, required)
     if (tools) setLoad(current => current.kind === 'ready' ? { kind: 'ready', data: { ...current.data, approvalRequired: tools } } : current)
+    // A read already in flight predates this edit; reading again supersedes it.
+    reload()
   })
 
   return (
@@ -251,9 +258,10 @@ function ApprovalRow({ tools, canEdit, busy, onChange }: {
   tools: readonly string[]
   canEdit: boolean
   busy: boolean
-  onChange: (tool: string, required: boolean) => Promise<void>
+  onChange: (tool: string, required: boolean) => Promise<boolean>
 }) {
   const { t } = useT()
+  const addToast = useWorkflowStore(state => state.addToast)
   const [editing, setEditing] = useState(false)
   const [catalog, setCatalog] = useState<string[] | null>(null)
   const [choice, setChoice] = useState('')
@@ -263,15 +271,18 @@ function ApprovalRow({ tools, canEdit, busy, onChange }: {
     let cancelled = false
     readToolCatalog()
       .then(rows => { if (!cancelled) setCatalog(rows.map(row => row.name).sort()) })
-      .catch(() => { if (!cancelled) setCatalog([]) })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        // Closing the editor lets "Edit list" try again.
+        addToast(tApiError(error) || t('writeKeys.approval.catalogError'), 'error')
+        setEditing(false)
+      })
     return () => { cancelled = true }
-  }, [editing, catalog])
+  }, [editing, catalog, addToast, t])
 
   const addable = (catalog ?? []).filter(name => !tools.includes(name))
   const add = async () => {
-    if (!choice) return
-    await onChange(choice, true)
-    setChoice('')
+    if (choice && await onChange(choice, true)) setChoice('')
   }
 
   return (

@@ -338,7 +338,7 @@ authorization flow. It exists only with `JANUSLY_MCP_HTTP_ENABLED=true` and a
 3. `POST /oauth/register` (RFC 7591): public clients only, no secret.
 4. `GET /oauth/authorize` with `code_challenge` (`S256`), `state`, `scope` and
    `resource`. It stores the request and sends the browser to the web app.
-5. **Consent**, in Settings → Access of the signed-in app. Anyone can
+5. **Consent**, in Settings → Agents & access of the signed-in app. Anyone can
    register a client under any name and send a person the consent link, so
    the screen is the defence: the name is plain ASCII and marked unverified,
    the address the code goes to is shown (with a warning when it is not this

@@ -7,9 +7,9 @@
   server operator's switch, your organization's consent, the agents or
   workflows that could write and the result, so an admin can see why an agent
   write was refused. Admins turn the consents on in place and edit the tools
-  that always ask a person first. Agent clients moved here from Access. In
-  the dark theme, switch knobs stay light, so a switch that is off stays
-  visible.
+  that always ask a person first. Agent clients and the consent screen for
+  connecting an agent moved here from Access. In the dark theme, switch knobs
+  stay light, so a switch that is off stays visible.
 
 - `GET /v1/write-keys` tells an admin why an agent write was refused. For MCP
   business writes, agent steps that write and outbound MCP write tools it

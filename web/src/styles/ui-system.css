@@ -295,7 +295,7 @@ textarea.ui-control { min-height: 96px; resize: vertical; }
   height: var(--ui-switch-thumb, 16px);
   border-radius: 50%;
   /* Light in both themes: a surface-coloured thumb vanishes on the dark off track. */
-  background: var(--color-we-brand-glyph);
+  background: var(--we-brand-glyph);
   box-shadow: 0 1px 4px var(--we-shadow-ink-20);
   transition: transform 140ms ease;
 }
