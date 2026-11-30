@@ -8,8 +8,8 @@ import { inbox } from '../../test/needs-you-fixture'
 import { decisionKey } from './decision-inbox-model'
 import { HomeDecisionInbox } from './HomeDecisionInbox'
 
-function Harness({ read = { status: 'ready', inbox: inbox() }, onOpenActivity = vi.fn() }: { read?: NeedsYouRead; onOpenActivity?: () => void }) {
-  const [selected, setSelected] = useState<string | null>('tool_approval:ta-soon')
+function Harness({ read = { status: 'ready', inbox: inbox() }, onOpenActivity = vi.fn(), initial = 'tool_approval:ta-soon' }: { read?: NeedsYouRead; onOpenActivity?: () => void; initial?: string | null }) {
+  const [selected, setSelected] = useState<string | null>(initial)
   return (
     <HomeDecisionInbox
       read={read}
@@ -69,6 +69,11 @@ describe('<HomeDecisionInbox />', () => {
     fireEvent.click(screen.getByTestId('home-inbox-row-handoff:ho-1'))
     expect(screen.getByTestId('home-inbox-row-handoff:ho-1')).toHaveAttribute('aria-current', 'true')
     expect(refund).not.toHaveAttribute('aria-current')
+  })
+
+  it('falls back to the first row the filter shows when the pick is gone', () => {
+    render(<Harness initial="tool_approval:decided" />)
+    expect(screen.getByTestId('home-inbox-row-tool_approval:ta-soon')).toHaveAttribute('aria-current', 'true')
   })
 
   it('totals the day in the footer and keeps the setup step inside the inbox', () => {

@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "artifactGzipKiB": 715.8,
+  "artifactGzipKiB": 715.9,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
@@ -89,7 +89,7 @@
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,
     "app-workspace.css": 3.78,
-    "app-workspace.js": 94.38,
+    "app-workspace.js": 94.44,
     "AuditLogPanel.css": 0.43,
     "AuditLogPanel.js": 1.64,
     "authoring-contract.js": 1.9,

@@ -39,7 +39,7 @@ describe('<HomeWorkingNow />', () => {
   it('lists working agents and the runs in flight, each opening where it is watched', async () => {
     // Labels follow the clock a minute at a time, so the call sits on a minute boundary.
     const minute = Math.floor(Date.now() / 60_000) * 60_000
-    vi.mocked(contractApi).mockResolvedValue({ ...(list as object), clients: [client('b', 'ops-claude', new Date(minute - 180_000).toISOString(), ['read', 'operate']), client('a', 'support-bot', new Date(minute).toISOString(), ['read'])] } as never)
+    vi.mocked(contractApi).mockResolvedValue({ ...(list as object), clients: [client('b', 'ops-claude', new Date(minute - 180_000).toISOString(), ['read', 'operate']), client('a', 'support-bot', new Date(minute).toISOString(), ['read']), client('c', 'fresh-bot', new Date(Date.now() - 1_000).toISOString(), ['read', 'operate'])] } as never)
     const onOpenAgents = vi.fn()
     const onOpenRuns = vi.fn()
     render(<HomeWorkingNow canReadAgents activeRunCount={2} onOpenAgents={onOpenAgents} onOpenRuns={onOpenRuns} />)
@@ -48,6 +48,8 @@ describe('<HomeWorkingNow />', () => {
     // 4m only if the minute turns between the fixture and the render.
     expect(agent).toHaveTextContent(/[34]m ago/)
     expect(screen.getByTestId('home-working-agent-a')).toHaveTextContent('read-only')
+    // A call later in the current minute than the clock's floor still reads as past.
+    expect(screen.getByTestId('home-working-agent-c')).not.toHaveTextContent(/in \d/)
     fireEvent.click(agent)
     expect(onOpenAgents).toHaveBeenCalledOnce()
     const runs = screen.getByTestId('home-working-runs')

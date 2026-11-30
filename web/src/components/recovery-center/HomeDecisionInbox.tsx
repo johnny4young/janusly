@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertTriangle, ArrowRight, Check, CheckCircle2, LoaderCircle } from 'lucide-react'
 import type { NeedsYouRead } from '../../hooks/useNeedsYou'
 import { useNow } from '../../hooks/useNow'
@@ -132,6 +132,12 @@ export function HomeDecisionInbox({
   const sections = sectionInbox(items, active)
   const visible = [...sections.closing, ...sections.open]
   const keys = visible.map(decisionKey)
+  const firstVisible = visible[0]
+
+  // A decided pick falls back to the first row this filter shows, never to one it hides.
+  useEffect(() => {
+    if (firstVisible && (selectedKey === null || !keys.includes(selectedKey))) onSelect(firstVisible)
+  })
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return

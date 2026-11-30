@@ -609,6 +609,30 @@ describe('<RecoveryCenterPanel /> — empty state', () => {
     expect(screen.getByTestId('recovery-center-empty-cta-recipes')).toBeInTheDocument()
   })
 
+  it('shows the inbox instead of the first-run intro when decisions wait without any run', async () => {
+    mockRecoveryApi(async (path: string) => {
+      if (path === '/dlq/counts') return { open: 0 }
+      if (path.startsWith('/dlq/queue?')) return { items: [] }
+      if (path === '/recovery/cases?limit=50') return { cases: [] }
+      if (path === '/operations/brief') return operatorBrief()
+      if (path === '/recovery/metrics') return emptyMetrics
+      if (path === '/dlq/clusters') return baseClusters
+      if (path === '/billing/budget' || path.startsWith('/billing/budget?')) {
+        return { allowed: true, monthlyUsdSpent: 0, monthlyUsdLimit: null, policy: 'warn', warningPercent: 80, warningThresholdCrossed: false, exceededAt: null, resolvedScope: null }
+      }
+      throw new Error(`unexpected fetch: ${path}`)
+    })
+    const draft = {
+      kind: 'publish_request', id: 'pr-1', workflowId: 'wf-1', reasons: ['writes'], requestedBy: 'agent:a1', title: 'Churn digest',
+      workflowName: 'Churn digest', requester: { kind: 'agent', id: 'agent:a1', name: 'ops-claude' },
+      since: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), onTimeout: 'expire',
+    }
+    render(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: { items: [draft], decidedToday: { since: '', byYou: 0, byOthers: 0 } } as never }} />)
+    expect(await screen.findByTestId('home-inbox-row-publish_request:pr-1')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('home-health-summary')).toHaveTextContent('Needs attention'))
+    expect(screen.queryByTestId('recovery-lab-entry')).toBeNull()
+  })
+
   it('opens AI Studio when the empty-state Studio CTA is clicked', async () => {
     mockRecoveryApi(async (path: string) => {
       if (path === '/dlq/counts') return { open: 0 }
@@ -988,9 +1012,10 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
           target: { kind: 'run_node', id: 'refund', runId: 'run-1', destination: 'runs' },
         }),
         briefAction({ id: 'review_case', kind: 'semantic_case', priority: 2, target: { kind: 'recovery_case', id: 'case-1', destination: 'recoveryCase' } }),
+        // A step the viewer may watch but not decide never reaches their inbox, so it stays here.
         briefAction({
-          id: 'recover_cluster', kind: 'failure_cluster', priority: 3, severity: 'medium',
-          params: { category: 'secret_missing', count: 3 }, target: { kind: 'failure_cluster', id: 'cluster-1', destination: 'recover' },
+          id: 'resolve_other', kind: 'run_approval', priority: 2,
+          target: { kind: 'run_node', id: 'sign', runId: 'run-9', destination: 'runs' },
         }),
       )
       if (path === '/recovery/metrics') return baseMetrics
@@ -1003,7 +1028,7 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
       render(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: inbox as never }} />)
       expect(screen.getByTestId('home-hero-count')).toHaveTextContent('2')
       expect(screen.getByTestId('home-hero-expiring')).toHaveTextContent('1 approval expires in under 30 minutes.')
-      expect(await screen.findByTestId('recovery-center-action-recover_cluster')).toBeInTheDocument()
+      expect(await screen.findByTestId('recovery-center-action-resolve_other')).toBeInTheDocument()
       expect(screen.queryByTestId('recovery-center-action-resolve_approvals')).toBeNull()
       expect(screen.queryByTestId('recovery-center-action-review_case')).toBeNull()
 

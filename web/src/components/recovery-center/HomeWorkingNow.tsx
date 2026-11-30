@@ -60,7 +60,8 @@ export function HomeWorkingNow({
       <h2 id="we-home-working-title">{t('home.workingNow.title')}</h2>
       <ul>
         {agents.map((agent) => {
-          const lastCall = relativeTime(agent.lastUsedAt, locale, minute, 'narrow')
+          // A call within the current minute is later than the floored clock; read it as now, not ahead.
+          const lastCall = relativeTime(agent.lastUsedAt, locale, Math.max(minute, Date.parse(agent.lastUsedAt)), 'narrow')
           const meta = agent.readOnly ? t('home.workingNow.readOnly') : lastCall
           const title = t('home.workingNow.agentTitle', { name: agent.name, when: lastCall })
           return (

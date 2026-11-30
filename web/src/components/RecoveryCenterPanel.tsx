@@ -615,7 +615,10 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   const actNow = useMemo(() => {
     if (!decisions) return recommendedActions
     const patches = new Set(decisions.flatMap((item) => item.kind === 'recovery_patch' ? [item.id] : []))
-    return recommendedActions.filter((action) => action.kind !== 'run_approval'
+    // Only steps the inbox lists leave, so a viewer who may not decide them still sees them waiting.
+    const steps = new Set(decisions.flatMap((item) => item.kind === 'approval' || item.kind === 'human_form' || item.kind === 'tool_approval'
+      ? [`${item.runId}:${item.nodeId}`] : []))
+    return recommendedActions.filter((action) => !(action.kind === 'run_approval' && steps.has(`${action.target.runId}:${action.target.id}`))
       && !(action.target.kind === 'recovery_case' && patches.has(action.target.id)))
   }, [decisions, recommendedActions])
   const handleRecommendedAction = useCallback((action: RecommendedAction) => {
@@ -633,6 +636,8 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   }, [onOpenRecoveryCase, onOpenRecoveryQueue, onOpenRun, onOpenTab])
 
   const showOnboarding = metricsStatus === 'empty'
+    // Drafts, handoffs and gates wait without any run, and only the inbox lists them.
+    && !(decisions && decisions.length > 0)
     && semanticCases.length === 0
     && recommendedActions.length === 0
     && operatorBriefStatus === 'available'
