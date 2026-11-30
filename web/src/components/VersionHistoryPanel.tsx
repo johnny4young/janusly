@@ -325,12 +325,12 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
               className={`version-button${compareMode && isSelected ? ' version-button--selected' : ''}`}
               aria-pressed={compareMode ? isSelected : undefined}
             >
-              {compareMode && (
-                <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
-                  {isSelected ? '✓' : ''}
-                </span>
-              )}
               <span className="version-button__line">
+                {compareMode && (
+                  <span className={`version-button__check${isSelected ? ' version-button__check--on' : ''}`} aria-hidden="true">
+                    {isSelected ? '✓' : ''}
+                  </span>
+                )}
                 <b>v{version.version}</b>
                 {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
                 <span className="version-button__time">{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>

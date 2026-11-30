@@ -179,7 +179,7 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
     if (!canvasAuthorityMatches(authorityBeforeValidation)) return
     try {
       const workflow = getWorkflowJson()
-      const source = useWorkflowStore.getState().currentWorkflowSaveSource
+      const { currentWorkflowSaveSource: source, currentWorkflowSaveSourceRevision: sourceRevision } = useWorkflowStore.getState()
       const authorityAtSave = currentCanvasAuthority()
       const [result, { workflowVersionIdentity }] = await Promise.all([
         contractApi('POST /workflows/save', '/workflows/save', { ...workflow, source }, { guard: isPostWorkflowsSaveResponse })
@@ -190,6 +190,10 @@ export function useWorkflowCommands(options: AppCommandsOptions) {
       if (!committedVersion) throw new Error(t('apiErrors.workflows_version_malformed'))
       if (canvasAuthorityMatches(authorityAtSave)) {
         markWorkflowSaved(committedVersion)
+      } else {
+        // Edits made during the save keep it unsaved, but its source is now recorded.
+        useWorkflowStore.setState((state) => state.currentWorkflowSaveSourceRevision === sourceRevision
+          ? { currentWorkflowSaveSource: 'editor' } : state)
       }
       addToast(t('toasts.savedVersion', { version: committedVersion.version }), 'success')
       bumpPlatformVersion()

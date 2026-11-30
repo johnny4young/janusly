@@ -402,6 +402,7 @@ describe('useWorkflowCommands save authority', () => {
       if (operation === 'POST /workflows/save') return await pendingSave as never
       throw new Error(`unexpected operation: ${operation}`)
     })
+    useWorkflowStore.setState({ currentWorkflowSaveSource: 'ai_apply' })
     const { result } = renderHook(() => useWorkflowCommands(options()))
 
     let savePromise!: ReturnType<typeof result.current.saveWorkflow>
@@ -422,6 +423,8 @@ describe('useWorkflowCommands save authority', () => {
       workflowDirty: true,
     })
     expect(useWorkflowStore.getState().currentWorkflowVersion).toBeNull()
+    expect(vi.mocked(contractApi).mock.calls.at(-1)?.[2]).toMatchObject({ source: 'ai_apply' })
+    expect(useWorkflowStore.getState().currentWorkflowSaveSource).toBe('editor')
     expect(useWorkflowStore.getState().toasts.at(-1)).toMatchObject({
       message: 'toasts.savedVersion',
       tone: 'success',

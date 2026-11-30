@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -50,7 +51,7 @@ func TestVersionSourceRecordsEachWritePathAndResolvesTheActor(t *testing.T) {
 			firstVersionID, _ = res.body["data"].(map[string]any)["versionId"].(string)
 		}
 	}
-	for _, claimed := range []any{domain.VersionSourceMCP, domain.VersionSourceRollback, "bogus", 7} {
+	for _, claimed := range []any{domain.VersionSourceMCP, domain.VersionSourceRollback, "bogus", 7, json.RawMessage("null")} {
 		res := save(claimed)
 		if res.status != http.StatusBadRequest {
 			t.Fatalf("a save claiming %v must be refused, got %d %v", claimed, res.status, res.body)

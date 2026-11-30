@@ -44,6 +44,7 @@ func (s *V1Server) saveCore(r *http.Request, rc v1Request) opResult {
 	}
 	source := domain.VersionSourceEditor
 	if sourceRaw, provided := rawDocument["source"]; provided {
+		source = ""
 		if json.Unmarshal(sourceRaw, &source) != nil || !slices.Contains(domain.VersionSaveSources, source) {
 			return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
 				map[string]any{"field": "source"})

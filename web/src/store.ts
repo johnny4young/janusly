@@ -198,6 +198,8 @@ type WorkflowStore = {
   currentWorkflowVersion: WorkflowVersionIdentity | null
   /** How the unsaved canvas was made, recorded on its next saved version. */
   currentWorkflowSaveSource: VersionSaveSource
+  /** The hydration that set the save source, so a late save receipt clears only its own. */
+  currentWorkflowSaveSourceRevision: number
   /**
    * Whether the canvas holds semantic edits not yet persisted as a workflow
    * version. False for the untouched blank draft and after hydrate/new/save;
@@ -382,6 +384,7 @@ function clearedWorkflowProjection(workflowRevision: number) {
     currentWorkflowSaved: false,
     currentWorkflowVersion: null,
     currentWorkflowSaveSource: 'editor' as const,
+    currentWorkflowSaveSourceRevision: workflowRevision + 1,
     workflowDirty: false,
     workflowRevision: workflowRevision + 1,
     historyPast: [],
@@ -495,6 +498,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   currentWorkflowSaved: false,
   currentWorkflowVersion: null,
   currentWorkflowSaveSource: 'editor',
+  currentWorkflowSaveSourceRevision: 0,
   workflowDirty: false,
   canvasCovered: false,
   setCanvasCovered: (covered) => set({ canvasCovered: covered }),
@@ -627,6 +631,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       currentWorkflowSaved: saved,
       currentWorkflowVersion: options?.version ?? null,
       currentWorkflowSaveSource: options?.saveSource ?? 'editor',
+      currentWorkflowSaveSourceRevision: state.workflowRevision + 1,
       workflowDirty: dirty,
       currentWorkflowInputs: workflow.inputs,
       currentWorkflowOutputs: workflow.outputs,
