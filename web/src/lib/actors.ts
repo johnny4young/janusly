@@ -19,12 +19,19 @@ const AGENT_PREFIX = 'agent:'
 export function actorFromId(id: string, names: ActorNames, t: Translate): Actor {
   if (id.startsWith(AGENT_PREFIX)) {
     const clientId = id.slice(AGENT_PREFIX.length)
-    return agentActor(names.agents?.get(clientId) ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+    return clientActor(clientId, names.agents?.get(clientId), t)
   }
-  const email = names.emails.get(id)
+  return personActor(id, names.emails.get(id), names.userId, t)
+}
+
+function clientActor(clientId: string, name: string | null | undefined, t: Translate): Actor {
+  return agentActor(name ?? `${t('actor.kind.agent')} ${clientId.slice(0, 8)}`)
+}
+
+function personActor(id: string, email: string | null | undefined, userId: string | null, t: Translate): Actor {
   return {
     kind: 'person',
-    name: id === names.userId ? t('runExplain.you') : email ?? id,
+    name: id === userId ? t('runExplain.you') : email ?? id,
     monogram: email ? monogramOf(email) : null,
   }
 }
@@ -41,13 +48,9 @@ export function requesterActor(
 
 /** An actor the server already named; the viewer reads as "You". */
 export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
-  if (view.kind === 'agent') return agentActor(view.name)
-  if (view.kind !== 'person') return { kind: view.kind, name: null, monogram: null }
-  return {
-    kind: 'person',
-    name: view.id !== null && view.id === userId ? t('runExplain.you') : view.name ?? view.id,
-    monogram: view.name ? monogramOf(view.name) : null,
-  }
+  if (view.kind === 'system' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
+  if (view.kind === 'agent') return clientActor(view.id.slice(AGENT_PREFIX.length), view.name, t)
+  return personActor(view.id, view.name, userId, t)
 }
 
 /** An agent known only by its display name, such as an observed session's client. */

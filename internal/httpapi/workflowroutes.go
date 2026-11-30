@@ -243,23 +243,26 @@ func (s *V1Server) listWorkflowsCore(r *http.Request, rc v1Request) opResult {
 	return opOK(items)
 }
 
-// versionView emits the contract's WorkflowVersion key set; columns the
-// runtime does not populate surface as explicit nulls.
-// versionViews resolves who saved each version with the viewer's own
+// versionViews names who saved each version with the viewer's own
 // permissions, as the decision inbox does.
 func (s *V1Server) versionViews(r *http.Request, rc v1Request, rows []versionRow) ([]VersionView, *opResult) {
-	permissions, rejection := s.effectivePermissions(r, rc)
-	if rejection != nil {
-		return nil, rejection
-	}
-	ids := make([]string, 0, len(rows))
+	var ids []string
 	for _, row := range rows {
-		ids = append(ids, row.CreatedBy.String)
+		if kind := domain.ActorKindOf(row.CreatedBy.String); kind == domain.ActorPerson || kind == domain.ActorAgent {
+			ids = append(ids, row.CreatedBy.String)
+		}
 	}
-	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.orgID, permissions, ids)
-	if err != nil {
-		failed := opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
-		return nil, &failed
+	var names actornames.Names
+	if len(ids) > 0 {
+		permissions, rejection := s.effectivePermissions(r, rc)
+		if rejection != nil {
+			return nil, rejection
+		}
+		var err error
+		if names, err = actornames.Load(r.Context(), store.New(s.pool), rc.orgID, permissions, ids); err != nil {
+			failed := opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+			return nil, &failed
+		}
 	}
 	views := make([]VersionView, 0, len(rows))
 	for _, row := range rows {
@@ -310,10 +313,7 @@ func (s *V1Server) latestWorkflowVersionCore(r *http.Request, rc v1Request) opRe
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	views, rejection := s.versionViews(r, rc, []versionRow{{
-		ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
-		DagJSON: row.DagJson, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, Source: row.Source,
-	}})
+	views, rejection := s.versionViews(r, rc, []versionRow{versionRow(row)})
 	if rejection != nil {
 		return *rejection
 	}
@@ -360,14 +360,7 @@ func (s *V1Server) listWorkflowVersionsCore(r *http.Request, rc v1Request) opRes
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	versions := make([]versionRow, 0, len(rows))
-	for _, row := range rows {
-		versions = append(versions, versionRow{
-			ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
-			DagJSON: row.DagJson, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, Source: row.Source,
-		})
-	}
-	items, rejection := s.versionViews(r, rc, versions)
+	items, rejection := s.versionViews(r, rc, rows)
 	if rejection != nil {
 		return *rejection
 	}

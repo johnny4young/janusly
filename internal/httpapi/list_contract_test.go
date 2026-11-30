@@ -30,7 +30,7 @@ func listViewFixtures() map[string]any {
 		"/v1/workflows": []WorkflowListItemView{newWorkflowListItemView(store.ListWorkflowRowsRow{ID: "workflow", OrgID: "org", Name: "Example", Status: "active"})},
 		"/v1/workflows/versions": []VersionView{newVersionView(versionRow{
 			ID: "version", OrgID: "org", WorkflowID: "workflow", Version: 1,
-			DagJSON: json.RawMessage(`{"nodes":[],"edges":[]}`), Source: domain.VersionSourceEditor,
+			DagJson: json.RawMessage(`{"nodes":[],"edges":[]}`), Source: domain.VersionSourceEditor,
 		}, actornames.Names{})},
 		"/v1/templates": templateCatalog,
 		"/v1/tools":     tools.NewRegistry().CatalogEntries(),

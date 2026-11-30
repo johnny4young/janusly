@@ -108,7 +108,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	for _, entry := range entries {
 		requesters = append(requesters, entry.requester)
 	}
-	names, err := s.loadNames(r, rc, scope.permissions, requesters)
+	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
 		return internalError()
 	}
@@ -362,10 +362,6 @@ func (s *service) creatorsOf(ctx context.Context, orgID string, actorIDs []strin
 		creators["agent:"+row.ID] = row.CreatedBy
 	}
 	return creators, err
-}
-
-func (s *service) loadNames(r *http.Request, rc httpkit.Request, permissions map[string]bool, ids []string) (actornames.Names, error) {
-	return actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, permissions, ids)
 }
 
 // secondPersonRequired and accountableFor mirror the approval route, so the

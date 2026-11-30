@@ -10,8 +10,6 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/recovery"
@@ -318,19 +316,12 @@ type VersionView struct {
 }
 
 // versionRow is the column set both version reads select.
-type versionRow struct {
-	ID, OrgID, WorkflowID string
-	Version               int32
-	DagJSON               json.RawMessage
-	CreatedBy             pgtype.Text
-	CreatedAt             *time.Time
-	Source                string
-}
+type versionRow = store.ListWorkflowVersionsRow
 
 func newVersionView(row versionRow, names actornames.Names) VersionView {
 	return VersionView{
 		ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
-		DagJSON:   normalizedRaw(row.DagJSON),
+		DagJSON:   normalizedRaw(row.DagJson),
 		CreatedBy: nullableTextValue(row.CreatedBy), CreatedAt: nullableTimeValue(row.CreatedAt),
 		Source: row.Source, Actor: names.Actor(row.CreatedBy.String),
 	}

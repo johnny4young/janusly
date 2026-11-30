@@ -60,7 +60,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	for _, member := range approvers {
 		ids = append(ids, member.UserID)
 	}
-	names, err := s.loadNames(r, rc, permissions, ids)
+	names, err := actornames.Load(ctx, q, rc.OrgID, permissions, ids)
 	if err != nil {
 		return internalError()
 	}

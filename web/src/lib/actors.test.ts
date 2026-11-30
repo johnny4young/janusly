@@ -32,6 +32,7 @@ describe('actors', () => {
     expect(actorFromView({ kind: 'person', id: 'u-9', name: null }, 'u-1', translate)).toEqual({ kind: 'person', name: 'u-9', monogram: null })
     expect(actorFromView({ kind: 'agent', id: 'agent:c-1', name: 'ops-claude' }, 'u-1', translate)).toEqual({ kind: 'agent', name: 'ops-claude', monogram: null })
     expect(actorFromView({ kind: 'system', id: null, name: null }, 'u-1', translate)).toEqual({ kind: 'system', name: null, monogram: null })
+    expect(actorFromView({ kind: 'agent', id: 'agent:c-unknown-id', name: null }, 'u-1', translate)).toEqual(actorFromId('agent:c-unknown-id', names, translate))
   })
 
   it('maps recovery actor kinds through the same helper', () => {

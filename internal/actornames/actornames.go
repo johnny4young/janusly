@@ -3,6 +3,7 @@ package actornames
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -20,7 +21,7 @@ type Names struct {
 func Load(ctx context.Context, q *store.Queries, orgID string, permissions map[string]bool, ids []string) (Names, error) {
 	out := Names{members: map[string]string{}, agents: map[string]string{}}
 	clients, people := []string{}, []string{}
-	for _, id := range ids {
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
 		switch domain.ActorKindOf(id) {
 		case domain.ActorAgent:
 			clients = append(clients, strings.TrimPrefix(id, "agent:"))

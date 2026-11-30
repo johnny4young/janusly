@@ -5,6 +5,7 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,8 +25,7 @@ func TestVersionSourceRecordsEachWritePathAndResolvesTheActor(t *testing.T) {
 		}
 	}
 	saver := "saver-" + s
-	exec(`INSERT INTO org_members (id, org_id, user_id, email, role) VALUES ($1, $2, $3, 'ana@example.com', 'editor')`,
-		"m-"+saver, h.org, saver)
+	seedMemberRow(t, pool, h.org, saver, "ana@example.com", "editor")
 	client := "agc-" + s
 	exec(`INSERT INTO agent_clients (id, org_id, name, capabilities, token_digest, token_last4, created_by, expires_at)
 		VALUES ($1, $2, 'ops-claude', ARRAY['read'], decode(md5($1) || md5($2), 'hex'), 'abcd', $3, now() + interval '1 day')`,
@@ -104,5 +104,22 @@ func TestVersionSourceRecordsEachWritePathAndResolvesTheActor(t *testing.T) {
 		WHERE org_id = $1 AND action = 'workflow.saved' AND target_id = $2 ORDER BY created_at DESC LIMIT 1`,
 		h.org, workflowID).Scan(&audited); err != nil || audited != domain.VersionSourceRecovery {
 		t.Fatalf("the save audit must name the source: %q %v", audited, err)
+	}
+}
+
+// The baseline's check constraint admits exactly the domain vocabulary.
+func TestVersionSourceConstraintMatchesTheDomain(t *testing.T) {
+	var definition string
+	if err := testPool(t).QueryRow(t.Context(), `SELECT pg_get_constraintdef(oid) FROM pg_constraint
+		WHERE conname = 'workflow_versions_source_check'`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(definition, "::text"); got != len(domain.VersionSources) {
+		t.Fatalf("constraint names %d sources, domain %d: %s", got, len(domain.VersionSources), definition)
+	}
+	for _, source := range domain.VersionSources {
+		if !strings.Contains(definition, "'"+source+"'::text") {
+			t.Fatalf("constraint omits %q: %s", source, definition)
+		}
 	}
 }
