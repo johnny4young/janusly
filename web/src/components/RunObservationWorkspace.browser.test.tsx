@@ -13,7 +13,7 @@ import { RUN_ORIGIN } from '../test/run-lanes-fixture'
 vi.mock('../api', async () => {
   const { contractApiOver } = await import('../test/contract-api-mock')
   const api = vi.fn()
-  return { api, contractApi: contractApiOver(api), downloadFromApi: vi.fn() }
+  return { api, contractApi: contractApiOver(api), downloadFromApi: vi.fn(), isForbiddenApiError: () => false }
 })
 
 const run: RunSummary = {

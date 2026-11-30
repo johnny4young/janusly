@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, Minus, Plus, TriangleAlert } from 'lucide-react'
 import { getNodeLabel } from '../../constants'
-import { useT } from '../../i18n'
+import { Trans, useT } from '../../i18n'
 import { JANUSLY_AI } from '../../lib/actors'
 import type { WorkflowAuthorityChange, WorkflowProposalChanges } from '../../lib/api-types.generated'
 import type { WorkflowProposalResponse } from '../../types'
@@ -32,31 +32,44 @@ const VERSION_SHOWN = 12
 
 const shortVersion = (version: string) => version.length > VERSION_SHOWN ? `${version.slice(0, VERSION_SHOWN)}…` : version
 
-function Identities({ ids, t }: { ids: string[]; t: Translate }) {
-  const shown = ids.slice(0, IDENTITIES_SHOWN)
+/** Each step's name; a removed step is named from its change entry. */
+function proposalStepNames({ changes, workflow }: WorkflowProposalResponse['proposal']): Map<string, string> {
+  return new Map([
+    ...changes.entries.map(entry => [entry.nodeId, entry.label || getNodeLabel(entry.nodeType)] as const),
+    ...workflow.nodes.map(node => [node.id, node.label?.trim() || getNodeLabel(node.type)] as const),
+  ])
+}
+
+/** What one authority row means, in a sentence: tools and credentials by id, steps by name. */
+function AuthorityEffect({ row, names, agents }: { row: AuthorityRow; names: ReadonlyMap<string, string>; agents: string[] }) {
+  const { t } = useT()
+  const byStep = row.kind === 'approvals' || row.kind === 'agent_writes'
+  // The server caps each identity list, so counts come from the exact before and after.
+  const list = (ids: string[], total = ids.length) => {
+    const shown = ids.slice(0, IDENTITIES_SHOWN).map(id => byStep ? names.get(id) ?? id : id).join(', ')
+    return total > IDENTITIES_SHOWN ? `${shown} ${t('aiStudio.review.authority.more', { count: total - IDENTITIES_SHOWN })}` : shown
+  }
+  // With no agent able to write, the read-only agents are named.
+  const reason = row.kind === 'agent_writes' && row.reason === 'none' && agents.length > 0 ? 'readOnly' : row.reason
+  const ids = reason === 'readOnly' ? agents : reason === 'unchanged' ? row.kept : reason === 'removed' ? row.removed : row.added
+  const total = reason === 'unchanged' ? row.after
+    : reason === 'added' ? row.after - row.before
+      : reason === 'removed' ? row.before - row.after
+        : ids.length
   return (
-    <>
-      {shown.map(id => <code key={id} title={id}>{id}</code>)}
-      {ids.length > shown.length && <span>{t('aiStudio.review.authority.more', { count: ids.length - shown.length })}</span>}
-    </>
+    <Trans
+      i18nKey={`aiStudio.review.authority.effect.${row.kind}.${reason}`}
+      values={{ count: total, ids: list(ids, total), added: list(row.added), removed: list(row.removed) }}
+      components={{ b: <strong />, code: <code /> }}
+    />
   )
 }
 
-function AuthorityEffect({ row, t }: { row: AuthorityRow; t: Translate }) {
-  const verb = (key: string) => <strong>{t(`aiStudio.review.authority.reason.${key}`)}</strong>
-  switch (row.reason) {
-    case 'added': return <>{verb('added')} <Identities ids={row.added} t={t} /></>
-    case 'removed': return <>{verb('removed')} <Identities ids={row.removed} t={t} /></>
-    case 'replaced': return (
-      <>{verb('added')} <Identities ids={row.added} t={t} /> {verb('andRemoves')} <Identities ids={row.removed} t={t} /></>
-    )
-    case 'unchanged': return <>{verb('unchanged')} <Identities ids={row.kept} t={t} /></>
-    default: return verb('none')
-  }
-}
-
-function AuthorityTable({ rows }: { rows: AuthorityRow[] }) {
+function AuthorityTable({ proposal }: { proposal: WorkflowProposalResponse['proposal'] }) {
   const { t } = useT()
+  const { authorityChange: { rows }, workflow } = proposal
+  const names = proposalStepNames(proposal)
+  const agents = workflow.nodes.filter(node => node.type === 'agent' || node.type === 'multi_agent').map(node => node.id)
   return (
     <section className="proposal-review__section" aria-labelledby="proposal-authority-heading">
       <h3 id="proposal-authority-heading">
@@ -76,7 +89,7 @@ function AuthorityTable({ rows }: { rows: AuthorityRow[] }) {
               <ArrowRight size={12} aria-hidden="true" />
               <span aria-hidden="true">{row.after}</span>
             </dd>
-            <dd className="proposal-authority__effect"><AuthorityEffect row={row} t={t} /></dd>
+            <dd className="proposal-authority__effect"><AuthorityEffect row={row} names={names} agents={agents} /></dd>
           </div>
         ))}
       </dl>
@@ -122,10 +135,7 @@ function ChangeList({ proposal }: { proposal: WorkflowProposalResponse }) {
   const { changes, workflow } = proposal.proposal
   const count = proposalChangeCount(proposal)
   const after = new Set(workflow.nodes.map(node => node.id))
-  const names = new Map<string, string>([
-    ...changes.entries.map(entry => [entry.nodeId, entry.label || getNodeLabel(entry.nodeType)] as const),
-    ...workflow.nodes.map(node => [node.id, node.label?.trim() || getNodeLabel(node.type)] as const),
-  ])
+  const names = proposalStepNames(proposal.proposal)
   const toggle = (nodeId: string) => setOpen(current => {
     const next = new Set(current)
     if (!next.delete(nodeId)) next.add(nodeId)
@@ -259,7 +269,7 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
         </div>
       )}
 
-      {proposal.proposal.authorityChange.rows.length > 0 && <AuthorityTable rows={proposal.proposal.authorityChange.rows} />}
+      {proposal.proposal.authorityChange.rows.length > 0 && <AuthorityTable proposal={proposal.proposal} />}
       <ChangeList proposal={proposal} />
 
       {!proposal.bindings.complete && (

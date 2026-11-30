@@ -25,6 +25,7 @@ import { hasNodePaletteDrag, readNodePaletteDrag } from '../canvas-node-drag'
 import { buildAuthoringProblems, type AuthoringProblem } from './authoring-problems'
 import { CanvasProblemsBand, CanvasProblemsChip } from './CanvasProblems'
 import { CanvasStepPicker } from './CanvasStepPicker'
+import { targetsOnlyReachedBy } from '../canvas-projections'
 import '@xyflow/react/dist/style.css'
 import { Button } from '@/components/ui/Button'
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
@@ -60,6 +61,8 @@ type WorkflowCanvasProps = {
   summary?: ReactNode
   /** A banner over the canvas, such as an AI proposal drawn on it. */
   notice?: ReactNode
+  /** Hide the step and path counts, as while a drawn proposal is reviewed. */
+  hideToolbar?: boolean
   /** Pinned along the bottom of the canvas, above the flow. */
   footer?: ReactNode
   /** Fits the view again whenever this changes to a defined value. */
@@ -82,7 +85,7 @@ function acceptsCanvasDrop(target: EventTarget | null): boolean {
 // The footer's bottom inset plus React Flow's own panel margin.
 const FOOTER_GAP = 31
 
-export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, footer, refitKey }: WorkflowCanvasProps) {
+export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, hideToolbar = false, footer, refitKey }: WorkflowCanvasProps) {
   const { t } = useT()
   const confirmDialog = useConfirm()
   const observing = mode === 'observe'
@@ -194,6 +197,12 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
   // ("Step: Call an API"). Derived here, not in the store, so it stays localized
   // and never pollutes the persisted / serialized graph. React Flow reads
   // `node.ariaLabel` (NodeBase) for the focusable node wrapper.
+  // Keyed on the ids, so selecting a path keeps every node's identity.
+  const errorOnlyKey = useMemo(
+    () => [...targetsOnlyReachedBy(edges.map(edge => ({ to: edge.target, onError: edge.data?.onError === true })), link => link.onError)].sort().join('\u0000'),
+    [edges],
+  )
+  const errorOnly = useMemo(() => new Set(errorOnlyKey ? errorOnlyKey.split('\u0000') : []), [errorOnlyKey])
   const a11yNodes = useMemo(
     () =>
       nodes.map((node) => {
@@ -208,11 +217,11 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
         ].filter(Boolean)
         return {
           ...node,
-          data: { ...node.data, problem: nodeProblems.get(node.id) },
+          data: { ...node.data, problem: nodeProblems.get(node.id), onErrorOnly: errorOnly.has(node.id) },
           ariaLabel: flags.length > 0 ? `${label}. ${flags.join('. ')}` : label,
         }
       }),
-    [nodeProblems, nodes, observing, t],
+    [errorOnly, nodeProblems, nodes, observing, t],
   )
   const a11yEdges = useMemo(() => {
     const nodeLabels = new Map(nodes.map(node => [
@@ -316,7 +325,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
     >
       <div className="canvas-chrome">
         {notice}
-        <div className="canvas-toolbar" aria-label={t(observing ? 'canvas.runMap' : 'canvas.flowMapSummary')}>
+        {!hideToolbar && <div className="canvas-toolbar" aria-label={t(observing ? 'canvas.runMap' : 'canvas.flowMapSummary')}>
           <div>
             <div className="section-kicker">{t(observing ? 'canvas.runMap' : 'canvas.flowMap')}</div>
             <strong>{t('canvas.steps', { count: nodes.length })}</strong>
@@ -353,7 +362,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
             <CanvasProblemsChip problems={problems} />
             {observing && <span className="we-pill" data-tone="info">{t('canvas.readOnly')}</span>}
           </div>
-        </div>
+        </div>}
         {editing && onAddNode && <CanvasStepPicker onAddNode={onAddNode} />}
         {nodes.length > 0 && <CanvasProblemsBand problems={problems} />}
       </div>
@@ -384,7 +393,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
             disableKeyboardA11y={!editing}
             ariaLabelConfig={ariaLabelConfig}
           >
-            <Background color="var(--we-grid-strong)" gap={24} size={1.2} variant={BackgroundVariant.Dots} />
+            <Background color="var(--we-grid-strong)" gap={20} size={1.4} variant={BackgroundVariant.Dots} />
             <Controls
               showInteractive={!observing}
               onZoomIn={persistCurrentViewport}

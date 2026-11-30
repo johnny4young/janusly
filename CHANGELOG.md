@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Builder steps read like the design: each card names what the step does
+  (Trigger, Reads, Writes, Agent · reads only, Asks a person · 1h, Branch, On
+  error), its title, the exact call in mono, and who last changed it in which
+  version ("Ana R. · v4"); a write the organization makes wait for a person
+  shows "needs approval". Healthy steps no longer show "Ready" or the step
+  type's description. The flow runs left to right on a dotted canvas with thin
+  curved paths; error routes and a branch's "no" drop below their step, and
+  branch paths read yes / no. The version ribbon and Version History name
+  people by short name. The proposal review explains each authority row in a
+  sentence ("No new effect. slack.post stays the only write"), shows its diff
+  wrapped instead of cut, and hides the step count while a proposal is drawn.
+  The minimap now shows a drawn proposal's steps, and a run's map in Activity
+  draws its paths again.
+
 - Settings has one section bar (Organization, Access, Agents & access,
   Connections, AI configuration, Reliability, Usage, Infrastructure) with the
   open section filled, in place of the Workspace / Connections / Team / Tools

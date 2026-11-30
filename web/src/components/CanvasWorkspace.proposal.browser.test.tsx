@@ -123,4 +123,14 @@ describe('CanvasWorkspace with an AI proposal under review', () => {
     expect(container.querySelectorAll('.workflow-node[data-proposal]')).toHaveLength(0)
     expect(container.querySelectorAll('.react-flow__node')).toHaveLength(2)
   })
+
+  it('shows every proposed step on the minimap, though the review never stores node sizes', async () => {
+    const { container } = mount()
+    const large = proposal()
+    const extra = ['one', 'two', 'three', 'four'].map(id => ({ id, type: 'noop', label: id, config: {} }))
+    large.proposal.workflow = { ...large.proposal.workflow, nodes: [...large.proposal.workflow.nodes, ...extra], ui: undefined }
+    large.proposal.diff = { ...large.proposal.diff, nodesAdded: ['ask', ...extra.map(node => node.id)] }
+    act(() => setProposalPreview(large))
+    await waitFor(() => expect(container.querySelectorAll('.react-flow__minimap-node')).toHaveLength(7))
+  })
 })

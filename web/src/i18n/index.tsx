@@ -118,9 +118,17 @@ function componentFor(
   return (components as Record<string, ReactElement>)[tag]
 }
 
+const SLOT = /\u0000(\w+)\u0000/
+
+/** Text with its value slots filled; a value is only ever text, never markup. */
+function fillSlots(text: string, slots: Readonly<Record<string, string>>): ReactNode[] {
+  return text.split(SLOT).map((part, index) => (index % 2 === 1 ? slots[part] ?? '' : part)).filter(part => part !== '')
+}
+
 function renderRichText(
   text: string,
   components: RichComponents | undefined,
+  slots: Readonly<Record<string, string>> = {},
 ): ReactNode[] {
   const root: RichNode = { tag: null, children: [] }
   const stack: RichNode[] = [root]
@@ -129,7 +137,7 @@ function renderRichText(
   let match: RegExpExecArray | null
 
   while ((match = token.exec(text))) {
-    if (match.index > cursor) stack.at(-1)!.children.push(text.slice(cursor, match.index))
+    if (match.index > cursor) stack.at(-1)!.children.push(...fillSlots(text.slice(cursor, match.index), slots))
     const raw = match[0]
     const tag = match[1]!
     if (raw.startsWith('</')) {
@@ -152,7 +160,7 @@ function renderRichText(
     cursor = token.lastIndex
   }
 
-  if (cursor < text.length) stack.at(-1)!.children.push(text.slice(cursor))
+  if (cursor < text.length) stack.at(-1)!.children.push(...fillSlots(text.slice(cursor), slots))
   while (stack.length > 1) {
     const node = stack.pop()!
     stack.at(-1)!.children.push(`<${node.tag}>`, ...node.children)
@@ -162,7 +170,8 @@ function renderRichText(
 
 /**
  * Render trusted catalog markup through explicit React component templates.
- * Unknown or malformed tags degrade to text; no HTML is injected.
+ * Unknown or malformed tags degrade to text; no HTML is injected. String
+ * values fill in after the markup is read, so a value never becomes a tag.
  */
 export function Trans({
   i18nKey,
@@ -174,5 +183,13 @@ export function Trans({
   components?: RichComponents
 }) {
   const { t } = useT()
-  return <Fragment>{renderRichText(t(i18nKey, values), components)}</Fragment>
+  const slots: Record<string, string> = {}
+  const options: TranslationOptions = { ...values }
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (typeof value === 'string') {
+      slots[name] = value
+      options[name] = `\u0000${name}\u0000`
+    }
+  }
+  return <Fragment>{renderRichText(t(i18nKey, options), components, slots)}</Fragment>
 }

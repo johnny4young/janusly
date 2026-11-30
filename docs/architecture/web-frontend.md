@@ -115,7 +115,30 @@ panel's unsaved-work guard (`useOpenVersion`); "Compare any two" picks two chips
 the draft included, and opens `VersionCanvasCompare`. A failed read hides the
 ribbon; Version History reports it. The canvas places a footer through
 `WorkflowCanvas`'s `footer` slot, which lifts React Flow's bottom controls by the
-footer's height.
+footer's height. Chips name people by their short name ("Ana R."), keeping the full
+name in the tooltip and for screen readers.
+
+Each step on the canvas (`WorkflowStepNode`) shows what it does, its title, the exact
+call in mono and who last changed it. `lib/step-anatomy.ts` reads the class from the
+step's type and config: a tool step is Reads or Writes from the tool catalog's
+`writeSide` (neutral until the catalog loads), an HTTP step from its method, an MCP
+step always writes, an agent reads only unless `allowWriteTools`, and a step every
+path reaches only on error reads On error. A step whose tool the organization's
+`tools.approvalRequired` lists carries "needs approval". `lib/node-authorship.ts`
+credits each step to the oldest version of the unbroken run, ending at the canvas
+version, in which its type, label and config were what they are now (position is not
+a change); `useStepAuthors` reads up to four pages of history and leaves a step
+unattributed rather than credit the oldest version read. A step edited on the canvas
+reads as the viewer's draft. Both reach the nodes through `CanvasStepFactsContext`, so
+the projections stay locale- and catalog-free.
+
+The flow runs left to right. `layoutSteps` places a step without a stored position in
+its longest-path column, level with its first placed parent; a step reached only by a
+downward path (on error, or a branch's "no", read by `routesDown`) sits under its
+parent, and both leave through the bottom anchor. A path that only tests its own
+step's `output.result` is labelled yes or no; other conditions keep their expression.
+In observe mode the handles stay laid out but hidden: React Flow measures them to draw
+the paths.
 
 The authoring controller and source Apply lose ownership on the first identity,
 organization, canvas, navigation or grant change, even if the store returns to

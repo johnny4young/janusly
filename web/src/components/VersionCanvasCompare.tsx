@@ -14,6 +14,7 @@ import { Button } from './ui/Button'
 import { buildVersionCompare, type CompareChange, type CompareGraphEdge, type CompareGraphNode, type CompareMark } from './version-compare-model'
 import { WorkflowEdge } from './WorkflowEdge'
 import { WorkflowStepNode } from './WorkflowStepNode'
+import { CanvasStepFactsContext, useCanvasStepFacts } from './canvas-step-facts'
 import './VersionCanvasCompare.css'
 
 const MARKS: readonly CompareMark[] = ['added', 'changed', 'removed']
@@ -74,6 +75,9 @@ function CompareBody({ before, after, beforeLabel, afterLabel, onClose }: {
   const { t } = useT()
   const { fitView } = useReactFlow()
   const graph = useMemo(() => buildVersionCompare(before, after), [before, after])
+  // The editor's authors describe its own steps, not the two versions compared here.
+  const { catalog } = useCanvasStepFacts()
+  const facts = useMemo(() => ({ catalog, authors: null }), [catalog])
   const [selected, setSelected] = useState(0)
   const active: CompareChange | undefined = graph.changes[selected]
 
@@ -144,27 +148,29 @@ function CompareBody({ before, after, beforeLabel, afterLabel, onClose }: {
           </Button>
         </div>
         <div className="canvas-flow-surface">
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={compareNodeTypes}
-            edgeTypes={compareEdgeTypes}
-            onNodeClick={(_, node) => select('node', node.id)}
-            onEdgeClick={(_, edge) => select('edge', edge.id)}
-            fitView
-            fitViewOptions={INITIAL_FIT}
-            minZoom={0.45}
-            maxZoom={1.35}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            edgesReconnectable={false}
-            deleteKeyCode={null}
-            disableKeyboardA11y
-            ariaLabelConfig={ariaLabelConfig}
-          >
-            <Background color="var(--we-grid-strong)" gap={24} size={1.2} variant={BackgroundVariant.Dots} />
-            <Controls showInteractive={false} />
-          </ReactFlow>
+          <CanvasStepFactsContext.Provider value={facts}>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={compareNodeTypes}
+              edgeTypes={compareEdgeTypes}
+              onNodeClick={(_, node) => select('node', node.id)}
+              onEdgeClick={(_, edge) => select('edge', edge.id)}
+              fitView
+              fitViewOptions={INITIAL_FIT}
+              minZoom={0.45}
+              maxZoom={1.35}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              edgesReconnectable={false}
+              deleteKeyCode={null}
+              disableKeyboardA11y
+              ariaLabelConfig={ariaLabelConfig}
+            >
+              <Background color="var(--we-grid-strong)" gap={20} size={1.4} variant={BackgroundVariant.Dots} />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </CanvasStepFactsContext.Provider>
         </div>
       </div>
       {active && (

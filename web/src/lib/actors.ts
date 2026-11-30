@@ -1,6 +1,6 @@
 import type { Translate } from '../i18n/resources'
 import type { DecisionActor, RecoveryActorKind } from './api-types.generated'
-import { monogramOf } from './monogram'
+import { monogramOf, nameWords } from './monogram'
 
 export type ActorKind = 'person' | 'agent' | 'ai' | 'system'
 
@@ -74,6 +74,19 @@ export function actorFromRecovery(kind: RecoveryActorKind, id: string | null, na
 /** The actor's name, or its kind when no name is known. */
 export function actorName(actor: Actor, t: Translate): string {
   return actor.name ?? t(`actor.kind.${actor.kind}`)
+}
+
+/** A person's short name, "Ana R.", from "Ana Ruiz" or ana.ruiz@example.com. */
+export function shortPersonName(name: string): string {
+  const words = nameWords(name)
+  if (words.length === 0) return name
+  const first = name.includes('@') ? words[0].charAt(0).toUpperCase() + words[0].slice(1) : words[0]
+  return words.length === 1 ? first : `${first} ${words[words.length - 1].charAt(0).toUpperCase()}.`
+}
+
+/** The name to show beside a glyph: people by their short name, everyone else in full. */
+export function shortActorName(actor: Actor, t: Translate): string {
+  return actor.kind === 'person' && actor.name ? shortPersonName(actor.name) : actorName(actor, t)
 }
 
 /** A stored actor id, named for display. */

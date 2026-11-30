@@ -230,6 +230,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 validationIssues={props.rightPanel.authoring.validationIssues}
                 readiness={props.rightPanel.authoring.readinessResult}
                 aiReviewIssues={props.rightPanel.authoring.aiReviewIssues}
+                tools={props.rightPanel.catalog.tools}
               />
             </Suspense>
           </div>
@@ -245,6 +246,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 onRecoverNode={(nodeId) => props.onRecoverRunNode(observedRun.id, nodeId)}
                 permissions={permissions}
                 execution={props.rightPanel.execution}
+                tools={props.rightPanel.catalog.tools}
               />
             </Suspense>
           ) : (
