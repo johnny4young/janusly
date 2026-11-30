@@ -121,8 +121,11 @@ const ignoreEdgeChanges: OnEdgesChange<WorkflowGraphEdge> = () => undefined
 const ignoreConnect: OnConnect = () => undefined
 const ignoreNodeClick: NodeMouseHandler<WorkflowGraphNode> = () => undefined
 const ignoreEdgeClick: EdgeMouseHandler<WorkflowGraphEdge> = () => undefined
-// A drawn proposal is not the live graph: no selection, and live problems stay hidden.
-const PROPOSAL_REVIEW = { onNodeClick: ignoreNodeClick, onEdgeClick: ignoreEdgeClick, validationIssues: [], readiness: null, aiReviewIssues: [] }
+// A drawn proposal is not the live graph: nothing reaches the store, and live problems stay hidden.
+const PROPOSAL_REVIEW = {
+  onNodesChange: ignoreNodeChanges, onEdgesChange: ignoreEdgeChanges, onNodeClick: ignoreNodeClick, onEdgeClick: ignoreEdgeClick,
+  validationIssues: [], readiness: null, aiReviewIssues: [],
+}
 
 /**
  * Immutable companion canvas for a persisted run snapshot. This uses a

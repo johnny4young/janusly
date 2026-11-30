@@ -96,6 +96,7 @@ export function useAiStudioController({
     explain: () => Promise<void>
     review: () => Promise<void>
     fix: () => Promise<void>
+    revise: () => void
   } | null>(null)
   const orgId = useWorkflowStore((state) => state.orgId)
   const userId = useWorkflowStore((state) => state.userId)
@@ -449,7 +450,7 @@ export function useAiStudioController({
     aiError: error instanceof Error ? error.message : t('aiStudio.fixFailedBody'),
   }))
 
-  requestedActionHandlersRef.current = { explain, review, fix }
+  requestedActionHandlersRef.current = { explain, review, fix, revise: () => leaveReview(true) }
 
   useEffect(() => {
     if (!actionRequest || processedRequestRef.current === actionRequest.id) return
@@ -457,7 +458,8 @@ export function useAiStudioController({
     if (actionRequest.action === 'generate') {
       const prefill = actionRequest.prompt?.trim()
       if (prefill) replacePrompt(prefill.slice(0, MAX_AUTHORING_PROMPT_CHARS))
-      // The prompt is disabled while busy and unmounted during review.
+      // A new request ends the review; the prompt is disabled while busy.
+      if (proposalRef.current) requestedActionHandlersRef.current?.revise()
       if (!promptRef.current || promptRef.current.disabled) {
         pendingPromptFocusRef.current = true
         setPromptFocusEpoch(epoch => epoch + 1)

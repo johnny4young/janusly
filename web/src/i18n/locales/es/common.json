@@ -2239,7 +2239,6 @@
   "aiStudio.brief.recompile": "Usar respuestas y volver a compilar",
   "aiStudio.brief.details": "Entradas, efectos, aprobaciones y ejemplos",
   "aiStudio.brief.inputs": "Entradas",
-  "aiStudio.brief.effects": "Efectos externos",
   "aiStudio.brief.approvals": "Aprobaciones",
   "aiStudio.brief.examples": "Ejemplos",
   "aiStudio.catalog.loading": "Cargando el catálogo exacto de capacidades del espacio…",
@@ -2251,7 +2250,6 @@
   "aiStudio.catalog.credentials": "Credenciales configuradas",
   "aiStudio.catalog.workflows": "Subflujos elegibles",
   "aiStudio.binding.heading": "Vincula únicamente capacidades existentes en este espacio",
-  "aiStudio.binding.complete": "Todas las capacidades están vinculadas",
   "aiStudio.binding.incomplete": "Las vinculaciones requieren atención",
   "aiStudio.binding.summary": "{{resolved}} resueltas · {{missing}} faltantes",
   "aiStudio.binding.resolved": "Vinculaciones resueltas",
@@ -2276,7 +2274,6 @@
   "aiStudio.proposal.signal.readinessBlocked": "Readiness tiene hallazgos bloqueantes que deben resolverse antes de validar o ejecutar.",
   "aiStudio.proposal.signal.readinessWarning": "Readiness incluye advertencias para revisar antes de validar.",
   "aiStudio.proposal.signal.other": "{{signal}}",
-  "aiStudio.apply.heading": "Copia la propuesta revisada al borrador",
   "aiStudio.apply.body": "Aplicar sólo actualiza el canvas local como trabajo sin guardar. Guardar, validar y ejecutar siguen siendo acciones independientes y autorizadas.",
   "aiStudio.apply.action": "Aplicar al canvas",
   "aiStudio.apply.applying": "Aplicando propuesta…",
@@ -4960,7 +4957,8 @@
   "aiStudio.review.changes.fieldsTruncated": "Cambian más campos de los que se muestran.",
   "aiStudio.review.check.title": "Revisado contra tus herramientas",
   "aiStudio.review.check.catalog": "catálogo {{version}}",
-  "aiStudio.review.check.blocking": "{{count}} bloqueantes",
+  "aiStudio.review.check.blocking_one": "{{count}} bloqueante",
+  "aiStudio.review.check.blocking_other": "{{count}} bloqueantes",
   "aiStudio.review.check.warnings_one": "{{count}} advertencia",
   "aiStudio.review.check.warnings_other": "{{count}} advertencias",
   "aiStudio.review.revise": "Pedir una revisión",
@@ -4969,5 +4967,8 @@
   "aiStudio.review.changes.addedAfter": "después de {{upstream}}",
   "aiStudio.review.changes.addedNew": "paso nuevo",
   "shortcuts.group.canvas": "Canvas",
-  "shortcuts.proposalToggle": "Mostrar u ocultar una propuesta de IA en el canvas"
+  "shortcuts.proposalToggle": "Mostrar u ocultar una propuesta de IA en el canvas",
+  "aiStudio.brief.effects": "Efectos externos",
+  "aiStudio.review.changes.changedAtLeast_one": "cambia al menos {{count}} campo",
+  "aiStudio.review.changes.changedAtLeast_other": "cambia al menos {{count}} campos"
 }

@@ -2239,7 +2239,6 @@
   "aiStudio.brief.recompile": "Use answers and compile again",
   "aiStudio.brief.details": "Inputs, effects, approvals, and examples",
   "aiStudio.brief.inputs": "Inputs",
-  "aiStudio.brief.effects": "External effects",
   "aiStudio.brief.approvals": "Approvals",
   "aiStudio.brief.examples": "Examples",
   "aiStudio.catalog.loading": "Loading the exact workspace capability catalog…",
@@ -2251,7 +2250,6 @@
   "aiStudio.catalog.credentials": "Configured credentials",
   "aiStudio.catalog.workflows": "Eligible subworkflows",
   "aiStudio.binding.heading": "Bind only capabilities that exist in this workspace",
-  "aiStudio.binding.complete": "Every capability is bound",
   "aiStudio.binding.incomplete": "Bindings need attention",
   "aiStudio.binding.summary": "{{resolved}} resolved · {{missing}} missing",
   "aiStudio.binding.resolved": "Resolved bindings",
@@ -2276,7 +2274,6 @@
   "aiStudio.proposal.signal.readinessBlocked": "Readiness has blocking findings that must be resolved before validation or execution.",
   "aiStudio.proposal.signal.readinessWarning": "Readiness includes warnings to review before validation.",
   "aiStudio.proposal.signal.other": "{{signal}}",
-  "aiStudio.apply.heading": "Copy the reviewed proposal to the draft",
   "aiStudio.apply.body": "Apply only updates the local canvas as unsaved work. Saving, validating, and running remain independent authorized actions.",
   "aiStudio.apply.action": "Apply to canvas",
   "aiStudio.apply.applying": "Applying proposal…",
@@ -4960,7 +4957,8 @@
   "aiStudio.review.changes.fieldsTruncated": "More fields change than shown.",
   "aiStudio.review.check.title": "Checked against your tools",
   "aiStudio.review.check.catalog": "catalog {{version}}",
-  "aiStudio.review.check.blocking": "{{count}} blocking",
+  "aiStudio.review.check.blocking_one": "{{count}} blocking",
+  "aiStudio.review.check.blocking_other": "{{count}} blocking",
   "aiStudio.review.check.warnings_one": "{{count}} warning",
   "aiStudio.review.check.warnings_other": "{{count}} warnings",
   "aiStudio.review.revise": "Ask for a revision",
@@ -4969,5 +4967,8 @@
   "aiStudio.review.changes.addedAfter": "after {{upstream}}",
   "aiStudio.review.changes.addedNew": "new step",
   "shortcuts.group.canvas": "Canvas",
-  "shortcuts.proposalToggle": "Show or hide an AI proposal on the canvas"
+  "shortcuts.proposalToggle": "Show or hide an AI proposal on the canvas",
+  "aiStudio.brief.effects": "External effects",
+  "aiStudio.review.changes.changedAtLeast_one": "changes at least {{count}} field",
+  "aiStudio.review.changes.changedAtLeast_other": "changes at least {{count}} fields"
 }

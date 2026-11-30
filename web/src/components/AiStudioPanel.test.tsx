@@ -110,6 +110,7 @@ describe('<AiStudioPanel />', () => {
     expect(screen.getByText(/Available alternatives: http.request/)).toBeInTheDocument()
     expect(screen.getByText(/Add the missing details to the business intent/i)).toBeInTheDocument()
     expect(screen.getByText('Apply is blocked')).toBeInTheDocument()
+    expect(screen.getByTestId('proposal-catalog-check')).toHaveTextContent('1 blocking')
     expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeDisabled()
     expect(onApplyWorkflowProposal).not.toHaveBeenCalled()
   })
@@ -131,6 +132,7 @@ describe('<AiStudioPanel />', () => {
 
     expect(await screen.findByText('Apply is blocked')).toBeInTheDocument()
     expect(screen.getByText(/compile it again/i)).toBeInTheDocument()
+    expect(screen.getByTestId('proposal-catalog-check')).toHaveAttribute('data-tone', 'warning')
     expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeDisabled()
     expect(onLoadAuthoringCapabilities).toHaveBeenCalledOnce()
     expect(onApplyWorkflowProposal).toHaveBeenCalledOnce()
@@ -208,6 +210,26 @@ describe('<AiStudioPanel />', () => {
     expect(screen.queryByTestId('workflow-proposal')).toBeNull()
     expect(screen.queryByTestId('intent-brief')).toBeNull()
     expect(screen.getByLabelText('Business intent')).toHaveFocus()
+  })
+
+  it('leaves the review for a new request, even without a prefill', async () => {
+    const { props, rerender } = renderPanel()
+    await compileAndPropose()
+    rerender(<AiStudioPanel {...props} actionRequest={{ id: 41, action: 'generate' }} />)
+    expect(screen.queryByTestId('workflow-proposal')).toBeNull()
+    expect(screen.getByLabelText('Business intent')).toHaveFocus()
+    expect(useProposalPreview.getState().proposal).toBeNull()
+  })
+
+  it('says a cut-short field diff changes at least what it shows', async () => {
+    const truncated = workflowProposal()
+    truncated.proposal.changes = { truncated: false, entries: [{
+      kind: 'step_changed', nodeId: 'check', nodeType: 'tool', label: 'Refund', upstream: [], fieldsTruncated: true,
+      fields: [{ path: 'config.tool', before: 'a', after: 'b', masked: false }],
+    }] }
+    renderPanel({ onProposeWorkflow: vi.fn(async () => truncated) })
+    await compileAndPropose()
+    expect(screen.getByTestId('proposal-change-check')).toHaveTextContent('changes at least 1 field')
   })
 
   it('shows exact configured defaults before the proposal touches the canvas', async () => {

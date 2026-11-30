@@ -224,28 +224,21 @@ export function AuthoringStages({ model }: { model: AiStudioModel }) {
 
       </section>
 
-      <section className="we-card ai-authoring-stage ai-proposal-apply">
-        <div>
-          <div className="section-kicker">{t('aiStudio.steps.apply')}</div>
-          <strong>{t('aiStudio.apply.heading')}</strong>
-          <p className="helper-text">{t('aiStudio.apply.body')}</p>
-        </div>
-        {applied && (
-          <>
-            <StatusSummary
-              role="status"
-              tone="success"
-              title={t('aiStudio.apply.applied')}
-              description={t('aiStudio.apply.appliedBody')}
-            />
-            <FormActions>
-              <Button variant="secondary" onClick={onViewCanvas}>
-                {t('aiStudio.apply.viewCanvas')}
-              </Button>
-            </FormActions>
-          </>
-        )}
-      </section>
+      {applied && (
+        <section className="we-card ai-authoring-stage ai-proposal-apply">
+          <StatusSummary
+            role="status"
+            tone="success"
+            title={t('aiStudio.apply.applied')}
+            description={t('aiStudio.apply.appliedBody')}
+          />
+          <FormActions>
+            <Button variant="secondary" onClick={onViewCanvas}>
+              {t('aiStudio.apply.viewCanvas')}
+            </Button>
+          </FormActions>
+        </section>
+      )}
 
       {authoringError && (
         <StatusSummary role="alert" tone="danger" title={t('aiStudio.authoring.failed')} description={authoringError} />

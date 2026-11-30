@@ -40,12 +40,13 @@ function mount() {
   useWorkflowStore.getState().hydrateWorkflow(current)
   const { nodes, edges } = useWorkflowStore.getState()
   const onNodeClick = vi.fn()
+  const onNodesChange = vi.fn()
   const view = render(
     <div style={{ width: 1024, height: 720, position: 'relative' }}>
       <CanvasWorkspace
         nodes={projectVisibleNodes(nodes, new Map(), [], null)}
         edges={projectVisibleEdges(edges, null)}
-        onNodesChange={vi.fn()}
+        onNodesChange={onNodesChange}
         onEdgesChange={vi.fn()}
         onConnect={vi.fn()}
         onNodeClick={onNodeClick}
@@ -54,7 +55,7 @@ function mount() {
       />
     </div>,
   )
-  return { ...view, onNodeClick }
+  return { ...view, onNodeClick, onNodesChange }
 }
 
 const proposed = (container: HTMLElement, mark: string) => container.querySelectorAll(`.workflow-node[data-proposal="${mark}"]`)
@@ -95,7 +96,9 @@ describe('CanvasWorkspace with an AI proposal under review', () => {
   })
 
   it('ignores G while typing and node clicks on the drawn proposal', async () => {
-    const { container, onNodeClick } = mount()
+    const { container, onNodeClick, onNodesChange } = mount()
+    await waitFor(() => expect(container.querySelector('.react-flow__node')).not.toBeNull())
+    onNodesChange.mockClear()
     act(() => setProposalPreview(proposal()))
     await waitFor(() => expect(proposed(container, 'added')).toHaveLength(1))
     const input = document.createElement('input')
@@ -108,6 +111,7 @@ describe('CanvasWorkspace with an AI proposal under review', () => {
     }
     fireEvent.click(proposed(container, 'added')[0])
     expect(onNodeClick).not.toHaveBeenCalled()
+    expect(onNodesChange).not.toHaveBeenCalled()
   })
 
   it('returns to the live graph once the proposal is dropped', async () => {

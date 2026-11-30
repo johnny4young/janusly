@@ -101,7 +101,7 @@ function describeChange(entry: ChangeEntry, names: Map<string, string>, after: S
     case 'step_removed':
       return t('aiStudio.review.changes.removed')
     default:
-      return t('aiStudio.review.changes.changed', { count: entry.fields.length })
+      return t(entry.fieldsTruncated ? 'aiStudio.review.changes.changedAtLeast' : 'aiStudio.review.changes.changed', { count: entry.fields.length })
   }
 }
 
@@ -210,6 +210,7 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
   const { readiness } = proposal.proposal
   const generatedProposal = !proposal.experienceDecision || proposal.experienceDecision.mode === 'GENERATE'
   const blocking = readiness.issues.filter(issue => issue.severity === 'fail').length + proposal.bindings.missing.length
+  const checkPassed = blocking === 0 && proposalApplicable
   const warnings = readiness.issues.filter(issue => issue.severity === 'warn').length + (catalog?.warnings.length ?? 0)
   const inputDefaults = Object.entries(proposal.proposal.workflow.inputs?.properties ?? {})
     .filter(([, schema]) => Object.prototype.hasOwnProperty.call(schema, 'default'))
@@ -349,8 +350,8 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
         <StatusSummary role="alert" tone="danger" title={t('aiStudio.authoring.failed')} description={authoringError} />
       )}
 
-      <p className="proposal-review__check" data-testid="proposal-catalog-check" title={proposal.bindings.catalogVersion} data-tone={blocking === 0 ? 'success' : 'warning'}>
-        {blocking === 0 ? <Check size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}
+      <p className="proposal-review__check" data-testid="proposal-catalog-check" title={proposal.bindings.catalogVersion} data-tone={checkPassed ? 'success' : 'warning'}>
+        {checkPassed ? <Check size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}
         <strong>{t('aiStudio.review.check.title')}</strong>
         <span>
           {' · '}
