@@ -168,6 +168,16 @@ describe('<RunWorkspace />', () => {
     vi.useRealTimers()
   })
 
+  it('takes focus from the page around it, so the decision keys work at once', () => {
+    const page = document.createElement('div')
+    page.tabIndex = -1
+    document.body.append(page)
+    page.focus()
+    render(<RunWorkspace {...workspaceProps()} />, { container: page })
+    expect(screen.getByTestId('run-workspace')).toHaveFocus()
+    page.remove()
+  })
+
   it('sends the wait pill to the decision on Overview', async () => {
     render(<RunWorkspace {...workspaceProps()} />)
     fireEvent.click(screen.getByTestId('run-workspace-tab-timeline'))

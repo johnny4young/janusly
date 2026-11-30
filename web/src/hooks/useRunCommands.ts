@@ -178,6 +178,9 @@ export function useRunCommands(
     try {
       const payload = await contractApi('GET /run', `/run?runId=${encodeURIComponent(id)}`, undefined, { guard: isGetRunResponse })
       if (!runTransitionGuard.isCurrent(requestId)) return
+      // Back or Forward while it loaded moved the page elsewhere; the run that answers late stays closed.
+      const route = readRoute()
+      if (tab === 'runs' && route?.tab === 'runs' && route.runId !== id) return
       const data = parseRunStatusSnapshot(payload, id)
       if (!data) throw new Error(t('api.error.malformedResponse'))
       setRunId(id)
@@ -188,6 +191,11 @@ export function useRunCommands(
       setEventsPagination(data.eventsCursor, data.eventsHasMore)
     } catch (error) {
       if (!runTransitionGuard.isCurrent(requestId)) return
+      // The URL names the run on screen, not the one that failed to open.
+      if (tab === 'runs' && readRoute()?.runId === id) {
+        const shown = useWorkflowStore.getState().runId
+        writeRoute(shown ? { tab, runId: shown } : { tab }, 'replace')
+      }
       addToast(error instanceof Error ? error.message : t('toasts.runOpenFailed'), 'error')
     }
   }, [

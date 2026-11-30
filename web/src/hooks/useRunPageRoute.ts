@@ -12,6 +12,11 @@ type RunPageRouteOptions = {
   clearActiveRun: () => void
 }
 
+/** The list takes focus back when a run's page closes, so keyboard and screen reader users keep their place. */
+export function focusActivityFeed(): void {
+  requestAnimationFrame(() => document.getElementById('activity-feed-heading')?.focus())
+}
+
 /**
  * Keeps a run's page and `#/runs/<runId>` telling the same story. A cold load
  * or browser navigation to a run page opens that run, and navigating back to
@@ -31,15 +36,27 @@ export function useRunPageRoute({ ready, activeTab, runId, openRun, clearActiveR
         if (route.runId !== current) void actions.current.openRun(route.runId)
       } else if (current && !route.queueFocus && !route.deadLetterId && !route.focusDay) {
         actions.current.clearActiveRun()
+        focusActivityFeed()
       }
     }
     follow()
     // In-app writes come from openRun itself; only the browser's navigation is followed here.
-    window.addEventListener('popstate', follow)
-    window.addEventListener('hashchange', follow)
+    // A traversal fires popstate and then hashchange for the same URL; follow it once.
+    let popped: string | null = null
+    const onPopState = () => {
+      popped = window.location.hash
+      follow()
+    }
+    const onHashChange = () => {
+      const paired = popped === window.location.hash
+      popped = null
+      if (!paired) follow()
+    }
+    window.addEventListener('popstate', onPopState)
+    window.addEventListener('hashchange', onHashChange)
     return () => {
-      window.removeEventListener('popstate', follow)
-      window.removeEventListener('hashchange', follow)
+      window.removeEventListener('popstate', onPopState)
+      window.removeEventListener('hashchange', onHashChange)
     }
   }, [ready])
 
@@ -49,7 +66,10 @@ export function useRunPageRoute({ ready, activeTab, runId, openRun, clearActiveR
     previous.current = runId
     if (activeTab !== 'runs') return
     const route = readRoute()
-    if (runId && route?.runId !== runId) writeRoute({ tab: 'runs', runId }, 'replace')
+    // A pending queue or day handoff is consumed by the list; never overwrite it.
+    if (route?.queueFocus || route?.deadLetterId || route?.focusDay) return
+    // A run that replaced the one on its page (a rerun or a fork) is a new entry, so Back returns to the first.
+    if (runId && route?.runId !== runId) writeRoute({ tab: 'runs', runId }, was && route?.runId === was ? 'push' : 'replace')
     else if (!runId && was && route?.runId === was) writeRoute({ tab: 'runs' }, 'replace')
   }, [activeTab, runId])
 }

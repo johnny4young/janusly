@@ -30,7 +30,7 @@ import type { RunInputPreset } from './components/RunInputDialog'
 import { useWorkflowStore } from './store'
 import { useAppStore } from './hooks/useAppStore'
 import { useRouteSync } from './hooks/useRouteSync'
-import { useRunPageRoute } from './hooks/useRunPageRoute'
+import { focusActivityFeed, useRunPageRoute } from './hooks/useRunPageRoute'
 import { writeRoute } from './lib/route'
 import { useAppCommands } from './hooks/useAppCommands'
 import { useIdentityBootstrap } from './hooks/useIdentityBootstrap'
@@ -498,8 +498,7 @@ export default function App() {
   const closeRunPage = useCallback(() => {
     writeRoute({ tab: 'runs' })
     clearActiveRun()
-    // The list mounts again without the page; its heading takes focus back.
-    requestAnimationFrame(() => document.getElementById('activity-feed-heading')?.focus())
+    focusActivityFeed()
   }, [clearActiveRun])
   const openDlqCount = useMemo(() => deadLetters.filter(dlq => dlq.status === 'open').length, [deadLetters])
   // Waiting is a run-level posture. Semantic quarantine deliberately leaves

@@ -346,8 +346,13 @@ of the list, without the workflow snapshot; the snapshot canvas
 (`RunObservationWorkspace`) stays on the Reasoning view. `openRun` pushes
 `#/runs/<runId>`, and `useRunPageRoute` keeps the hash and the open run in step:
 once the tenant is ready a linked run opens, browser navigation to a run page
-opens it and back to the bare list closes it, and an open run on Activity
-writes its own hash. The top bar names the run last in the breadcrumb, where
+opens it and back to the bare list closes it (focus returns to the list), and
+an open run on Activity writes its own hash; a rerun or fork that replaces the
+run on its page adds a history entry. While the hash names a run that has not
+loaded, the page waits instead of showing the previous run, a run that answers
+after Back or Forward moved the page stays closed, and a run that fails to open
+puts the hash back on the run on screen. Opening a run moves focus into its
+page, and A and D also wait a second after the waiting steps change. The top bar names the run last in the breadcrumb, where
 Runs leads back to the list; the page hides the Activity section tabs and sits
 on the plain page color. `RunsPanel` owns the header (`RunSheetHeader`) and its
 dialogs, so they stay available on every tab; `RunWorkspace` owns the tabs

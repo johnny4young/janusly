@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import {
@@ -45,6 +46,7 @@ import {
   RECOVERY_QUEUE_FOCUS_EVENT,
   type RecoveryQueueFocusRequest,
 } from './recovery-queue-focus-bus'
+import { onRouteChange, readRoute } from '../lib/route'
 import type { RunWorkspaceProps } from './RunWorkspace'
 import './ActivityWorkspace.css'
 import { Button } from './ui/Button'
@@ -58,6 +60,8 @@ const ActivityRecoveryDetail = lazy(() => import('./ActivityRecoveryDetail').the
 
 const ACTIVITY_ROW_HEIGHT = 44
 const ACTIVITY_COLUMNS = ['kind', 'workflow', 'step', 'status', 'time', 'run', 'next'] as const
+
+const readRouteRunId = () => readRoute()?.runId ?? null
 
 type ActivitySelection =
   | { kind: 'run'; id: string }
@@ -185,7 +189,9 @@ export function ActivityWorkspace({
   const reducedMotion = usePrefersReducedMotion()
   const { onOpenRun } = runWorkspaceProps
   const previousRunIdRef = useRef(runWorkspaceProps.activeRunId)
-  const selectedRunId = pendingRunId ?? runWorkspaceProps.activeRunId
+  // The URL names the run being opened (Back, Forward, a link); until it loads, the page waits rather than showing the last one.
+  const routeRunId = useSyncExternalStore(onRouteChange, readRouteRunId, readRouteRunId)
+  const selectedRunId = pendingRunId ?? routeRunId ?? runWorkspaceProps.activeRunId
   const selection: ActivitySelection | null = activeRecoveryId
     ? { kind: 'recovery', id: activeRecoveryId }
     : selectedRunId
@@ -224,8 +230,11 @@ export function ActivityWorkspace({
     if (!selectionKey) return
     // A run's page replaces the list: it takes focus from the top, so its keys work at once.
     if (runPageRef.current) {
-      runPageRef.current.focus({ preventScroll: true })
-      runPageRef.current.scrollIntoView?.({ block: 'start' })
+      const page = runPageRef.current
+      // The decision keys listen on the run workspace, so focus goes inside it once it renders.
+      const target = page.querySelector<HTMLElement>('[data-testid="run-workspace"]') ?? page
+      target.focus({ preventScroll: true })
+      page.scrollIntoView?.({ block: 'start' })
       return
     }
     const panel = detailRef.current

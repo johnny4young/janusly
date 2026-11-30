@@ -2,6 +2,7 @@
 
 .we-run-workspace {
   container-type: inline-size;
+  outline: none;
   display: flex;
   flex-direction: column;
   gap: 14px;

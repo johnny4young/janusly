@@ -433,6 +433,7 @@ a { color: var(--we-primary-text); }
 .top-bar-breadcrumb__link {
   color: var(--we-ink);
   font-weight: 600;
+  min-height: 24px;
 }
 
 .top-bar-env {

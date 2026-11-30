@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useWorkflowStore } from '../store'
@@ -63,6 +63,45 @@ describe('useRunPageRoute', () => {
 
     rerender({ ready: true, activeTab: 'runs', runId: null })
     expect(window.location.hash).toBe('#/runs')
+  })
+
+  it('gives focus back to the list when Back closes a run page', async () => {
+    const heading = document.createElement('h2')
+    heading.id = 'activity-feed-heading'
+    heading.tabIndex = -1
+    document.body.append(heading)
+    useWorkflowStore.setState({ runId: 'run-a' })
+    const { clearActiveRun } = setup({ runId: 'run-a' })
+    act(() => go('#/runs'))
+    expect(clearActiveRun).toHaveBeenCalledOnce()
+    await waitFor(() => expect(heading).toHaveFocus())
+    heading.remove()
+  })
+
+  it('adds a history entry when a rerun or fork replaces the run on its page', () => {
+    window.history.replaceState(null, '', '/#/runs/run-a')
+    const before = window.history.length
+    const { rerender } = setup({ runId: 'run-a' })
+    rerender({ ready: true, activeTab: 'runs', runId: 'run-z' })
+    expect(window.location.hash).toBe('#/runs/run-z')
+    expect(window.history.length).toBe(before + 1)
+  })
+
+  it('leaves a pending recovery queue handoff for the list to consume', () => {
+    window.history.replaceState(null, '', '/#/home')
+    const { rerender } = setup({ activeTab: 'home', runId: 'run-b' })
+    window.history.pushState(null, '', '/#/runs/dlq/dl-1')
+    rerender({ ready: true, activeTab: 'runs', runId: 'run-b' })
+    expect(window.location.hash).toBe('#/runs/dlq/dl-1')
+  })
+
+  it('follows a traversal that fires popstate and hashchange once', () => {
+    const { openRun } = setup()
+    act(() => {
+      go('#/runs/run-a')
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    expect(openRun).toHaveBeenCalledExactlyOnceWith('run-a')
   })
 
   it('leaves the hash alone on other tabs and while a different run is still opening', () => {

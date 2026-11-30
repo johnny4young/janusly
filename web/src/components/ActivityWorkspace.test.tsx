@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readDeadLetterDetail } from '../lib/dead-letter-contract'
@@ -172,6 +172,19 @@ describe('<ActivityWorkspace />', () => {
     fireEvent.click(screen.getByTestId('activity-refresh'))
 
     expect(handlers.onRefreshPlatform).toHaveBeenCalledOnce()
+  })
+
+  it('waits on the run the URL names instead of showing the previous run', async () => {
+    window.history.replaceState(null, '', '/#/runs/run-waiting')
+    const view = render(<ActivityWorkspace {...props({ activeRunId: 'run-live' })} />)
+    expect(screen.getByTestId('run-page')).toHaveTextContent('Loading')
+    expect(screen.queryByTestId('run-detail-projection')).not.toBeInTheDocument()
+
+    window.history.replaceState(null, '', '/#/runs/run-live')
+    view.rerender(<ActivityWorkspace {...props({ activeRunId: 'run-live' })} />)
+    act(() => { window.dispatchEvent(new PopStateEvent('popstate')) })
+    expect(await screen.findByTestId('run-detail-projection')).toBeInTheDocument()
+    window.history.replaceState(null, '', '/')
   })
 
   it('opens detailed history without touching the run selection', async () => {

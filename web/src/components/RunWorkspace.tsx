@@ -25,6 +25,7 @@ import {
 } from 'react'
 
 import { isKeyboardShortcutTypingTarget } from '../keyboard-shortcut-target'
+import { getToolApprovalRequest } from '../run-observability'
 import type { RunEvent } from '../types'
 import { useT } from '../i18n'
 import { PanelChrome } from './panel-primitives'
@@ -162,10 +163,24 @@ export function RunWorkspace({
     setSelection({ runId: activeRunId, view: 'overview' })
   }, [activeRunId, selection.runId])
 
-  // A run swapped in by navigation must be seen before a key decides it.
+  // A run or decision swapped in must be seen before a key decides it.
+  const decisionKey = useMemo(() => runsProps.runNodes
+    .filter(node => node.status === 'waiting')
+    .map(node => `${node.nodeId}:${getToolApprovalRequest(node)?.approvalId ?? ''}`)
+    .join('|'), [runsProps.runNodes])
   const shownAt = useRef(0)
   useEffect(() => {
     shownAt.current = Date.now()
+  }, [activeRunId, decisionKey])
+
+  // The keys listen here, so focus held by the page around this moves inside.
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const root = rootRef.current
+    const active = document.activeElement
+    if (root && active instanceof HTMLElement && active !== document.body && active !== root && active.contains(root)) {
+      root.focus({ preventScroll: true })
+    }
   }, [activeRunId])
 
   const selectView = (nextView: RunWorkspaceView) => {
@@ -276,7 +291,7 @@ export function RunWorkspace({
   }
 
   return (
-    <div className="we-run-workspace" data-testid="run-workspace" onKeyDown={decideByKey}>
+    <div ref={rootRef} tabIndex={-1} className="we-run-workspace" data-testid="run-workspace" onKeyDown={decideByKey}>
       <RunsPanel
         {...runsProps}
         variant={runsPanelVariant}
