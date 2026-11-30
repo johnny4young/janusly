@@ -91,6 +91,10 @@ Settings > Agents & access draws this as a table: one row per kind, the keys
 numbered 1 to 3 in the order above, then the result, and a fourth row for the
 tools that always ask a person first. An admin turns the organization consents
 on or off and edits that list in place; the server keys are read-only there.
+The table sits under the selected actor, and that actor's row speaks for it
+alone: an agent client or the stdio operator by its own write tools and result,
+an outbound server by its own write-side tools (not granted when it has none
+and the first two keys are on).
 
 ## Agent clients
 

@@ -244,7 +244,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
               />
             </Suspense>
           ) : (
-            <div data-layout="contextual">{rightPanelElement}</div>
+            <div data-layout="contextual" data-width={activeTab === 'operations' && settingsPane === 'agents' ? 'wide' : undefined}>{rightPanelElement}</div>
           )
         )}
       </>

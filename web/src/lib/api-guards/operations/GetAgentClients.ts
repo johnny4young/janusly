@@ -11,6 +11,7 @@ export function isGetAgentClientsResponse(value: unknown): value is Api.ApiRespo
       grantable: isBoolean,
       missingPermissions: arrayOf(isString),
       name: literal("read", "propose", "test", "publish", "operate", "report"),
+      writes: isBoolean,
     })),
     clients: arrayOf(shape({
       capabilities: arrayOf(literal("read", "propose", "test", "publish", "operate", "report")),

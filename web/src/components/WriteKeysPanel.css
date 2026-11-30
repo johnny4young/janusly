@@ -1,6 +1,7 @@
 /* Styles for WriteKeysPanel.tsx, shipped with its lazy chunk. */
 
 .we-write-keys {
+  container-type: inline-size;
   display: grid;
   gap: 12px;
 }
@@ -164,7 +165,7 @@
 .we-write-keys__add .ui-control { min-height: 30px; min-width: 180px; padding-block: 4px; width: auto; }
 
 /* Narrow panes stack each row; every cell names its key. */
-@media (max-width: 860px) {
+@container (max-width: 680px) {
   .we-write-keys__table,
   .we-write-keys__table tbody,
   .we-write-keys__table tr,

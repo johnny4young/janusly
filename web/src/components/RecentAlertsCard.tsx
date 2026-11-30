@@ -17,6 +17,7 @@ import { api } from '../api'
 import { EmptyState } from './EmptyState'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { getResolvedLocale, useT } from '../i18n'
+import { relativeTime } from '../lib/relative-time'
 
 const RECENT_ALERT_TAGS = [PLATFORM_TAG, 'alert-policies', 'runs', 'dlq', 'recovery', 'auto-healing', 'upstream', 'billing'] as const
 
@@ -35,21 +36,6 @@ type AlertDispatch = {
     error?: string | null
   }[]
   triggerPayload: Record<string, unknown>
-}
-
-function relativeTime(iso: string, locale: string): string {
-  const ts = new Date(iso).getTime()
-  if (Number.isNaN(ts)) return iso
-  const deltaSeconds = Math.round((ts - Date.now()) / 1000)
-  const fmt = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
-  const absSeconds = Math.abs(deltaSeconds)
-  if (absSeconds < 60) return fmt.format(deltaSeconds, 'second')
-  const minutes = Math.round(deltaSeconds / 60)
-  if (Math.abs(minutes) < 60) return fmt.format(minutes, 'minute')
-  const hours = Math.round(minutes / 60)
-  if (Math.abs(hours) < 24) return fmt.format(hours, 'hour')
-  const days = Math.round(hours / 24)
-  return fmt.format(days, 'day')
 }
 
 export function RecentAlertsCard(): React.ReactElement {

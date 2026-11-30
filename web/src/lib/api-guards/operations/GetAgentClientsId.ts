@@ -11,6 +11,7 @@ export function isGetAgentClientsIdResponse(value: unknown): value is Api.ApiRes
       missingPermissions: arrayOf(isString),
       name: literal("read", "propose", "test", "publish", "operate", "report"),
       tools: arrayOf(isString),
+      writeTools: arrayOf(isString),
     })),
     client: shape({
       capabilities: arrayOf(literal("read", "propose", "test", "publish", "operate", "report")),

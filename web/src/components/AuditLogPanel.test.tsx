@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { AuditLogPanel } from './AuditLogPanel'
+import { openAuditLogFor } from './audit-filter-bus'
 
 vi.mock('../api', () => ({ api: vi.fn() }))
 
@@ -113,5 +114,25 @@ describe('<AuditLogPanel />', () => {
     await waitFor(() => expect(screen.getByText('older.action')).toBeInTheDocument())
     // First page stays — the page appends, not replaces.
     expect(screen.getByText('first.action')).toBeInTheDocument()
+  })
+
+  it('opens filtered to the actor Agents & access handed over, until the filter is cleared', async () => {
+    const calls: string[] = []
+    mockApi((url) => {
+      calls.push(url)
+      return { rows: [], nextCursor: null, hasMore: false }
+    })
+    openAuditLogFor({ actor: 'agent:c-1', label: 'ops-claude' })
+    const { unmount } = render(<AuditLogPanel />)
+    expect(await screen.findByTestId('audit-actor-filter')).toHaveTextContent('Actor: ops-claude')
+    await waitFor(() => expect(calls).toEqual(['/audit?actor=agent%3Ac-1']))
+    fireEvent.click(screen.getByRole('button', { name: 'Show every actor' }))
+    await waitFor(() => expect(calls).toContain('/audit'))
+    expect(screen.queryByTestId('audit-actor-filter')).not.toBeInTheDocument()
+    unmount()
+
+    render(<AuditLogPanel />)
+    await screen.findByText(/No audit rows match/i)
+    expect(screen.queryByTestId('audit-actor-filter')).not.toBeInTheDocument()
   })
 })

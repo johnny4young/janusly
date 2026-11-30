@@ -1,23 +1,19 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Bot, Check, CheckCircle2, CircleX, Copy, KeyRound, X } from 'lucide-react'
+import { Bot, Check, Copy, KeyRound, X } from 'lucide-react'
 
 import { contractApi, publicApiUrl } from '../api'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { tApiError, useT } from '../i18n'
 import type { ApiResponse } from '../lib/api-types.generated'
-import { isGetAgentClientsIdResponse } from '../lib/api-guards/operations/GetAgentClientsId'
 import { isPostAgentClientsResponse } from '../lib/api-guards/operations/PostAgentClients'
 import { readSavedWorkflowPage } from '../lib/list-contract'
 import type { SavedWorkflow } from '../types'
-import { formatWhen } from './agent-actors'
-import { LoadingSkeleton } from './LoadingSkeleton'
 import { Button } from './ui/Button'
 import { FormField, TextInput } from './ui/Form'
 
 type AgentClientList = ApiResponse<'GET /agent-clients'>
 type AgentCapability = AgentClientList['clients'][number]['capabilities'][number]
 type IssuedAgentClient = ApiResponse<'POST /agent-clients'>
-type Detail = ApiResponse<'GET /agent-clients/{id}'>
 
 function parseTags(value: string): string[] {
   return [...new Set(value.split(',').map((tag) => tag.trim()).filter(Boolean))]
@@ -426,90 +422,6 @@ export function AgentTokenDialog({
             )}
         </footer>
       </div>
-    </div>
-  )
-}
-
-/** Tools per capability, what the creator no longer holds, latest calls and open publications. */
-export function AgentClientDetail({ clientId, nonce }: { clientId: string; nonce: number }) {
-  const { t } = useT()
-  const [load, setLoad] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; detail: Detail }>({ kind: 'loading' })
-
-  useEffect(() => {
-    let cancelled = false
-    contractApi('GET /agent-clients/{id}', `/v1/agent-clients/${encodeURIComponent(clientId)}`, undefined, { guard: isGetAgentClientsIdResponse })
-      .then((detail) => { if (!cancelled) setLoad({ kind: 'ready', detail }) })
-      .catch((error: unknown) => { if (!cancelled) setLoad({ kind: 'error', message: tApiError(error) || t('agentClients.error.detail') }) })
-    return () => { cancelled = true }
-  }, [clientId, nonce, t])
-
-  if (load.kind === 'loading') return <LoadingSkeleton rows={2} label={t('common.loading')} />
-  if (load.kind === 'error') return <p className="we-agent-dialog__error" role="alert">{load.message}</p>
-  const { client, capabilities, recentCalls, openRequests } = load.detail
-  return (
-    <div className="we-agent-detail" data-testid={`agent-client-detail-${client.id}`}>
-      {client.creatorAccess.state === 'removed' && (
-        <p className="we-agent-detail__notice" role="status">{t('agentClients.detail.removed')}</p>
-      )}
-      {client.gateTools.length > 0 && (
-        <p className="we-agent-detail__notice" data-testid={`agent-client-gates-${client.id}`}>
-          {t('agentClients.detail.gates', { tools: client.gateTools.join(', ') })}
-          {client.captureContent && ` · ${t('agentClients.detail.gatesContent')}`}
-        </p>
-      )}
-      <section aria-labelledby={`${client.id}-tools`}>
-        <h4 id={`${client.id}-tools`}>{t('agentClients.detail.tools')}</h4>
-        <ul className="we-agent-detail__capabilities">
-          {capabilities.map((capability) => (
-            <li key={capability.name}>
-              <strong>{t(`agentClients.capability.${capability.name}.label`)}</strong>
-              {capability.missingPermissions.length > 0 && (
-                <span className="we-pill" data-tone="warning" data-testid={`agent-client-lost-${capability.name}`}>
-                  {t('agentClients.detail.lost', { permissions: capability.missingPermissions.join(', ') })}
-                </span>
-              )}
-              <span className="we-agent-detail__tools">{capability.tools.join(' · ') || t('agentClients.detail.noTools')}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-      {recentCalls !== null && (
-        <section aria-labelledby={`${client.id}-calls`}>
-          <h4 id={`${client.id}-calls`}>{t('agentClients.detail.calls')}</h4>
-          {recentCalls.length === 0
-            ? <p className="helper-text">{t('agentClients.detail.noCalls')}</p>
-            : (
-              <ul className="we-agent-detail__calls">
-                {recentCalls.map((call, index) => (
-                  <li key={`${call.at ?? ''}-${index}`}>
-                    {call.allowed
-                      ? <CheckCircle2 size={13} role="img" aria-label={t('agentClients.detail.allowed')} />
-                      : <CircleX size={13} role="img" aria-label={t('agentClients.detail.denied')} />}
-                    <code>{call.tool}</code>
-                    <span className="we-agent-detail__muted">{formatWhen(call.at)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-        </section>
-      )}
-      {openRequests !== null && (
-        <section aria-labelledby={`${client.id}-requests`}>
-          <h4 id={`${client.id}-requests`}>{t('agentClients.detail.requests')}</h4>
-          {openRequests.length === 0
-            ? <p className="helper-text">{t('agentClients.detail.noRequests')}</p>
-            : (
-              <ul className="we-agent-detail__calls">
-                {openRequests.map((request) => (
-                  <li key={request.id}>
-                    <code>{request.workflowId}</code>
-                    <span className="we-agent-detail__muted">{t('agentClients.detail.expires', { when: formatWhen(request.expiresAt) })}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-        </section>
-      )}
     </div>
   )
 }

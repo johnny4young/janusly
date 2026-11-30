@@ -89,7 +89,9 @@ func (q *Queries) CountBufferedTriggerEvents(ctx context.Context, arg CountBuffe
 const countMcpToolDescriptorsByConnection = `-- name: CountMcpToolDescriptorsByConnection :many
 SELECT d.connection_id,
        count(*)::int AS total,
-       count(*) FILTER (WHERE d.enabled)::int AS enabled
+       count(*) FILTER (WHERE d.enabled)::int AS enabled,
+       count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY($1::text[])
 GROUP BY d.connection_id
@@ -99,6 +101,8 @@ type CountMcpToolDescriptorsByConnectionRow struct {
 	ConnectionID string
 	Total        int32
 	Enabled      int32
+	ShownToAi    int32
+	WriteSide    int32
 }
 
 // The connections panel only needs counts, and fetching every descriptor
@@ -112,7 +116,13 @@ func (q *Queries) CountMcpToolDescriptorsByConnection(ctx context.Context, conne
 	var items []CountMcpToolDescriptorsByConnectionRow
 	for rows.Next() {
 		var i CountMcpToolDescriptorsByConnectionRow
-		if err := rows.Scan(&i.ConnectionID, &i.Total, &i.Enabled); err != nil {
+		if err := rows.Scan(
+			&i.ConnectionID,
+			&i.Total,
+			&i.Enabled,
+			&i.ShownToAi,
+			&i.WriteSide,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -90,14 +90,14 @@ func TestF1SweepReadClosures(t *testing.T) {
 	// discovery needed for the read model).
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO mcp_connections (id, org_id, alias, transport, enabled, status, expose_to_ai)
-		 VALUES ($1, $2, $3, 'stdio', true, 'connected', false)`,
+		 VALUES ($1, $2, $3, 'stdio', true, 'connected', true)`,
 		"mcpc-"+suffix, h.org, "f1sweep"); err != nil {
 		t.Fatalf("seed connection: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO mcp_tool_descriptors (id, connection_id, name, enabled)
-		 VALUES ($1, $2, 'echo', true), ($3, $2, 'noisy', false)`,
-		"mcpt-1-"+suffix, "mcpc-"+suffix, "mcpt-2-"+suffix); err != nil {
+		`INSERT INTO mcp_tool_descriptors (id, connection_id, name, enabled, expose_to_ai, write_side)
+		 VALUES ($1, $2, 'echo', true, true, false), ($3, $2, 'noisy', false, true, true), ($4, $2, 'send', true, false, true)`,
+		"mcpt-1-"+suffix, "mcpc-"+suffix, "mcpt-2-"+suffix, "mcpt-3-"+suffix); err != nil {
 		t.Fatalf("seed descriptors: %v", err)
 	}
 	res = h.call("GET", "/mcp/connections", nil, "")
@@ -105,8 +105,9 @@ func TestF1SweepReadClosures(t *testing.T) {
 		t.Fatalf("mcp list: %d %+v", res.status, res.body)
 	}
 	listed := fmt.Sprint(res.body["connections"])
-	if !strings.Contains(listed, "f1sweep") || !strings.Contains(listed, "toolCount:2") ||
-		!strings.Contains(listed, "enabledToolCount:1") {
+	if !strings.Contains(listed, "f1sweep") || !strings.Contains(listed, "toolCount:3") ||
+		!strings.Contains(listed, "enabledToolCount:2") || !strings.Contains(listed, "shownToAiCount:1") ||
+		!strings.Contains(listed, "writeSideCount:1") {
 		t.Fatalf("mcp list must carry descriptor counts: %s", listed)
 	}
 }

@@ -5,7 +5,7 @@ import './ActorGlyph.css'
 
 type ActorGlyphProps = {
   actor: Actor
-  size?: 'sm' | 'md' | 'lg'
+  size?: 'sm' | 'md' | 'lg' | 'xl'
   /** Show the name beside the glyph; agents' names render in mono. */
   withName?: boolean
   testId?: string
@@ -40,7 +40,7 @@ function GlyphFace({ actor }: { actor: Actor }) {
   if (actor.kind === 'agent' || actor.kind === 'ai') {
     return <svg viewBox={SPARK_VIEWBOX} aria-hidden="true"><path d={BRAND_MARK.spark} /></svg>
   }
-  if (actor.kind === 'system') return SYSTEM_MONOGRAM
+  if (actor.kind === 'system') return actor.monogram ?? SYSTEM_MONOGRAM
   if (actor.monogram) return actor.monogram
   return (
     <svg viewBox={PERSON_VIEWBOX} aria-hidden="true" data-face="bust">

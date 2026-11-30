@@ -1223,6 +1223,21 @@ func TestMcpCeilingRefusalNamesThePermission(t *testing.T) {
 	}
 }
 
+// A call's audit row names the ids it was about, never its other arguments.
+func TestMcpToolAuditNamesTheCallSubject(t *testing.T) {
+	session, orgID := newMCPSession(t)
+	callTool(t, session, "runs.status", map[string]any{"runId": "run-subject-1"})
+	var subject *string
+	if err := poolForTest(t).QueryRow(t.Context(), `SELECT (metadata->'subject')::text FROM audit_logs
+		WHERE org_id = $1 AND action = 'mcp.tool.invoked' AND target_id = 'runs.status'
+		ORDER BY created_at DESC, id DESC LIMIT 1`, orgID).Scan(&subject); err != nil {
+		t.Fatalf("audit row: %v", err)
+	}
+	if subject == nil || *subject != `{"runId": "run-subject-1"}` {
+		t.Fatalf("subject not recorded: %v", subject)
+	}
+}
+
 func latestRefusedBy(t *testing.T, pool *pgxpool.Pool, orgID, tool string) string {
 	t.Helper()
 	var refusedBy *string

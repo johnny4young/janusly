@@ -88,7 +88,9 @@ SELECT * FROM mcp_tool_descriptors WHERE connection_id = $1 ORDER BY name LIMIT 
 -- name: CountMcpToolDescriptorsByConnection :many
 SELECT d.connection_id,
        count(*)::int AS total,
-       count(*) FILTER (WHERE d.enabled)::int AS enabled
+       count(*) FILTER (WHERE d.enabled)::int AS enabled,
+       count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY(sqlc.arg(connection_ids)::text[])
 GROUP BY d.connection_id;

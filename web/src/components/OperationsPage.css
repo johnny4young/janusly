@@ -116,7 +116,7 @@
   background: var(--we-warning);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1100px) {
   .we-operations-page__body {
     grid-template-columns: minmax(0, 1fr);
   }

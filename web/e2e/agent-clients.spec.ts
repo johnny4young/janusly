@@ -23,6 +23,14 @@ async function openAgentsAs(page: Page, orgId: string, userId: string) {
   await expect(page.getByTestId('agent-clients-panel')).toBeVisible({ timeout: 30_000 })
 }
 
+/** Selects an agent client in the roster and returns its detail. */
+async function openClient(page: Page, clientId: string) {
+  await page.getByTestId(`agent-client-open-${clientId}`).click()
+  const detail = page.getByTestId(`agent-client-detail-${clientId}`)
+  await expect(detail).toBeVisible()
+  return detail
+}
+
 test.describe('agent clients by role', () => {
   test('the screen offers only what the API allows each role, shows the token once, and an admin revokes', async ({ browser, request }) => {
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -58,7 +66,7 @@ test.describe('agent clients by role', () => {
     expect(leaked).toBe(false)
     const row = editor.locator('[data-testid^="agent-client-"][data-state]').filter({ hasText: 'Claude Code e2e' })
     await expect(row).toBeVisible()
-    await expect(row.getByRole('button', { name: 'Rotate the token for Claude Code e2e' })).toBeVisible()
+    await expect(editor.getByTestId('agents-access-detail').getByRole('button', { name: 'Rotate the token for Claude Code e2e' })).toBeVisible()
     await editor.close()
 
     const listed = await request.get(`${API_URL}/v1/agent-clients`, { headers: as('peer') })
@@ -71,7 +79,7 @@ test.describe('agent clients by role', () => {
     await openAgentsAs(viewer, orgId, member.viewer)
     await expect(viewer.getByTestId(`agent-client-${clientId}`)).toBeVisible()
     await expect(viewer.getByTestId('agent-client-new')).toHaveCount(0)
-    await expect(viewer.getByTestId(`agent-client-${clientId}`).getByRole('button', { name: /Rotate|Revoke/ })).toHaveCount(0)
+    await expect((await openClient(viewer, clientId!)).getByRole('button', { name: /Rotate|Revoke/ })).toHaveCount(0)
     const refused = await request.post(`${API_URL}/v1/agent-clients`, { headers: as('viewer'), data: { name: 'nope' } })
     expect(refused.status()).toBe(403)
     await viewer.close()
@@ -79,10 +87,9 @@ test.describe('agent clients by role', () => {
     // Another editor sees it but is not offered a rotation, and the API agrees.
     const peer = await browser.newPage()
     await openAgentsAs(peer, orgId, member.peer)
-    const peerRow = peer.getByTestId(`agent-client-${clientId}`)
-    await expect(peerRow).toBeVisible()
-    await expect(peerRow.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
-    await expect(peerRow.getByRole('button', { name: /Revoke/ })).toHaveCount(0)
+    const peerDetail = await openClient(peer, clientId!)
+    await expect(peerDetail.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
+    await expect(peerDetail.getByRole('button', { name: /Revoke/ })).toHaveCount(0)
     const rotated = await request.post(`${API_URL}/v1/agent-clients/${clientId}/rotate`, { headers: as('peer'), data: {} })
     expect(rotated.status()).toBe(403)
     expect((await rotated.json()).error.code).toBe('agent_client_not_owned')
@@ -92,8 +99,9 @@ test.describe('agent clients by role', () => {
     const admin = await browser.newPage()
     await openAgentsAs(admin, orgId, member.admin)
     const adminRow = admin.getByTestId(`agent-client-${clientId}`)
-    await expect(adminRow.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
-    await adminRow.getByRole('button', { name: 'Revoke Claude Code e2e' }).click()
+    const adminDetail = await openClient(admin, clientId!)
+    await expect(adminDetail.getByRole('button', { name: /Rotate/ })).toHaveCount(0)
+    await adminDetail.getByRole('button', { name: 'Revoke Claude Code e2e' }).click()
     const confirm = admin.getByRole('alertdialog')
     await expect(confirm).toContainText(`ending in ${token.slice(-4)}`)
     await confirm.getByRole('button', { name: 'Revoke' }).click()
@@ -115,6 +123,7 @@ test.describe('write keys', () => {
 
     const page = await browser.newPage()
     await openAgentsAs(page, orgId, admin)
+    await page.getByTestId('agents-access-steps').getByRole('button').click()
     const mcp = page.getByTestId('write-keys-row-mcp')
     await expect(mcp.getByTestId('write-keys-server-mcp')).toContainText('JANUSLY_MCP_WRITES_ENABLED')
     await expect(mcp.getByTestId('write-keys-result-mcp')).toHaveText('Blocked by server')
@@ -136,6 +145,7 @@ test.describe('write keys', () => {
     expect(policy.data.approvalRequired).toEqual(['slack.post'])
 
     await page.reload()
+    await page.getByTestId('agents-access-steps').getByRole('button').click()
     await expect(page.getByTestId('write-keys-approval-tool')).toHaveText(['slack.post'])
     await expect(page.getByTestId('write-keys-consent-mcp')).toBeChecked()
     await page.close()
