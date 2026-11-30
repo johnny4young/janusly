@@ -6,6 +6,7 @@ import type { WorkflowDefinition } from '../types'
 import { ConfirmProvider } from './ConfirmDialog'
 import { PLATFORM_TAG, invalidateTags } from '../lib/query-cache'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
+import { setCanvasCompareOpen, useCanvasCompareOwner } from './version-canvas'
 
 vi.mock('../api', async importOriginal => {
   const actual = await importOriginal<typeof import('../api')>()
@@ -177,8 +178,26 @@ describe('<VersionHistoryPanel />', () => {
   it('pins the immutable version when hydrating the history canvas', async () => {
     mockVersionHistoryApi({ wf_compare: [{ workflowId: 'wf_compare', createdAt: null, ...SAVED_BY, id: 'version_1', version: 1, dagJson: makeWorkflow('https://old.test') }] })
     render(<VersionHistoryPanel />)
-    fireEvent.click(await screen.findByRole('button', { name: /v1/i }))
+    const row = await screen.findByRole('button', { name: /v1/i })
+    expect(row).not.toHaveAttribute('aria-current')
+    fireEvent.click(row)
     expect(useWorkflowStore.getState().currentWorkflowVersion).toEqual({ id: 'version_1', version: 1 })
+    expect(row).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('gives the canvas comparison to whichever surface opened it last', async () => {
+    mockVersionHistoryApi({ wf_compare: [] })
+    useWorkflowStore.setState({ workflowDirty: true })
+    const view = render(<VersionHistoryPanel />)
+    await screen.findByTestId('version-history-empty')
+    act(() => setCanvasCompareOpen('history', true))
+    act(() => setCanvasCompareOpen('ribbon', true))
+    expect(useCanvasCompareOwner.getState().owner).toBe('ribbon')
+    act(() => setCanvasCompareOpen('history', false))
+    expect(useCanvasCompareOwner.getState().owner).toBe('ribbon')
+    act(() => setCanvasCompareOpen('history', true))
+    view.unmount()
+    expect(useCanvasCompareOwner.getState().owner).toBeNull()
   })
 
   it('names who saved each version and how', async () => {

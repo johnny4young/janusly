@@ -60,6 +60,8 @@ type WorkflowCanvasProps = {
   summary?: ReactNode
   /** A banner over the canvas, such as an AI proposal drawn on it. */
   notice?: ReactNode
+  /** Pinned along the bottom of the canvas, above the flow. */
+  footer?: ReactNode
   /** Fits the view again whenever this changes to a defined value. */
   refitKey?: string
 }
@@ -77,7 +79,7 @@ function acceptsCanvasDrop(target: EventTarget | null): boolean {
 /** Render the workflow editor canvas with React Flow + custom step nodes.
  *  Memoized so it only re-renders when its (stable) graph + handler props
  *  actually change, not on every unrelated store tick from the App root. */
-export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, refitKey }: WorkflowCanvasProps) {
+export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, footer, refitKey }: WorkflowCanvasProps) {
   const { t } = useT()
   const confirmDialog = useConfirm()
   const observing = mode === 'observe'
@@ -382,6 +384,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
           </ReactFlow>
         </ErrorBoundary>
       </div>
+      {footer}
       {nodes.length === 0 && (
         // Teaching overlay for a blank canvas — pointer-events stay off the
         // backdrop so the palette/canvas underneath remain interactive.

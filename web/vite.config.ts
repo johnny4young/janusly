@@ -154,6 +154,7 @@ export default defineConfig(({ mode }) => ({
             || id.endsWith('/src/components/RecoveryCenterView.tsx')
             // Shared by the canvas and AI Studio chunks without linking them.
             || id.endsWith('/src/components/proposal-preview.ts')
+            || id.endsWith('/src/components/version-canvas.ts')
           ) {
             return 'app-workspace'
           }
