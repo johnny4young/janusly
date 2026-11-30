@@ -8,7 +8,8 @@
  * - A waiting run's decision sits beside every tab, before the tab's content.
  * - Every tab reuses the loaded run projections; Timeline and Steps also read
  *   the run map feed, and Timeline reads the run activity.
- * - A and D decide the one open decision only while focus is inside the page.
+ * - A and D decide the one open decision only while focus is inside the page,
+ *   and not in the first second after the run on screen changes.
  * - Changing the active run resets to Overview so controls for a prior run
  *   cannot remain visually selected against a new identity.
  */
@@ -52,6 +53,7 @@ export type RunWorkspaceProps = Omit<
 
 const VIEW_ORDER: readonly RunWorkspaceView[] = ['overview', 'timeline', 'steps', 'events', 'ask']
 const EMPTY_RUN_EVENTS: RunEvent[] = []
+const DECISION_KEY_SETTLE_MS = 1_000
 
 export type RunWorkspaceNavigationProps = {
   activeView: RunWorkspaceView
@@ -160,6 +162,12 @@ export function RunWorkspace({
     setSelection({ runId: activeRunId, view: 'overview' })
   }, [activeRunId, selection.runId])
 
+  // A run swapped in by navigation must be seen before a key decides it.
+  const shownAt = useRef(0)
+  useEffect(() => {
+    shownAt.current = Date.now()
+  }, [activeRunId])
+
   const selectView = (nextView: RunWorkspaceView) => {
     if (nextView !== 'overview' && !hasActiveRun) return
     setSelection(current => ({
@@ -260,6 +268,7 @@ export function RunWorkspace({
     const key = event.key.toLowerCase()
     if ((key !== 'a' && key !== 'd') || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (isKeyboardShortcutTypingTarget(event.target) || (event.target as HTMLElement).closest?.('[role="dialog"]')) return
+    if (Date.now() - shownAt.current < DECISION_KEY_SETTLE_MS) return
     const button = bodyRef.current?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${key}"]:not(:disabled)`)
     if (!button) return
     event.preventDefault()

@@ -129,16 +129,22 @@ describe('<RunWorkspace />', () => {
   })
 
   it('decides with A and D only while focus is inside the page and outside a field', async () => {
-    render(
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const view = render(
       <>
         <input data-testid="outside" />
         <RunWorkspace {...workspaceProps({ runNodes: [{ nodeId: 'refund', status: 'waiting' }] })} />
       </>,
     )
+    const tab = screen.getByRole('tab', { name: 'Overview' })
+    // A run that just appeared is not decided by a key pressed for the one before it.
+    fireEvent.keyDown(tab, { key: 'a' })
+    expect(decided).not.toHaveBeenCalled()
+    vi.setSystemTime(Date.now() + 1_000)
+
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'a' })
     expect(decided).not.toHaveBeenCalled()
 
-    const tab = screen.getByRole('tab', { name: 'Overview' })
     fireEvent.keyDown(tab, { key: 'a', metaKey: true })
     fireEvent.keyDown(tab, { key: 'd', repeat: true })
     expect(decided).not.toHaveBeenCalled()
@@ -150,6 +156,16 @@ describe('<RunWorkspace />', () => {
     fireEvent.click(screen.getByTestId('run-workspace-tab-ask'))
     fireEvent.keyDown(await screen.findByTestId('ask-projection'), { key: 'a' })
     expect(decided).toHaveBeenCalledTimes(2)
+
+    view.rerender(
+      <>
+        <input data-testid="outside" />
+        <RunWorkspace {...workspaceProps({ activeRunId: 'run-2', runNodes: [{ nodeId: 'refund', status: 'waiting' }] })} />
+      </>,
+    )
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Overview' }), { key: 'a' })
+    expect(decided).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
   })
 
   it('sends the wait pill to the decision on Overview', async () => {
