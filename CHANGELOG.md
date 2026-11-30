@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every run event names who wrote it: the person who started, answered,
+  decided, cancelled or redrove the run, the agent client or service token
+  behind an API or MCP call, the agent step for its own events, or the system.
+  `GET /v1/run`, `/v1/status` and the event stream return it as `actor`.
+
+- `GET /v1/runs/{runId}/activity` lists the MCP calls that named a run and the
+  Ask answers about it, and each step of `GET /v1/runs/{runId}/map` that can
+  write once per execution says how many write attempts it has left, whether
+  it waits for a person and how many people can decide.
+
 - Agents & access lists every actor that is not a person: agent clients and
   the stdio server operator, Janusly AI with its monthly spend, agent steps
   that ask for writes, and outbound MCP servers with their tools, how many the

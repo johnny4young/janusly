@@ -194,7 +194,7 @@ func (e *Engine) insertRuntimeFailureDrill(ctx context.Context, input RecoveryDr
 	startedPayload := safePersist(map[string]any{"workflowVersionId": runID, "source": input.Source}, 0)
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID, Type: "run.started.sandbox",
-		Payload: startedPayload, CreatedAt: &now,
+		Payload: startedPayload, CreatedAt: &now, Actor: domain.RunEventActorID(input.CreatedBy),
 	}); err != nil {
 		return "", fmt.Errorf("insert runtime recovery drill start event: %w", err)
 	}
@@ -209,7 +209,7 @@ func (e *Engine) insertRuntimeFailureDrill(ctx context.Context, input RecoveryDr
 			ID: newEventID(), RunID: runID,
 			NodeID: pgtype.Text{String: node.ID, Valid: true},
 			Type:   "node.completed", Payload: json.RawMessage(`{"runtimeDrillSeeded":true}`),
-			CreatedAt: &eventAt,
+			CreatedAt: &eventAt, Actor: domain.EngineActorID,
 		}); err != nil {
 			return "", fmt.Errorf("insert runtime recovery drill ancestor event: %w", err)
 		}
@@ -330,7 +330,7 @@ func (e *Engine) RunStalledNodeDrill(ctx context.Context, input RecoveryDrillInp
 	startedPayload := safePersist(map[string]any{"workflowVersionId": runID, "drill": input.Source}, 0)
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: runID, Type: "run.started",
-		Payload: startedPayload, CreatedAt: &stalledAt,
+		Payload: startedPayload, CreatedAt: &stalledAt, Actor: domain.RunEventActorID(input.CreatedBy),
 	}); err != nil {
 		return StalledNodeDrillResult{}, fmt.Errorf("insert stalled-node recovery drill event: %w", err)
 	}

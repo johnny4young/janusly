@@ -294,19 +294,19 @@ WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'pending';
 
 -- name: InsertRunEvent :exec
-INSERT INTO run_events (id, run_id, org_id, node_id, type, payload)
-VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, actor)
+VALUES ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: InsertRunEventAt :exec
-INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at, actor)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- One COPY for every event a completion-family transaction appends:
 -- same columns and payload bytes as InsertRunEventAt, one
 -- round trip instead of one per event.
 -- name: InsertRunEvents :copyfrom
-INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at, actor)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- The /causal decision explorer: one exact decision.made event,
 -- pinned to run + node so a foreign event id cannot leak.
@@ -318,7 +318,7 @@ WHERE id = $1 AND run_id = $2 AND node_id = $3 AND type = 'decision.made';
 -- Ascending page for the SSE catch-up in commit order: everything strictly
 -- after the sequence cursor.
 -- name: ListRunEventsAfterSeqForOrg :many
-SELECT id, run_id, node_id, type, payload, created_at, seq
+SELECT id, run_id, node_id, type, payload, created_at, seq, actor
 FROM run_events
 WHERE run_id = $1 AND org_id = sqlc.arg(org_id) AND seq > sqlc.arg(after_seq)::bigint
 ORDER BY seq
@@ -337,7 +337,7 @@ ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListRunEventsForOrg :many
-SELECT id, run_id, node_id, type, payload, created_at
+SELECT id, run_id, node_id, type, payload, created_at, actor
 FROM run_events
 WHERE run_id = $1 AND org_id = sqlc.arg(org_id)
   AND (created_at, id) < (sqlc.arg(before_created_at)::timestamptz, sqlc.arg(before_id)::text)

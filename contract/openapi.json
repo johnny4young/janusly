@@ -4613,6 +4613,29 @@
       "RunEvent": {
         "additionalProperties": false,
         "properties": {
+          "actor": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "person",
+                  "agent",
+                  "agent_step",
+                  "ai",
+                  "system"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
           "createdAt": {
             "type": [
               "string",
@@ -4651,7 +4674,8 @@
           "type",
           "payload",
           "createdAt",
-          "holdUntil"
+          "holdUntil",
+          "actor"
         ],
         "type": "object"
       },
@@ -4881,6 +4905,48 @@
               "string",
               "null"
             ]
+          },
+          "writeLease": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "attemptsAllowed": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "attemptsLeft": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "attemptsUsed": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "deciders": {
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "waitingForPerson": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attemptsAllowed",
+                  "attemptsUsed",
+                  "attemptsLeft",
+                  "waitingForPerson",
+                  "deciders"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4896,7 +4962,8 @@
           "stuck",
           "needsYou",
           "waitingKind",
-          "childRunId"
+          "childRunId",
+          "writeLease"
         ],
         "type": "object"
       },
@@ -13174,6 +13241,165 @@
           }
         },
         "summary": "Search consented run-summary memory"
+      }
+    },
+    "/runs/{runId}/activity": {
+      "get": {
+        "operationId": "get_v1_runs_runId_activity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "entries": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "actor": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "kind": {
+                                        "enum": [
+                                          "person",
+                                          "agent",
+                                          "agent_step",
+                                          "ai",
+                                          "system"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "name": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "name"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "allowed": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  "askedBy": {
+                                    "anyOf": [
+                                      {
+                                        "$ref": "#/components/schemas/DecisionActor"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "kind": {
+                                    "enum": [
+                                      "mcp_call",
+                                      "ask_answer"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "mode": {
+                                    "enum": [
+                                      "ai",
+                                      "fallback",
+                                      null
+                                    ],
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "tool": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "write": {
+                                    "type": [
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "at",
+                                  "kind",
+                                  "actor",
+                                  "tool",
+                                  "write",
+                                  "allowed",
+                                  "askedBy",
+                                  "mode"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 100,
+                              "type": "array"
+                            },
+                            "truncated": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "entries",
+                            "truncated"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "MCP calls that named one run and Ask answers about it, newest first"
       }
     },
     "/runs/{runId}/investigation": {

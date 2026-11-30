@@ -559,6 +559,22 @@ integer fields `tool`, `status`, `agent` (a crew agent's `name`) and
 `iteration`. A lane keeps its latest 200 events; `truncated` says it dropped
 older ones, and the Agents tab says so.
 
+Each map node carries a `writeLease` when the step can write once per
+execution (a write-side `tool` or `http` step, an `mcp_tool` step, or an agent
+or crew with `allowWriteTools`; a `for_each` loop has none): one attempt
+allowed, the attempts spent since the step's latest claim, the attempts left
+(none once the step finished), whether it waits for a person, and `deciders`,
+how many people can decide its live tool approval. A spent attempt is a
+`node.write.attempted` event the dispatcher writes right before a write
+step's call, or the `*.write.attempted` event an agent writes when it takes
+its lease.
+
+`GET /v1/runs/{runId}/activity` (`runs.read`, also unversioned) lists, newest
+first and at most 100, the `mcp.tool.invoked` audit rows whose subject names
+the run (`tool`, `write`, `allowed`) and the Ask answers about it
+(`ai.run.explained`, with `askedBy` and `mode`). Actors are named as in the
+decision inbox.
+
 The canvas reads the map through one shared feed per run
 (`web/src/hooks/useRunMap.ts`): it refetches 400 ms after the run projection
 changes (stream frames or the polling fallback) and every 15 seconds while

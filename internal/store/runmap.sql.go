@@ -219,7 +219,7 @@ func (q *Queries) ListMemberEmails(ctx context.Context, arg ListMemberEmailsPara
 }
 
 const listPendingToolApprovalRequesters = `-- name: ListPendingToolApprovalRequesters :many
-SELECT node_id, requester_ids FROM tool_approval_requests
+SELECT node_id, requester_ids, eligible_approvers FROM tool_approval_requests
 WHERE org_id = $1 AND run_id = $2 AND status = 'pending' AND consumed_at IS NULL AND expires_at > now()
 `
 
@@ -229,8 +229,9 @@ type ListPendingToolApprovalRequestersParams struct {
 }
 
 type ListPendingToolApprovalRequestersRow struct {
-	NodeID       string
-	RequesterIds []string
+	NodeID            string
+	RequesterIds      []string
+	EligibleApprovers pgtype.Int4
 }
 
 func (q *Queries) ListPendingToolApprovalRequesters(ctx context.Context, arg ListPendingToolApprovalRequestersParams) ([]ListPendingToolApprovalRequestersRow, error) {
@@ -242,7 +243,7 @@ func (q *Queries) ListPendingToolApprovalRequesters(ctx context.Context, arg Lis
 	var items []ListPendingToolApprovalRequestersRow
 	for rows.Next() {
 		var i ListPendingToolApprovalRequestersRow
-		if err := rows.Scan(&i.NodeID, &i.RequesterIds); err != nil {
+		if err := rows.Scan(&i.NodeID, &i.RequesterIds, &i.EligibleApprovers); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -424,6 +425,73 @@ func (q *Queries) ListRecoveryPatchesAwaitingApproval(ctx context.Context, orgID
 			&i.CandidateActorKind,
 			&i.CandidateActorID,
 			&i.ValidationActorID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunActivity = `-- name: ListRunActivity :many
+SELECT id, user_id, action, target_id, metadata, created_at FROM (
+  (SELECT a.id, coalesce(a.user_id, '')::text AS user_id, a.action, coalesce(a.target_id, '')::text AS target_id, a.metadata, a.created_at
+   FROM audit_logs a
+   WHERE $1::bool AND a.org_id = $2 AND a.action = 'mcp.tool.invoked'
+     AND (a.metadata #>> '{subject,runId}') = $3::text
+   ORDER BY a.created_at DESC, a.id DESC
+   LIMIT $4)
+  UNION ALL
+  (SELECT a.id, coalesce(a.user_id, '')::text AS user_id, a.action, coalesce(a.target_id, '')::text AS target_id, a.metadata, a.created_at
+   FROM audit_logs a
+   WHERE a.org_id = $2 AND a.target_id = $3::text AND a.action = 'ai.run.explained'
+   ORDER BY a.created_at DESC, a.id DESC
+   LIMIT $4)
+) activity
+ORDER BY created_at DESC, id DESC
+LIMIT $4
+`
+
+type ListRunActivityParams struct {
+	IncludeMcp bool
+	OrgID      string
+	RunID      string
+	PageLimit  int32
+}
+
+type ListRunActivityRow struct {
+	ID        string
+	UserID    string
+	Action    string
+	TargetID  string
+	Metadata  json.RawMessage
+	CreatedAt *time.Time
+}
+
+func (q *Queries) ListRunActivity(ctx context.Context, arg ListRunActivityParams) ([]ListRunActivityRow, error) {
+	rows, err := q.db.Query(ctx, listRunActivity,
+		arg.IncludeMcp,
+		arg.OrgID,
+		arg.RunID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunActivityRow
+	for rows.Next() {
+		var i ListRunActivityRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Action,
+			&i.TargetID,
+			&i.Metadata,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -680,6 +748,50 @@ func (q *Queries) ListRunStepsFinishedBefore(ctx context.Context, arg ListRunSte
 			&i.FinishedAt,
 			&i.Total,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunWriteAttempts = `-- name: ListRunWriteAttempts :many
+SELECT node_id, count(*)::int AS attempts FROM (
+  SELECT coalesce(e.node_id, '')::text AS node_id, e.type, e.seq,
+         max(e.seq) FILTER (WHERE e.type = 'node.running') OVER (PARTITION BY e.node_id) AS claimed
+  FROM run_events e
+  WHERE e.org_id = $1 AND e.run_id = $2
+    AND (e.type = 'node.running' OR e.type LIKE '%.write.attempted')
+) marks
+WHERE type LIKE '%.write.attempted' AND seq > coalesce(claimed, 0)
+GROUP BY node_id
+`
+
+type ListRunWriteAttemptsParams struct {
+	OrgID string
+	RunID string
+}
+
+type ListRunWriteAttemptsRow struct {
+	NodeID   string
+	Attempts int32
+}
+
+// The write attempts each step spent after its latest claim, in one pass
+// over the run's claim and attempt events.
+func (q *Queries) ListRunWriteAttempts(ctx context.Context, arg ListRunWriteAttemptsParams) ([]ListRunWriteAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, listRunWriteAttempts, arg.OrgID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunWriteAttemptsRow
+	for rows.Next() {
+		var i ListRunWriteAttemptsRow
+		if err := rows.Scan(&i.NodeID, &i.Attempts); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

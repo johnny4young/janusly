@@ -239,7 +239,7 @@ func TestStartStatusRunAndListShapes(t *testing.T) {
 			"startedAt", "stateJson", "status")
 		events := payload["events"].([]any)
 		requireKeys(t, events[0].(map[string]any),
-			"createdAt", "holdUntil", "id", "nodeId", "payload", "runId", "type")
+			"actor", "createdAt", "holdUntil", "id", "nodeId", "payload", "runId", "type")
 	}
 
 	list := h.call("GET", "/v1/runs?limit=5", nil, "")

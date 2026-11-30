@@ -39,14 +39,22 @@ var runNode = closedObj(map[string]any{
 	"id": str(), "runId": str(), "nodeId": str(),
 	"status":    runNodeStatus(),
 	"stateJson": runJSON, "errorJson": runJSON,
-	"attempts":  map[string]any{"type": []any{"integer", "null"}, "minimum": 0},
+	"attempts":  nullableCountT(),
 	"startedAt": nullableString(), "finishedAt": nullableString(),
 }, "id", "runId", "nodeId", "status", "stateJson", "errorJson", "attempts", "startedAt", "finishedAt")
+
+// runEventActor is who wrote a run event: a member's user id, agent:<client>,
+// agent-step:<node>, ai:janusly, service-token, or an automation id such as
+// system:engine.
+var runEventActor = closedObj(map[string]any{
+	"kind": strEnum(domain.RunEventActorKinds), "id": str(),
+}, "kind", "id")
 
 var runEvent = closedObj(map[string]any{
 	"id": str(), "runId": str(), "nodeId": nullableString(), "type": str(),
 	"payload": runJSON, "createdAt": nullableString(), "holdUntil": nullableString(),
-}, "id", "runId", "nodeId", "type", "payload", "createdAt", "holdUntil")
+	"actor": runEventActor,
+}, "id", "runId", "nodeId", "type", "payload", "createdAt", "holdUntil", "actor")
 
 var runView = closedObj(map[string]any{
 	"run": runRecord, "nodes": arr(runNode),
@@ -59,11 +67,33 @@ func nullableString() map[string]any { return map[string]any{"type": []any{"stri
 var runMapNode = closedObj(map[string]any{
 	"nodeId": str(), "type": str(), "status": runNodeStatus(), "attempts": countT(),
 	"startedAt": nullableString(), "finishedAt": nullableString(),
-	"elapsedMs": map[string]any{"type": []any{"integer", "null"}, "minimum": 0},
+	"elapsedMs": nullableCountT(),
 	"costUsd":   num(), "tokens": countT(), "stuck": boolT(), "needsYou": boolT(),
 	"waitingKind": nullableString(), "childRunId": nullableString(),
+	"writeLease": nullable(runMapWriteLease),
 }, "nodeId", "type", "status", "attempts", "startedAt", "finishedAt", "elapsedMs", "costUsd", "tokens",
-	"stuck", "needsYou", "waitingKind", "childRunId")
+	"stuck", "needsYou", "waitingKind", "childRunId", "writeLease")
+
+// runMapWriteLease is the one write a write step may attempt per execution;
+// deciders counts who can decide its live tool approval.
+var runMapWriteLease = closedObj(map[string]any{
+	"attemptsAllowed": countT(), "attemptsUsed": countT(), "attemptsLeft": countT(),
+	"waitingForPerson": boolT(), "deciders": nullableCountT(),
+}, "attemptsAllowed", "attemptsUsed", "attemptsLeft", "waitingForPerson", "deciders")
+
+var runActivity = closedObj(map[string]any{
+	"entries": map[string]any{"type": "array", "maxItems": 100, "items": closedObj(map[string]any{
+		"id": str(), "at": nullableString(), "kind": strEnum(domain.RunActivityKinds),
+		"actor": runActivityActor, "tool": nullableString(),
+		"write": nullableBool(), "allowed": nullableBool(),
+		"askedBy": nullable(decisionActor), "mode": nullableStrEnum([]string{"ai", "fallback"}),
+	}, "id", "at", "kind", "actor", "tool", "write", "allowed", "askedBy", "mode")},
+	"truncated": boolT(),
+}, "entries", "truncated")
+
+var runActivityActor = closedObj(map[string]any{
+	"kind": strEnum(domain.RunEventActorKinds), "id": nullableString(), "name": nullableString(),
+}, "kind", "id", "name")
 
 var runMapLane = closedObj(map[string]any{
 	"nodeId": str(), "kind": str(),

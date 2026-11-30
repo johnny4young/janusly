@@ -389,7 +389,7 @@ func (e *Engine) applySemanticResolution(
 	}
 
 	events := &runEventBuffer{orgID: orgID}
-	events.add(eventID, snapshot.RunID, snapshot.SourceNodeID,
+	events.addAs(ApprovalActorID(input.Auth), eventID, snapshot.RunID, snapshot.SourceNodeID,
 		"recovery.semantic_resolved", safePersist(map[string]any{
 			"caseIds": caseIDs, "sourceNodeId": snapshot.SourceNodeID,
 			"decision": decision, "resumed": resumed,

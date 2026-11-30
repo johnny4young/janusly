@@ -347,6 +347,8 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 			}
 		}
 	}
+	stepActor := stepEventActor(node)
+	d.recordWriteAttempt(ctx, q, claim, node, renderedConfig, dryRun)
 	output, execErr := execute(ctx, executors.Input{
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
@@ -368,7 +370,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 			if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 				ID: eventID, RunID: claim.RunID, OrgID: claim.OrgID,
 				NodeID: pgtype.Text{String: claim.NodeID, Valid: true},
-				Type:   eventType, Payload: raw, CreatedAt: &eventAt,
+				Type:   eventType, Payload: raw, CreatedAt: &eventAt, Actor: stepActor,
 			}); err != nil && ctx.Err() == nil {
 				// Mirrors claimBatch: an executor timeline that silently
 				// stops recording is worse than a warning per lost event.
@@ -447,7 +449,7 @@ func (d *Dispatcher) recordUnresolvedPaths(ctx context.Context, q *store.Queries
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: claim.RunID, OrgID: claim.OrgID,
 		NodeID: pgtype.Text{String: claim.NodeID, Valid: true},
-		Type:   "template.unresolved_path", Payload: payload, CreatedAt: &eventAt,
+		Type:   "template.unresolved_path", Payload: payload, CreatedAt: &eventAt, Actor: domain.EngineActorID,
 	}); err != nil {
 		return fmt.Errorf("insert template.unresolved_path: %w", err)
 	}

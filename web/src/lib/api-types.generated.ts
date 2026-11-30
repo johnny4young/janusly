@@ -1046,6 +1046,10 @@ export type RolloutEnvelope = {
 }
 
 export type RunEvent = {
+  "actor": {
+    "id": string
+    "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+  }
   "createdAt": string | null
   "holdUntil": string | null
   "id": string
@@ -1109,6 +1113,13 @@ export type RunMapNode = {
   "tokens": number
   "type": string
   "waitingKind": string | null
+  "writeLease": {
+    "attemptsAllowed": number
+    "attemptsLeft": number
+    "attemptsUsed": number
+    "deciders": number | null
+    "waitingForPerson": boolean
+  } | null
 }
 
 export type RunNode = {
@@ -1870,6 +1881,8 @@ export interface ApiRequests {
   "GET /run/usage": undefined
   /** Keyset-paginated run list */
   "GET /runs": undefined
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": undefined
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": undefined
   /** Per-step state, time, cost, stuck signal and agent lanes of one run */
@@ -2365,6 +2378,25 @@ export interface ApiResponses {
   "GET /run/usage": RunUsage
   /** Keyset-paginated run list */
   "GET /runs": RunSummary[]
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": {
+    "entries": ({
+      "actor": {
+        "id": string | null
+        "kind": "person" | "agent" | "agent_step" | "ai" | "system"
+        "name": string | null
+      }
+      "allowed": boolean | null
+      "askedBy": DecisionActor | null
+      "at": string | null
+      "id": string
+      "kind": "mcp_call" | "ask_answer"
+      "mode": "ai" | "fallback" | null
+      "tool": string | null
+      "write": boolean | null
+    })[]
+    "truncated": boolean
+  }
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": {
     "action": null | {
@@ -2893,6 +2925,8 @@ export interface ApiSuccessStatuses {
   "GET /run/usage": 200
   /** Keyset-paginated run list */
   "GET /runs": 200
+  /** MCP calls that named one run and Ask answers about it, newest first */
+  "GET /runs/{runId}/activity": 200
   /** Rules-based hypotheses for a run's failed step */
   "GET /runs/{runId}/investigation": 200
   /** Per-step state, time, cost, stuck signal and agent lanes of one run */

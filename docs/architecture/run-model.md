@@ -61,7 +61,9 @@ One authorized `agent` node execution owns a single write-attempt lease. A
 `multi_agent` crew shares that same lease across every sequential or parallel
 child; it does not receive one mutation per child or per `maxSteps`. The lease
 is consumed immediately before dispatch and remains spent after validation,
-timeout, or an ambiguous transport result. Deterministic planners stop after
+timeout, or an ambiguous transport result, and the agent records an
+`agent.write.attempted` (or `multi_agent.agent.<n>.write.attempted`) event
+when it takes it. Deterministic planners stop after
 the attempt; an AI planner may use remaining steps only for read-side
 verification. Another mutation requires a new approved run.
 

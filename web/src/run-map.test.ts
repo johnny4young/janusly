@@ -9,7 +9,7 @@ function mapNode(nodeId: string, overrides: Partial<MapNode> = {}): MapNode {
   return {
     nodeId, type: 'http', status: 'succeeded', attempts: 1,
     startedAt: '2026-11-07T10:00:00Z', finishedAt: '2026-11-07T10:00:05Z', elapsedMs: 5_000,
-    costUsd: 0, tokens: 0, stuck: false, needsYou: false, waitingKind: null, childRunId: null,
+    costUsd: 0, tokens: 0, stuck: false, needsYou: false, waitingKind: null, childRunId: null, writeLease: null,
     ...overrides,
   }
 }

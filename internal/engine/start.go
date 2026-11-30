@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -389,7 +390,7 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 	// COPY, like the completion path's event buffer.
 	eventRows := []store.InsertRunEventsParams{{
 		ID: newEventID(), RunID: runID, Type: "run.started", Payload: startedPayload,
-		CreatedAt: &startedAt,
+		CreatedAt: &startedAt, Actor: domain.RunEventActorID(cmp.Or(in.ServicePrincipal, in.CreatedBy)),
 	}}
 	rootIndex := 0
 	for _, node := range in.Workflow.Nodes {
@@ -402,7 +403,7 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 			ID: newEventID(), RunID: runID,
 			NodeID: pgtype.Text{String: node.ID, Valid: true},
 			Type:   "node.queued", Payload: json.RawMessage(`{}`),
-			CreatedAt: &queuedAt,
+			CreatedAt: &queuedAt, Actor: domain.EngineActorID,
 		})
 	}
 	if inserted, err := q.InsertRunEvents(ctx, eventRows); err != nil {

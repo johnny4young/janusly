@@ -277,7 +277,7 @@ func (e *Engine) commitParentCheckpoint(
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: checkpoint.RunID,
 		NodeID: pgtype.Text{String: checkpoint.NodeID, Valid: true},
-		Type:   "subworkflow.started", Payload: startedPayload, CreatedAt: &checkpointAt,
+		Type:   "subworkflow.started", Payload: startedPayload, CreatedAt: &checkpointAt, Actor: domain.EngineActorID,
 	}); err != nil {
 		return fmt.Errorf("insert subworkflow.started: %w", err)
 	}
@@ -288,7 +288,7 @@ func (e *Engine) commitParentCheckpoint(
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: newEventID(), RunID: checkpoint.RunID,
 		NodeID: pgtype.Text{String: checkpoint.NodeID, Valid: true},
-		Type:   "node.waiting", Payload: waitingPayload, CreatedAt: &waitingAt,
+		Type:   "node.waiting", Payload: waitingPayload, CreatedAt: &waitingAt, Actor: domain.EngineActorID,
 	}); err != nil {
 		return fmt.Errorf("insert node.waiting: %w", err)
 	}

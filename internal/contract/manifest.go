@@ -41,6 +41,9 @@ func closedObj(props map[string]any, required ...string) Schema {
 func str() map[string]any   { return map[string]any{"type": "string"} }
 func num() map[string]any   { return map[string]any{"type": "number"} }
 func boolT() map[string]any { return map[string]any{"type": "boolean"} }
+func nullableBool() map[string]any {
+	return map[string]any{"type": []any{"boolean", "null"}}
+}
 
 // strEnum declares a vocabulary whose single source is a Go list.
 func strEnum(values []string) map[string]any {
@@ -60,6 +63,9 @@ func nullableStrEnum(values []string) map[string]any {
 
 func intT() map[string]any   { return map[string]any{"type": "integer"} }
 func countT() map[string]any { return map[string]any{"type": "integer", "minimum": 0} }
+func nullableCountT() map[string]any {
+	return map[string]any{"type": []any{"integer", "null"}, "minimum": 0}
+}
 func nullableNum() map[string]any {
 	return map[string]any{"type": []any{"number", "null"}}
 }
@@ -361,6 +367,8 @@ var Routes = []Route{
 		Response: runInvestigation},
 	{Method: "GET", Path: "/v1/runs/{runId}/map", Summary: "Per-step state, time, cost, stuck signal and agent lanes of one run",
 		Response: runMap},
+	{Method: "GET", Path: "/v1/runs/{runId}/activity", Summary: "MCP calls that named one run and Ask answers about it, newest first",
+		Response: runActivity},
 	{Method: "GET", Path: "/v1/agent-sessions", Summary: "External agent sessions observed through the hooks bridge, newest first",
 		Response: agentSessionList},
 	{Method: "GET", Path: "/v1/agent-sessions/{sessionId}/map", Summary: "Agent lanes, totals and Janusly references of one observed session",

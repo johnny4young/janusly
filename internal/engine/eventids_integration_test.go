@@ -24,7 +24,7 @@ func TestSameMillisecondRunEventsReadInGenerationOrder(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	// A queued run left behind would be claimed by later worker tests.
-	if err := eng.CancelRun(ctx, runID, nil); err != nil {
+	if err := eng.CancelRun(ctx, runID, "", nil); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
@@ -37,7 +37,7 @@ func TestSameMillisecondRunEventsReadInGenerationOrder(t *testing.T) {
 		if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 			ID: id, RunID: runID, OrgID: org,
 			NodeID: pgtype.Text{String: "first", Valid: true},
-			Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+			Type:   "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 		}); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
@@ -63,7 +63,7 @@ func startCancelledRun(t *testing.T, ctx context.Context, eng *Engine, org strin
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if err := eng.CancelRun(ctx, runID, nil); err != nil {
+	if err := eng.CancelRun(ctx, runID, "", nil); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	return runID
@@ -95,18 +95,18 @@ func TestRunEventSequenceCoversEveryInsertPath(t *testing.T) {
 	at := time.Now()
 	ids := []string{newEventID(), newEventID(), newEventID(), newEventID(), newEventID()}
 	if err := q.InsertRunEvent(ctx, store.InsertRunEventParams{
-		ID: ids[0], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`),
+		ID: ids[0], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), Actor: "system:engine",
 	}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
-		ID: ids[1], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+		ID: ids[1], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 	}); err != nil {
 		t.Fatalf("insert at: %v", err)
 	}
 	if _, err := q.InsertRunEvents(ctx, []store.InsertRunEventsParams{
-		{ID: ids[2], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at},
-		{ID: ids[3], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at},
+		{ID: ids[2], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine"},
+		{ID: ids[3], RunID: runID, OrgID: org, NodeID: node, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine"},
 	}); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestRunEventSequenceFollowsCommitOrder(t *testing.T) {
 		at := time.Now()
 		return store.New(db).InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 			ID: id, RunID: run, OrgID: org, NodeID: pgtype.Text{String: "first", Valid: true},
-			Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at,
+			Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &at, Actor: "system:engine",
 		})
 	}
 	firstID, secondID := newEventID(), newEventID()
@@ -155,7 +155,7 @@ func TestRunEventSequenceFollowsCommitOrder(t *testing.T) {
 	defer cancelOther()
 	otherAt := time.Now()
 	if err := store.New(pool).InsertRunEventAt(otherCtx, store.InsertRunEventAtParams{
-		ID: newEventID(), RunID: otherRunID, OrgID: org, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &otherAt,
+		ID: newEventID(), RunID: otherRunID, OrgID: org, Type: "node.tick", Payload: json.RawMessage(`{}`), CreatedAt: &otherAt, Actor: "system:engine",
 	}); err != nil {
 		t.Fatalf("another run's insert must not wait for this run's open transaction: %v", err)
 	}

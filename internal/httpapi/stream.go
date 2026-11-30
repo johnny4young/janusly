@@ -208,7 +208,7 @@ func (s *V1Server) streamRun(w http.ResponseWriter, r *http.Request, rc v1Reques
 			frame := map[string]any{
 				"kind": "event", "id": row.ID, "nodeId": textOrNull(row.NodeID),
 				"type": row.Type, "payload": rawOrNull(row.Payload),
-				"createdAt": timeOrNull(row.CreatedAt),
+				"createdAt": timeOrNull(row.CreatedAt), "actor": runEventActor(row.Actor),
 			}
 			data, _ := json.Marshal(frame)
 			frameID := strconv.FormatInt(row.Seq, 10)

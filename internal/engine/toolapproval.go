@@ -293,7 +293,7 @@ func (e *Engine) DecideToolApproval(ctx context.Context, in ToolApprovalDecision
 		if decided == 0 {
 			return ErrToolApprovalConflict
 		}
-		return e.requeueToolApproval(ctx, q, events, row, "tool_approval."+in.Status)
+		return e.requeueToolApproval(ctx, q, events, row, "tool_approval."+in.Status, in.Actor)
 	})
 	return row, replayed, err
 }
@@ -314,7 +314,7 @@ func (e *Engine) expireToolApproval(ctx context.Context, runID, nodeID string) (
 			}
 			return errSkipCommit
 		}
-		if err := e.requeueToolApproval(ctx, q, events, live, "tool_approval.expired"); errors.Is(err, ErrToolApprovalConflict) {
+		if err := e.requeueToolApproval(ctx, q, events, live, "tool_approval.expired", ""); errors.Is(err, ErrToolApprovalConflict) {
 			return errSkipCommit
 		} else if err != nil {
 			return err
@@ -323,7 +323,7 @@ func (e *Engine) expireToolApproval(ctx context.Context, runID, nodeID string) (
 	})
 }
 
-func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, events *runEventBuffer, row store.ToolApprovalRequest, eventType string) error {
+func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, events *runEventBuffer, row store.ToolApprovalRequest, eventType, actor string) error {
 	rowID, err := q.RequeueToolApprovalNode(ctx, store.RequeueToolApprovalNodeParams{
 		RunID: row.RunID, NodeID: row.NodeID, ApprovalID: row.ID,
 	})
@@ -336,7 +336,7 @@ func (e *Engine) requeueToolApproval(ctx context.Context, q *store.Queries, even
 		return fmt.Errorf("clear tool approval wakeup: %w", err)
 	}
 	events.scope(row.OrgID)
-	events.add(newEventID(), row.RunID, row.NodeID, eventType,
+	events.addAs(actor, newEventID(), row.RunID, row.NodeID, eventType,
 		safePersist(map[string]any{"approvalId": row.ID, "tool": row.Tool}, e.persistence.MaxBytes()), e.eventNow())
 	if err := q.NotifyWake(ctx, store.NotifyWakeParams{RunID: row.RunID, Ready: 1}); err != nil {
 		return fmt.Errorf("notify tool approval wake: %w", err)

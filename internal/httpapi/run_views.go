@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/johnny4young/janusly/internal/domain"
 )
 
 // RunSnapshotView is shared by the versioned and unversioned run/status reads.
@@ -37,6 +39,18 @@ type RunEventView struct {
 	Payload   json.RawMessage `json:"payload"`
 	CreatedAt *string         `json:"createdAt"`
 	HoldUntil *string         `json:"holdUntil"`
+	Actor     RunEventActor   `json:"actor"`
+}
+
+// RunEventActor is who wrote a run event: a person, an agent client, an
+// agent step of the run, Janusly AI or the system.
+type RunEventActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+func runEventActor(id string) RunEventActor {
+	return RunEventActor{Kind: domain.RunEventActorKindOf(id), ID: domain.PublicRunEventActorID(id)}
 }
 
 func nullableTextValue(value pgtype.Text) *string {

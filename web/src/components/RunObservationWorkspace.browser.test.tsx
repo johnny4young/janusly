@@ -40,9 +40,9 @@ const map: RunMap = {
   run: { id: run.id, status: 'running', workflowVersionId: 'v1', parentRunId: null },
   nodes: [
     { nodeId: 'fetch', type: 'http', status: 'running', attempts: 2, startedAt: '2026-11-07T10:00:00Z', finishedAt: null,
-      elapsedMs: 1_260_000, costUsd: 0.02, tokens: 3_000, stuck: true, needsYou: false, waitingKind: null, childRunId: null },
+      elapsedMs: 1_260_000, costUsd: 0.02, tokens: 3_000, stuck: true, needsYou: false, waitingKind: null, childRunId: null, writeLease: null },
     { nodeId: 'gate', type: 'tool', status: 'waiting', attempts: 1, startedAt: '2026-11-07T10:00:00Z', finishedAt: null,
-      elapsedMs: 1_000, costUsd: 0, tokens: 0, stuck: false, needsYou: true, waitingKind: 'tool_approval', childRunId: null },
+      elapsedMs: 1_000, costUsd: 0, tokens: 0, stuck: false, needsYou: true, waitingKind: 'tool_approval', childRunId: null, writeLease: null },
   ],
   lanes: [],
   totals: { costUsd: 0.02, tokens: 3_000 }, sessions: [],
@@ -173,7 +173,7 @@ describe('run map form (browser mode)', () => {
   const formMap: RunMap = {
     ...map,
     nodes: [{ nodeId: 'ask', type: 'human_form', status: 'waiting', attempts: 1, startedAt: '2026-11-07T10:00:00Z', finishedAt: null,
-      elapsedMs: 1_000, costUsd: 0, tokens: 0, stuck: false, needsYou: true, waitingKind: 'human_form', childRunId: null }],
+      elapsedMs: 1_000, costUsd: 0, tokens: 0, stuck: false, needsYou: true, waitingKind: 'human_form', childRunId: null, writeLease: null }],
   }
   const waiting = (resumeToken: string, field: string): RunNode[] => [{
     nodeId: 'ask', status: 'waiting', startedAt: '2026-11-07T10:00:00Z',

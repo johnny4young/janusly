@@ -42,7 +42,7 @@ func TestViewKeySetsPinned(t *testing.T) {
 	}{
 		{"runSnapshot", RunSnapshotView{}, "events,eventsCursor,eventsHasMore,nodes,run"},
 		{"runNode", RunNodeView{}, "attempts,errorJson,finishedAt,id,nodeId,runId,startedAt,stateJson,status"},
-		{"runEvent", RunEventView{}, "createdAt,holdUntil,id,nodeId,payload,runId,type"},
+		{"runEvent", RunEventView{}, "actor,createdAt,holdUntil,id,nodeId,payload,runId,type"},
 		{"run", RunView{}, "createdAt,createdBy,id,inputJson,orgId,outcomeStatus,outputJson,parentLinkKind,parentNodeId,parentNotificationAfter,parentRunId,recoveryPlaybookAppliedRecordedAt,recoveryPlaybookValidationRecordedAt,replayMode,semanticViolationCount,status,traceId,validationEvidenceLevel,workflowRolloutId,workflowRolloutVariant,workflowVersionId"},
 		{"runSummary", RunSummaryView{}, "createdAt,createdBy,cursor,hasWaitingNodes,id,orgId,outcomeStatus,outputJson,parentNodeId,parentRunId,replayMode,semanticViolationCount,status,traceId,validationEvidenceLevel,workflowId,workflowName,workflowVersionId"},
 		{"dlqSummary", DeadLetterSummaryView{}, "attempt,createdAt,errorJson,id,nodeId,nodeType,orgId,recovery,replayedAt,runId,status,workflowName"},
