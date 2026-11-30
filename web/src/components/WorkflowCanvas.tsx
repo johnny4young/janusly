@@ -79,6 +79,9 @@ function acceptsCanvasDrop(target: EventTarget | null): boolean {
 /** Render the workflow editor canvas with React Flow + custom step nodes.
  *  Memoized so it only re-renders when its (stable) graph + handler props
  *  actually change, not on every unrelated store tick from the App root. */
+// The footer's bottom inset plus React Flow's own panel margin.
+const FOOTER_GAP = 31
+
 export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, footer, refitKey }: WorkflowCanvasProps) {
   const { t } = useT()
   const confirmDialog = useConfirm()
@@ -106,6 +109,26 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [editing, undoCanvas, redoCanvas])
   const frameRef = useRef<HTMLDivElement | null>(null)
+  const footerRef = useRef<HTMLDivElement | null>(null)
+  const hasFooter = footer != null
+  // React Flow's bottom panels clear the footer however tall it wraps.
+  useEffect(() => {
+    const node = footerRef.current
+    const frame = frameRef.current
+    if (!node || !frame || typeof ResizeObserver === 'undefined') return
+    let last = 0
+    const observer = new ResizeObserver(() => {
+      if (node.offsetHeight === last) return
+      last = node.offsetHeight
+      if (last > 0) frame.style.setProperty('--canvas-footer-clearance', `${last + FOOTER_GAP}px`)
+      else frame.style.removeProperty('--canvas-footer-clearance')
+    })
+    observer.observe(node)
+    return () => {
+      observer.disconnect()
+      frame.style.removeProperty('--canvas-footer-clearance')
+    }
+  }, [hasFooter])
   const { fitView, getZoom, screenToFlowPosition } = useReactFlow<WorkflowGraphNode, WorkflowGraphEdge>()
   const reduceMotion = usePrefersReducedMotion()
   useEffect(() => {
@@ -384,7 +407,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
           </ReactFlow>
         </ErrorBoundary>
       </div>
-      {footer}
+      {hasFooter && <div ref={footerRef} className="canvas-footer">{footer}</div>}
       {nodes.length === 0 && (
         // Teaching overlay for a blank canvas — pointer-events stay off the
         // backdrop so the palette/canvas underneath remain interactive.

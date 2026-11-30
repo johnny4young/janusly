@@ -1,20 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
-import type { Translate } from '../i18n/resources'
 import { actorFromView, actorName, JANUSLY_AI, type Actor } from '../lib/actors'
-import { currentSavedHistoryAuthority, ownCanvas } from '../lib/canvas-authority'
+import { currentSavedWorkflowAuthority, ownCanvas, ownsScope } from '../lib/canvas-authority'
 import { readWorkflowVersionPage, type WorkflowVersionRow } from '../lib/list-contract'
-import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
+import { useResourceRefresh } from '../lib/query-cache'
 import { useWorkflowStore } from '../store'
 import { useProposalPreview } from './proposal-preview'
-import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import './VersionRibbon.css'
-import { setCanvasCompareOpen, useCanvasCompareOwner, useOpenVersion } from './version-canvas'
+import { togglePick, useCanvasCompare, useOpenedVersion, useOpenVersion, VERSION_TAGS, VersionSavedBy, versionActor } from './version-canvas'
 
+// The canvas chunk loads the comparison itself rather than reaching into the authoring chunk's loader.
 const VersionCanvasCompare = lazy(() => import('./VersionCanvasCompare'))
 
-const RIBBON_TAGS = [PLATFORM_TAG, 'workflows', 'versions', 'rollouts'] as const
 const RIBBON_SIZE = 3
 const DRAFT = 'draft'
 
@@ -28,116 +26,94 @@ export function ribbonChips(latest: readonly WorkflowVersionRow[], onCanvas: Wor
 }
 
 /** Saved versions along the bottom of the canvas: who saved each, how, and which one the canvas holds. */
-export function VersionRibbon() {
-  const scope = useWorkflowStore(currentSavedHistoryAuthority)
+export function VersionRibbon({ active }: { active: boolean }) {
+  const scope = useWorkflowStore(currentSavedWorkflowAuthority)
   const saved = useWorkflowStore(state => state.currentWorkflowSaved)
-  return saved ? <ScopedVersionRibbon key={scope} scope={scope} /> : null
+  return saved ? <ScopedVersionRibbon key={scope} scope={scope} active={active} /> : null
 }
 
-function ScopedVersionRibbon({ scope }: { scope: string }) {
+function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean }) {
   const { t } = useT()
-  const [refreshNonce, refresh] = useResourceRefresh(RIBBON_TAGS)
+  const [refreshNonce, refresh] = useResourceRefresh(VERSION_TAGS)
   const [latest, setLatest] = useState<WorkflowVersionRow[]>([])
-  const [olderOnCanvas, setOlderOnCanvas] = useState<WorkflowVersionRow | null>(null)
+  const [fetchedOlder, setFetchedOlder] = useState<WorkflowVersionRow | null>(null)
   const [comparing, setComparing] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const owner = useRef<AbortController | null>(null)
-  const ribbon = useRef<HTMLElement | null>(null)
   const onCanvas = useWorkflowStore(state => state.currentWorkflowVersion)
   const dirty = useWorkflowStore(state => state.workflowDirty)
   const saveSource = useWorkflowStore(state => state.currentWorkflowSaveSource)
   const proposal = useProposalPreview(state => state.proposal)
-  const compareOpen = useCanvasCompareOwner(state => state.owner === 'ribbon')
+  const opened = useOpenedVersion(state => state.row)
+  const [compareOpen, setCompareOpen] = useCanvasCompare('ribbon')
   const openVersion = useOpenVersion()
   const current = useCallback((request: AbortController | null): request is AbortController =>
-    request !== null && !request.signal.aborted && currentSavedHistoryAuthority() === scope, [scope])
+    ownsScope(request, currentSavedWorkflowAuthority, scope), [scope])
 
+  // A hidden canvas skips refreshes and reads once when it shows again.
   useEffect(() => {
-    const request = ownCanvas(refresh, currentSavedHistoryAuthority)
+    if (!active) return
+    const request = ownCanvas(refresh, currentSavedWorkflowAuthority)
     owner.current = request
-    const { currentWorkflowId } = useWorkflowStore.getState()
-    readWorkflowVersionPage(currentWorkflowId, { limit: RIBBON_SIZE }, request.signal)
+    readWorkflowVersionPage(useWorkflowStore.getState().currentWorkflowId, { limit: RIBBON_SIZE }, request.signal)
       .then(rows => { if (current(request)) setLatest(rows) })
       // Version History reports the failure; the ribbon only hides.
       .catch(() => { if (current(request)) setLatest([]) })
     return () => request.abort()
-  }, [current, refresh, refreshNonce])
+  }, [active, current, refresh, refreshNonce])
 
-  const missing = onCanvas && latest.length > 0 && !latest.some(row => row.id === onCanvas.id) ? onCanvas : null
-  const missingId = missing?.id
-  const missingVersion = missing?.version
+  // Only a version older than the latest ones needs its own read; a newer one arrives with the refresh.
+  const older = onCanvas && latest.length > 0 && onCanvas.version < latest[latest.length - 1].version ? onCanvas : null
+  const knownOlder = older && opened?.id === older.id ? opened : null
   useEffect(() => {
-    setOlderOnCanvas(null)
+    setFetchedOlder(null)
     const request = owner.current
-    if (missingId === undefined || missingVersion === undefined || !current(request)) return
-    const { currentWorkflowId } = useWorkflowStore.getState()
-    readWorkflowVersionPage(currentWorkflowId, { version: missingVersion, limit: 1 }, request.signal)
-      .then(([row]) => { if (current(request) && row?.id === missingId) setOlderOnCanvas(row) })
+    if (!older || knownOlder || !current(request)) return
+    readWorkflowVersionPage(useWorkflowStore.getState().currentWorkflowId, { version: older.version, limit: 1 }, request.signal)
+      .then(([row]) => { if (current(request) && row?.id === older.id) setFetchedOlder(row) })
       .catch(() => undefined)
-  }, [current, missingId, missingVersion])
-
-  useEffect(() => () => setCanvasCompareOpen('ribbon', false), [])
-
-  // The canvas controls sit above the ribbon however many rows it wraps to.
-  const shown = latest.length > 0
-  useEffect(() => {
-    const node = ribbon.current
-    const frame = node?.parentElement
-    if (!node || !frame || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => frame.style.setProperty('--version-ribbon-clearance', `${node.offsetHeight + 24}px`))
-    observer.observe(node)
-    return () => {
-      observer.disconnect()
-      frame.style.removeProperty('--version-ribbon-clearance')
-    }
-  }, [shown])
-
-  const chips = ribbonChips(latest, olderOnCanvas)
-  const showDraft = dirty || proposal !== null
-  const draftPickable = dirty
-  const pickable = chips.length + (draftPickable ? 1 : 0)
-  const versionOf = (id: string) => chips.find(chip => chip.row.id === id)?.row
+  }, [current, knownOlder, older])
 
   const stopComparing = useCallback(() => {
-    setCanvasCompareOpen('ribbon', false)
+    setCompareOpen(false)
     setComparing(false)
     setPicked([])
-  }, [])
-  // A saved draft can no longer be one side of the comparison.
+  }, [setCompareOpen])
+  // Version History took the canvas comparison over.
   useEffect(() => {
-    if (!draftPickable) setPicked(ids => ids.filter(id => id !== DRAFT))
-  }, [draftPickable])
+    if (!compareOpen && picked.length === 2) stopComparing()
+  }, [compareOpen, picked.length, stopComparing])
 
+  const chips = ribbonChips(latest, knownOlder ?? fetchedOlder)
   if (chips.length === 0) return null
 
+  const draftPicking = comparing && dirty
+  const livePicked = dirty ? picked : picked.filter(id => id !== DRAFT)
   const pick = (id: string) => {
-    const next = picked.includes(id) ? picked.filter(known => known !== id) : [...picked, id].slice(-2)
+    const next = togglePick(livePicked, id)
     setPicked(next)
-    setCanvasCompareOpen('ribbon', next.length === 2)
+    setCompareOpen(next.length === 2)
   }
   const onChip = (row: WorkflowVersionRow) => {
     if (comparing) pick(row.id)
     else void openVersion(row, () => current(owner.current))
   }
 
-  const draftActor: Actor = proposal || saveSource === 'ai_apply'
-    ? JANUSLY_AI
-    : selfActor(t)
-  const pairRows = picked.map(versionOf).filter((row): row is WorkflowVersionRow => row !== undefined)
-    .sort((left, right) => left.version - right.version)
-  const comparison = picked.length !== 2 ? null
-    : pairRows.length === 2
-      ? { pair: [pairRows[0], pairRows[1]] as const, history: pairRows }
-      : pairRows.length === 1 && picked.includes(DRAFT) ? { pair: null, history: pairRows } : null
+  const draftActor = proposal || saveSource === 'ai_apply' ? JANUSLY_AI : viewerActor(t)
+  const pairRows = chips.map(chip => chip.row).filter(row => livePicked.includes(row.id))
+  const hasDraft = livePicked.includes(DRAFT)
+  const comparison = livePicked.length === 2 && pairRows.length === (hasDraft ? 1 : 2)
+    ? { pair: hasDraft ? null : [pairRows[0], pairRows[1]] as const, history: pairRows }
+    : null
+  const DraftTag = draftPicking ? 'button' : 'span'
 
   return (
-    <nav ref={ribbon} className="version-ribbon" aria-label={t('canvas.versions.aria')} data-testid="version-ribbon" data-comparing={comparing || undefined}>
+    <nav className="version-ribbon" aria-label={t('canvas.versions.aria')} data-testid="version-ribbon">
       <span className="version-ribbon__label">{t('canvas.versions.label')}</span>
       <ol className="version-ribbon__list">
         {chips.map(({ row, gapBefore }) => {
-          const actor = actorFromView(row.actor, useWorkflowStore.getState().userId, t)
+          const actor = versionActor(row, t)
           const source = t(`versionHistory.source.${row.source}`)
-          const isCurrent = row.id === onCanvas?.id
           return (
             <li key={row.id} data-gap-before={gapBefore || undefined}>
               <button
@@ -145,33 +121,35 @@ function ScopedVersionRibbon({ scope }: { scope: string }) {
                 className="version-ribbon__chip"
                 data-testid="version-ribbon-chip"
                 data-version={row.version}
-                data-current={isCurrent || undefined}
-                aria-current={isCurrent ? 'true' : undefined}
-                aria-pressed={comparing ? picked.includes(row.id) : undefined}
+                aria-current={row.id === onCanvas?.id ? 'true' : undefined}
+                aria-pressed={comparing ? livePicked.includes(row.id) : undefined}
                 aria-label={t('canvas.versions.chipAria', { version: row.version, actor: actorName(actor, t), source })}
                 onClick={() => onChip(row)}
               >
                 <b>v{row.version}</b>
-                <ActorGlyph actor={actor} size="sm" withName />
-                <span className="version-ribbon__source">· {source}</span>
+                <VersionSavedBy actor={actor} note={source} source={row.source} />
               </button>
             </li>
           )
         })}
-        {showDraft && (
+        {(dirty || proposal !== null) && (
           <li>
-            <DraftChip
-              actor={draftActor}
-              pressed={comparing && draftPickable ? picked.includes(DRAFT) : undefined}
-              onPick={comparing && draftPickable ? () => pick(DRAFT) : undefined}
-            />
+            <DraftTag
+              {...(draftPicking && { type: 'button' as const, 'aria-pressed': hasDraft, onClick: () => pick(DRAFT) })}
+              className="version-ribbon__chip"
+              data-draft="true"
+              data-testid="version-ribbon-draft"
+            >
+              <b>{t('canvas.versions.draft')}</b>
+              <VersionSavedBy actor={draftActor} note={t('canvas.versions.notSaved')} />
+            </DraftTag>
           </li>
         )}
       </ol>
-      {comparing && picked.length < 2 && (
+      {comparing && livePicked.length < 2 && (
         <span className="version-ribbon__hint" role="status">{t('versionHistory.pickPair')}</span>
       )}
-      {pickable >= 2 && (
+      {chips.length + (dirty ? 1 : 0) >= 2 && (
         <Button
           size="sm"
           className="version-ribbon__compare"
@@ -191,27 +169,7 @@ function ScopedVersionRibbon({ scope }: { scope: string }) {
   )
 }
 
-function DraftChip({ actor, pressed, onPick }: { actor: Actor; pressed: boolean | undefined; onPick: (() => void) | undefined }) {
-  const { t } = useT()
-  const body = (
-    <>
-      <b>{t('canvas.versions.draft')}</b>
-      <ActorGlyph actor={actor} size="sm" withName />
-      <span className="version-ribbon__source">· {t('canvas.versions.notSaved')}</span>
-    </>
-  )
-  if (!onPick) {
-    return <span className="version-ribbon__chip" data-draft="true" data-testid="version-ribbon-draft">{body}</span>
-  }
-  return (
-    <button type="button" className="version-ribbon__chip" data-draft="true" data-testid="version-ribbon-draft" aria-pressed={pressed} onClick={onPick}>
-      {body}
-    </button>
-  )
-}
-
-function selfActor(t: Translate): Actor {
+function viewerActor(t: Parameters<typeof actorName>[1]): Actor {
   const { userId, identityContext } = useWorkflowStore.getState()
-  const email = identityContext?.profile.email ?? identityContext?.identity.email ?? null
-  return actorFromView({ kind: 'person', id: userId, name: email }, userId, t)
+  return actorFromView({ kind: 'person', id: userId, name: identityContext?.profile.email ?? identityContext?.identity.email ?? null }, userId, t)
 }

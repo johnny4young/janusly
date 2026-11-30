@@ -106,13 +106,16 @@ it is open. One comparison covers the canvas at a time: `useCanvasCompareOwner`
 hands it to whichever surface opened it last.
 
 The version ribbon along the bottom of the author canvas (`VersionRibbon`) reads
-the latest three saved versions, plus the version on the canvas when it is older,
-under the same saved-history ownership as the panel. Each chip names who saved it
+the latest three saved versions, plus the version on the canvas when it is older.
+It follows the panel's ownership except navigation, since it stays mounted with the
+canvas, and it reads nothing while the canvas is hidden. Each chip names who saved it
 and how; the version on the canvas is outlined and an unsaved draft, or an AI
 proposal drawn on the canvas, is dashed cyan. A chip opens its version through the
 panel's unsaved-work guard (`useOpenVersion`); "Compare any two" picks two chips,
 the draft included, and opens `VersionCanvasCompare`. A failed read hides the
-ribbon; Version History reports it.
+ribbon; Version History reports it. The canvas places a footer through
+`WorkflowCanvas`'s `footer` slot, which lifts React Flow's bottom controls by the
+footer's height.
 
 The authoring controller and source Apply lose ownership on the first identity,
 organization, canvas, navigation or grant change, even if the store returns to

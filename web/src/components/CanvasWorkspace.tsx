@@ -103,6 +103,7 @@ export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
   const nodes = useEditorRunMapNodes(props.nodes, active)
   const { proposal, shown } = useProposalCanvas()
   const banner = useMemo(() => <ProposalCanvasBanner active={active} />, [active])
+  const ribbon = useMemo(() => <VersionRibbon active={active} />, [active])
   return (
     <ReactFlowProvider>
       <WorkflowCanvas
@@ -112,13 +113,12 @@ export function CanvasWorkspace(props: ComponentProps<typeof WorkflowCanvas>) {
         readOnly={props.readOnly || shown !== null}
         refitKey={proposal ? String(shown !== null) : undefined}
         notice={proposal ? banner : null}
-        footer={RIBBON}
+        footer={ribbon}
       />
     </ReactFlowProvider>
   )
 }
 
-const RIBBON = <VersionRibbon />
 const ignoreNodeChanges: OnNodesChange<WorkflowGraphNode> = () => undefined
 const ignoreEdgeChanges: OnEdgesChange<WorkflowGraphEdge> = () => undefined
 const ignoreConnect: OnConnect = () => undefined

@@ -4,9 +4,10 @@ import { api } from '../api'
 import type { WorkflowVersionRow } from '../lib/list-contract'
 import { useWorkflowStore } from '../store'
 import type { WorkflowDefinition } from '../types'
+import { PLATFORM_TAG, invalidateTags } from '../lib/query-cache'
 import { ConfirmProvider } from './ConfirmDialog'
 import { setProposalPreview } from './proposal-preview'
-import { setCanvasCompareOpen, useCanvasCompareOwner } from './version-canvas'
+import { setCanvasCompareOpen, useCanvasCompareOwner, useOpenedVersion } from './version-canvas'
 import { ribbonChips, VersionRibbon } from './VersionRibbon'
 import type { WorkflowProposalResponse } from '../types'
 
@@ -59,9 +60,11 @@ function serveHistory(rows: Row[] = HISTORY) {
   })
 }
 
-function renderRibbon() {
-  return render(<ConfirmProvider><VersionRibbon /></ConfirmProvider>)
+function renderRibbon(active = true) {
+  return render(<ConfirmProvider><VersionRibbon active={active} /></ConfirmProvider>)
 }
+
+const versionReads = () => vi.mocked(api).mock.calls.map(([path]) => String(path)).filter(path => path.startsWith('/workflows/versions'))
 
 const chipLabels = () => screen.getAllByTestId('version-ribbon-chip').map(chip => chip.getAttribute('data-version'))
 
@@ -79,6 +82,7 @@ describe('<VersionRibbon />', () => {
     vi.mocked(api).mockReset()
     setProposalPreview(null)
     useCanvasCompareOwner.setState({ owner: null })
+    useOpenedVersion.setState({ row: null })
     useWorkflowStore.setState({
       ...initialState,
       session: null,
@@ -176,7 +180,7 @@ describe('<VersionRibbon />', () => {
     expect(await screen.findByTestId('canvas-compare-stub')).toHaveTextContent('draft 3')
   })
 
-  it('closes its comparison when Version History opens one', async () => {
+  it('leaves compare mode when Version History takes the canvas comparison', async () => {
     renderRibbon()
     await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
     fireEvent.click(screen.getByTestId('version-ribbon-compare'))
@@ -186,6 +190,33 @@ describe('<VersionRibbon />', () => {
     await screen.findByTestId('canvas-compare-stub')
     act(() => setCanvasCompareOpen('history', true))
     expect(screen.queryByTestId('canvas-compare-stub')).toBeNull()
+    expect(screen.getByTestId('version-ribbon-compare')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getAllByTestId('version-ribbon-chip')[0]).not.toHaveAttribute('aria-pressed')
+  })
+
+  it('reads nothing while the canvas is hidden and reads once when it shows', async () => {
+    const view = renderRibbon(false)
+    act(() => invalidateTags([PLATFORM_TAG]))
+    expect(versionReads()).toEqual([])
+    view.rerender(<ConfirmProvider><VersionRibbon active /></ConfirmProvider>)
+    await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
+    expect(versionReads()).toHaveLength(1)
+  })
+
+  it('reuses an older version opened on the canvas instead of reading it again', async () => {
+    const [oldest] = HISTORY.slice(-1)
+    useOpenedVersion.setState({ row: oldest })
+    useWorkflowStore.setState({ currentWorkflowVersion: { id: oldest.id, version: oldest.version } })
+    renderRibbon()
+    await waitFor(() => expect(chipLabels()).toEqual(['1', '2', '3', '4']))
+    expect(versionReads().some(path => path.includes('version=1'))).toBe(false)
+  })
+
+  it('waits for the refresh instead of reading a just-saved version on its own', async () => {
+    renderRibbon()
+    await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
+    act(() => useWorkflowStore.setState({ currentWorkflowVersion: { id: 'v5-id', version: 5 } }))
+    expect(versionReads().some(path => path.includes('version=5'))).toBe(false)
   })
 
   it('offers no comparison with a single saved version and a clean canvas', async () => {

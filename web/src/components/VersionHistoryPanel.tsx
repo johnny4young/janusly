@@ -25,19 +25,15 @@ import { EmptyState } from './EmptyState'
 import { getResolvedLocale, useT } from '../i18n'
 import { t as runtimeT } from '../i18n/runtime'
 import { sessionCan } from '../identity-context'
-import { currentSavedHistoryAuthority, ownCanvas } from '../lib/canvas-authority'
+import { currentSavedHistoryAuthority, ownCanvas, ownsScope } from '../lib/canvas-authority'
 import './VersionHistoryPanel.css'
-import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
+import { useResourceRefresh } from '../lib/query-cache'
 import { Button } from './ui/Button'
-import { ActorGlyph } from './ui/ActorGlyph'
-import { actorFromView } from '../lib/actors'
 import { loadVersionCanvasCompare } from './version-compare-loader'
-import { setCanvasCompareOpen, useCanvasCompareOwner, useOpenVersion } from './version-canvas'
+import { togglePick, useCanvasCompare, useOpenVersion, VERSION_TAGS, VersionSavedBy, versionActor } from './version-canvas'
 
 const AuthoringExperienceRegistry = lazy(() => import('./AuthoringExperienceRegistry'))
 const VersionCanvasCompare = lazy(loadVersionCanvasCompare)
-
-const VERSION_HISTORY_TAGS = [PLATFORM_TAG, 'workflows', 'versions', 'rollouts'] as const
 
 type VersionRow = WorkflowVersionRow
 
@@ -98,8 +94,8 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
   const { t } = useT()
   const openVersion = useOpenVersion()
   // The keyed wrapper subscribes to every contextual value used here.
-  const { currentWorkflowId, currentWorkflowSaved, identityContext, addToast, userId } = useWorkflowStore.getState()
-  const [refreshNonce, refresh] = useResourceRefresh(VERSION_HISTORY_TAGS)
+  const { currentWorkflowId, currentWorkflowSaved, identityContext, addToast } = useWorkflowStore.getState()
+  const [refreshNonce, refresh] = useResourceRefresh(VERSION_TAGS)
   const [versions, setVersions] = useState<VersionRow[]>([])
   const [hasMoreVersions, setHasMoreVersions] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -108,16 +104,14 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
   // Retain the exact diff the operator opened; refresh clears this pair.
   const [rollbackPair, setRollbackPair] = useState<{ current: VersionRow; target: VersionRow } | null>(null)
   const [improvement, setImprovement] = useState<ImprovementState>({ kind: 'idle' })
-  const canvasOpen = useCanvasCompareOwner(state => state.owner === 'history')
-  const setCanvasOpen = useCallback((open: boolean) => setCanvasCompareOpen('history', open), [])
+  const [canvasOpen, setCanvasOpen] = useCanvasCompare('history')
   const currentVersionId = useWorkflowStore(state => state.currentWorkflowVersion?.id)
-  useEffect(() => () => setCanvasCompareOpen('history', false), [])
   const workflowDirty = useWorkflowStore(state => state.workflowDirty)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const owner = useRef<AbortController | null>(null)
   const suggestion = useRef<AbortController | null>(null)
   const current = useCallback((request: AbortController | null): request is AbortController =>
-    request !== null && !request.signal.aborted && historyScope(useWorkflowStore.getState()) === scope, [scope])
+    ownsScope(request, historyScope, scope), [scope])
 
   useEffect(() => {
     // Expire at the first change, including a batched return before React paints.
@@ -173,15 +167,7 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
     void openVersion(version, () => current(request))
   }
 
-  const toggleSelected = (id: string) => {
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((existing) => existing !== id)
-      // Cap at 2 — drop the oldest selection so the operator's most recent
-      // two clicks are the ones that count.
-      const next = [...prev, id]
-      return next.length <= 2 ? next : next.slice(-2)
-    })
-  }
+  const toggleSelected = (id: string) => setSelectedIds(prev => togglePick(prev, id))
 
   const onLoadMoreVersions = async () => {
     const request = owner.current
@@ -297,6 +283,7 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
       {versions.map((version, index) => {
         const isSelected = selectedIds.includes(version.id)
         const isLatest = index === 0
+        const isCurrent = version.id === currentVersionId
         // Rolling back to the latest version is a no-op; in compare-mode the
         // row's checkbox owns the click. Hide the Rollback button in both
         // cases. With only one version there's nothing to roll back to.
@@ -306,14 +293,13 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
             key={version.id}
             className="version-row"
             data-latest={isLatest ? 'true' : undefined}
-            data-current={version.id === currentVersionId ? 'true' : undefined}
           >
             <button
               type="button"
               onClick={() => onRowClick(version)}
               className={`version-button${compareMode && isSelected ? ' version-button--selected' : ''}`}
               aria-pressed={compareMode ? isSelected : undefined}
-              aria-current={version.id === currentVersionId ? 'true' : undefined}
+              aria-current={isCurrent ? 'true' : undefined}
             >
               <span className="version-button__line">
                 {compareMode && (
@@ -325,10 +311,12 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
                 {isLatest && <span className="we-list-row__pill we-list-row__pill--cobalt">{t('versionHistory.latest')}</span>}
                 <span className="version-button__time">{version.createdAt ? new Date(version.createdAt).toLocaleString(getResolvedLocale()) : ''}</span>
               </span>
-              <span className="version-button__line version-button__saved-by" data-testid="version-row-saved-by">
-                <ActorGlyph actor={actorFromView(version.actor, userId, t)} size="sm" withName />
-                <span className="version-button__source" data-source={version.source}>· {t(`versionHistory.source.${version.source}`)}</span>
-              </span>
+              <VersionSavedBy
+                actor={versionActor(version, t)}
+                note={t(`versionHistory.source.${version.source}`)}
+                source={version.source}
+                testId="version-row-saved-by"
+              />
             </button>
             {showRollback && (
               <Button size="icon" variant="ghost"

@@ -69,22 +69,8 @@
   font-family: var(--font-mono);
 }
 
-.version-button__saved-by .ui-actor {
-  font-weight: 400;
-}
-
 .version-button__time {
   margin-left: auto;
-  white-space: nowrap;
-}
-
-.version-button__saved-by {
-  gap: 4px;
-  font-weight: 400;
-}
-
-.version-button__source {
-  color: var(--we-muted);
   white-space: nowrap;
 }
 
@@ -152,6 +138,6 @@
   right: 4px;
 }
 
-.version-row[data-current="true"] .version-button {
+.version-button[aria-current="true"] {
   border-color: var(--we-ink);
 }

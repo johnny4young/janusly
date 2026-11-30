@@ -3,21 +3,12 @@
   background: var(--we-surface);
   border: 1px solid var(--we-line);
   border-radius: 14px;
-  bottom: 16px;
-  box-shadow: 0 10px 24px -16px var(--we-shadow-ink-35);
+  box-shadow: 0 10px 28px -18px var(--we-shadow-ink-35);
   container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  left: 16px;
   padding: 10px 14px;
-  position: absolute;
-  right: 16px;
-  z-index: 4;
-}
-
-.canvas-frame:has(> .version-ribbon) > .canvas-flow-surface :is(.react-flow__controls, .react-flow__minimap, .react-flow__attribution) {
-  margin-bottom: var(--version-ribbon-clearance, 84px);
 }
 
 .version-ribbon__label {
@@ -77,11 +68,11 @@ button.version-ribbon__chip:hover {
   font-size: 11.5px;
 }
 
-.version-ribbon__chip .ui-actor {
-  font-weight: 400;
+.version-ribbon__chip .version-saved-by {
+  gap: 8px;
 }
 
-.version-ribbon__chip[data-current] {
+.version-ribbon__chip[aria-current="true"] {
   border-color: var(--we-ink);
 }
 
@@ -90,17 +81,13 @@ button.version-ribbon__chip:hover {
   border: 1.5px dashed var(--we-agent);
 }
 
-.version-ribbon__chip[data-draft] .version-ribbon__source {
+.version-ribbon__chip[data-draft] .version-saved-by__note {
   color: var(--we-agent-text);
 }
 
 .version-ribbon__chip[aria-pressed="true"] {
   background: var(--we-primary-soft);
   border-color: var(--we-primary);
-}
-
-.version-ribbon__source {
-  color: var(--we-muted);
 }
 
 .version-ribbon__hint {
@@ -118,7 +105,7 @@ button.version-ribbon__chip:hover {
 }
 
 @container (max-width: 760px) {
-  .version-ribbon__source {
+  .version-ribbon__chip .version-saved-by__note {
     display: none;
   }
 }
