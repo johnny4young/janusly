@@ -62,11 +62,14 @@ async function createFailedRecovery(
   return deadLetter!.id
 }
 
+// A stylesheet rule, not inline styles, so toasts that campaign polling mounts after this call stay hidden too.
 async function hideUnrelatedOverlays(page: Page): Promise<void> {
   await page.evaluate(() => {
-    for (const selector of ['.toast', '.we-onboarding-banner', '.we-budget-banner']) {
-      for (const element of document.querySelectorAll<HTMLElement>(selector)) element.style.display = 'none'
-    }
+    if (document.getElementById('e2e-hide-unrelated-overlays')) return
+    const style = document.createElement('style')
+    style.id = 'e2e-hide-unrelated-overlays'
+    style.textContent = '.toast, .we-onboarding-banner, .we-budget-banner { display: none !important; }'
+    document.head.append(style)
   })
 }
 
