@@ -84,6 +84,21 @@ describe('projectActorLanes', () => {
     expect(agent!.items).toEqual([expect.objectContaining({ kind: 'plan', reads: 2, at: T0 + 28_000, until: T0 + 31_000 })])
   })
 
+  it('draws a live wait from its row when its node.waiting event is not loaded', () => {
+    const page = events.filter(item => item.id !== 'e9')
+    const [system, , people] = projectActorLanes({ run, events: page, nodes, map, activity, now }).lanes
+    const wait = people!.items[0]
+    expect(wait).toMatchObject({ kind: 'wait', nodeId: 'refund', at: T0 + 33_000, until: now })
+    expect(system!.items.find(item => item.kind === 'asksWrite')).toMatchObject({ at: T0 + 33_000, waitKey: wait!.key })
+  })
+
+  it('does not call an approval wait that ended without a decision approved', () => {
+    const failed = [event('a1', 'node.running', 1, 'gate'), event('a2', 'node.waiting', 2, 'gate'), event('a3', 'node.failed', 9, 'gate')]
+    const gateMap = { ...map, nodes: [mapNode('gate', 'approval')], lanes: [] }
+    const timeline = projectActorLanes({ run: { ...run, status: 'failed' }, events: failed, nodes: [{ nodeId: 'gate', status: 'failed', startedAt: at(1), finishedAt: at(9), attempts: 1 }], map: gateMap, activity: [], now })
+    expect(timeline.lanes.find(lane => lane.kind === 'people')).toBeUndefined()
+  })
+
   it('records who decided a closed wait, and a person who started the run', () => {
     const closed = [
       ...events.slice(1),
@@ -122,6 +137,23 @@ describe('projectActorLanes', () => {
     const timeline = projectActorLanes({ run: { ...run, status: 'succeeded', replayMode: 'validation' }, events, nodes: done, map, activity: [], now })
     expect(timeline.validation).toBe(true)
     expect(timeline.lanes.find(lane => lane.kind === 'people')!.items).toEqual([expect.objectContaining({ kind: 'wouldAsk', nodeId: 'refund' })])
+  })
+
+  it('says a test run would ask a person only for a write a person approves first', () => {
+    const done = nodes.map(node => node.nodeId === 'refund' ? { ...node, status: 'succeeded', stateJson: null, finishedAt: at(34) } : node)
+    const plainWrite = { ...map, nodes: map.nodes.map(node => node.nodeId === 'refund' ? { ...node, writeLease: { ...waitingLease(3), waitingForPerson: false, asksPerson: false } } : node) }
+    const timeline = projectActorLanes({ run: { ...run, status: 'succeeded', replayMode: 'validation' }, events, nodes: done, map: plainWrite, activity: [], now })
+    expect(timeline.lanes.find(lane => lane.kind === 'people')).toBeUndefined()
+  })
+
+  it('ends a wait the run was cancelled during as not decided', () => {
+    const cancelled = [...events, event('c1', 'run.cancelled', 60, null, { kind: 'person', id: 'ana' })]
+    const rows = nodes.map(node => node.nodeId === 'refund' ? { ...node, status: 'cancelled' } : node)
+    const people = projectActorLanes({ run: { ...run, status: 'cancelled' }, events: cancelled, nodes: rows, map, activity: [], now }).lanes.find(lane => lane.kind === 'people')!
+    expect(people.items).toEqual([
+      expect.objectContaining({ kind: 'decided', nodeId: 'refund', outcome: 'undecided', at: T0 + 33_000, until: T0 + 60_000 }),
+      expect.objectContaining({ kind: 'act', act: 'cancelled', actorId: 'ana' }),
+    ])
   })
 
   it('names an agent client that acted in the run, not only watched it', () => {
@@ -165,6 +197,14 @@ describe('placeLaneItems', () => {
     const placed = placeLaneItems([step('a', 500), wait], 0, 1000, item => (item.kind === 'wait' ? 0.5 : 0.2), { nowFraction: 0.84, dotWidth: 0.02 })
     expect(placed[0]).toMatchObject({ compact: true, width: 0.02 })
     expect(placed[1]!.left + placed[1]!.width).toBeCloseTo(0.832)
+  })
+
+  it('folds parallel waits into one pill and lets a person act inside a wait join it', () => {
+    const wait = (key: string, ms: number): LaneItem => ({ kind: 'wait', key, at: ms, until: 840, nodeId: key, deadlineAt: null, since: null, onTimeout: null, deciders: null })
+    const act: LaneItem = { kind: 'act', key: 'act', at: 600, act: 'redrove', nodeId: 'x', actorId: 'ana' }
+    const placed = placeLaneItems([wait('w1', 300), wait('w2', 350), act], 0, 1000, () => 0.3, { nowFraction: 0.84 })
+    expect(placed).toHaveLength(1)
+    expect(placed[0]!.merged.map(item => item.key)).toEqual(['w2', 'act'])
   })
 
   it('pins the next steps to the end of the track', () => {

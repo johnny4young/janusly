@@ -12,5 +12,5 @@ export function mapNode(nodeId: string, type: string, writeLease: MapNode['write
 
 /** The write lease of a step that waits for one of `deciders` people. */
 export function waitingLease(deciders: number): NonNullable<MapNode['writeLease']> {
-  return { attemptsAllowed: 1, attemptsLeft: 1, attemptsUsed: 0, deciders, waitingForPerson: true }
+  return { attemptsAllowed: 1, attemptsLeft: 1, attemptsUsed: 0, deciders, waitingForPerson: true, asksPerson: true }
 }

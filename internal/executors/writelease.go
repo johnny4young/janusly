@@ -19,5 +19,16 @@ func HoldsWriteLease(node domain.Node) bool {
 	})
 }
 
+// ApprovalToolName is the call the org's approval policy names for a step,
+// from its written config: an http step is http.request, and a tool, agent or
+// crew step names its tool; an agent that picks its tools at run time has none.
+func ApprovalToolName(node domain.Node) string {
+	if node.Type == "http" {
+		return "http.request"
+	}
+	tool, _ := node.Config["tool"].(string)
+	return tool
+}
+
 // IsAgentStep reports a step whose own events are an agent's, not the engine's.
 func IsAgentStep(nodeType string) bool { return nodeType == "agent" || nodeType == "multi_agent" }

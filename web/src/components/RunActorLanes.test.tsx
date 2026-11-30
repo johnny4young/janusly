@@ -142,4 +142,17 @@ describe('<RunActorLanes />', () => {
     expect(await screen.findByTestId('run-agent-lanes-failed')).toBeVisible()
     expect(screen.getByTestId('run-lane-system')).toHaveTextContent('get_charge')
   })
+
+  it('folds parallel waits into one pill and pages in older events', async () => {
+    serve()
+    const second: RunNode = { ...nodes[2]!, nodeId: 'refund_2', stateJson: { waiting: { kind: 'approval', waitingSince: at(34) } } }
+    const onLoadOlderEvents = vi.fn()
+    render(<RunActorLanes runId="run-1" run={run} events={[...events, { id: 'w2', type: 'node.waiting', nodeId: 'refund_2', createdAt: at(34) }]}
+      nodes={[...nodes, second]} eventsHasMore onLoadOlderEvents={onLoadOlderEvents} onOpenDecision={vi.fn()} />)
+
+    expect(await screen.findByTestId('run-lane-item-wait:refund:0')).toHaveTextContent('2 waiting for people')
+    expect(screen.queryByTestId('run-lane-item-wait:refund_2:0')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('run-steps-load-older'))
+    expect(onLoadOlderEvents).toHaveBeenCalledOnce()
+  })
 })

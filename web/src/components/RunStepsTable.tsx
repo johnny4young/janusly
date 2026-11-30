@@ -11,6 +11,7 @@ import { agentStepName, isAgentStepType } from '../run-map'
 import { waitsForPerson } from '../run-observability'
 import { firstStart, projectRunSteps } from '../run-steps'
 import type { RunEvent, RunNode, RunSummary } from '../types'
+import { LoadOlderEvents } from './LoadOlderEvents'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import './RunStepsTable.css'
@@ -37,7 +38,6 @@ export function RunStepsTable({
 }) {
   const { t } = useT()
   const snapshot = useRunMap(runId)
-  const [loadingOlder, setLoadingOlder] = useState(false)
   const [rerunNodeId, setRerunNodeId] = useState<string | null>(null)
   const canRerun = RerunDialog && run && !run.replayMode && isTerminalRunStatus(run.status)
   const live = run ? !isTerminalRunStatus(run.status) : false
@@ -93,6 +93,23 @@ export function RunStepsTable({
                     <code title={step.nodeId}>{step.nodeId}</code>
                     {lease && <span className="we-run-steps__write">{t('runWorkspace.steps.write')}</span>}
                     {error && <p className="we-run-steps__error" title={error}>{error}</p>}
+                    {step.attempts.length > 1 && (
+                      <details className="we-run-steps__history" data-testid={`run-step-history-${step.nodeId}`}>
+                        <summary>{t('runWorkspace.steps.retries', { count: step.attempts.length - 1 })}</summary>
+                        <ol>
+                          {step.attempts.map(item => (
+                            <li key={item.attempt}>
+                              {[
+                                t('rightPanel.runs.nodeAttempt', { count: item.attempt }),
+                                item.outcome === 'retried' ? t('runWorkspace.steps.retried') : formatStatusLabel(item.outcome),
+                                item.startedAt === null ? null : formatCompactDuration(Math.max(0, (item.finishedAt ?? now) - item.startedAt)),
+                              ].filter(Boolean).join(' · ')}
+                              {item.error && <p title={item.error}>{item.error}</p>}
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
                   </th>
                   <td><ActorGlyph actor={who} size="sm" withName /></td>
                   <td data-testid={`run-step-attempts-${step.nodeId}`}>{attempts}</td>
@@ -124,23 +141,7 @@ export function RunStepsTable({
           </tbody>
         </table>
       )}
-      {eventsHasMore && onLoadOlderEvents && (
-        <Button
-          size="sm"
-          disabled={loadingOlder}
-          data-testid="run-steps-load-older"
-          onClick={async () => {
-            setLoadingOlder(true)
-            try {
-              await onLoadOlderEvents()
-            } finally {
-              setLoadingOlder(false)
-            }
-          }}
-        >
-          {t(loadingOlder ? 'common.loading' : 'rightPanel.reasoning.loadOlder')}
-        </Button>
-      )}
+      {eventsHasMore && onLoadOlderEvents && <LoadOlderEvents onLoad={onLoadOlderEvents} />}
       {canRerun && rerunNodeId && (
         <RerunDialog runId={run.id} nodeId={rerunNodeId} onClose={() => setRerunNodeId(null)} />
       )}

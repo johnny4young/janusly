@@ -20,6 +20,7 @@ export function isRunMapNode(value: unknown): value is Api.RunMapNode {
     type: isString,
     waitingKind: nullable(isString),
     writeLease: nullable(shape({
+      asksPerson: isBoolean,
       attemptsAllowed: isInteger,
       attemptsLeft: isInteger,
       attemptsUsed: isInteger,

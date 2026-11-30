@@ -84,6 +84,18 @@ describe('<RunStepsTable />', () => {
     expect(screen.getByTestId('run-step-fetch')).toHaveTextContent('upstream 503')
   })
 
+  it('keeps every attempt of a retried step with its error', async () => {
+    render(<RunStepsTable runId="run-1" run={run('succeeded')} events={[
+      { id: 'r1', type: 'node.running', nodeId: 'fetch', createdAt: at(0), payload: { attempt: 1 } },
+      { id: 'r2', type: 'node.retry', nodeId: 'fetch', createdAt: at(1), payload: { error: { message: 'timeout' } } },
+      { id: 'r3', type: 'node.running', nodeId: 'fetch', createdAt: at(2), payload: { attempt: 2 } },
+      { id: 'r4', type: 'node.succeeded', nodeId: 'fetch', createdAt: at(3) },
+    ]} nodes={[]} />)
+    const history = await screen.findByTestId('run-step-history-fetch')
+    expect(within(history).getByText('×1 retry')).toBeInTheDocument()
+    expect(within(history).getAllByRole('listitem').map(item => item.textContent)).toEqual(['attempt 1 · Retried · 1stimeout', 'attempt 2 · Done · 1s'])
+  })
+
   it('reruns from a step of a finished run', async () => {
     const RerunDialog = vi.fn(({ nodeId }: { nodeId: string }) => <div data-testid="rerun-dialog">{nodeId}</div>)
     render(<RunStepsTable runId="run-1" run={run('failed')} events={events} nodes={nodes.map(node => ({ ...node, status: node.status === 'waiting' ? 'failed' : node.status }))} RerunDialog={RerunDialog} />)

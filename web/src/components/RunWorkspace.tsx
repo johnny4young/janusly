@@ -6,7 +6,7 @@
  *
  * Invariants:
  * - Every tab reuses the loaded run projections; Timeline and Steps also read
- *   the run map feed the canvas shares; there is no second authority path.
+ *   the run map feed the canvas shares, and Timeline reads the run activity.
  * - The legacy Reasoning and Multi-agent tabs remain directly reachable from
  *   the command palette and the explicit "full view" action.
  * - Changing the active run resets to Overview so controls for a prior run
@@ -230,6 +230,8 @@ export function RunWorkspace({
               run={activeRun}
               events={events}
               nodes={runsProps.runNodes}
+              eventsHasMore={eventsHasMore}
+              onLoadOlderEvents={onLoadOlderEvents}
               onOpenDecision={() => selectView('overview')}
             />
           </Suspense>

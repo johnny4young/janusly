@@ -6,7 +6,11 @@ package orgconfig
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -119,4 +123,20 @@ func LoadBool(ctx context.Context, db Querier, orgID, key string) bool {
 func LoadNumber(ctx context.Context, db Querier, orgID, key string) float64 {
 	value, _ := LoadValue(ctx, db, orgID, key).(float64)
 	return value
+}
+
+// LoadToolApprovalPolicy reads the tools whose every call waits for a person;
+// a malformed stored value is an error so a gate can fail closed.
+func LoadToolApprovalPolicy(ctx context.Context, db Querier, orgID string) (map[string]bool, error) {
+	raw, err := store.New(db).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: ToolApprovalPolicyKey})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("read tool approval policy: %w", err)
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, fmt.Errorf("tool approval policy is not a string")
+	}
+	return ParseToolApprovalPolicy(text)
 }

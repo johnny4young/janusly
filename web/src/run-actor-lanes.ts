@@ -12,7 +12,7 @@
 import type { ApiResponse } from './lib/api-types.generated'
 import { isTerminalRunStatus } from './lib/status'
 import { agentStepName, isAgentStepType, type RunMap } from './run-map'
-import { getRunWaitingInfo, getToolApprovalRequest, waitsForPerson } from './run-observability'
+import { getRunWaitingInfo, getToolApprovalRequest, isPersonWaitKind, waitsForPerson } from './run-observability'
 import { byCreatedAt, firstStart, projectRunSteps, toMs } from './run-steps'
 import type { RunEvent, RunEventActor, RunNode, RunSummary } from './types'
 
@@ -34,7 +34,7 @@ export type LaneItem =
   | { kind: 'call'; key: string; at: number; tool: string; write: boolean; allowed: boolean }
   | { kind: 'answer'; key: string; at: number; askedBy: RunActivityEntry['askedBy'] }
 
-export type DecisionOutcome = 'approved' | 'denied' | 'answered' | 'expired'
+export type DecisionOutcome = 'approved' | 'denied' | 'answered' | 'expired' | 'undecided'
 export type ActorAct = 'started' | 'cancelled' | 'redrove'
 
 export type ActorLane = {
@@ -170,9 +170,17 @@ export function projectActorLanes({ run, events, nodes, map, activity, now }: Pr
     const nodeEvents = byNode.get(nodeId) ?? []
     const first = firstStart(step)
     const openWait = row && waitsForPerson(row) ? row : null
-    const personWaits = waitWindows(nodeEvents).filter(window => window.closer === null
-      ? window.until === null && openWait !== null
-      : PEOPLE_STEP_TYPES.has(type ?? '') || window.closer.type in DECISION_OUTCOME || actorOf(window.closer).kind === 'person')
+    const windows = waitWindows(nodeEvents)
+    // The row is the authority for a live wait whose node.waiting event is not on the loaded page.
+    if (openWait && windows.at(-1)?.until !== null) {
+      windows.push({ at: toMs(getRunWaitingInfo(openWait).waitingSince) ?? now, until: null, closer: null })
+    }
+    const asksPersonKind = PEOPLE_STEP_TYPES.has(type ?? '') || (row !== undefined && isPersonWaitKind(getRunWaitingInfo(row).kind))
+    // A wait still open on a finished run (cancelled while waiting) ended undecided with the run.
+    const personWaits = windows.filter(window => window.closer === null
+      ? window.until === null && (openWait !== null || (!live && asksPersonKind))
+      : window.closer.type in DECISION_OUTCOME || actorOf(window.closer).kind === 'person'
+        || (PEOPLE_STEP_TYPES.has(type ?? '') && window.closer.type === 'node.resumed'))
     const waitStart = personWaits.at(-1)?.at ?? now
     const workEnd = openWait ? waitStart : step.attempts.at(-1)?.finishedAt ?? runEnd
 
@@ -185,16 +193,18 @@ export function projectActorLanes({ run, events, nodes, map, activity, now }: Pr
           deadlineAt: info.deadlineAt, since: info.waitingSince, onTimeout: info.onTimeout,
           deciders: lease?.deciders ?? getToolApprovalRequest(openWait)?.eligibleApprovers ?? null,
         })
-      } else if (window.until !== null && window.closer) {
+      } else if (window.closer) {
         const closer = actorOf(window.closer)
         people.push({
-          kind: 'decided', key, at: window.at, until: window.until, nodeId,
+          kind: 'decided', key, at: window.at, until: window.until ?? window.at, nodeId,
           outcome: decisionOutcome(window.closer, type),
           actorId: closer.kind === 'person' ? closer.id : null,
         })
+      } else {
+        people.push({ kind: 'decided', key, at: window.at, until: Math.max(window.at, runEnd), nodeId, outcome: 'undecided', actorId: null })
       }
     })
-    if (validation && lease && first !== null) people.push({ kind: 'wouldAsk', key: `would:${nodeId}`, at: first, nodeId })
+    if (validation && lease?.asksPerson && first !== null) people.push({ kind: 'wouldAsk', key: `would:${nodeId}`, at: first, nodeId })
 
     // A step that asks a person before it writes is drawn as that request, linked to the wait.
     const asks = openWait !== null && lease !== null
@@ -324,10 +334,11 @@ const KEEP_OWN_PILL = new Set<LaneItem['kind']>(['wait', 'asksWrite', 'next'])
 
 /**
  * Places a lane's items on the track. An item that would overlap the previous
- * one moves just after it while it still fits; otherwise the two share a pill,
- * except a wait, a write request or the next steps, which keep their own and
- * shrink the previous item to a dot. Before `nowFraction`, nothing but the next
- * steps crosses the now-line. `minWidth` is the narrowest readable fraction.
+ * one moves just after it while it still fits; otherwise the two share a pill.
+ * Waits at the same time share one pill; a write request or the next steps keep
+ * their own and shrink the previous item to a dot. Before `nowFraction`,
+ * nothing but the next steps crosses the now-line. `minWidth` is the narrowest
+ * readable fraction.
  */
 export function placeLaneItems(
   items: readonly LaneItem[],
@@ -348,10 +359,12 @@ export function placeLaneItems(
     const previous = placed.at(-1)
     if (previous && left < previous.left + previous.width - EPSILON) {
       const after = previous.left + previous.width + GAP
-      const mergeable = !KEEP_OWN_PILL.has(previous.item.kind) && !KEEP_OWN_PILL.has(item.kind)
-      if (after + width <= ceiling + EPSILON && item.kind !== 'next') {
+      const parallelWaits = previous.item.kind === 'wait' && item.kind === 'wait'
+      const mergeable = parallelWaits || (!KEEP_OWN_PILL.has(previous.item.kind) && !KEEP_OWN_PILL.has(item.kind))
+      if (after + width <= ceiling + EPSILON && item.kind !== 'next' && !parallelWaits) {
         left = after
-      } else if (mergeable) {
+      } else if (mergeable || (previous.item.kind === 'wait' && !KEEP_OWN_PILL.has(item.kind))) {
+        // An item that falls inside a wait it cannot clear joins it, named in its tooltip.
         previous.merged.push(item)
         previous.width = Math.min(ceiling - previous.left, Math.max(previous.width, left + width - previous.left))
         continue

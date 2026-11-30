@@ -357,14 +357,18 @@ with its deadline ring and decider count and opens Overview, where the
 decision is; a write step's amber "asks to write" pill links to it with a
 dotted line and moves focus to it. Pills that overlap at the current scale
 move right while they fit, then share one pill; a wait, a write request and
-the next steps keep their own. Test and validation runs are hatched and say
-"would ask a person". Agent steps' tool calls stay behind a disclosure under
-the lanes, and observed agent sessions link from the top. Below a 480 px
-container each lane's name sits above its track.
+the next steps keep their own, and waits at the same time share one pill. A
+wait still open when the run was cancelled ends there as "Not decided". Test
+and validation runs are hatched and say "would ask a person" for each write
+the map's `asksPerson` marks. Agent steps' tool calls stay behind a disclosure
+under the lanes, observed agent sessions link from the top, and both tabs page
+in older events. Below a 480 px container each lane's name sits above its
+track.
 
 Steps (`RunStepsTable`) lists each step with who ran it, its attempts, how long
 it took (to now while it runs or waits) and its status, from `projectRunSteps`
-with the row as the authority for the attempt in progress. It offers Rerun from
+with the row as the authority for the attempt in progress; a retried step lists
+every attempt with its outcome, time and error. It offers Rerun from
 a step on finished production runs. `RunWorkspace` injects `RerunStepDialog`,
 which ships with the `RunsPanel` chunk, so the lazy table does not preload what
 the panel needs; see `run-model.md`.

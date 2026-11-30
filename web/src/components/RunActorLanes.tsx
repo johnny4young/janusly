@@ -18,6 +18,7 @@ import { projectAgentLanes } from '../run-map'
 import { useWorkflowStore } from '../store'
 import type { RunEvent, RunNode, RunSummary } from '../types'
 import { useActorNames } from './agent-actors'
+import { LoadOlderEvents } from './LoadOlderEvents'
 import { AgentLanes } from './RunAgentLanes'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
@@ -69,12 +70,14 @@ type RunActorLanesProps = {
   run: RunSummary | undefined
   events: RunEvent[]
   nodes: RunNode[]
+  eventsHasMore?: boolean
+  onLoadOlderEvents?: () => void | Promise<void>
   /** Opens the step's decision; the wait pill is its shortcut. */
   onOpenDecision: () => void
 }
 
 /** The Timeline tab: one lane per actor on a shared time axis. */
-export function RunActorLanes({ runId, run, events, nodes, onOpenDecision }: RunActorLanesProps) {
+export function RunActorLanes({ runId, run, events, nodes, eventsHasMore, onLoadOlderEvents, onOpenDecision }: RunActorLanesProps) {
   const { t } = useT()
   const snapshot = useRunMap(runId)
   const failed = useRunMapFailed(runId)
@@ -111,11 +114,12 @@ export function RunActorLanes({ runId, run, events, nodes, onOpenDecision }: Run
   const tickLabel = (ms: number) => span >= CLOCK_AXIS_MIN_MS ? clock.format(ms) : formatCompactDuration(ms - timeline.startMs)
   const waitId = (key: string) => `${idPrefix}-${key}`
   const people = timeline.lanes.findIndex(lane => lane.kind === 'people')
+  const waitPill = (key: string) => placed[people]?.find(entry => entry.item.key === key || entry.merged.some(other => other.key === key))
   // The dotted link drops from the write request into its wait, inside the wait's span.
   const links = placed.flatMap((items, laneIndex) => items.flatMap(asks => {
     const { item } = asks
     if (item.kind !== 'asksWrite' || !item.waitKey || people < 0) return []
-    const wait = placed[people]?.find(entry => entry.item.key === item.waitKey)
+    const wait = waitPill(item.waitKey)
     if (!wait) return []
     const left = Math.min(Math.max(asks.left, wait.left), wait.left + wait.width)
     return [{ key: item.key, left, from: laneIndex, to: people }]
@@ -163,7 +167,7 @@ export function RunActorLanes({ runId, run, events, nodes, onOpenDecision }: Run
                     labels={labels}
                     waitMeta={waitMeta}
                     id={entry.item.kind === 'wait' ? waitId(entry.item.key) : undefined}
-                    waitId={entry.item.kind === 'asksWrite' && entry.item.waitKey ? waitId(entry.item.waitKey) : undefined}
+                    waitId={entry.item.kind === 'asksWrite' && entry.item.waitKey ? waitId(waitPill(entry.item.waitKey)?.item.key ?? entry.item.waitKey) : undefined}
                     onOpenDecision={onOpenDecision}
                   />
                 ))}
@@ -191,6 +195,7 @@ export function RunActorLanes({ runId, run, events, nodes, onOpenDecision }: Run
           )}
         </div>
       </div>
+      {eventsHasMore && onLoadOlderEvents && <LoadOlderEvents onLoad={onLoadOlderEvents} />}
       {agentLanes.length > 0 && (
         <details className="we-actor-lanes__calls" data-testid="run-lane-calls">
           <summary>{t('runWorkspace.lanes.toolCalls', { count: agentLanes.reduce((total, lane) => total + lane.stepCount, 0) })}</summary>
@@ -266,7 +271,10 @@ function LaneItemView({ entry, labels, waitMeta, id, waitId, onOpenDecision }: {
   const { item, merged } = entry
   const text = labels.get(item.key) ?? ''
   const all = [text, ...merged.map(other => labels.get(other.key) ?? '')]
-  const label = merged.length > 0 ? t('runWorkspace.lanes.merged', { first: text, count: merged.length }) : text
+  const waits = item.kind === 'wait' ? merged.filter(other => other.kind === 'wait').length : 0
+  const label = item.kind === 'wait'
+    ? waits > 0 ? t('runWorkspace.lanes.waitingMany', { count: waits + 1 }) : text
+    : merged.length > 0 ? t('runWorkspace.lanes.merged', { first: text, count: merged.length }) : text
   const style = { left: `${entry.left * 100}%`, width: `${entry.width * 100}%` }
   const tone = 'status' in item ? item.status : undefined
   const dot = item.kind === 'call' || item.kind === 'act' || entry.compact
