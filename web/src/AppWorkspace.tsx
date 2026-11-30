@@ -17,7 +17,7 @@ import { PanelErrorFallback } from './components/PanelErrorFallback'
 import { ShellSidebar } from './components/ShellSidebar'
 import { UserMenu, type OperatorStatus } from './components/UserMenu'
 import { WorkspaceArea, WorkspaceAreaLoading } from './components/WorkspaceArea'
-import { useNeedsYouCount } from './hooks/useNeedsYouCount'
+import { needsYouCount as countOf, useNeedsYou } from './hooks/useNeedsYou'
 import type { CommandPaletteProps } from './components/CommandPalette'
 import type { RecoveryCenterPanelProps } from './components/RecoveryCenterPanel'
 import type { RightPanelProps } from './components/RightPanel'
@@ -63,6 +63,9 @@ const CommandPalette = lazy(() => import('./components/CommandPalette').then((mo
 })))
 const SnippetInsertMenu = lazy(() => import('./components/SnippetInsertMenu').then((module) => ({
   default: module.SnippetInsertMenu,
+})))
+const HomeWorkingNow = lazy(() => import('./components/recovery-center/HomeWorkingNow').then((module) => ({
+  default: module.HomeWorkingNow,
 })))
 const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then((module) => ({
   default: module.ShortcutsModal,
@@ -147,7 +150,8 @@ function WorkspaceContent(props: AppWorkspaceProps) {
     ? t(`operations.section.${settingsPane}.label`)
     : section ? t(section.labelKey) : null
   // The count leads to Home, so only a viewer who can open Home reads it; the Builder shows no count.
-  const needsYouCount = useNeedsYouCount(!authoringMode && canOpenTab('home', permissions))
+  const needsYou = useNeedsYou(!authoringMode && canOpenTab('home', permissions))
+  const needsYouCount = countOf(needsYou)
   const operator: OperatorStatus = {
     stream: header.streamStatus,
     dlq: permissions.includes('dlq.read') ? header.openRecoveryCount : null,
@@ -182,7 +186,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           fallback={({ reset }) => <PanelErrorFallback onRetry={reset} />}
         >
           <Suspense fallback={<WorkspaceAreaLoading />}>
-            <RecoveryCenterPanel {...home} />
+            <RecoveryCenterPanel {...home} needsYou={needsYou} />
           </Suspense>
         </ErrorBoundary>
       )
@@ -323,7 +327,8 @@ function WorkspaceContent(props: AppWorkspaceProps) {
             </nav>
           </div>
           <div className="top-bar-right">
-            {needsYouCount !== null && needsYouCount > 0 && (
+            {/* Home leads with the same count, so the chip only shows elsewhere. */}
+            {activeTab !== 'home' && needsYouCount !== null && needsYouCount > 0 && (
               <button
                 type="button"
                 className="top-bar-needs-you"
@@ -360,6 +365,16 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           permissions={permissions}
           needsYouCount={needsYouCount}
           onOpenTab={props.onOpenTab}
+          footer={activeTab === 'home' ? (
+            <Suspense fallback={null}>
+              <HomeWorkingNow
+                canReadAgents={permissions.includes('agents.read')}
+                activeRunCount={permissions.includes('runs.read') ? header.activeRunCount : null}
+                onOpenAgents={() => props.onOpenTab('multiAgent')}
+                onOpenRuns={() => props.onOpenTab('runs')}
+              />
+            </Suspense>
+          ) : null}
         />
       )}
       main={workspaceMain}

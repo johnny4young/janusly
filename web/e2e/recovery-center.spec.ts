@@ -34,27 +34,26 @@ async function prepareCaughtUpSession(page: Page, request: APIRequestContext): P
   expect((await pollUntilTerminal(request, runId, 30_000, orgId)).status).toBe('succeeded')
 }
 
-test('Home leads with priorities and active work', async ({ page, request }) => {
+test('Home leads with the decision inbox, health and Ask Janusly', async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await prepareCaughtUpSession(page, request)
   await page.goto('/')
 
-  await expect(page.locator('.we-home-header .section-kicker', { hasText: 'Home' })).toBeVisible()
+  await expect(page.getByTestId('home-hero-count')).toHaveText('0')
   await expect(page.getByTestId('home-health-summary')).toBeVisible()
-  await expect(page.getByTestId('home-priority-inbox')).toBeVisible()
+  await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
   await expect(page.getByTestId('home-priority-clear')).toBeVisible()
-  await expect(page.getByTestId('home-active-work')).toBeVisible()
-  await expect(page.getByTestId('home-today')).toBeVisible()
-  await expect(page.getByTestId('home-operator-field')).toBeVisible()
+  await expect(page.getByTestId('top-bar-needs-you')).toHaveCount(0)
   await expect(page.getByTestId('recovery-heatmap')).toHaveCount(0)
   await captureWorkspace(page, 'web-en-home-caught-up')
 
-  await page.getByTestId('home-operator-suggestions').click()
+  await page.getByTestId('home-operator-open').click()
+  await expect(page.getByTestId('home-operator-input')).toBeFocused()
   await expect(page.getByTestId('home-operator-suggestion-summarize')).toBeVisible()
   await page.getByTestId('home-operator-close').click()
   await expect(page.getByTestId('home-operator-panel')).toHaveCount(0)
 
-  await page.getByTestId('home-active-work').getByRole('button', { name: 'Activity' }).click()
+  await page.getByTestId('home-priority-clear').getByRole('button', { name: 'Activity' }).click()
   await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible()
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
@@ -64,9 +63,7 @@ test('Home leads with priorities and active work', async ({ page, request }) => 
 test('Reports exposes calibration health without blocking an empty workspace', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await prepareEmptySession(page)
-  await page.goto('/')
-  await page.getByTestId('home-today-open-reports').click()
-  await expect(page).toHaveURL(/#\/reports$/)
+  await page.goto('/#/reports')
 
   const calibration = page.getByTestId('recovery-center-tile-calibration')
   await expect(calibration).toBeVisible()
@@ -82,10 +79,9 @@ test('Recovery Center remains usable on mobile and the builder is one tap away',
   await page.goto('/')
 
   const hero = page.locator('.we-recovery-center-hero')
-  await expect(hero.locator('.section-kicker', { hasText: 'Home' })).toBeVisible()
-  await expect(page.getByTestId('home-priority-inbox')).toBeVisible()
+  await expect(page.getByTestId('home-hero-count')).toBeVisible()
+  await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
   await expect(page.getByTestId('home-priority-clear')).toBeVisible()
-  await expect(page.getByTestId('home-active-work')).toBeVisible()
   const heroBox = await hero.boundingBox()
   expect(heroBox?.y ?? 9999).toBeLessThan(844)
   await captureWorkspace(page, 'web-en-home-mobile')

@@ -1,64 +1,62 @@
 /**
- * RecoveryCenterHero — the compact operational header at the top of Home.
+ * RecoveryCenterHero — the header at the top of Home.
  *
- * Home always leads with the operator greeting. Priority work lives in the
- * adjacent action inbox, while this header owns one concise workspace-health
- * summary and the transient all-clear acknowledgement.
- *
- * The greeting strings are computed by `buildGreeting` in the composer
- * (`../RecoveryCenterPanel.tsx`) and passed down as props so this stays a
- * presentational shell. Used only by the composer.
+ * Leads with how many decisions wait on the viewer and which approvals lapse
+ * soon; health, priorities and the inbox sit below it. Presentational: the
+ * composer (`../RecoveryCenterPanel.tsx`) computes every string it shows.
  */
 
+import type { ReactNode } from 'react'
 import { Award, Clock3, Flame } from 'lucide-react'
+import { useNow } from '../../hooks/useNow'
 import { useT } from '../../i18n'
-import { HealthRing } from './HealthRing'
+import type { NeedsYouItem } from '../../lib/api-types.generated'
 import { CelebrationBurst } from './CelebrationBurst'
-import { formatDowntime, type HomeEvidenceStatus, type DowntimeSeverity, type OperatorWins, type StreakSummary } from './recovery-center-model'
+import { expiringApprovals as countExpiring } from './decision-inbox-model'
+import { formatDowntime, type HomeEvidenceStatus, type OperatorWins, type StreakSummary } from './recovery-center-model'
 import { Button } from '@/components/ui/Button'
 
 export function RecoveryCenterHero({
   salutation,
   subline,
+  displayName = null,
+  decisions = null,
   healthScore,
   openFailures,
-  priorityCount,
   metricsStatus,
   streak,
-  longestOpenMs,
-  longestOpenSeverity,
   allClear,
   allClearDowntimeMs,
   celebrationTrigger,
   personalWins = null,
   memoryPurgeCountdown = null,
-  successRateDisplay = null,
-  onOpenRuns,
-  onOpenRecoveryQueue,
-  onRefreshStatus,
+  operator,
   onOpenMemoryGovernance,
 }: {
+  /** Shown while the decision count is unknown. */
   salutation: string
   subline: string
+  displayName?: string | null
+  /** Decisions waiting on the viewer; null until the inbox read lands or when it fails. */
+  decisions?: readonly NeedsYouItem[] | null
   healthScore: number | null
   openFailures: number
-  priorityCount: number
   metricsStatus: HomeEvidenceStatus
   streak: StreakSummary
-  longestOpenMs?: number | null
-  longestOpenSeverity?: DowntimeSeverity
   allClear?: boolean
   allClearDowntimeMs?: number | null
   celebrationTrigger?: number
   personalWins?: OperatorWins | null
   memoryPurgeCountdown?: string | null
-  successRateDisplay?: string | null
-  onOpenRuns?: () => void
-  onOpenRecoveryQueue?: () => void
-  onRefreshStatus?: () => void
+  /** The Ask Janusly entry point. */
+  operator?: ReactNode
   onOpenMemoryGovernance?: () => void
 }) {
   const { t } = useT()
+  // Only a decision with a deadline can start lapsing, so only then does the hero follow the clock.
+  const now = useNow(Boolean(decisions?.some((item) => item.expiresAt)))
+  const decisionCount = decisions ? decisions.length : null
+  const expiringApprovals = decisions ? countExpiring(decisions, now) : 0
   const hasEvidence = metricsStatus === 'available' && healthScore !== null
   const effectiveAllClear = Boolean(allClear && openFailures === 0 && hasEvidence)
   const showStreak = hasEvidence && streak.current >= 3
@@ -72,19 +70,10 @@ export function RecoveryCenterHero({
       : showStreak
         ? t('recoveryCenter.hero.allClearStreakOnly', { count: streak.current })
         : t('recoveryCenter.hero.allClearFallback')
-  const healthTitle = metricsStatus === 'loading'
-    ? t('common.loading')
-    : metricsStatus === 'stale'
-      ? t('home.health.stale')
-      : metricsStatus === 'unavailable' || (metricsStatus === 'available' && healthScore === null)
-        ? t('home.health.unavailable')
-        : priorityCount > 0 || openFailures > 0
-          ? t('home.health.attention')
-          : !hasEvidence
-            ? t('home.health.empty')
-            : healthScore < 80
-              ? t('home.health.attention')
-              : t('home.health.clear')
+  const counted = decisionCount !== null
+  const title = counted
+    ? t(displayName ? 'home.hero.waiting' : 'home.hero.waitingBare', { count: decisionCount, name: displayName })
+    : salutation
   return (
     <header
       className="we-recovery-center-hero we-home-header"
@@ -94,10 +83,17 @@ export function RecoveryCenterHero({
       data-all-clear={effectiveAllClear ? 'true' : undefined}
     >
       {effectiveAllClear && <CelebrationBurst trigger={celebrationTrigger ?? 0} />}
+      {counted && !effectiveAllClear && (
+        <span
+          className="we-home-header__count we-numeral"
+          data-zero={decisionCount === 0 ? 'true' : undefined}
+          aria-hidden="true"
+          data-testid="home-hero-count"
+        >
+          {decisionCount}
+        </span>
+      )}
       <div className="we-recovery-center-hero__copy">
-        <div className="section-kicker">
-          {effectiveAllClear ? t('recoveryCenter.hero.allClearKicker') : t('sidebar.nav.home.label')}
-        </div>
         {effectiveAllClear ? (
           <div className="we-recovery-center-hero__all-clear" role="status" aria-live="polite">
             <h1 id="recovery-center-hero-title" className="we-recovery-center-hero__greeting" data-testid="recovery-center-greeting">
@@ -109,9 +105,21 @@ export function RecoveryCenterHero({
           </div>
         ) : (
           <>
-            <h1 id="recovery-center-hero-title" className="we-recovery-center-hero__greeting" data-testid="recovery-center-greeting">{salutation}</h1>
-            <p className="we-recovery-center-hero__subline">{subline}</p>
-            {hasEvidence && priorityCount === 0 && personalWins && personalWins.recovered > 0 && (
+            <h1 id="recovery-center-hero-title" className="we-recovery-center-hero__greeting" data-testid="recovery-center-greeting">
+              {counted && <span className="we-sr-only">{decisionCount} </span>}
+              {title}
+            </h1>
+            <p className="we-recovery-center-hero__subline">
+              {expiringApprovals > 0 && (
+                <>
+                  <strong className="we-home-header__expiring" data-testid="home-hero-expiring">
+                    {t('home.hero.expiring', { count: expiringApprovals })}
+                  </strong>{' '}
+                </>
+              )}
+              {subline}
+            </p>
+            {hasEvidence && !decisionCount && personalWins && personalWins.recovered > 0 && (
               <p className="we-recovery-center-hero__wins" data-testid="recovery-center-personal-wins">
                 <Award size={14} aria-hidden="true" />
                 {t('recoveryCenter.hero.personalWins', {
@@ -139,54 +147,13 @@ export function RecoveryCenterHero({
               <strong>{t('recoveryCenter.hero.memoryPurgeTitle')}</strong>
               <span>{memoryPurgeCountdown}</span>
             </div>
-            <Button variant="secondary" type="button"  onClick={onOpenMemoryGovernance}>
+            <Button variant="secondary" type="button" onClick={onOpenMemoryGovernance}>
               {t('recoveryCenter.hero.memoryPurgeCta')}
             </Button>
           </div>
         )}
       </div>
-      <div className="we-home-health-summary" data-testid="home-health-summary">
-        <HealthRing score={hasEvidence ? healthScore : null} />
-        <div>
-          <strong className="we-home-health-summary__title">{healthTitle}</strong>
-          {(metricsStatus === 'unavailable' || metricsStatus === 'stale') && onRefreshStatus && (
-            <Button variant="ghost" size="sm" type="button"  onClick={() => onRefreshStatus()}>
-              {t('common.retry')}
-            </Button>
-          )}
-          {(hasEvidence || openFailures > 0) && (
-            <ul className="we-home-contributors" aria-label={t('home.health.contributors')}>
-              {hasEvidence && successRateDisplay && (
-                <li>
-                  <button type="button" onClick={onOpenRuns} data-testid="home-contributor-success">
-                    <span>{t('home.health.successRate')}</span>
-                    <b>{successRateDisplay}</b>
-                  </button>
-                </li>
-              )}
-              <li>
-                <button type="button" onClick={onOpenRecoveryQueue} data-testid="home-contributor-failures">
-                  <span>{t('recoveryCenter.metric.failures.label')}</span>
-                  <b>{openFailures}</b>
-                </button>
-              </li>
-              {typeof longestOpenMs === 'number' && longestOpenMs >= 0 && openFailures > 0 && (
-                <li>
-                  <button
-                    type="button"
-                    onClick={onOpenRecoveryQueue}
-                    data-severity={longestOpenSeverity ?? 'ok'}
-                    data-testid="recovery-center-longest-downtime"
-                  >
-                    <span>{t('home.health.downtime')}</span>
-                    <b>{formatDowntime(longestOpenMs)}</b>
-                  </button>
-                </li>
-              )}
-            </ul>
-          )}
-        </div>
-      </div>
+      {operator && <div className="we-home-header__actions">{operator}</div>}
     </header>
   )
 }

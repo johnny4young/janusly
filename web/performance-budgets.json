@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 713.2,
+  "artifactGzipKiB": 715.9,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 661.5
+    "maxGzipKiB": 663.9
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -49,11 +49,11 @@
   },
   "routeBudgets": {
     "home": {
-      "maxTransferredKiB": 272,
+      "maxTransferredKiB": 288,
       "maxLongTaskMs": 500
     },
     "homeEs": {
-      "maxTransferredKiB": 277,
+      "maxTransferredKiB": 294,
       "maxLongTaskMs": 500
     },
     "workflowBuilder": {
@@ -73,7 +73,7 @@
       "maxLongTaskMs": 200
     },
     "localeSwitch": {
-      "maxTransferredKiB": 56,
+      "maxTransferredKiB": 58,
       "maxLongTaskMs": 200
     }
   },
@@ -88,8 +88,8 @@
     "AiGuidanceSettingsPanel.js": 1.31,
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,
-    "app-workspace.css": 2.85,
-    "app-workspace.js": 93.82,
+    "app-workspace.css": 3.78,
+    "app-workspace.js": 94.44,
     "AuditLogPanel.css": 0.43,
     "AuditLogPanel.js": 1.64,
     "authoring-contract.js": 1.9,
@@ -104,8 +104,8 @@
     "BudgetSettingsPanel.js": 3.27,
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
-    "catalog-en.js": 47.1,
-    "catalog-es.js": 52.4,
+    "catalog-en.js": 47.21,
+    "catalog-es.js": 52.44,
     "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
@@ -117,6 +117,7 @@
     "FailureClustersCard.js": 2.82,
     "HomeInsights.css": 3.13,
     "HomeInsights.js": 7.57,
+    "HomeWorkingNow.js": 0.88,
     "icons-vendor.js": 6.17,
     "index.css": 25.44,
     "index.js": 0.82,

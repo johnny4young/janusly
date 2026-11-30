@@ -12,7 +12,9 @@ import { ReasoningPanel } from '../components/ReasoningPanel'
 import { RecentAlertsCard } from '../components/RecentAlertsCard'
 import { RecoveryCaseDecision } from '../components/recovery-case/RecoveryCaseDecision'
 import type { RecoveryCaseModel } from '../components/recovery-case/useRecoveryCaseController'
-import { HomeActionWorkspace } from '../components/recovery-center/HomeActionWorkspace'
+import { HomeActNow } from '../components/recovery-center/HomeActNow'
+import { HomeDecisionInbox } from '../components/recovery-center/HomeDecisionInbox'
+import type { NeedsYouItem } from '../lib/api-types.generated'
 import type { RecommendedAction, RecommendedActionSeverity } from '../components/recovery-center/recovery-center-model'
 import { RecoveryCenterTile } from '../components/recovery-center/RecoveryCenterTiles'
 import { PlaybookMatchCard } from '../components/recovery-dialog/PlaybookMatchCard'
@@ -141,6 +143,12 @@ function VitalSigns() {
   )
 }
 
+const inboxItem: NeedsYouItem = {
+  kind: 'tool_approval', id: 'ta-1', runId: 'run-1', nodeId: 'refund', workflowId: 'wf-1', tool: 'http.request',
+  title: 'Refund $49.00', workflowName: 'Customer refunds', requester: { kind: 'agent', id: 'agent:a1', name: 'triage-agent' },
+  since: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 18 * 60_000).toISOString(), onTimeout: 'auto_reject',
+}
+
 export type AccentScreen = { name: string; ready: string; render: () => ReactElement }
 
 export const ACCENT_SCREENS: AccentScreen[] = [
@@ -148,14 +156,23 @@ export const ACCENT_SCREENS: AccentScreen[] = [
     name: 'home-priority',
     ready: 'recovery-center-action-action-danger',
     render: () => (
-      <HomeActionWorkspace
+      <HomeActNow
         actions={(['cobalt', 'warning', 'danger'] as const).map(action)}
-        activeRuns={[]}
-        activeRunCount={0}
         status="available"
         warnings={[]}
         onSelectAction={noop}
-        onOpenRun={noop}
+      />
+    ),
+  },
+  {
+    name: 'home-inbox',
+    ready: 'home-inbox-row-tool_approval:ta-1',
+    render: () => (
+      <HomeDecisionInbox
+        read={{ status: 'ready', inbox: { items: [inboxItem], decidedToday: { since: '2026-01-01T00:00:00Z', byYou: 0, byOthers: 0 } } }}
+        userId="viewer"
+        selectedKey="tool_approval:ta-1"
+        onSelect={noop}
         onOpenActivity={noop}
       />
     ),

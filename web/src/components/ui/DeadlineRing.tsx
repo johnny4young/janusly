@@ -31,6 +31,14 @@ function leftLabel(state: DeadlineState, t: Translate): string {
   return t(state.unit === 'h' ? 'deadline.hoursLeft' : 'deadline.minutesLeft', { count: state.value })
 }
 
+/** The ring's state for a request, emptying over its own window (or the default one without a start). */
+export function requestDeadlineState(deadlineAt: string, startedAt: string | null | undefined, now: number): DeadlineState | null {
+  const deadlineMs = Date.parse(deadlineAt)
+  if (!Number.isFinite(deadlineMs)) return null
+  const startMs = startedAt ? Date.parse(startedAt) : Number.NaN
+  return deadlineState(deadlineMs, now, startMs < deadlineMs ? deadlineMs - startMs : DEFAULT_WINDOW_MS)
+}
+
 /** The time left as the ring reads it ("18 minutes left"); null without a deadline or once it passed. */
 export function deadlineLeftLabel(deadlineAt: string | null | undefined, nowMs: number, t: Translate): string | null {
   const deadlineMs = deadlineAt ? Date.parse(deadlineAt) : Number.NaN
@@ -55,11 +63,8 @@ type DeadlineRingProps = {
 export function DeadlineRing({ deadlineAt, startedAt, now, size = 44, expiredLabel, testId }: DeadlineRingProps) {
   const { t } = useT()
   const sharedNow = useNow(now === undefined)
-  const deadlineMs = Date.parse(deadlineAt)
-  if (!Number.isFinite(deadlineMs)) return null
-  const startMs = startedAt ? Date.parse(startedAt) : Number.NaN
-  const windowMs = startMs < deadlineMs ? deadlineMs - startMs : DEFAULT_WINDOW_MS
-  const state = deadlineState(deadlineMs, now ?? sharedNow, windowMs)
+  const state = requestDeadlineState(deadlineAt, startedAt, now ?? sharedNow)
+  if (!state) return null
   const expired = state.tone === 'expired'
   const label = expired
     ? expiredLabel ?? t('deadline.expired')

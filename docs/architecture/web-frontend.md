@@ -294,9 +294,12 @@ visible inside tables that scroll.
 ## Shell chrome
 
 `ShellSidebar` lists only the four destinations with their ⌘1–⌘4 shortcuts; Home
-shows the number of decisions waiting on the viewer (`GET /v1/needs-you`, read by
-`useNeedsYouCount` for viewers who can open Home) in place of its shortcut, and the
-top bar repeats it as the amber "N need you" chip that opens Home. Recovery is
+shows the number of decisions waiting on the viewer (`GET /v1/needs-you`, read once
+by `useNeedsYou` for viewers who can open Home and shared with Home's inbox) in
+place of its shortcut, and away from Home the top bar repeats it as the amber
+"N need you" chip that opens Home. On Home the sidebar pins a Working now card:
+agent clients that called in the last day (last call, or read-only when no granted
+capability writes; `agents.read`) and the active run count (`runs.read`). Recovery is
 reached from Activity's Recover section. There is no status bar: the operator
 stream, open dead letters and active runs sit in the account menu's footer, and
 `/` opens Quick jump.
@@ -848,7 +851,9 @@ network request. The cold path is what the caps protect: `index.css`, `workflow-
 route budgets in `performance/routes.performance.spec.ts` only ratchet down. The review workspace fix that keeps ordinary AI Studio results and the example registry across unrelated refreshes added a measured 0.3 KiB of reset logic; the artifact and worst-locale caps moved by exactly that (605.9 → 606.3 and 562.0 → 562.1 KiB). In 2026-11 the owner approved moving the artifact, worst-locale and per-chunk caps by each workspace redesign change's measured cost, stated in its pull request. The owner approved one exception for the self-hosted
 Inter Tight face, which every cold load downloads: the Home route budget moved
 250 → 252 KiB and the Spanish Home budget 250 → 257 KiB (measured 251.6 and
-256.9 KiB).
+256.9 KiB). The decision inbox moved the Home route budgets by its measured cost
+the same way, with main already measuring 278.9 / 284.6 / 57.7 KiB on Home, Spanish
+Home and the locale switch: 272 → 288, 277 → 294 and 56 → 58 KiB.
 
 ## Closing failures without recovery
 
@@ -871,19 +876,29 @@ all-clear celebration or promise undo of external effects.
 
 ### Home signals
 
-Home shows what needs a decision now; every trend, breakdown and history lives
-in Reports. The Operator prompt closes the What needs you card, and a Today strip
-sits below it. Today's runs and success come from the loaded run page in the
-operator's timezone, so they read `100+` once a full page is today's and are
-absent without `runs.read`; open failures and pending approvals link to where
-they are acted on. A recurring failure reaches the inbox through the operator
-brief. An AI budget banner renders only once `/billing/budget` reports the
-warning threshold crossed.
+Home is the decision inbox. The hero leads with how many decisions wait on the
+viewer, in Fraunces, and an amber line counts approvals that lapse within 30
+minutes. One list replaces the old priority card and Today strip: filter chips
+(All, Approvals with recovery patches, Agent drafts, Handoffs, Forms) carry their
+counts; "Closing soon" holds every decision with a real deadline, soonest first,
+with its deadline ring, and "No deadline" the rest, oldest first. Each row shows
+the requester's glyph and name (agents and people in mono), what they ask and the
+kind. The selected row has a full outline over a tint; J and K move it while focus
+is inside the list, and the footer totals the day's decisions by the viewer and
+by others since the viewer's local midnight. The selected decision sits beside the
+list with its deadline and one action that opens where it is decided today (the
+run, the recovery case, publish requests or agent sessions); handoffs have no
+answer surface yet. The ranked setup step closes the list. Ranked operator-brief
+work that is not a decision (failure clusters, triage, outcome incidents) stays
+under Act now, without the approvals and patches the inbox already lists, and
+workspace health with its contributors sits below it. Trends, breakdowns and
+history live in Reports. An AI budget banner renders only once `/billing/budget`
+reports the warning threshold crossed.
 
 The Operator panel is a lazy chunk with its own stylesheet, loaded the first time
-the operator asks or opens Suggestions. It is a non-modal side panel: Home stays
-usable behind it, focus moves into it on open, and closing or Escape returns focus
-to the field. A typed question goes to `/ai/explain-workflow` when a draft is
+the operator opens Ask Janusly in the hero. It is a non-modal side panel that holds
+the question field: Home stays usable behind it, the field takes focus on open, and
+closing or Escape returns focus to Ask Janusly. A typed question goes to `/ai/explain-workflow` when a draft is
 loaded, otherwise to `/ai/explain-run` for the most recent open failure. The
 panel cites only the run in the response's `report.summary.runId`. Its action opens
 the recovery case when that run is the failed run Home asked about; workflow
@@ -891,7 +906,7 @@ answers return no run, so they cite nothing and offer only AI Studio. A fallback
 answer always says that no AI provider answered, and shows the report's root
 cause, failed step, error and next action with the full report one click away.
 
-A failure cluster or open failure in What needs you that names a run has an
+A failure cluster or open failure under Act now that names a run has an
 Investigate action. It opens a second lazy, non-modal side panel that reads
 `GET /v1/runs/{runId}/investigation` and shows the same rules-based result as
 Steps, an ordered list of checks with their evidence runs, or Tree, the question
