@@ -31,13 +31,15 @@ export const es: Dictionary = {
   },
   hero: {
     pill: 'Self-hosted · un ejecutable · tu PostgreSQL',
-    title: 'El operador de IA para tus workflows de negocio.',
+    titleBefore: 'El ',
+    titleAccent: 'operador de IA',
+    titleAfter: ' para tus workflows de negocio.',
     lede:
       'Janusly convierte la intención en un workflow revisable, comprueba los resultados de negocio declarados y lleva los fallos a una recuperación gobernada. Completar una ejecución no equivale a verificar su resultado. Un binario en Go, en tu infraestructura.',
     note: 'Imagen Docker o un solo binario. PostgreSQL 18. Sin plano de control que alquilar.',
     statusBadge: '2 abiertos',
-    screenshotAlt: 'Cola de recuperación de Janusly con dos fallos abiertos y uno seleccionado',
-    caption: 'La cola de recuperación: cada paso fallido, agrupado por causa, con la evidencia para una decisión gobernada.',
+    screenshotAlt: 'Inicio de Janusly: salud del espacio de trabajo, los fallos que esperan una decisión y la siguiente acción',
+    caption: 'Inicio, sobre una organización de ejemplo: salud, lo que te necesita y la siguiente acción, calculados desde tus ejecuciones.',
   },
   trust: {
     ariaLabel: 'Datos de la plataforma',
@@ -96,11 +98,11 @@ export const es: Dictionary = {
         caption: 'Un brief de intención compilado desde una frase, las capacidades a las que se enlaza y una propuesta que lees antes de que sea un borrador.',
         alt: 'AI Studio de Janusly: un brief compilado y una propuesta de workflow',
       },
-      home: {
-        route: '#/home',
-        title: 'Inicio',
-        caption: 'La página de entrada del operador: postura del resultado, la caída más larga todavía contando y la siguiente acción, calculadas desde tus ejecuciones.',
-        alt: 'Inicio de Janusly: el Recovery Center con anillo de salud y siguientes acciones',
+      activity: {
+        route: '#/runs',
+        title: 'Actividad',
+        caption: 'Ejecuciones y recuperaciones en una sola línea de tiempo, cada una con su estado y la siguiente acción.',
+        alt: 'Actividad de Janusly: ejecuciones y casos de recuperación en una tabla cronológica',
       },
     },
   },

@@ -11,56 +11,75 @@ const copy = t(locale);
 ---
 
 <section class="hero">
-  <div class="hero-glow" aria-hidden="true"></div>
-  <div class="container hero-grid">
-    <div class="hero-copy">
-      <span class="pill">
-        <Icon name="lucide:check" class="pill-icon" aria-hidden="true" />
-        {copy.hero.pill}
-      </span>
-      <h1>{copy.hero.title}</h1>
-      <p class="lede">{copy.hero.lede}</p>
-      <div class="hero-actions">
-        <a href="#access" class="btn btn-primary">
-          <span>{copy.common.requestAccess}</span>
-          <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
-        </a>
-        <a href="#product" class="btn">{copy.common.seeRecoveryCenter}</a>
-      </div>
-      <p class="hero-note">{copy.hero.note}</p>
+  <div class="hero-aurora" aria-hidden="true">
+    <span class="blob blob-a"></span>
+    <span class="blob blob-b"></span>
+    <span class="blob blob-c"></span>
+  </div>
+  <div class="hero-lines" aria-hidden="true"></div>
+
+  <div class="container hero-copy">
+    <span class="pill">
+      <span class="pill-dot" aria-hidden="true"></span>
+      {copy.hero.pill}
+    </span>
+    <h1>
+      {copy.hero.titleBefore}<span class="accent">{copy.hero.titleAccent}</span>{copy.hero.titleAfter}
+    </h1>
+    <p class="hero-lede">{copy.hero.lede}</p>
+    <div class="hero-actions">
+      <a href="#access" class="btn btn-primary hero-primary">
+        <span>{copy.common.requestAccess}</span>
+        <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+      </a>
+      <a href="#product" class="btn btn-night">{copy.common.seeRecoveryCenter}</a>
     </div>
-    <figure class="hero-visual">
-      <div class="frame-halo" aria-hidden="true"></div>
-      <div class="card frame">
+    <p class="mono hero-note">{copy.hero.note}</p>
+  </div>
+
+  <div class="container hero-stage">
+    <div class="stage-glow" aria-hidden="true"></div>
+    <figure class="stage">
+      <div class="frame">
         <div class="frame-bar">
           <span class="frame-dots" aria-hidden="true">
             <span class="dot dot-r"></span>
             <span class="dot dot-y"></span>
             <span class="dot dot-g"></span>
           </span>
-          <span class="mono frame-url">janusly.local/#/runs/dlq</span>
+          <span class="mono frame-url">janusly.local/#/home</span>
           <span class="frame-status">
             <span class="status-dot" aria-hidden="true"></span>
             {copy.hero.statusBadge}
           </span>
         </div>
-        <div class="frame-shot">
-          <picture>
-            <source
-              type="image/webp"
-              srcset="/screens/recovery-queue-440.webp 440w, /screens/recovery-queue-790.webp 790w"
-              sizes="(max-width: 960px) calc(100vw - 2.5rem), 624px"
-            />
-            <img
-              src="/screens/recovery-queue.jpg"
-              alt={copy.hero.screenshotAlt}
-              width="790"
-              height="880"
-              loading="eager"
-              fetchpriority="high"
-            />
-          </picture>
-        </div>
+        <picture>
+          <source
+            type="image/webp"
+            srcset="/screens/home-640.webp 640w, /screens/home-1200.webp 1200w, /screens/home-2400.webp 2400w"
+            sizes="(max-width: 1240px) calc(100vw - 2.5rem), 1180px"
+          />
+          <img
+            src="/screens/home.jpg"
+            alt={copy.hero.screenshotAlt}
+            width="2400"
+            height="1500"
+            loading="eager"
+            fetchpriority="high"
+          />
+        </picture>
+      </div>
+      <div class="float float-failure" aria-hidden="true">
+        <picture>
+          <source type="image/webp" srcset="/screens/detail-failure-640.webp 640w, /screens/detail-failure-1280.webp 1280w" sizes="400px" />
+          <img src="/screens/detail-failure.jpg" alt="" width="1280" height="516" loading="eager" />
+        </picture>
+      </div>
+      <div class="float float-proposal" aria-hidden="true">
+        <picture>
+          <source type="image/webp" srcset="/screens/detail-proposal-960.webp 960w, /screens/detail-proposal-1920.webp 1920w" sizes="720px" />
+          <img src="/screens/detail-proposal.jpg" alt="" width="1920" height="280" loading="eager" />
+        </picture>
       </div>
       <figcaption>{copy.hero.caption}</figcaption>
     </figure>
@@ -71,104 +90,227 @@ const copy = t(locale);
   @keyframes heroRise {
     from {
       opacity: 0;
-      transform: translateY(10px);
+      transform: translateY(18px);
     }
     to {
       opacity: 1;
       transform: translateY(0);
     }
   }
+  @keyframes stageIn {
+    from {
+      opacity: 0;
+      transform: perspective(2200px) rotateX(16deg) translateY(48px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: perspective(2200px) rotateX(0deg) translateY(0) scale(1);
+    }
+  }
+  @keyframes drift {
+    from {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    to {
+      transform: translate3d(4%, 6%, 0) scale(1.12);
+    }
+  }
+  @keyframes bob {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(-10px);
+    }
+  }
+  @keyframes pulse {
+    0% {
+      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55);
+    }
+    100% {
+      box-shadow: 0 0 0 9px rgba(52, 211, 153, 0);
+    }
+  }
+
+  /* Slides under the sticky header so the aurora reads as one surface. */
   .hero {
     position: relative;
+    isolation: isolate;
     overflow: hidden;
-    padding: clamp(2.5rem, 5.5vw, 5rem) 0 clamp(2.25rem, 4.5vw, 4rem);
-    background: linear-gradient(180deg, #ffffff 0%, var(--color-bg) 100%);
+    margin-top: -73px;
+    padding: calc(73px + clamp(3rem, 7vw, 6.5rem)) 0 clamp(2.5rem, 5vw, 4.5rem);
+    background: linear-gradient(180deg, var(--color-night-deep) 0%, #0a1230 62%, var(--color-night-deep) 100%);
+    color: #ffffff;
   }
-  .hero-glow {
+  .hero-aurora {
     position: absolute;
     inset: 0;
-    background:
-      radial-gradient(58% 54% at 78% 28%, rgba(6, 182, 212, 0.14) 0%, rgba(6, 182, 212, 0) 70%),
-      radial-gradient(52% 48% at 18% 16%, rgba(36, 91, 255, 0.11) 0%, rgba(36, 91, 255, 0) 70%);
+    z-index: -2;
     pointer-events: none;
   }
-  .hero-grid {
-    position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
-    gap: clamp(2rem, 4.5vw, 4rem);
-    align-items: center;
+  .blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(90px);
+    will-change: transform;
+    animation: drift 16s ease-in-out infinite alternate;
   }
+  .blob-a {
+    top: -18%;
+    left: 8%;
+    width: 46vw;
+    height: 46vw;
+    max-width: 720px;
+    max-height: 720px;
+    background: rgba(36, 91, 255, 0.5);
+  }
+  .blob-b {
+    top: 4%;
+    right: 2%;
+    width: 38vw;
+    height: 38vw;
+    max-width: 600px;
+    max-height: 600px;
+    background: rgba(6, 182, 212, 0.34);
+    animation-duration: 21s;
+    animation-direction: alternate-reverse;
+  }
+  .blob-c {
+    top: 46%;
+    left: 30%;
+    width: 44vw;
+    height: 30vw;
+    max-width: 760px;
+    max-height: 480px;
+    background: rgba(79, 70, 229, 0.3);
+    animation-duration: 26s;
+  }
+  .hero-lines {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+    background-size: 64px 64px;
+    background-position: center top;
+    mask-image: radial-gradient(70% 62% at 50% 28%, #000 0%, transparent 100%);
+    -webkit-mask-image: radial-gradient(70% 62% at 50% 28%, #000 0%, transparent 100%);
+    pointer-events: none;
+  }
+
   .hero-copy {
     display: flex;
     flex-direction: column;
-    gap: 1.375rem;
-    animation: heroRise 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    align-items: center;
+    gap: 1.5rem;
+    text-align: center;
   }
+  .hero-copy > * {
+    animation: heroRise 640ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .hero-copy > :nth-child(2) { animation-delay: 60ms; }
+  .hero-copy > :nth-child(3) { animation-delay: 120ms; }
+  .hero-copy > :nth-child(4) { animation-delay: 180ms; }
+  .hero-copy > :nth-child(5) { animation-delay: 240ms; }
+
   .pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    align-self: flex-start;
-    padding: 0.375rem 0.875rem;
+    gap: 0.625rem;
+    padding: 0.4375rem 1rem;
     border-radius: var(--radius-pill);
-    border: 1px solid color-mix(in srgb, var(--color-primary) 18%, var(--color-border));
-    background: rgba(255, 255, 255, 0.92);
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(8px);
     font-size: 0.8125rem;
     font-weight: 600;
-    color: var(--color-ink-soft);
+    color: #e2e8f0;
   }
-  .pill-icon {
-    width: 15px;
-    height: 15px;
-    color: var(--color-success);
+  .pill-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #34d399;
+    animation: pulse 1.8s ease-out infinite;
     flex-shrink: 0;
   }
   h1 {
+    max-width: 17ch;
     font-size: var(--text-display);
-    line-height: 1.02;
-    letter-spacing: var(--tracking-display);
+    line-height: 0.98;
+    letter-spacing: -0.045em;
+    word-spacing: 0.08em;
     font-weight: 800;
   }
-  .hero-copy .lede {
-    max-width: 36rem;
+  .accent {
+    background: linear-gradient(100deg, #7ea6ff 0%, #38bdf8 45%, #67e8f9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    /* Keeps descenders inside the clipped gradient box. */
+    padding-bottom: 0.08em;
+  }
+  .hero-lede {
+    max-width: 44rem;
+    font-size: var(--text-lede);
+    line-height: 1.55;
+    color: var(--color-night-text);
   }
   .hero-actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    justify-content: center;
     gap: 0.75rem;
-    padding-top: 0.25rem;
+    padding-top: 0.375rem;
+  }
+  .hero-actions .btn {
+    min-height: 50px;
+    padding: 0 1.5rem;
+    border-radius: 10px;
+  }
+  .hero-primary {
+    box-shadow:
+      0 0 0 1px rgba(126, 166, 255, 0.5),
+      0 12px 40px rgba(36, 91, 255, 0.6);
+  }
+  .hero-primary:hover {
+    box-shadow:
+      0 0 0 1px rgba(126, 166, 255, 0.7),
+      0 16px 48px rgba(36, 91, 255, 0.75);
   }
   .hero-note {
-    font-size: var(--text-small);
-    color: var(--color-muted);
+    font-size: 0.8125rem;
+    color: var(--color-night-muted);
   }
-  .hero-visual {
+
+  .hero-stage {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 0.875rem;
-    margin: 0;
-    animation: heroRise 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 70ms both;
+    max-width: 1180px;
+    margin-top: clamp(2.75rem, 6vw, 5rem);
   }
-  .frame-halo {
+  .stage-glow {
     position: absolute;
-    inset: -14px -10px 18px;
-    border-radius: 26px;
-    background: linear-gradient(135deg, rgba(36, 91, 255, 0.16), rgba(6, 182, 212, 0.14));
-    filter: blur(24px);
-    opacity: 0.75;
-    pointer-events: none;
+    inset: 6% 4% 10%;
+    z-index: -1;
+    background: linear-gradient(120deg, rgba(36, 91, 255, 0.75), rgba(34, 211, 238, 0.6));
+    filter: blur(80px);
+    opacity: 0.6;
+  }
+  .stage {
+    position: relative;
+    margin: 0;
+    transform-origin: 50% 0%;
+    animation: stageIn 1000ms cubic-bezier(0.16, 0.84, 0.24, 1) 200ms both;
   }
   .frame {
-    position: relative;
     overflow: hidden;
-    border-color: color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+    border-radius: 16px;
+    border: 1px solid rgba(165, 190, 255, 0.4);
+    background: #ffffff;
     box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.06),
-      0 22px 48px -12px rgba(15, 23, 42, 0.16);
+      0 0 0 6px rgba(148, 163, 184, 0.09),
+      0 50px 110px -20px rgba(2, 6, 23, 0.9);
   }
   .frame-bar {
     display: flex;
@@ -177,8 +319,8 @@ const copy = t(locale);
     gap: 0.75rem;
     height: 42px;
     padding: 0 0.875rem;
-    border-bottom: 1px solid var(--color-border);
-    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    background: #0b1228;
   }
   .frame-dots {
     display: inline-flex;
@@ -189,14 +331,14 @@ const copy = t(locale);
   .dot {
     width: 10px;
     height: 10px;
-    border-radius: var(--radius-pill);
+    border-radius: 50%;
   }
-  .dot-r { background: #fca5a5; }
-  .dot-y { background: #fcd34d; }
-  .dot-g { background: #6ee7b7; }
+  .dot-r { background: #f87171; }
+  .dot-y { background: #fbbf24; }
+  .dot-g { background: #34d399; }
   .frame-url {
     font-size: var(--text-xs);
-    color: var(--color-muted);
+    color: var(--color-night-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -207,9 +349,9 @@ const copy = t(locale);
     gap: 0.375rem;
     padding: 0.2rem 0.55rem;
     border-radius: var(--radius-pill);
-    background: #fef2f2;
-    border: 1px solid #fecaca;
-    color: #b91c1c;
+    background: rgba(239, 68, 68, 0.16);
+    border: 1px solid rgba(248, 113, 113, 0.5);
+    color: #fecaca;
     font-size: 0.75rem;
     font-weight: 700;
     flex-shrink: 0;
@@ -217,42 +359,84 @@ const copy = t(locale);
   .status-dot {
     width: 6px;
     height: 6px;
-    border-radius: var(--radius-pill);
-    background: #ef4444;
+    border-radius: 50%;
+    background: #f87171;
   }
-  .frame-shot {
-    aspect-ratio: 790 / 565;
-    max-height: 455px;
+  .frame picture,
+  .frame img {
     width: 100%;
+    height: auto;
+  }
+
+  .float {
+    position: absolute;
     overflow: hidden;
+    border-radius: 14px;
+    border: 1px solid rgba(165, 190, 255, 0.55);
     background: #ffffff;
+    box-shadow:
+      0 0 0 5px rgba(36, 91, 255, 0.14),
+      0 30px 70px -12px rgba(2, 6, 23, 0.75);
+    animation: bob 5.5s ease-in-out infinite alternate;
   }
-  .frame-shot picture,
-  .frame-shot img {
+  .float img {
     width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: top center;
+    height: auto;
+  }
+  .float-proposal img {
+    width: 720px;
+    max-width: none;
+  }
+  .float-failure {
+    left: -64px;
+    bottom: 9%;
+    width: 400px;
+  }
+  .float-proposal {
+    right: -76px;
+    top: 41%;
+    width: 430px;
+    animation-duration: 7s;
+    animation-direction: alternate-reverse;
   }
   figcaption {
-    position: relative;
+    margin-top: 1.5rem;
     text-align: center;
-    font-size: 0.8125rem;
-    line-height: 1.45;
-    color: var(--color-muted);
+    font-size: var(--text-small);
+    line-height: 1.5;
+    color: var(--color-night-muted);
   }
-  @media (max-width: 960px) {
-    .hero-grid {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 2.25rem;
+
+  @media (max-width: 1360px) {
+    .float-failure {
+      left: -20px;
+      width: 340px;
     }
-    .frame-shot {
-      max-height: 540px;
+    .float-proposal {
+      right: -20px;
+      width: 380px;
+    }
+  }
+  @media (max-width: 900px) {
+    .float {
+      display: none;
+    }
+    .blob {
+      filter: blur(60px);
     }
   }
   @media (max-width: 560px) {
+    .hero-actions {
+      width: 100%;
+    }
     .hero-actions .btn {
       flex: 1 1 100%;
+    }
+    .frame {
+      border-radius: 12px;
+    }
+    .frame-bar {
+      height: 36px;
     }
   }
 </style>

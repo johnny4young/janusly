@@ -27,12 +27,12 @@ const screens = [
     ...p.screens.studio,
   },
   {
-    key: 'home',
-    src: '/screens/home.jpg',
-    fullSrc: '/screens/home-1440.webp',
-    srcset: '/screens/home-480.webp 480w, /screens/home-720.webp 720w, /screens/home-1440.webp 1440w',
+    key: 'activity',
+    src: '/screens/activity.jpg',
+    fullSrc: '/screens/activity-1440.webp',
+    srcset: '/screens/activity-480.webp 480w, /screens/activity-720.webp 720w, /screens/activity-1440.webp 1440w',
     sizes: '(max-width: 900px) calc(100vw - 2.5rem), 644px',
-    ...p.screens.home,
+    ...p.screens.activity,
   },
 ];
 ---
@@ -40,7 +40,7 @@ const screens = [
 <section id="product" class="section tour">
   <div class="tour-glow" aria-hidden="true"></div>
   <div class="container tour-inner">
-    <div class="section-head">
+    <div class="section-head" data-reveal>
       <span class="kicker kicker-night">{p.kicker}</span>
       <h2 class="h2 h2-night">{p.title}</h2>
       <p class="lede lede-night">{p.lede}</p>
@@ -49,7 +49,7 @@ const screens = [
     <div class="screens">
       {
         screens.map((screen, index) => (
-          <figure class:list={['screen', index === 0 && 'is-lead']}>
+          <figure class:list={['screen', index === 0 && 'is-lead']} data-reveal style={`--reveal-delay: ${index === 2 ? 90 : 0}ms`}>
             <div class="screen-frame">
               <button
                 type="button"
@@ -116,16 +116,23 @@ const screens = [
   .tour {
     position: relative;
     overflow: hidden;
-    background: var(--color-night);
+    background: var(--color-night-deep);
     color: #ffffff;
   }
   .tour-glow {
     position: absolute;
     inset: 0;
     background:
-      radial-gradient(56% 42% at 82% 10%, rgba(36, 91, 255, 0.22) 0%, rgba(36, 91, 255, 0) 70%),
-      radial-gradient(48% 40% at 14% 72%, rgba(6, 182, 212, 0.14) 0%, rgba(6, 182, 212, 0) 70%);
+      radial-gradient(50% 34% at 50% 30%, rgba(36, 91, 255, 0.42) 0%, rgba(36, 91, 255, 0) 70%),
+      radial-gradient(40% 30% at 88% 6%, rgba(6, 182, 212, 0.3) 0%, rgba(6, 182, 212, 0) 70%),
+      radial-gradient(44% 34% at 8% 82%, rgba(79, 70, 229, 0.3) 0%, rgba(79, 70, 229, 0) 70%);
     pointer-events: none;
+  }
+  .tour .section-head {
+    align-items: center;
+    max-width: 52rem;
+    margin-inline: auto;
+    text-align: center;
   }
   .tour-inner {
     position: relative;
@@ -155,6 +162,13 @@ const screens = [
   }
   .screen.is-lead {
     grid-column: 1 / -1;
+  }
+  .screen.is-lead .screen-frame {
+    border-color: rgba(126, 166, 255, 0.55);
+    box-shadow:
+      0 0 0 6px rgba(148, 163, 184, 0.08),
+      0 0 120px -10px rgba(36, 91, 255, 0.6),
+      0 40px 90px -20px rgba(0, 0, 0, 0.7);
   }
   .screen-frame {
     overflow: hidden;

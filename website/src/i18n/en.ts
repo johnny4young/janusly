@@ -29,13 +29,15 @@ export const en = {
   },
   hero: {
     pill: 'Self-hosted · one executable · your PostgreSQL',
-    title: 'The AI operator for your business workflows.',
+    titleBefore: 'The ',
+    titleAccent: 'AI operator',
+    titleAfter: ' for your business workflows.',
     lede:
       'Janusly turns intent into a reviewable workflow, checks declared business outcomes, and brings failures into governed recovery. Technical completion is not the same as a verified result. One Go binary, on your infrastructure.',
     note: 'Docker image or a single binary. PostgreSQL 18. No control plane to rent.',
     statusBadge: '2 open',
-    screenshotAlt: 'Janusly Recovery queue with two open failures and one selected',
-    caption: 'The Recovery queue: every failed step, clustered by cause, with the evidence for a governed decision.',
+    screenshotAlt: 'Janusly Home: workspace health, the failures that need a decision and the next action',
+    caption: 'Home, over a seeded organization: health, what needs you and the next action, computed from your runs.',
   },
   trust: {
     ariaLabel: 'Platform facts',
@@ -94,11 +96,11 @@ export const en = {
         caption: 'An intent brief compiled from a sentence, the capabilities it binds to, and a proposal you read before it becomes a draft.',
         alt: 'Janusly AI Studio: a compiled intent brief and a workflow proposal',
       },
-      home: {
-        route: '#/home',
-        title: 'Home',
-        caption: 'The operator landing: outcome posture, the longest downtime still counting, and the next action, computed from your runs.',
-        alt: 'Janusly Home: the Recovery Center landing with health ring and next actions',
+      activity: {
+        route: '#/runs',
+        title: 'Activity',
+        caption: 'Runs and recoveries in one timeline, each with its status and the next action.',
+        alt: 'Janusly Activity: runs and recovery cases in one chronological table',
       },
     },
   },

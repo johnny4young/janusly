@@ -29,6 +29,12 @@ test.describe('marketing screens', () => {
     await page.screenshot({ path: join(OUT!, `${name}.png`), fullPage: false })
   }
 
+  // Detail crops for the site's feature cards, in viewport CSS pixels.
+  type Clip = { x: number; y: number; width: number; height: number }
+  async function captureDetail(page: Page, name: string, clip: Clip) {
+    await page.screenshot({ path: join(OUT!, `${name}.png`), clip })
+  }
+
   test('recovery center with the seeded failure cluster', async ({ page }) => {
     await page.goto('/')
     await page.locator('.app-shell').waitFor({ state: 'visible' })
@@ -41,6 +47,7 @@ test.describe('marketing screens', () => {
     await openRecoveryAutomation(page)
     await expect(page.getByTestId('recovery-automation')).toBeVisible()
     await capture(page, 'recovery-center')
+    await captureDetail(page, 'detail-failure', { x: 724, y: 333, width: 640, height: 258 })
   })
 
   test('ai studio with a compiled brief and a proposal', async ({ page }) => {
@@ -91,6 +98,7 @@ test.describe('marketing screens', () => {
     await page.locator('.workspace-panel').first().evaluate((panel) => panel.scrollTo({ top: 0 }))
     await page.waitForTimeout(600)
     await capture(page, 'ai-studio')
+    await captureDetail(page, 'detail-proposal', { x: 40, y: 405, width: 960, height: 140 })
   })
 
   test('home recovery center over the seeded organization', async ({ page }) => {
@@ -99,5 +107,22 @@ test.describe('marketing screens', () => {
     await page.getByRole('button', { name: /Open recovery queue/ }).waitFor({ state: 'visible' })
     await page.waitForLoadState('networkidle')
     await capture(page, 'home')
+  })
+
+  test('activity timeline over the seeded runs', async ({ page }) => {
+    await page.goto('/#/runs')
+    await page.locator('.app-shell').waitFor({ state: 'visible' })
+    await page.getByText('Recent activity').waitFor({ state: 'visible' })
+    await page.waitForLoadState('networkidle')
+    await capture(page, 'activity')
+    await captureDetail(page, 'detail-activity', { x: 257, y: 365, width: 900, height: 330 })
+  })
+
+  test('workflow list with health per workflow', async ({ page }) => {
+    await page.goto('/#/workflows')
+    await page.locator('[data-testid^="workflows-row-"]').first().waitFor({ state: 'visible' })
+    await page.waitForLoadState('networkidle')
+    await page.waitForTimeout(400)
+    await captureDetail(page, 'detail-workflows', { x: 272, y: 281, width: 900, height: 270 })
   })
 })
