@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Decide from Home. The decision beside the inbox asks its question with the
+  deadline and what happens when it passes. A tool approval shows the exact call
+  with its digest and hidden values, what the agent did first, who can decide
+  and who cannot, what a denial does, and the earlier decisions on that step and
+  how the run got here. Approve, Deny and Open the run work from the keyboard
+  (A, D, O); the first decision wins and the pane names who took it. Agent
+  gates and approval steps are decided in place, forms open their form, agent
+  drafts show their full review, and Janusly AI's questions take an answer
+  right there.
+
 - Home is a decision inbox. It leads with how many decisions wait on you and
   which approvals expire in under 30 minutes, then lists them in one place:
   filters for Approvals, Agent drafts, Handoffs and Forms with their counts,

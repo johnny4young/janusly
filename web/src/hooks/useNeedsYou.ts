@@ -5,7 +5,7 @@ import type { NeedsYou } from '../lib/api-types.generated'
 import { PLATFORM_TAG, useResourceRefresh } from '../lib/query-cache'
 import { useWorkflowStore } from '../store'
 
-const NEEDS_YOU_TAGS = [PLATFORM_TAG, 'runs', 'recovery', 'workflows', 'agent-clients'] as const
+export const NEEDS_YOU_TAGS = [PLATFORM_TAG, 'runs', 'recovery', 'workflows', 'agent-clients'] as const
 const REFRESH_MS = 60_000
 
 export type NeedsYouRead =

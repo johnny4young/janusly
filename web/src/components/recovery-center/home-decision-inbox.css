@@ -40,6 +40,15 @@
 
 .we-home-grid__main > .we-home-inbox { flex: 1; }
 
+/* The decision pane, or its placeholder while it loads, fills the column. */
+.we-home-grid__decision {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.we-home-grid__decision > .we-card { flex: 1; }
+
 /* Inbox ---------------------------------------------------------------- */
 
 .we-card.we-home-inbox {
@@ -287,79 +296,6 @@
 
 /* Selected decision ------------------------------------------------------ */
 
-.we-card.we-home-preview {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 18px;
-  padding: 24px 28px;
-  border-radius: 14px;
-}
-
-.we-home-preview__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px 24px;
-}
-
-.we-home-preview__head > div:first-child { min-width: 0; flex: 1 1 280px; }
-
-.we-home-preview__kind {
-  margin: 0 0 6px;
-  color: var(--we-ink-soft);
-  font-size: 14px;
-}
-
-.we-home-preview__kind::first-letter { text-transform: uppercase; }
-
-.we-home-preview h2 {
-  margin: 0;
-  color: var(--we-ink);
-  font-size: clamp(24px, 2.4vw, 32px);
-  font-weight: 750;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-}
-
-.we-home-preview__deadline {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.we-home-preview__deadline p {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--we-ink-soft);
-}
-
-.we-home-preview__deadline strong {
-  color: var(--we-warning-text);
-  font-size: 15px;
-}
-
-.we-home-preview__ask {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0;
-  color: var(--we-ink);
-  font-size: 16px;
-  line-height: 1.45;
-}
-
-.we-home-preview__ask .ui-actor-glyph { margin-top: 2px; }
-
-.we-home-preview__actions {
-  display: flex;
-  margin-top: auto;
-}
-
 /* Working now (shell sidebar on Home) ------------------------------------ */
 
 .we-home-working {
@@ -455,8 +391,6 @@
   }
   .we-home-inbox__clear { grid-template-columns: auto minmax(0, 1fr); }
   .we-home-inbox__clear .ui-button { grid-column: 1 / -1; justify-content: center; }
-  .we-card.we-home-preview { padding: 20px; }
-  .we-home-preview__actions .ui-button { width: 100%; justify-content: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {

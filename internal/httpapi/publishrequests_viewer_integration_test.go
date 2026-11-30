@@ -241,4 +241,8 @@ func TestPublishRequestEffectsKeepStepsApartFromOutputs(t *testing.T) {
 	if !strings.Contains(effects, `"kind":"step","nodeId":"/outputs"`) || !strings.Contains(effects, `"writes":true`) || strings.Contains(effects, `"kind":"outputs"`) {
 		t.Fatalf("a step must never read as outputs: %s", effects)
 	}
+	// A step that uses no credential still answers a list, as the contract requires.
+	if strings.Contains(effects, `"credentials":null`) || !strings.Contains(effects, `"credentials":[]`) {
+		t.Fatalf("credentials must be a list: %s", effects)
+	}
 }

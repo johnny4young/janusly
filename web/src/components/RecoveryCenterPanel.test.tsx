@@ -65,6 +65,7 @@ const baseProps = {
   onOpenRecoveryCase: vi.fn(),
   onOpenRun: vi.fn(),
   onOpenRecoveryQueue: vi.fn(),
+  draftReview: { canReadMembers: false, onOpenWorkflow: vi.fn(), onOpenWorkflowVersion: vi.fn(async () => false) },
 }
 
 const baseMetrics = {
@@ -1020,6 +1021,8 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
       )
       if (path === '/recovery/metrics') return baseMetrics
       if (path === '/dlq/clusters') return baseClusters
+      // The detail's own read; failing it leaves the way to the run.
+      if (path.startsWith('/v1/needs-you/tool-approvals/')) throw new Error('offline')
       throw new Error(`unexpected fetch: ${path}`)
     })
 
@@ -1032,13 +1035,13 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
       expect(screen.queryByTestId('recovery-center-action-resolve_approvals')).toBeNull()
       expect(screen.queryByTestId('recovery-center-action-review_case')).toBeNull()
 
-      expect(screen.getByTestId('home-decision-preview')).toHaveTextContent('Refund $49.00')
-      fireEvent.click(screen.getByTestId('home-preview-open'))
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Approve Refund $49.00?')
+      fireEvent.click(screen.getByTestId('home-detail-open'))
       expect(baseProps.onOpenRun).toHaveBeenCalledWith('run-1', 'runs')
 
       fireEvent.click(screen.getByTestId('home-inbox-row-recovery_patch:case-1'))
-      expect(screen.getByTestId('home-decision-preview')).toHaveTextContent('Post the invoice')
-      fireEvent.click(screen.getByTestId('home-preview-open'))
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Post the invoice')
+      fireEvent.click(screen.getByTestId('home-detail-open'))
       expect(baseProps.onOpenRecoveryCase).toHaveBeenCalledWith('case-1')
     })
 

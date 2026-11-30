@@ -560,7 +560,8 @@ without `members.read` or in an organization without member rows), the `excluded
 (`error_path` when the step has an on-error edge, else `run_fails`; a denial
 is never retried), the latest 20 steps the run finished before the request
 with their tool and whether it writes, and the approved and denied counts
-for the same step across the workflow's last 200 runs. All of these are in
+for the same step across the workflow's last 200 runs with the latest five of
+those decisions (who, when, which run) in `earlierDecisions.recent`. All of these are in
 the versioned contract (`/v1/runs/{runId}/map`, `/v1/needs-you`,
 `/v1/needs-you/tool-approvals/{approvalId}`, `/v1/handoffs/{handoffId}`). A lane step carries only its type, time and the string or
 integer fields `tool`, `status`, `agent` (a crew agent's `name`) and

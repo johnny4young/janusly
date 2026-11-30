@@ -5955,11 +5955,43 @@
               "denied": {
                 "minimum": 0,
                 "type": "integer"
+              },
+              "recent": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "decidedAt": {
+                      "type": "string"
+                    },
+                    "decidedBy": {
+                      "$ref": "#/components/schemas/DecisionActor"
+                    },
+                    "runId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "approved",
+                        "denied"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "runId",
+                    "status",
+                    "decidedBy",
+                    "decidedAt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               }
             },
             "required": [
               "approved",
-              "denied"
+              "denied",
+              "recent"
             ],
             "type": "object"
           },

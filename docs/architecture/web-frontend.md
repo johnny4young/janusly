@@ -853,7 +853,11 @@ Inter Tight face, which every cold load downloads: the Home route budget moved
 250 → 252 KiB and the Spanish Home budget 250 → 257 KiB (measured 251.6 and
 256.9 KiB). The decision inbox moved the Home route budgets by its measured cost
 the same way, with main already measuring 278.9 / 284.6 / 57.7 KiB on Home, Spanish
-Home and the locale switch: 272 → 288, 277 → 294 and 56 → 58 KiB.
+Home and the locale switch: 272 → 288, 277 → 294 and 56 → 58 KiB. The decision pane
+loads only once the inbox has a decision and moved them by its measured cost, with
+main measuring 288.0 / 293.7 / 58.0 KiB: 288 → 302, 294 → 308 and 58 → 59 KiB; the
+artifact and worst-locale caps moved 715.9 → 726.3 and 663.9 → 673.8 KiB, and the eager
+`workflow-workspace` cap by the 100 B its preload map grew (16.5 → 16.6 KiB).
 
 ## Closing failures without recovery
 
@@ -886,9 +890,26 @@ the requester's glyph and name (agents and people in mono), what they ask and th
 kind. The selected row has a full outline over a tint; J and K move it while focus
 is inside the list, and the footer totals the day's decisions by the viewer and
 by others since the viewer's local midnight. The selected decision sits beside the
-list with its deadline and one action that opens where it is decided today (the
-run, the recovery case, publish requests or agent sessions); handoffs have no
-answer surface yet. The ranked setup step closes the list. Ranked operator-brief
+list and is answered there. Its header names the kind, asks the question and shows
+the deadline ring with what the deadline does ("until 10:42, then it is denied",
+from the request's own timeout rule). A tool approval reads
+`GET /v1/needs-you/tool-approvals/{approvalId}` and shows the exact call in mono
+on navy with its digest and masked values (`ExactCall`, shared with the run's
+decision panel and the canvas inspector), the tool calls the run made first, who
+may decide and who may not, what a denial does, and two collapsed disclosures:
+earlier decisions on the step and how the run got here. Approve binds the digest
+of the read that rendered the call; a refused decision re-reads the request so the
+pane names who decided first. Agent gates decide through their session route,
+approval steps resume through `POST /v1/resume`, and recovery patches open their
+case, where the patch is approved against its exact binding. Forms, agent drafts
+and handoffs answer in the pane: the form reads its schema and one-use token from
+`/status` and opens the run-input form, the draft embeds the publish request
+review (`PublishRequestDetail` with `embedded`), and a handoff takes a written
+answer. The form and draft review sit behind `I18nNamespaceGate namespace="workspace"`
+because Home renders with the core catalog only. A, D and O press Approve, Deny
+and Open from anywhere in the inbox (`lib/decision-keys.ts`, shared with the run
+page), never from a field or dialog and only once the decision has been on screen
+for a second. The ranked setup step closes the list. Ranked operator-brief
 work that is not a decision (failure clusters, triage, outcome incidents) stays
 under Act now, without the approvals and patches the inbox already lists, and
 workspace health with its contributors sits below it. Trends, breakdowns and

@@ -278,5 +278,11 @@ var toolApprovalDecision = closedObj(map[string]any{
 		}, "nodeId", "title", "tool", "writes", "status", "finishedAt")),
 		"total": countT(),
 	}, "steps", "total"),
-	"earlierDecisions": closedObj(map[string]any{"approved": countT(), "denied": countT()}, "approved", "denied"),
+	// recent holds the latest five decisions on the same step, newest first.
+	"earlierDecisions": closedObj(map[string]any{
+		"approved": countT(), "denied": countT(),
+		"recent": arr(closedObj(map[string]any{
+			"runId": str(), "status": strEnum([]string{"approved", "denied"}), "decidedBy": decisionActor, "decidedAt": str(),
+		}, "runId", "status", "decidedBy", "decidedAt")),
+	}, "approved", "denied", "recent"),
 }, "approval", "canDecide", "approvers", "excluded", "ifDenied", "priorSteps", "earlierDecisions")

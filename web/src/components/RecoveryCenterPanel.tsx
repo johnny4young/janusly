@@ -83,6 +83,14 @@ export type RecoveryCenterPanelProps = {
   onStartRecoveryDrill?: () => void | Promise<void>
   /** The viewer's decisions, read once by the shell for its count and this inbox. */
   needsYou?: NeedsYouRead
+  /** What an agent draft's review needs to open the workflow, a version or a qualification run. */
+  draftReview: HomeDraftReview
+}
+
+export type HomeDraftReview = {
+  canReadMembers: boolean
+  onOpenWorkflow: (id: string) => void
+  onOpenWorkflowVersion: (workflowId: string, versionId: string, targetTab?: ActiveTab) => Promise<boolean>
 }
 
 type OrgSnapshot<T> = {
@@ -661,7 +669,7 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     metrics, metricsError, metricsLoading, metricsStatus, nowMs,
     onOpenActivity: () => props.onOpenTab('runs'), onOpenMemoryGovernance: openMemoryGovernance,
     needsYou, onOpenRecoveryCase: props.onOpenRecoveryCase, onOpenRecoveryQueue: props.onOpenRecoveryQueue,
-    onOpenRun: (runId: string) => props.onOpenRun(runId, 'runs'), onOpenTab: props.onOpenTab,
+    onOpenRun: (runId: string) => props.onOpenRun(runId, 'runs'), onOpenTab: props.onOpenTab, draftReview: props.draftReview,
     onStartRecoveryDrill: props.onStartRecoveryDrill, openDeadLetters, openFailureCount,
     operatorBriefStatus, operatorBriefWarnings: operatorBrief?.warnings ?? [], operatorWins,
     recoveryClearEligible, showOnboarding, streak, userId: resolvedUserId,

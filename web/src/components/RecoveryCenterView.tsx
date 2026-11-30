@@ -6,16 +6,20 @@ import { RecoveryLabEntry } from './recovery-center/RecoveryCenterEmptyState'
 import { HomeActNow } from './recovery-center/HomeActNow'
 import { HomeBudgetBanner } from './recovery-center/HomeBudgetBanner'
 import { HomeDecisionInbox } from './recovery-center/HomeDecisionInbox'
-import { HomeDecisionPreview } from './recovery-center/HomeDecisionPreview'
 import { HomeHealthSummary } from './recovery-center/HomeHealthSummary'
 import { HomeOperatorField } from './recovery-center/HomeOperatorField'
 import { decisionKey, decisionTarget, firstDecision } from './recovery-center/decision-inbox-model'
 import { downtimeSeverity, type RecommendedAction } from './recovery-center/recovery-center-model'
 import { useT } from '../i18n'
+import { useDecisionKeys } from '../lib/decision-keys'
 import type { NeedsYouItem } from '../lib/api-types.generated'
 import { useWorkflowStore } from '../store'
 import type { RecoveryCenterController } from './RecoveryCenterPanel'
 
+// Loaded once there is a decision to show, so an empty inbox never fetches it.
+const HomeDecisionDetail = lazy(() => import('./recovery-center/HomeDecisionDetail').then((module) => ({
+  default: module.HomeDecisionDetail,
+})))
 const HomeInvestigationPanel = lazy(() => import('./recovery-center/HomeInvestigationPanel').then((module) => ({
   default: module.HomeInvestigationPanel,
 })))
@@ -29,7 +33,7 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
     metrics, metricsError, metricsLoading, metricsStatus, needsYou, nowMs, onOpenActivity,
     onOpenMemoryGovernance, onOpenRecoveryCase, onOpenRecoveryQueue, onOpenRun, onOpenTab, onStartRecoveryDrill,
     openDeadLetters, openFailureCount, operatorBriefStatus, operatorBriefWarnings, operatorWins,
-    recoveryClearEligible, showOnboarding, streak, userId,
+    recoveryClearEligible, showOnboarding, streak, userId, draftReview,
   } = model
   const orgId = useWorkflowStore((state) => state.orgId)
   // Bound to the workspace it was opened in: a switch unmounts it and aborts its read.
@@ -50,6 +54,7 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
   // A decided or vanished pick falls back to the first row, as the list orders them.
   const fallback = useMemo(() => firstDecision(items, 'all'), [items])
   const selected = items.find((item) => decisionKey(item) === picked) ?? fallback
+  const decisionKeys = useDecisionKeys(selected ? decisionKey(selected) : null)
   const openDecision = (item: NeedsYouItem) => {
     const target = decisionTarget(item)
     if (target?.kind === 'run') void onOpenRun(target.runId)
@@ -127,7 +132,8 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
           {secondary}
         </>
       ) : (
-        <div className="we-home-grid">
+        // A, D and O reach the decision pane from anywhere in the inbox, as J and K move the list.
+        <div className="we-home-grid" onKeyDown={decisionKeys.onKeyDown}>
           <div className="we-home-grid__main">
             <HomeDecisionInbox
               key={orgId}
@@ -141,7 +147,18 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
           </div>
           <div className="we-home-grid__side">
             {selected && (
-              <HomeDecisionPreview key={decisionKey(selected)} item={selected} userId={userId} onOpen={openDecision} />
+              <div ref={decisionKeys.paneRef} className="we-home-grid__decision">
+                <Suspense fallback={<div className="we-card" aria-busy="true" />}>
+                  <HomeDecisionDetail
+                  key={decisionKey(selected)}
+                  item={selected}
+                  userId={userId}
+                  onOpen={openDecision}
+                  onOpenRun={onOpenRun}
+                  draftReview={draftReview}
+                  />
+                </Suspense>
+              </div>
             )}
             {secondary}
           </div>
