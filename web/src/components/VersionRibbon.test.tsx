@@ -135,6 +135,22 @@ describe('<VersionRibbon />', () => {
     expect(screen.getByTestId('version-ribbon-draft')).toHaveTextContent('Janusly AI')
   })
 
+  it('keeps your own unsaved edits credited to you while a proposal is drawn', async () => {
+    useWorkflowStore.setState({ workflowDirty: true })
+    renderRibbon()
+    await screen.findByTestId('version-ribbon-draft')
+    act(() => setProposalPreview({ proposal: {} } as WorkflowProposalResponse))
+    expect(screen.getByTestId('version-ribbon-draft')).toHaveTextContent('You')
+  })
+
+  it('forgets the opened version when the workflow changes', async () => {
+    useOpenedVersion.setState({ row: HISTORY[3] })
+    renderRibbon()
+    await screen.findAllByTestId('version-ribbon-chip')
+    act(() => useWorkflowStore.setState({ currentWorkflowId: 'wf_other' }))
+    expect(useOpenedVersion.getState().row).toBeNull()
+  })
+
   it('opens a version on the canvas when its chip is clicked', async () => {
     renderRibbon()
     await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
@@ -157,7 +173,7 @@ describe('<VersionRibbon />', () => {
     renderRibbon()
     await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
     fireEvent.click(screen.getByTestId('version-ribbon-compare'))
-    expect(screen.getByRole('status')).toHaveTextContent('Pick two versions')
+    expect(screen.getByTestId('version-ribbon-compare')).toHaveAttribute('aria-pressed', 'true')
     const [v2, , v4] = screen.getAllByTestId('version-ribbon-chip')
     fireEvent.click(v4)
     fireEvent.click(v2)
@@ -178,6 +194,40 @@ describe('<VersionRibbon />', () => {
     fireEvent.click(screen.getByTestId('version-ribbon-draft'))
     fireEvent.click(screen.getAllByTestId('version-ribbon-chip')[1])
     expect(await screen.findByTestId('canvas-compare-stub')).toHaveTextContent('draft 3')
+  })
+
+  it('ends a draft comparison once the draft is saved, so the next edit does not reopen it', async () => {
+    useWorkflowStore.setState({ workflowDirty: true })
+    renderRibbon()
+    await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
+    fireEvent.click(screen.getByTestId('version-ribbon-compare'))
+    fireEvent.click(screen.getByTestId('version-ribbon-draft'))
+    fireEvent.click(screen.getAllByTestId('version-ribbon-chip')[1])
+    await screen.findByTestId('canvas-compare-stub')
+    act(() => useWorkflowStore.setState({ workflowDirty: false }))
+    expect(screen.queryByTestId('canvas-compare-stub')).toBeNull()
+    expect(useCanvasCompareOwner.getState().owner).toBeNull()
+    act(() => useWorkflowStore.setState({ workflowDirty: true }))
+    expect(screen.queryByTestId('canvas-compare-stub')).toBeNull()
+    expect(screen.getByTestId('version-ribbon-compare')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('reads an older version on the canvas again when a refresh cancels the first read', async () => {
+    useWorkflowStore.setState({ currentWorkflowVersion: { id: 'v1-id', version: 1 } })
+    let hold = true
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      const query = new URL(path, 'http://localhost').searchParams
+      const exact = query.get('version')
+      if (!exact) return HISTORY.slice(0, Number(query.get('limit')))
+      if (!hold) return HISTORY.filter(known => known.version === Number(exact))
+      hold = false
+      const signal = (options as RequestInit).signal as AbortSignal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+    })
+    renderRibbon()
+    await waitFor(() => expect(versionReads().some(path => path.includes('version=1'))).toBe(true))
+    act(() => invalidateTags([PLATFORM_TAG]))
+    await waitFor(() => expect(chipLabels()).toEqual(['1', '2', '3', '4']))
   })
 
   it('leaves compare mode when Version History takes the canvas comparison', async () => {

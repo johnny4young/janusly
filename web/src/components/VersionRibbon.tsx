@@ -65,30 +65,41 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
   // Only a version older than the latest ones needs its own read; a newer one arrives with the refresh.
   const older = onCanvas && latest.length > 0 && onCanvas.version < latest[latest.length - 1].version ? onCanvas : null
   const knownOlder = older && opened?.id === older.id ? opened : null
+  const fetchedId = fetchedOlder?.id
+  // Reruns after each latest read, since a refresh aborts the read it shares.
   useEffect(() => {
-    setFetchedOlder(null)
     const request = owner.current
-    if (!older || knownOlder || !current(request)) return
+    if (!older || knownOlder || older.id === fetchedId || !current(request)) return
     readWorkflowVersionPage(useWorkflowStore.getState().currentWorkflowId, { version: older.version, limit: 1 }, request.signal)
       .then(([row]) => { if (current(request) && row?.id === older.id) setFetchedOlder(row) })
       .catch(() => undefined)
-  }, [current, knownOlder, older])
+  }, [current, fetchedId, knownOlder, latest, older])
+
+  const chips = ribbonChips(latest, knownOlder ?? (older && fetchedId === older.id ? fetchedOlder : null))
+  const livePicked = dirty ? picked : picked.filter(id => id !== DRAFT)
+  const pairRows = chips.map(chip => chip.row).filter(row => livePicked.includes(row.id))
+  const hasDraft = livePicked.includes(DRAFT)
+  const comparison = livePicked.length === 2 && pairRows.length === (hasDraft ? 1 : 2)
+    ? { pair: hasDraft ? null : [pairRows[0], pairRows[1]] as const, history: pairRows }
+    : null
+
+  // The opened row belongs to this organization, viewer and workflow.
+  useEffect(() => () => useOpenedVersion.setState({ row: null }), [])
 
   const stopComparing = useCallback(() => {
     setCompareOpen(false)
     setComparing(false)
     setPicked([])
   }, [setCompareOpen])
-  // Version History took the canvas comparison over.
+  // Version History took the comparison over, or a save or refresh dropped a pick.
+  const comparable = comparison !== null
   useEffect(() => {
-    if (!compareOpen && picked.length === 2) stopComparing()
-  }, [compareOpen, picked.length, stopComparing])
+    if (picked.length === 2 && (!compareOpen || !comparable)) stopComparing()
+  }, [comparable, compareOpen, picked.length, stopComparing])
 
-  const chips = ribbonChips(latest, knownOlder ?? fetchedOlder)
   if (chips.length === 0) return null
 
   const draftPicking = comparing && dirty
-  const livePicked = dirty ? picked : picked.filter(id => id !== DRAFT)
   const pick = (id: string) => {
     const next = togglePick(livePicked, id)
     setPicked(next)
@@ -99,12 +110,8 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
     else void openVersion(row, () => current(owner.current))
   }
 
-  const draftActor = proposal || saveSource === 'ai_apply' ? JANUSLY_AI : viewerActor(t)
-  const pairRows = chips.map(chip => chip.row).filter(row => livePicked.includes(row.id))
-  const hasDraft = livePicked.includes(DRAFT)
-  const comparison = livePicked.length === 2 && pairRows.length === (hasDraft ? 1 : 2)
-    ? { pair: hasDraft ? null : [pairRows[0], pairRows[1]] as const, history: pairRows }
-    : null
+  // A drawn proposal speaks for a clean canvas; your own edits stay yours.
+  const draftActor = saveSource === 'ai_apply' || (proposal && !dirty) ? JANUSLY_AI : viewerActor(t)
   const DraftTag = draftPicking ? 'button' : 'span'
 
   return (
@@ -146,9 +153,6 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
           </li>
         )}
       </ol>
-      {comparing && livePicked.length < 2 && (
-        <span className="version-ribbon__hint" role="status">{t('versionHistory.pickPair')}</span>
-      )}
       {chips.length + (dirty ? 1 : 0) >= 2 && (
         <Button
           size="sm"
@@ -162,7 +166,7 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
       )}
       {compareOpen && comparison && (
         <Suspense fallback={null}>
-          <VersionCanvasCompare pair={comparison.pair} history={comparison.history} onClose={stopComparing} />
+          <VersionCanvasCompare key={livePicked.join()} pair={comparison.pair} history={comparison.history} onClose={stopComparing} />
         </Suspense>
       )}
     </nav>

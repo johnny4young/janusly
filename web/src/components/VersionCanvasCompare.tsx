@@ -180,7 +180,7 @@ function CompareBody({ before, after, beforeLabel, afterLabel, onClose }: {
 
 /**
  * Covers the author canvas with a read-only merged graph of two versions. It
- * stays owned by the history panel, so leaving the workflow or tab closes it.
+ * stays owned by the surface that opened it, so leaving the workflow closes it.
  */
 export default function VersionCanvasCompare({ pair, history, onClose }: {
   /** Oldest first. Without a pair the current draft is compared against `history`. */

@@ -90,15 +90,6 @@ button.version-ribbon__chip:hover {
   border-color: var(--we-primary);
 }
 
-.version-ribbon__hint {
-  color: var(--we-muted);
-  font-size: 12px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .version-ribbon__compare {
   flex: none;
   margin-left: auto;

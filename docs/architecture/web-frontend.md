@@ -100,9 +100,9 @@ A picked pair of versions, or the draft against its source version, opens over t
 author canvas as a read-only merged graph (`VersionCanvasCompare`, loaded on demand).
 It reuses `computeWorkflowDiff`, marks steps and paths as new, modified or deleted,
 and masks secrets in the before and after JSON as the field diff does. The history
-panel or the version ribbon owns it through a portal, so leaving the workflow or tab
-closes it, and `canvasCovered` turns off the covered editor's keyboard edits while
-it is open. One comparison covers the canvas at a time: `useCanvasCompareOwner`
+panel or the version ribbon owns it through a portal, so leaving the workflow closes
+it (the panel also closes it on leaving the tab), and `canvasCovered` turns off the
+covered editor's keyboard edits while it is open. One comparison covers the canvas at a time: `useCanvasCompareOwner`
 hands it to whichever surface opened it last.
 
 The version ribbon along the bottom of the author canvas (`VersionRibbon`) reads

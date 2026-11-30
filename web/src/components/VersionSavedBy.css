@@ -3,6 +3,7 @@
 .version-saved-by {
   align-items: center;
   display: inline-flex;
+  font-weight: 400;
   gap: 4px;
   min-width: 0;
 }
