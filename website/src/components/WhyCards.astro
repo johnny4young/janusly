@@ -1,0 +1,263 @@
+---
+import { Icon } from 'astro-icon/components';
+import { type Locale, t } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = t(locale);
+const cards = [
+  {
+    key: 'design',
+    icon: 'lucide:sparkles',
+    shot: 'detail-proposal',
+    widths: [960, 1920],
+    width: 1920,
+    height: 280,
+    display: 1180,
+    featured: false,
+    ...copy.why.design,
+  },
+  {
+    key: 'run',
+    icon: 'lucide:play',
+    shot: 'detail-activity',
+    widths: [900, 1800],
+    width: 1800,
+    height: 660,
+    display: 720,
+    featured: false,
+    ...copy.why.run,
+  },
+  {
+    key: 'recover',
+    icon: 'lucide:rotate-ccw',
+    shot: 'detail-failure',
+    widths: [640, 1280],
+    width: 1280,
+    height: 516,
+    display: 560,
+    featured: true,
+    ...copy.why.recover,
+  },
+  {
+    key: 'operate',
+    icon: 'lucide:bar-chart-3',
+    shot: 'detail-workflows',
+    widths: [900, 1800],
+    width: 1800,
+    height: 540,
+    display: 780,
+    featured: false,
+    ...copy.why.operate,
+  },
+];
+---
+
+<section id="why" class="section">
+  <div class="container why">
+    <div class="section-head" data-reveal>
+      <span class="kicker">{copy.why.kicker}</span>
+      <h2 class="h2">{copy.why.title}</h2>
+      <p class="lede">{copy.why.lede}</p>
+    </div>
+    <div class="why-grid">
+      {
+        cards.map((card, index) => (
+          <article
+            class:list={['why-card', `is-${card.key}`, card.featured && 'is-featured']}
+            data-reveal
+            style={`--reveal-delay: ${(index % 2) * 90}ms`}
+          >
+            <div class="why-body">
+              <div class="why-top">
+                <span class="why-icon" aria-hidden="true">
+                  <Icon name={card.icon} />
+                </span>
+                <span class="mono why-step" aria-hidden="true">0{index + 1}</span>
+              </div>
+              <h3>{card.title}</h3>
+              <p>{card.body}</p>
+              <span class="mono why-tag">{card.tag}</span>
+            </div>
+            <div class="why-shot" aria-hidden="true">
+              <picture>
+                <source
+                  type="image/webp"
+                  srcset={card.widths.map((w) => `/screens/${card.shot}-${w}.webp ${w}w`).join(', ')}
+                  sizes={`${card.display}px`}
+                />
+                <img
+                  src={`/screens/${card.shot}.jpg`}
+                  alt=""
+                  width={card.width}
+                  height={card.height}
+                  style={`width: ${card.display}px`}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+            </div>
+          </article>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<style>
+  .why {
+    display: flex;
+    flex-direction: column;
+    gap: 3rem;
+  }
+  .why-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+  .why-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 1.75rem;
+    min-height: 410px;
+    overflow: hidden;
+    border-radius: 24px;
+    border: 1px solid var(--color-border);
+    background: linear-gradient(180deg, var(--color-surface) 0%, var(--color-surface-elevated) 100%);
+    box-shadow: var(--shadow-sm);
+    transition: border-color 200ms ease, box-shadow 240ms ease;
+  }
+  .why-card:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    box-shadow: 0 28px 60px -24px rgba(36, 91, 255, 0.35);
+  }
+  .is-design,
+  .is-operate {
+    grid-column: span 7;
+  }
+  .is-run,
+  .is-recover {
+    grid-column: span 5;
+  }
+  .why-card.is-featured {
+    border-color: rgba(126, 166, 255, 0.45);
+    background:
+      radial-gradient(90% 70% at 100% 0%, rgba(34, 211, 238, 0.28) 0%, rgba(34, 211, 238, 0) 60%),
+      radial-gradient(80% 80% at 0% 100%, rgba(36, 91, 255, 0.5) 0%, rgba(36, 91, 255, 0) 65%),
+      var(--color-night-deep);
+    color: #ffffff;
+    box-shadow: 0 30px 70px -28px rgba(36, 91, 255, 0.7);
+  }
+  .why-card.is-featured:hover {
+    border-color: rgba(103, 232, 249, 0.7);
+  }
+  .why-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 2rem 2rem 0;
+  }
+  .why-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.5rem;
+  }
+  .why-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    border-radius: var(--radius-md);
+    background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-accent) 100%);
+    color: #ffffff;
+    box-shadow: 0 8px 20px rgba(36, 91, 255, 0.3);
+  }
+  .why-icon :global(svg) {
+    width: 22px;
+    height: 22px;
+  }
+  .why-step {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-muted);
+  }
+  .is-featured .why-step {
+    color: var(--color-night-muted);
+  }
+  .why-card h3 {
+    font-size: 1.625rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+  .why-card p {
+    max-width: 34rem;
+    font-size: 1rem;
+    line-height: 1.55;
+    color: var(--color-ink-soft);
+  }
+  .is-featured p {
+    color: var(--color-night-text);
+  }
+  .why-tag {
+    align-self: flex-start;
+    margin-top: 0.25rem;
+    padding: 0.3rem 0.625rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid color-mix(in srgb, var(--color-primary-text) 24%, var(--color-border));
+    background: var(--color-primary-soft);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-primary-text);
+  }
+  .is-featured .why-tag {
+    border-color: rgba(103, 232, 249, 0.4);
+    background: rgba(103, 232, 249, 0.1);
+    color: #a5f3fc;
+  }
+  .why-shot {
+    margin-left: 2rem;
+    overflow: hidden;
+    border-top-left-radius: 14px;
+    border: 1px solid var(--color-border-strong);
+    border-right: 0;
+    border-bottom: 0;
+    background: #ffffff;
+    box-shadow: -12px -8px 40px -18px rgba(15, 23, 42, 0.28);
+    transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .why-card:hover .why-shot {
+    transform: translate(-6px, -6px);
+  }
+  .is-featured .why-shot {
+    border-color: rgba(165, 190, 255, 0.5);
+    box-shadow: -16px -10px 50px -14px rgba(2, 6, 23, 0.8);
+  }
+  .why-shot img {
+    max-width: none;
+    height: auto;
+  }
+  @media (max-width: 1000px) {
+    .why-card {
+      grid-column: 1 / -1;
+      min-height: 0;
+    }
+  }
+  @media (max-width: 560px) {
+    .why-body {
+      padding: 1.5rem 1.5rem 0;
+    }
+    .why-shot {
+      margin-left: 1.5rem;
+    }
+    .why-card h3 {
+      font-size: 1.375rem;
+    }
+  }
+</style>

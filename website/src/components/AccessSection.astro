@@ -1,6 +1,7 @@
 ---
-import { t, type Locale } from '../lib/i18n';
-import { SITE } from '../lib/site';
+import { Icon } from 'astro-icon/components';
+import { SITE } from '~/lib/site';
+import { type Locale, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -10,48 +11,210 @@ const { locale } = Astro.props;
 const copy = t(locale);
 ---
 
-<section id="access" class="section split-section ground-surface" aria-labelledby="access-heading">
-  <div class="wrap">
-    <div class="grid split-grid">
-      <div class="split-copy span-5">
-        <h2 id="access-heading">{copy.access.title}</h2>
-        <p class="section-lead">{copy.access.body}</p>
-        <div class="btn-row">
-          <a class="btn btn--primary" href={SITE.contactUrl} target="_blank" rel="noopener noreferrer">
-            <span>{copy.access.cta}</span>
-            <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true">
-              <line class="m-arrow__stem" x1="1" y1="6" x2="9.5" y2="6" />
-              <path class="m-arrow__head" d="M5.5 2L9.5 6L5.5 10" />
-            </svg>
-          </a>
-        </div>
-        <div>
-          <a class="link" href={SITE.docsUrl} target="_blank" rel="noopener noreferrer">
-            {copy.common.readDocs}
-          </a>
-        </div>
+<section id="access" class="section access">
+  <div class="container access-grid">
+    <div class="section-head access-copy">
+      <span class="kicker">{copy.access.kicker}</span>
+      <h2 class="h2">{copy.access.title}</h2>
+      <p class="lede">{copy.access.body}</p>
+      <div class="access-actions">
+        <a href={SITE.contactUrl} class="btn btn-primary" rel="external noopener">
+          <span>{copy.access.cta}</span>
+          <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+        </a>
+        <a href={SITE.docsUrl} class="btn" rel="external noopener">{copy.common.readDocs}</a>
+      </div>
+    </div>
+
+    <div class="card access-card">
+      <div class="access-card-head">
+        <span class="access-card-icon" aria-hidden="true">
+          <Icon name="lucide:terminal" />
+        </span>
+        <h3>{copy.access.cardTitle}</h3>
       </div>
 
-      <div class="span-6 start-7">
-        <div class="panel ui ui-contract spec-panel">
-          <div class="spec-panel__head">
-            <img class="ic ic-16" src="/assets/icons/ui-terminal.svg" width="16" height="16" alt="" aria-hidden="true" loading="lazy" />
-            <span>{copy.access.specTitle}</span>
-          </div>
-          <dl class="spec-list">
-            {copy.access.specs.map((row) => (
-              <div>
-                <dt>{row.key}</dt>
-                <dd>{row.value}</dd>
-              </div>
-            ))}
-          </dl>
-          <div class="spec-cli">
-            <span class="spec-cli__label">{copy.access.verifyLabel}</span>
-            <code class="spec-cli__cmd">{copy.access.verifyCmd}</code>
-          </div>
+      <ol class="access-steps">
+        {
+          copy.access.steps.map((step, index) => (
+            <li>
+              <span class="mono step-num">{`0${index + 1}`}</span>
+              <span>{step}</span>
+            </li>
+          ))
+        }
+      </ol>
+
+      <div class="access-cli">
+        <div class="access-cli-head">
+          <span class="access-cli-label">{copy.access.verifyLabel}</span>
+          <button
+            type="button"
+            class="copy-btn"
+            data-copy-cmd={copy.access.verifyCmd}
+            data-label-idle={copy.common.copyCommand}
+            data-label-done={copy.common.copiedCommand}
+          >
+            <Icon name="lucide:copy" class="copy-icon" aria-hidden="true" />
+            <span data-copy-label>{copy.common.copyCommand}</span>
+          </button>
+          <span class="internal" role="status" aria-live="polite" data-copy-live></span>
         </div>
+        <pre class="mono access-cli-cmd"><code>{copy.access.verifyCmd}</code></pre>
       </div>
     </div>
   </div>
 </section>
+
+<style>
+  .access {
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .access-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: clamp(2rem, 5vw, 4.5rem);
+    align-items: center;
+  }
+  .access-copy {
+    max-width: 34rem;
+  }
+  .access-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    padding-top: 0.5rem;
+  }
+  .access-card {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    padding: clamp(1.25rem, 2.5vw, 1.75rem);
+    background: var(--color-bg);
+    border-color: var(--color-border);
+  }
+  .access-card-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .access-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--color-primary-soft);
+    color: var(--color-primary-text);
+    flex-shrink: 0;
+  }
+  .access-card-icon :global(svg) {
+    width: 18px;
+    height: 18px;
+  }
+  .access-card-head h3 {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .access-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .access-steps li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: baseline;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    color: var(--color-ink-soft);
+  }
+  .step-num {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--color-primary-text);
+  }
+  .access-cli {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.875rem 1rem;
+    border-radius: var(--radius-md);
+    background: var(--color-night);
+    color: #f8fafc;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+  }
+  .access-cli-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+  }
+  .access-cli-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-night-muted);
+  }
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 28px;
+    padding: 0 0.625rem;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e2e8f0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .copy-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(103, 232, 249, 0.55);
+  }
+  .copy-btn[data-copied='true'] {
+    border-color: rgba(16, 185, 129, 0.6);
+    color: #6ee7b7;
+  }
+  .copy-icon {
+    width: 13px;
+    height: 13px;
+  }
+  .access-cli-cmd {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: #67e8f9;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .copy-btn {
+      min-height: 44px;
+      padding: 0 0.875rem;
+    }
+  }
+  @media (max-width: 960px) {
+    .access-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 560px) {
+    .access-actions .btn {
+      flex: 1 1 100%;
+    }
+  }
+</style>

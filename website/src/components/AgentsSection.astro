@@ -1,0 +1,201 @@
+---
+import { Icon } from 'astro-icon/components';
+import { type Locale, t } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = t(locale);
+const a = copy.agents;
+---
+
+<section id="agents" class="section agents">
+  <div class="container agents-layout">
+    <div class="agents-intro" data-reveal>
+      <div class="section-head">
+        <span class="kicker agents-kicker">{a.kicker}</span>
+        <h2 class="h2">{a.title}</h2>
+        <p class="lede">{a.lede}</p>
+      </div>
+
+      <div class="agents-cli">
+        <div class="agents-cli-head">
+          <span class="agents-cli-label">{a.cliLabel}</span>
+          <button
+            type="button"
+            class="copy-btn"
+            data-copy-cmd={a.cliCmd}
+            data-label-idle={copy.common.copyCommand}
+            data-label-done={copy.common.copiedCommand}
+          >
+            <Icon name="lucide:copy" class="copy-icon" aria-hidden="true" />
+            <span data-copy-label>{copy.common.copyCommand}</span>
+          </button>
+          <span class="internal" role="status" aria-live="polite" data-copy-live></span>
+        </div>
+        <pre class="mono agents-cli-cmd"><code>{a.cliCmd}</code></pre>
+      </div>
+    </div>
+
+    <div class="agents-grid">
+      {
+        a.cards.map((card, index) => (
+          <article class="card agent-card" data-reveal style={`--reveal-delay: ${(index % 2) * 80}ms`}>
+            <span class="agent-icon" aria-hidden="true">
+              <Icon name={card.icon} />
+            </span>
+            <h3>{card.title}</h3>
+            <p>{card.body}</p>
+          </article>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<style>
+  .agents {
+    background: var(--color-bg);
+  }
+  .agents-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+    gap: clamp(2rem, 5vw, 4rem);
+    align-items: start;
+  }
+  .agents-intro {
+    display: flex;
+    flex-direction: column;
+    gap: 1.75rem;
+    position: sticky;
+    top: 104px;
+  }
+  .agents-kicker {
+    color: var(--color-agent-text);
+  }
+  .agents-cli {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.9375rem 1rem;
+    border-radius: var(--radius-md);
+    background: var(--color-night);
+    color: #f8fafc;
+    border: 1px solid var(--color-agent-border);
+    box-shadow: var(--shadow-sm);
+  }
+  .agents-cli-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+  }
+  .agents-cli-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-night-muted);
+  }
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 28px;
+    padding: 0 0.625rem;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e2e8f0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .copy-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(103, 216, 234, 0.55);
+  }
+  .copy-btn[data-copied='true'] {
+    border-color: rgba(76, 199, 162, 0.65);
+    color: #6ee7b7;
+  }
+  .copy-icon {
+    width: 13px;
+    height: 13px;
+  }
+  .agents-cli-cmd {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: #67d8ea;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .agents-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+  .agent-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.5rem;
+    border-radius: 20px;
+    transition: border-color 180ms ease, transform 200ms ease, box-shadow 200ms ease;
+  }
+  .agent-card:hover {
+    border-color: var(--color-agent-border);
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+  }
+  .agent-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-agent-border);
+    background: var(--color-agent-soft);
+    color: var(--color-agent-text);
+    flex-shrink: 0;
+  }
+  .agent-icon :global(svg) {
+    width: 20px;
+    height: 20px;
+  }
+  .agent-card h3 {
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--color-ink);
+  }
+  .agent-card p {
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    color: var(--color-ink-soft);
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .copy-btn {
+      min-height: 44px;
+      padding: 0 0.875rem;
+    }
+  }
+  @media (max-width: 1024px) {
+    .agents-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .agents-intro {
+      position: static;
+    }
+  }
+  @media (max-width: 640px) {
+    .agents-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

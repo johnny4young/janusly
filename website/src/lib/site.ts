@@ -1,9 +1,15 @@
+/**
+ * Site-wide constants. Single source of truth for URLs, repo coordinates and
+ * the tagline used across <head>.
+ */
+
 export const SITE = {
   url: 'https://janusly.app',
   name: 'Janusly',
-  tagline: 'The AI operator for business workflows.',
+  tagline: 'The AI operator for your business workflows.',
   description:
-    'Janusly designs, runs, recovers, and operates business workflows from one Go binary: React control plane, PostgreSQL 18 durable queue, MCP client and server, OpenTelemetry built in.',
+    'Janusly designs, runs, recovers and governs business workflows and external AI agents from one Go executable: React control plane, PostgreSQL 18 durable queue, Remote MCP + OAuth, OpenTelemetry built in.',
+  // No support mailbox exists yet: conversations start on GitHub until one does.
   contactUrl: 'https://github.com/johnny4young/janusly',
   social: {
     githubUrl: 'https://github.com/johnny4young/janusly',
@@ -13,9 +19,9 @@ export const SITE = {
 } as const;
 
 export const NAV = [
-  { href: '#workflows', key: 'workflows' },
+  { href: '#why', key: 'why' },
   { href: '#product', key: 'product' },
-  { href: '#integrations', key: 'integrations' },
+  { href: '#agents', key: 'agents' },
   { href: '#access', key: 'access' },
   { href: '#faq', key: 'faq' },
 ] as const;

@@ -1,0 +1,67 @@
+---
+import { LOCALES, type Locale, switchLocalePath, t } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+  currentPath: string;
+}
+
+const { locale, currentPath } = Astro.props;
+const copy = t(locale);
+---
+
+<div class="language-select" role="group" aria-label={copy.common.languageSelect}>
+  {
+    LOCALES.map((item) => (
+      <a
+        href={switchLocalePath(currentPath, item.code)}
+        hreflang={item.htmlLang}
+        lang={item.htmlLang}
+        class:list={['language-option', item.code === locale && 'is-current']}
+        aria-current={item.code === locale ? 'page' : undefined}
+      >
+        {item.shortLabel}
+      </a>
+    ))
+  }
+</div>
+
+<style>
+  .language-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+  }
+  .language-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    min-width: 38px;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-pill);
+    color: var(--color-ink-soft);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .language-option:hover {
+    color: var(--color-ink);
+    background: var(--color-surface-muted);
+  }
+  .language-option.is-current {
+    background: var(--color-ink);
+    color: var(--color-bg);
+    font-weight: 700;
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .language-option {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+</style>
