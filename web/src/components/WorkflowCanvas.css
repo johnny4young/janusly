@@ -183,6 +183,28 @@
   background: var(--problem-border);
 }
 
+/* Phones give each problem its own rows instead of cutting both mid-word. */
+@media (max-width: 760px) {
+  .canvas-problems-band {
+    align-items: start;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 6px 6px 6px 12px;
+  }
+
+  .canvas-problems-band > svg { margin-top: 5px; }
+
+  .canvas-problems-band .ui-button {
+    grid-column: 2;
+    height: auto;
+    justify-content: flex-start;
+    padding-block: 4px;
+    text-align: left;
+  }
+
+  .canvas-problems-band .ui-button__label { white-space: normal; }
+}
+
 .workflow-minimap {
   border: 1px solid var(--we-line-strong);
   border-radius: 10px;

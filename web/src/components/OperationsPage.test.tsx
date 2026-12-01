@@ -5,7 +5,8 @@ import { api, ApiError } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { MalformedResponseError } from '../lib/malformed-response'
 import { useWorkflowStore } from '../store'
-import { OperationsPage } from './OperationsPage'
+import { OperationsPage as OperationsPageContent } from './OperationsPage'
+import { SettingsDestination } from './SettingsDestination'
 import { requestOperationsSection, useRouteOpsSection } from './operations-section-bus'
 
 vi.mock('../api', async (importOriginal) => {
@@ -71,6 +72,15 @@ vi.mock('./AgentsAccessPanel', () => ({
     <section data-testid="stub-AgentsAccessPanel" data-permissions={JSON.stringify(permissions)}>AgentsAccess</section>
   ),
 }))
+
+// The Settings tab as the shell mounts it: the page under the destination's bar and signals.
+function OperationsPage(props: Parameters<typeof OperationsPageContent>[0]) {
+  return (
+    <SettingsDestination tab="operations" permissions={props.permissions}>
+      <OperationsPageContent {...props} />
+    </SettingsDestination>
+  )
+}
 
 const initialState = useWorkflowStore.getState()
 const STORAGE_KEY = 'janusly:operations:section'

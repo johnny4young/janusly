@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useDismiss } from '../../hooks/useDismiss'
 import { Button, type ButtonProps } from './Button'
 import './Menu.css'
 
@@ -44,27 +45,23 @@ export function Menu({ items, menuId, menuTestId, ...trigger }: MenuProps) {
     menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }, [open])
 
-  useEffect(() => {
-    if (!open) return
-    const dismiss = () => setOpen(false)
-    const dismissOutside = (event: MouseEvent) => {
-      const target = event.target as Node
-      if (!menuRef.current?.contains(target) && !triggerRef.current?.contains(target)) dismiss()
-    }
-    document.addEventListener('mousedown', dismissOutside)
-    window.addEventListener('scroll', dismiss, true)
-    window.addEventListener('resize', dismiss)
-    return () => {
-      document.removeEventListener('mousedown', dismissOutside)
-      window.removeEventListener('scroll', dismiss, true)
-      window.removeEventListener('resize', dismiss)
-    }
-  }, [open])
-
   const closeToTrigger = () => {
     setOpen(false)
     triggerRef.current?.focus()
   }
+
+  useDismiss(open, [menuRef, triggerRef], (reason) => (reason === 'escape' ? closeToTrigger() : setOpen(false)))
+
+  useEffect(() => {
+    if (!open) return
+    const dismiss = () => setOpen(false)
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', dismiss)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+    }
+  }, [open])
 
   // Focus goes back first so a dialog opened by the action restores to the trigger.
   const select = (item: MenuEntry) => {

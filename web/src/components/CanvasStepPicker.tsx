@@ -1,9 +1,10 @@
 import { Plus, Search, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { writeNodePaletteDrag } from '../canvas-node-drag'
 import { getNodeHelper, getNodeLabel, nodeTypes } from '../constants'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { useDismiss } from '../hooks/useDismiss'
 import { useT } from '../i18n'
 import './CanvasStepPicker.css'
 import { Button } from './ui/Button'
@@ -34,24 +35,7 @@ export function CanvasStepPicker({
   const [query, setQuery] = useState('')
   const normalizedQuery = query.trim().toLocaleLowerCase()
 
-  useEffect(() => {
-    if (!open) return
-    searchRef.current?.focus()
-    const closeOnOutsidePress = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setOpen(false)
-    }
-    document.addEventListener('pointerdown', closeOnOutsidePress)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutsidePress)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [open])
+  useDismiss(open, [rootRef], () => setOpen(false))
 
   const groups = useMemo(() => {
     const known = new Set(nodeTypes)

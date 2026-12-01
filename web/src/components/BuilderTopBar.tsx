@@ -1,12 +1,13 @@
 /** The Builder's top bar: where the workflow sits, what the canvas holds, and its actions. */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Loader2, MoreHorizontal, Sparkles } from 'lucide-react'
 
 import { useT } from '../i18n'
 import { startDraftTest } from '../lib/draft-test'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab, AiHealth, ReadinessResult } from '../types'
+import { useDismiss } from '../hooks/useDismiss'
 import { BrandMark } from './BrandMark'
 import { openAuthoringProblemsList } from './open-authoring-problem'
 import { proposalChangeCount, useProposalPreview } from './proposal-preview'
@@ -115,15 +116,17 @@ export function BuilderTopBar(props: BuilderTopBarProps) {
         </span>
       </div>
       <div className="top-bar-right builder-actions">
-        {action('validate', props.onValidate, canWrite, t('topbar.builder.validate'))}
-        {action('test', startDraftTest, canWrite && canStart, (
-          <>
-            {t('topbar.builder.testDraft')}
-            <span className="builder-action__note">{t('topbar.builder.testDraftNote')}</span>
-          </>
-        ))}
-        {action('save', props.onSave, canWrite, t('topbar.builder.saveAs', { version: nextVersion(workflowVersion, newest) }))}
-        {action('run', props.onStart, canStart, busy === 'run' ? t('topbar.builder.running') : t('topbar.builder.run'))}
+        <div className="builder-actions__primary">
+          {action('validate', props.onValidate, canWrite, t('topbar.builder.validate'))}
+          {action('test', startDraftTest, canWrite && canStart, (
+            <>
+              {t('topbar.builder.testDraft')}
+              <span className="builder-action__note">{t('topbar.builder.testDraftNote')}</span>
+            </>
+          ))}
+          {action('save', props.onSave, canWrite, t('topbar.builder.saveAs', { version: nextVersion(workflowVersion, newest) }))}
+          {action('run', props.onStart, canStart, busy === 'run' ? t('topbar.builder.running') : t('topbar.builder.run'))}
+        </div>
         <BuilderDetails
           permissions={permissions}
           workflowId={props.workflowId}
@@ -155,24 +158,10 @@ function BuilderDetails({ permissions, workflowId, workflowSaved, environment, a
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const onPointer = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setOpen(false)
-      triggerRef.current?.focus()
-    }
-    document.addEventListener('mousedown', onPointer)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onPointer)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
+  useDismiss(open, [rootRef], (reason) => {
+    setOpen(false)
+    if (reason === 'escape') triggerRef.current?.focus()
+  })
 
   const close = (then: () => void) => () => { setOpen(false); then() }
   const aiLive = aiHealth?.enabled === true

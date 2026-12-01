@@ -67,7 +67,7 @@ describe('<AppWorkspace /> chrome', () => {
     const { container } = renderWorkspace(tab, onOpenTab)
 
     expect(container.querySelector('#workspace-sidebar')).toBeNull()
-    expect(container.querySelector('.mobile-nav-bar')).toBeNull()
+    expect(container.querySelector('.mobile-nav-trigger')).toBeNull()
     expect(container.querySelector('.workspace-grid')).toHaveClass('workspace-grid--no-sidebar')
     const banner = screen.getByRole('banner')
     expect(within(banner).queryByRole('navigation', { name: 'Workflows sections' })).toBeNull()

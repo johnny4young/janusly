@@ -18,6 +18,11 @@ const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
   infrastructure: ['recovery.read'],
 }
 
+/** Without a permission list (still loading, or a test) every check passes. */
+export function hasPermission(permissions: readonly string[] | undefined, permission: string): boolean {
+  return permissions === undefined || permissions.includes(permission)
+}
+
 export function canOpenSettingsSection(
   section: OpsSection,
   permissions: readonly string[] | undefined,

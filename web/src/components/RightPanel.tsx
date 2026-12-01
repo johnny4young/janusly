@@ -34,7 +34,7 @@ import { PanelErrorFallback } from './PanelErrorFallback'
 import { RunEventsPicker } from './RunEventsPicker'
 import { WorkspaceSectionNav } from './WorkspaceSectionNav'
 
-const SettingsSectionBar = lazy(() => import('./SettingsSectionBar').then((module) => ({ default: module.SettingsSectionBar })))
+const SettingsDestination = lazy(() => import('./SettingsDestination').then((module) => ({ default: module.SettingsDestination })))
 // Every tab panel is code-split out of the eager shell: each renders only when
 // the operator navigates to its tab, behind the shared <Suspense> below. AI
 // Studio and the Inspector (node/edge config) are lazy too — their chunk is
@@ -164,10 +164,11 @@ export type RightPanelProps = {
 export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   const { t } = useT()
   const destination = workspaceDestinationForTab(props.tab)
-  // Its sections live on the Settings tab, so a viewer who cannot open that tab gets no bar.
-  const settingsSection = !props.permissions || canOpenTab('operations', props.permissions)
-    ? workspaceSectionForTab(props.tab)?.settingsSection
-    : undefined
+  // The Settings tab and, for a viewer who can open it, the pages its sections link to.
+  const canOpenSettings = !props.permissions || canOpenTab('operations', props.permissions)
+  const inSettings = props.tab === 'operations' || (canOpenSettings && workspaceSectionForTab(props.tab)?.settingsSection !== undefined)
+  // The page renders only once the lazy destination resolves; fetch both chunks together.
+  if (inSettings) preloadPanel(props.tab)
   const openRecoveryCount = useMemo(
     () => props.execution.deadLetters.filter((deadLetter) => deadLetter.status === 'open').length,
     [props.execution.deadLetters],
@@ -193,9 +194,10 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
         fallback={({ reset }) => <PanelErrorFallback onRetry={reset} />}
       >
         <Suspense fallback={<div className="panel-list"><p className="helper-text">{t('common.working')}</p></div>}>
-          {/* A Settings page with its own route sits under the section bar, its section filled; both appear together. */}
-          {settingsSection && <SettingsSectionBar active={settingsSection} permissions={props.permissions} />}
-          <RightPanelRouter {...props} />
+          {/* One bar and one set of signals for every Settings page, its section filled. */}
+          {inSettings
+            ? <SettingsDestination tab={props.tab} permissions={props.permissions}><RightPanelRouter {...props} /></SettingsDestination>
+            : <RightPanelRouter {...props} />}
         </Suspense>
       </ErrorBoundary>
     </div>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { contractApi } from '../../api'
 import { HomeWorkingNow, workingAgents } from './HomeWorkingNow'
@@ -46,8 +46,10 @@ describe('<HomeWorkingNow />', () => {
     const agent = await screen.findByTestId('home-working-agent-b')
     expect(agent).toHaveTextContent('ops-claude')
     // 4m only if the minute turns between the fixture and the render.
-    expect(agent).toHaveTextContent(/[34]m ago/)
+    expect(within(agent).getByText(/^[34] min$/)).toHaveClass('we-home-working__meta')
+    expect(agent).toHaveAccessibleName(/^ops-claude, last call [34] minutes ago$/)
     expect(screen.getByTestId('home-working-agent-a')).toHaveTextContent('read-only')
+    expect(screen.getByTestId('home-working-agent-a')).toHaveAccessibleName('support-bot, last call now · read-only')
     // A call later in the current minute than the clock's floor still reads as past.
     expect(screen.getByTestId('home-working-agent-c')).not.toHaveTextContent(/in \d/)
     fireEvent.click(agent)
@@ -56,6 +58,15 @@ describe('<HomeWorkingNow />', () => {
     expect(runs).toHaveAccessibleName('2 runs active')
     fireEvent.click(runs)
     expect(onOpenRuns).toHaveBeenCalledOnce()
+  })
+
+  it('says now in the title too when the last call is under a minute before the clock', async () => {
+    const minute = Math.floor(Date.now() / 60_000) * 60_000
+    vi.mocked(contractApi).mockResolvedValue({ ...(list as object), clients: [client('b', 'ops-claude', new Date(minute - 10_000).toISOString(), ['read', 'operate'])] } as never)
+    render(<HomeWorkingNow canReadAgents activeRunCount={0} onOpenAgents={vi.fn()} onOpenRuns={vi.fn()} />)
+    const agent = await screen.findByTestId('home-working-agent-b')
+    expect(within(agent).getByText('now')).toHaveClass('we-home-working__meta')
+    expect(agent).toHaveAccessibleName('ops-claude, last call now')
   })
 
   it('never reads agents without agents.read and hides when nothing is working', () => {

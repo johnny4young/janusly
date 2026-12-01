@@ -61,24 +61,26 @@ export function Layout({ sidebar, main, panel, header, overlay }: {
 
   return (
     <div className={hasSidebar ? 'app-shell' : 'app-shell app-shell--no-sidebar'}>
-      {header && (
+      {(header || hasSidebar) && (
         <header className="top-bar">
+          {/* Phones open the sidebar as a drawer from the bar itself; wider screens hide the trigger. */}
+          {hasSidebar && (
+            <button
+              type="button"
+              className="mobile-nav-trigger"
+              aria-controls="workspace-sidebar"
+              aria-expanded={mobileNavOpen}
+              aria-label={t('layout.mobileNav.open')}
+              title={t('layout.mobileNav.open')}
+              onClick={() => setMobileNavOpen(true)}
+              data-testid="mobile-nav-trigger"
+            >
+              <Menu size={18} aria-hidden="true" />
+            </button>
+          )}
           {header}
         </header>
       )}
-
-      {hasSidebar && <div className="mobile-nav-bar">
-        <button
-          type="button"
-          className="mobile-nav-trigger"
-          aria-controls="workspace-sidebar"
-          aria-expanded={mobileNavOpen}
-          onClick={() => setMobileNavOpen(true)}
-        >
-          <Menu size={16} aria-hidden="true" />
-          <span>{t('layout.mobileNav.open')}</span>
-        </button>
-      </div>}
 
       {isMobile && mobileNavOpen && (
         <div

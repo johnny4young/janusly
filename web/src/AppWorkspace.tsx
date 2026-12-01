@@ -6,7 +6,7 @@ import type {
   OnEdgesChange,
   OnNodesChange,
 } from '@xyflow/react'
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, Inbox, Search } from 'lucide-react'
 import { Layout } from './Layout'
 import { BrandMark } from './components/BrandMark'
 import { BudgetBlockedBanner } from './components/BudgetBlockedBanner'
@@ -17,6 +17,7 @@ import { PanelErrorFallback } from './components/PanelErrorFallback'
 import { ShellSidebar } from './components/ShellSidebar'
 import { UserMenu, type OperatorStatus } from './components/UserMenu'
 import { WorkspaceArea, WorkspaceAreaLoading } from './components/WorkspaceArea'
+import { SIDEBAR_RAIL_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { needsYouCount as countOf, useNeedsYou } from './hooks/useNeedsYou'
 import type { CommandPaletteProps } from './components/CommandPalette'
 import type { RecoveryCenterPanelProps } from './components/RecoveryCenterPanel'
@@ -152,6 +153,8 @@ function WorkspaceContent(props: AppWorkspaceProps) {
   // The count leads to Home, so only a viewer who can open Home reads it; the Builder shows no count.
   const needsYou = useNeedsYou(!authoringMode && canOpenTab('home', permissions))
   const needsYouCount = countOf(needsYou)
+  // The rail has no room for Working now, so it is not mounted (nor read) there.
+  const sidebarRail = useMediaQuery(SIDEBAR_RAIL_QUERY)
   const operator: OperatorStatus = {
     stream: header.streamStatus,
     dlq: permissions.includes('dlq.read') ? header.openRecoveryCount : null,
@@ -336,7 +339,10 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 aria-label={t('topbar.needsYouAria', { count: needsYouCount })}
                 data-testid="top-bar-needs-you"
               >
-                {t('topbar.needsYou', { count: needsYouCount })}
+                {/* Narrow bars show the icon and count instead of the words. */}
+                <Inbox size={13} aria-hidden="true" className="top-bar-needs-you__icon" />
+                <span className="top-bar-needs-you__count" aria-hidden="true">{needsYouCount}</span>
+                <span className="top-bar-needs-you__label">{t('topbar.needsYou', { count: needsYouCount })}</span>
               </button>
             )}
             <button
@@ -344,6 +350,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
               className="top-bar-cmdk"
               onClick={props.onOpenPalette}
               aria-label={t('topbar.cmdkAria')}
+              title={t('topbar.cmdkLabel')}
             >
               <Search size={13} aria-hidden="true" />
               <span>{t('topbar.cmdkLabel')}</span>
@@ -365,7 +372,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           permissions={permissions}
           needsYouCount={needsYouCount}
           onOpenTab={props.onOpenTab}
-          footer={activeTab === 'home' ? (
+          footer={activeTab === 'home' && !sidebarRail ? (
             <Suspense fallback={null}>
               <HomeWorkingNow
                 canReadAgents={permissions.includes('agents.read')}

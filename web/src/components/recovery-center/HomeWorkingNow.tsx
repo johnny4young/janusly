@@ -4,7 +4,7 @@ import { useNow } from '../../hooks/useNow'
 import { getResolvedLocale, useT } from '../../i18n'
 import { agentActor, SYSTEM_ACTOR } from '../../lib/actors'
 import { isGetAgentClientsResponse } from '../../lib/api-guards/operations/GetAgentClients'
-import { relativeTime } from '../../lib/relative-time'
+import { compactAgo, relativeTime } from '../../lib/relative-time'
 import { PLATFORM_TAG } from '../../lib/query-cache'
 import { useRead } from '../../lib/use-read'
 import { ACTIVITY_WINDOW_MS, asksForWrites, type AgentClientList } from '../agents-access-model'
@@ -61,9 +61,13 @@ export function HomeWorkingNow({
       <ul>
         {agents.map((agent) => {
           // A call within the current minute is later than the floored clock; read it as now, not ahead.
-          const lastCall = relativeTime(agent.lastUsedAt, locale, Math.max(minute, Date.parse(agent.lastUsedAt)), 'narrow')
-          const meta = agent.readOnly ? t('home.workingNow.readOnly') : lastCall
-          const title = t('home.workingNow.agentTitle', { name: agent.name, when: lastCall })
+          const lastUsed = Date.parse(agent.lastUsedAt)
+          const at = Math.max(minute, lastUsed)
+          // The sidebar column is narrow: the visible label drops "ago"; the title and reader keep it.
+          const meta = agent.readOnly ? t('home.workingNow.readOnly') : compactAgo(agent.lastUsedAt, locale, at)
+          // Under a minute the label reads "now"; the title says the same instead of counting seconds.
+          const titleAt = Math.round((at - lastUsed) / 1000) < 60 ? lastUsed : at
+          const title = t('home.workingNow.agentTitle', { name: agent.name, when: relativeTime(agent.lastUsedAt, locale, titleAt) })
           return (
             <li key={agent.id}>
               <button
@@ -72,9 +76,11 @@ export function HomeWorkingNow({
                 title={title}
                 data-testid={`home-working-agent-${agent.id}`}
               >
-                <ActorGlyph actor={agentActor(agent.name)} size="sm" withName />
-                <span className="we-home-working__meta">{meta}</span>
-                {agent.readOnly && <span className="we-sr-only">{title}</span>}
+                <span aria-hidden="true" className="we-home-working__agent">
+                  <ActorGlyph actor={agentActor(agent.name)} size="sm" withName />
+                  <span className="we-home-working__meta" data-read-only={agent.readOnly || undefined}>{meta}</span>
+                </span>
+                <span className="we-sr-only">{agent.readOnly ? `${title} · ${meta}` : title}</span>
               </button>
             </li>
           )
