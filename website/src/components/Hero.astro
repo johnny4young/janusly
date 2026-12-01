@@ -72,13 +72,13 @@ const copy = t(locale);
       <div class="float float-failure" aria-hidden="true">
         <picture>
           <source type="image/webp" srcset="/screens/detail-failure-640.webp 640w, /screens/detail-failure-1280.webp 1280w" sizes="400px" />
-          <img src="/screens/detail-failure.jpg" alt="" width="1280" height="516" loading="eager" />
+          <img src="/screens/detail-failure.jpg" alt="" width="1280" height="516" loading="lazy" decoding="async" />
         </picture>
       </div>
       <div class="float float-proposal" aria-hidden="true">
         <picture>
           <source type="image/webp" srcset="/screens/detail-proposal-960.webp 960w, /screens/detail-proposal-1920.webp 1920w" sizes="720px" />
-          <img src="/screens/detail-proposal.jpg" alt="" width="1920" height="280" loading="eager" />
+          <img src="/screens/detail-proposal.jpg" alt="" width="1920" height="280" loading="lazy" decoding="async" />
         </picture>
       </div>
       <figcaption>{copy.hero.caption}</figcaption>
