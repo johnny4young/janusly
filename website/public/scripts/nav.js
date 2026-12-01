@@ -1,10 +1,68 @@
-// Interactive behavior for the marketing site: mobile menu, sticky header state,
-// active-section scroll spy, screenshot lightbox and command copy button.
+// Interactive behavior for the marketing site: theme toggle, mobile menu,
+// sticky header state, active-section scroll spy, product tour filters,
+// screenshot lightbox, and command copy buttons.
 // Served from public/ so the strict CSP (script-src 'self') admits it cleanly.
 (function () {
   var header = document.querySelector('[data-site-header]');
   var toggle = document.getElementById('nav-toggle');
   var menu = document.getElementById('mobile-nav');
+
+  // Theme switcher synced with <html data-theme> and localStorage('janusly:theme')
+  var themeButtons = Array.prototype.slice.call(
+    document.querySelectorAll('[data-theme-toggle]')
+  );
+
+  function currentTheme() {
+    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  }
+
+  function syncThemeButtons() {
+    var dark = currentTheme() === 'dark';
+    themeButtons.forEach(function (btn) {
+      var label = dark
+        ? btn.getAttribute('data-light-label')
+        : btn.getAttribute('data-dark-label');
+      if (label) btn.setAttribute('aria-label', label);
+    });
+  }
+
+  function applyTheme(next, persist) {
+    document.documentElement.dataset.theme = next;
+    if (persist) {
+      try {
+        window.localStorage.setItem('janusly:theme', next);
+      } catch (_err) {
+        // Ignore storage errors in private browsing modes.
+      }
+    }
+    syncThemeButtons();
+  }
+
+  themeButtons.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var next = currentTheme() === 'dark' ? 'light' : 'dark';
+      applyTheme(next, true);
+    });
+  });
+
+  if (typeof window.matchMedia === 'function') {
+    var darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+    var onSystemChange = function (e) {
+      var stored = null;
+      try {
+        stored = window.localStorage.getItem('janusly:theme');
+      } catch (_err) {
+        stored = null;
+      }
+      if (!stored || stored === 'system') {
+        applyTheme(e.matches ? 'dark' : 'light', false);
+      }
+    };
+    if (typeof darkMq.addEventListener === 'function') {
+      darkMq.addEventListener('change', onSystemChange);
+    }
+  }
+  syncThemeButtons();
 
   function setMenuOpen(open) {
     if (!toggle || !menu) return;
@@ -44,7 +102,7 @@
       }
     });
 
-    var desktopMq = window.matchMedia('(min-width: 961px)');
+    var desktopMq = window.matchMedia('(min-width: 1081px)');
     if (typeof desktopMq.addEventListener === 'function') {
       desktopMq.addEventListener('change', function (e) {
         if (e.matches) setMenuOpen(false);
@@ -72,7 +130,8 @@
     var probe = y + 140;
     var active = null;
     for (var i = 0; i < sections.length; i++) {
-      if (sections[i].el.offsetTop <= probe) {
+      var top = sections[i].el.getBoundingClientRect().top + y;
+      if (top <= probe) {
         active = sections[i];
       }
     }
@@ -85,6 +144,9 @@
       } else {
         sections[j].link.removeAttribute('aria-current');
       }
+    }
+    if (typeof revealVisibleNow === 'function') {
+      revealVisibleNow();
     }
   }
 
@@ -100,11 +162,26 @@
   syncScroll();
 
   // Scroll reveal, skipped under reduced motion
-  var revealEls = document.querySelectorAll('[data-reveal]');
+  var revealEls = Array.prototype.slice.call(document.querySelectorAll('[data-reveal]'));
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var revealObserver = null;
+
+  function revealVisibleNow() {
+    if (!revealEls) return;
+    var cutoff = window.innerHeight * 1.05;
+    revealEls.forEach(function (el) {
+      if (el.classList.contains('is-in')) return;
+      var rect = el.getBoundingClientRect();
+      if (rect.top <= cutoff) {
+        el.classList.add('is-in');
+        if (revealObserver) revealObserver.unobserve(el);
+      }
+    });
+  }
+
   if (revealEls.length && !calm && 'IntersectionObserver' in window) {
     document.documentElement.classList.add('reveal-on');
-    var revealObserver = new IntersectionObserver(
+    revealObserver = new IntersectionObserver(
       function (entries) {
         entries.forEach(function (entry) {
           if (entry.isIntersecting) {
@@ -113,10 +190,56 @@
           }
         });
       },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 }
+      { rootMargin: '0px 0px -6% 0px', threshold: 0.04 }
     );
-    Array.prototype.forEach.call(revealEls, function (el) {
+    revealEls.forEach(function (el) {
       revealObserver.observe(el);
+    });
+    revealVisibleNow();
+  }
+
+  // Interactive ProductTour category filters
+  var filterBar = document.querySelector('[data-tour-filters]');
+  var tourGrid = document.querySelector('[data-tour-grid]');
+  if (filterBar && tourGrid) {
+    var filterButtons = Array.prototype.slice.call(
+      filterBar.querySelectorAll('[data-tour-filter]')
+    );
+    var cards = Array.prototype.slice.call(
+      tourGrid.querySelectorAll('[data-screen-category]')
+    );
+    var statusEl = filterBar.querySelector('[data-tour-status]');
+    var statusTemplate = filterBar.getAttribute('data-status-template') || '{count}';
+
+    filterButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var selected = btn.getAttribute('data-tour-filter') || 'all';
+        var visible = 0;
+
+        filterButtons.forEach(function (other) {
+          var isCurrent = other === btn;
+          other.classList.toggle('is-active', isCurrent);
+          other.setAttribute('aria-pressed', String(isCurrent));
+        });
+
+        cards.forEach(function (card) {
+          var match =
+            selected === 'all' || card.getAttribute('data-screen-category') === selected;
+          card.hidden = !match;
+          if (match) {
+            card.classList.add('is-in');
+            visible++;
+          }
+        });
+
+        tourGrid.setAttribute('data-count', String(visible));
+        if (statusEl) {
+          var filterName = (btn.textContent || '').trim();
+          statusEl.textContent = statusTemplate
+            .replace('{filter}', filterName)
+            .replace('{count}', String(visible));
+        }
+      });
     });
   }
 
@@ -163,10 +286,11 @@
     });
   }
 
-  // Copy local walkthrough command with fallback and polite live announcement
-  var copyBtn = document.querySelector('[data-copy-cmd]');
-  var copyLive = document.querySelector('[data-copy-live]');
-  if (copyBtn) {
+  // Copy CLI command buttons with fallback and polite live announcement
+  var copyButtons = Array.prototype.slice.call(document.querySelectorAll('[data-copy-cmd]'));
+  copyButtons.forEach(function (copyBtn) {
+    var container = copyBtn.parentElement;
+    var copyLive = container ? container.querySelector('[data-copy-live]') : null;
     var resetTimer = null;
 
     function announceCopied() {
@@ -216,5 +340,5 @@
         fallbackCopy(cmd);
       }
     });
-  }
+  });
 })();

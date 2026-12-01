@@ -4,7 +4,7 @@ export const es: Dictionary = {
   meta: {
     title: 'Janusly — El operador de IA para tus workflows de negocio',
     description:
-      'Diseña workflows con IA, ejecútalos sobre una cola durable en PostgreSQL y recupera fallos con la evidencia adjunta. Un solo ejecutable en Go, en tu infraestructura.',
+      'Diseña workflows con IA, ejecútalos sobre una cola durable en PostgreSQL, gobierna agentes externos por Remote MCP y recupera fallos con la evidencia adjunta.',
   },
   common: {
     languageSelect: 'Idioma',
@@ -14,9 +14,11 @@ export const es: Dictionary = {
     mobileNav: 'Navegación móvil',
     openMenu: 'Abrir menú',
     closeMenu: 'Cerrar menú',
+    switchToDark: 'Cambiar a tema oscuro',
+    switchToLight: 'Cambiar a tema claro',
     github: 'GitHub',
     requestAccess: 'Solicitar acceso',
-    seeRecoveryCenter: 'Ver el Recovery Center',
+    seeProductTour: 'Explorar la consola',
     readDocs: 'Leer la documentación',
     talkToUs: 'Hablemos',
     copyCommand: 'Copiar comando',
@@ -25,86 +27,159 @@ export const es: Dictionary = {
   nav: {
     why: 'Por qué Janusly',
     product: 'Producto',
+    agents: 'Agentes',
     access: 'Acceso',
     faq: 'Preguntas',
     docs: 'Docs',
   },
   hero: {
-    pill: 'Self-hosted · un ejecutable · tu PostgreSQL',
+    pill: 'Self-hosted · un binario Go · PostgreSQL 18',
     titleBefore: 'El ',
     titleAccent: 'operador de IA',
     titleAfter: ' para tus workflows de negocio.',
     lede:
-      'Janusly convierte la intención en un workflow revisable, comprueba los resultados de negocio declarados y lleva los fallos a una recuperación gobernada. Completar una ejecución no equivale a verificar su resultado. Un binario en Go, en tu infraestructura.',
-    note: 'Imagen Docker o un solo binario. PostgreSQL 18. Sin plano de control que alquilar.',
-    statusBadge: '2 abiertos',
-    screenshotAlt: 'Inicio de Janusly: salud del espacio de trabajo, los fallos que esperan una decisión y la siguiente acción',
-    caption: 'Inicio, sobre una organización de ejemplo: salud, lo que te necesita y la siguiente acción, calculados desde tus ejecuciones.',
+      'Janusly convierte la intención en un workflow revisable, detiene las escrituras sensibles en una bandeja de decisiones, gobierna agentes externos por Remote MCP y lleva los fallos a recuperación con la evidencia adjunta.',
+    note: 'Un solo binario en Go o imagen Docker. PostgreSQL 18. Consola clara y oscura. Sin plano de control que alquilar.',
+    statusBadge: '1 decisión · 2 abiertos',
+    screenshotAlt:
+      'Bandeja de decisiones en el Inicio de Janusly: una aprobación de herramienta pendiente con el payload exacto, reloj límite y regla de segunda persona junto a los fallos por recuperar',
+    caption:
+      'Bandeja de decisiones sobre una organización de ejemplo: aprobaciones pendientes con la llamada exacta, fecha límite y fallos abiertos calculados desde ejecuciones reales.',
   },
   trust: {
     ariaLabel: 'Datos de la plataforma',
     binary: 'Un ejecutable en Go',
-    postgres: 'PostgreSQL como cola durable',
-    mcp: 'Cliente y servidor MCP',
+    postgres: 'Cola durable en PostgreSQL 18',
+    mcp: 'Remote MCP + OAuth',
+    lanes: 'Carriles por actor y aprobaciones',
     otel: 'OpenTelemetry integrado',
-    credentials: 'Credenciales aisladas por organización',
   },
   why: {
     kicker: 'Por qué Janusly',
     title: 'Diseña, ejecuta, verifica y recupera en un solo lugar.',
     lede:
-      'Diseñar, ejecutar, recuperar y operar viven en el mismo runtime: un fallo del martes es un cambio de workflow el miércoles, con la evidencia adjunta.',
+      'Autoría, ejecución, recuperación y gobierno de agentes comparten el mismo runtime: un fallo del martes se convierte en un cambio calificado el miércoles.',
     design: {
       title: 'Diseñar',
       body:
-        'Describe el resultado. AI Studio compila un brief de intención en un workflow legible, con cada herramienta, credencial y aprobación nombrada antes de que algo corra.',
-      tag: 'Brief de intención -> grafo',
+        'Describe el resultado. AI Studio compila un brief de intención en pasos legibles con límites claros de lectura, escritura y aprobación, probados en seco sin escrituras externas.',
+      tag: 'Brief de intención -> prueba en seco',
     },
     run: {
       title: 'Ejecutar',
       body:
-        'Cada paso es una fila en tu PostgreSQL. Arranques idempotentes, workers acotados, despertares por LISTEN/NOTIFY y polling como respaldo, sin un broker aparte que cuidar.',
-      tag: 'Cola durable en PostgreSQL',
+        'Cada paso es una fila en tu PostgreSQL. Arranques idempotentes, workers acotados, activación por LISTEN/NOTIFY y carriles por actor que muestran sistema, agentes y personas juntos.',
+      tag: 'PostgreSQL 18 · carriles por actor',
     },
     recover: {
       title: 'Recuperar',
       body:
-        'Los fallos se agrupan por causa. Reintenta uno, lanza una campaña sobre el grupo o valida un borrador de auto-healing sobre un fixture con las escrituras externas suprimidas.',
+        'Los fallos se agrupan por causa raíz. Reintenta un paso, lanza una campaña sobre el grupo o valida un borrador de auto-healing en un fixture antes de tocar producción.',
       tag: 'Fixtures · sin escrituras',
     },
     operate: {
       title: 'Operar',
       body:
-        'Presupuestos de IA por workflow, políticas de alertas, un circuit breaker global que pausa cada punto de entrada hasta reanudar, páginas de estado públicas y métricas OpenTelemetry de serie.',
-      tag: 'Presupuestos · circuit breaker',
+        'Llaves de escritura en tres niveles, aprobaciones de publicación por segunda persona, presupuestos de IA por workflow, circuit breaker global y métricas OpenTelemetry listas para usar.',
+      tag: 'Llaves de escritura · publicación gobernada',
     },
   },
   product: {
     kicker: 'Producto',
-    title: 'Lo que ve un operador en una mala mañana.',
-    lede: 'Tres superficies, un runtime, sin diagramas: cada pantalla es el producto sobre una organización de demostración.',
+    title: 'Cada superficie que necesita un operador, desde un solo binario.',
+    lede:
+      'Filtra por etapa y amplía cualquier pantalla a 1440px reales. Cada vista proviene directamente del producto en ejecución.',
+    filterAria: 'Filtrar pantallas del producto',
+    filterStatus: '{filter}: {count} vistas visibles',
+    filters: {
+      all: 'Todas las vistas',
+      runs: 'Ejecuciones y decisiones',
+      recovery: 'Recuperación',
+      builder: 'Builder e IA',
+      agents: 'Agentes y gobierno',
+    },
     zoomLabel: 'Ampliar',
     closeLightbox: 'Cerrar vista previa',
     screens: {
+      lanes: {
+        category: 'runs',
+        route: '#/runs/1a6217e4',
+        title: 'Carriles por actor y panel de decisión',
+        caption:
+          'Pasos del sistema, revisión multiagente y aprobaciones humanas en una sola línea de tiempo con la llamada exacta, plazo límite y atajos de teclado.',
+        alt: 'Página de ejecución en Janusly: carriles por actor con Sistema, agentes de revisión y Personas junto al panel de aprobación en vivo',
+      },
       recovery: {
+        category: 'recovery',
         route: '#/recover',
         title: 'Recovery Center',
-        caption: 'La cola de pasos fallidos, el grupo al que pertenecen, las campañas de reintento y las propuestas de auto-healing que esperan una decisión.',
-        alt: 'Recovery Center de Janusly: la cola de fallos con el panel de automatización abierto',
+        caption:
+          'Pasos fallidos agrupados por causa, reintento individual o por grupo, pruebas en Recovery Lab y propuestas supervisadas de auto-healing.',
+        alt: 'Recovery Center de Janusly: cola de fallos agrupada por error de DNS con Sugerir solución, Replay en Lab y patrones de automatización',
       },
       studio: {
+        category: 'builder',
         route: '#/ai-studio',
-        title: 'AI Studio',
-        caption: 'Un brief de intención compilado desde una frase, las capacidades a las que se enlaza y una propuesta que lees antes de que sea un borrador.',
-        alt: 'AI Studio de Janusly: un brief compilado y una propuesta de workflow',
+        title: 'AI Studio y Builder',
+        caption:
+          'Un brief de intención compilado en pasos propuestos sobre el lienzo con etiquetas de lectura/escritura, autoría y verificación de catálogo antes de aplicar.',
+        alt: 'AI Studio de Janusly: pasos propuestos en el lienzo con distintivos de lectura, aprobación y escritura junto al panel de revisión',
+      },
+      publish: {
+        category: 'agents',
+        route: '#/publishRequests',
+        title: 'Solicitudes de publicación',
+        caption:
+          'Los borradores creados por agentes detallan cada host externo, credencial, diff frente a producción y recibo de calificación antes de aprobarse.',
+        alt: 'Solicitudes de publicación de Janusly: borrador pendiente de Claude Code con el host hooks.example.com, credencial refunds_token y diff estructural',
+      },
+      agentsAccess: {
+        category: 'agents',
+        route: '#/operations/agents',
+        title: 'Agentes y acceso',
+        caption:
+          'Clientes MCP externos con permisos acotados, expiración y límites de tasa, matriz de llaves de escritura y herramientas que siempre esperan a una persona.',
+        alt: 'Agentes y acceso en Janusly: clientes MCP para Claude Code, Codex y CI con matriz de llaves de escritura y políticas de aprobación',
       },
       activity: {
+        category: 'runs',
         route: '#/runs',
-        title: 'Actividad',
-        caption: 'Ejecuciones y recuperaciones en una sola línea de tiempo, cada una con su estado y la siguiente acción.',
-        alt: 'Actividad de Janusly: ejecuciones y casos de recuperación en una tabla cronológica',
+        title: 'Línea de actividad',
+        caption:
+          'Ejecuciones y casos de recuperación en una sola tabla cronológica, cada uno con su estado actual y la siguiente acción directa.',
+        alt: 'Actividad de Janusly: tabla cronológica de ejecuciones y casos de recuperación vinculados con estado y siguiente acción',
       },
     },
+  },
+  agents: {
+    kicker: 'Agentes externos · Remote MCP',
+    title: 'Gobierna Claude Code y Codex sin entregar las llaves.',
+    lede:
+      'Conecta los agentes de código que tu equipo ya usa mediante Remote MCP con OAuth o tokens acotados. Cada escritura valida tres llaves independientes y cada publicación lleva prueba de calificación.',
+    cliLabel: 'Conecta Claude Code por Remote MCP e imprime la configuración del hook',
+    cliCmd: 'claude mcp add --transport http janusly https://your-host/mcp && janusly hook config claude-code',
+    cards: [
+      {
+        icon: 'lucide:key-round',
+        title: 'Clientes MCP acotados y OAuth',
+        body: 'Emite credenciales por agente para leer, proponer, probar o publicar con vencimiento, límite de tasa y rotación o revocación en un clic.',
+      },
+      {
+        icon: 'lucide:shield-alert',
+        title: 'Gobierno de escritura en tres llaves',
+        body: 'Las escrituras externas solo se ejecutan cuando el operador del servidor, la organización y el límite del agente coinciden, más aprobaciones por herramienta.',
+      },
+      {
+        icon: 'lucide:git-branch',
+        title: 'Sesiones de código a borradores',
+        body: 'Registra sesiones de Claude Code o Codex en el mapa de actividad de agentes, rastrea sus ejecuciones y convierte llamadas MCP verificadas en borradores revisables.',
+      },
+      {
+        icon: 'lucide:user-check',
+        title: 'Publicación con segunda persona',
+        body: 'Cada borrador de agente lista hosts externos, nombres de secretos, diff y fixtures aprobados para que otra persona decida con contexto completo.',
+      },
+    ],
   },
   access: {
     kicker: 'Acceso',
@@ -123,7 +198,7 @@ export const es: Dictionary = {
   faq: {
     kicker: 'Preguntas',
     title: 'Lo primero que preguntan los operadores.',
-    lede: 'Huella de despliegue, custodia de datos, respaldos deterministas, interoperabilidad MCP e idiomas.',
+    lede: 'Huella de despliegue, custodia de datos, respaldos deterministas, gobierno de agentes externos e idiomas.',
     securityLink: 'Ver postura de seguridad',
     items: [
       {
@@ -135,16 +210,20 @@ export const es: Dictionary = {
         a: 'El estado y la evidencia de los workflows viven en tu PostgreSQL. Las integraciones y proveedores de IA configurados reciben los datos necesarios para sus llamadas. Las credenciales se cifran en reposo y se excluyen de listados, logs y errores; se usan en llamadas autorizadas al proveedor.',
       },
       {
+        q: '¿Cómo gobierna Janusly agentes externos como Claude Code o Codex?',
+        a: 'Los agentes se conectan por Remote MCP con OAuth o tokens acotados a las capacidades que autorices. Las escrituras externas permanecen bloqueadas salvo que el servidor, la organización y el agente las habiliten, las herramientas sensibles esperan en la bandeja de decisiones y cada borrador pasa por una solicitud de publicación calificada.',
+      },
+      {
         q: '¿Qué pasa cuando el proveedor de IA se cae o se acaba el presupuesto?',
-        a: 'Las llamadas de IA devuelven un sobre de respaldo determinista ante indisponibilidad o falta de presupuesto. Ese respaldo no prueba que se logró el objetivo: las comprobaciones configuradas pueden rechazarlo o poner en cuarentena los pasos siguientes.',
+        a: 'Las llamadas de IA devuelven una respuesta de respaldo determinista ante indisponibilidad o falta de presupuesto. Ese respaldo no prueba que se logró el objetivo: las comprobaciones configuradas pueden rechazarlo o poner en cuarentena los pasos siguientes.',
       },
       {
-        q: '¿Puede usar mis herramientas y agentes actuales?',
-        a: 'Sí. Janusly es cliente MCP de tus herramientas y servidor MCP que expone tus workflows a los agentes que ya usas.',
+        q: '¿Puede usar mis herramientas y servidores MCP actuales?',
+        a: 'Sí. Janusly es cliente MCP saliente de tus herramientas y servidor Remote MCP que expone tus workflows, calificaciones y acciones de recuperación a los agentes que ya usas.',
       },
       {
-        q: '¿Está en español?',
-        a: 'El producto se entrega en inglés y español, y este sitio también.',
+        q: '¿Está disponible en español y en modo oscuro?',
+        a: 'Sí. Tanto la consola del producto como este sitio se entregan en inglés y español con paridad completa de tema claro y oscuro.',
       },
     ],
   },

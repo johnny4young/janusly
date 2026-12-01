@@ -109,7 +109,7 @@ const copy = t(locale);
     height: 36px;
     border-radius: 10px;
     background: var(--color-primary-soft);
-    color: var(--color-primary);
+    color: var(--color-primary-text);
     flex-shrink: 0;
   }
   .access-card-icon :global(svg) {
@@ -141,7 +141,7 @@ const copy = t(locale);
   .step-num {
     font-size: 0.75rem;
     font-weight: 700;
-    color: var(--color-primary);
+    color: var(--color-primary-text);
   }
   .access-cli {
     display: flex;
@@ -200,6 +200,12 @@ const copy = t(locale);
     color: #67e8f9;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .copy-btn {
+      min-height: 44px;
+      padding: 0 0.875rem;
+    }
   }
   @media (max-width: 960px) {
     .access-grid {

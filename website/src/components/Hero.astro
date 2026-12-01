@@ -32,7 +32,7 @@ const copy = t(locale);
         <span>{copy.common.requestAccess}</span>
         <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
       </a>
-      <a href="#product" class="btn btn-night">{copy.common.seeRecoveryCenter}</a>
+      <a href="#product" class="btn btn-night">{copy.common.seeProductTour}</a>
     </div>
     <p class="mono hero-note">{copy.hero.note}</p>
   </div>
@@ -53,7 +53,7 @@ const copy = t(locale);
             {copy.hero.statusBadge}
           </span>
         </div>
-        <picture>
+        <picture class="hero-screen hero-screen-light">
           <source
             type="image/webp"
             srcset="/screens/home-640.webp 640w, /screens/home-1200.webp 1200w, /screens/home-2400.webp 2400w"
@@ -68,17 +68,40 @@ const copy = t(locale);
             fetchpriority="high"
           />
         </picture>
+        <picture class="hero-screen hero-screen-dark">
+          <source
+            type="image/webp"
+            srcset="/screens/home-dark-640.webp 640w, /screens/home-dark-1200.webp 1200w, /screens/home-dark-2400.webp 2400w"
+            sizes="(max-width: 1240px) calc(100vw - 2.5rem), 1180px"
+          />
+          <img
+            src="/screens/home-dark.jpg"
+            alt={copy.hero.screenshotAlt}
+            width="2400"
+            height="1500"
+            loading="lazy"
+            decoding="async"
+          />
+        </picture>
       </div>
       <div class="float float-failure" aria-hidden="true">
-        <picture>
-          <source type="image/webp" srcset="/screens/detail-failure-640.webp 640w, /screens/detail-failure-1280.webp 1280w" sizes="400px" />
+        <picture class="hero-screen-light">
+          <source type="image/webp" srcset="/screens/detail-failure-640.webp 640w, /screens/detail-failure-1280.webp 1280w" sizes="380px" />
           <img src="/screens/detail-failure.jpg" alt="" width="1280" height="516" loading="lazy" decoding="async" />
+        </picture>
+        <picture class="hero-screen-dark">
+          <source type="image/webp" srcset="/screens/detail-failure-dark-640.webp 640w, /screens/detail-failure-dark-1280.webp 1280w" sizes="380px" />
+          <img src="/screens/detail-failure-dark.jpg" alt="" width="1280" height="516" loading="lazy" decoding="async" />
         </picture>
       </div>
       <div class="float float-proposal" aria-hidden="true">
-        <picture>
+        <picture class="hero-screen-light">
           <source type="image/webp" srcset="/screens/detail-proposal-960.webp 960w, /screens/detail-proposal-1920.webp 1920w" sizes="720px" />
           <img src="/screens/detail-proposal.jpg" alt="" width="1920" height="280" loading="lazy" decoding="async" />
+        </picture>
+        <picture class="hero-screen-dark">
+          <source type="image/webp" srcset="/screens/detail-proposal-dark-960.webp 960w, /screens/detail-proposal-dark-1920.webp 1920w" sizes="720px" />
+          <img src="/screens/detail-proposal-dark.jpg" alt="" width="1920" height="280" loading="lazy" decoding="async" />
         </picture>
       </div>
       <figcaption>{copy.hero.caption}</figcaption>
@@ -182,7 +205,7 @@ const copy = t(locale);
     height: 30vw;
     max-width: 760px;
     max-height: 480px;
-    background: rgba(79, 70, 229, 0.3);
+    background: rgba(14, 116, 144, 0.34);
     animation-duration: 26s;
   }
   .hero-lines {
@@ -367,6 +390,22 @@ const copy = t(locale);
     width: 100%;
     height: auto;
   }
+  .hero-screen-dark {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .frame {
+    background: #0a0f1f;
+  }
+  :global(html[data-theme='dark']) .float {
+    background: #131a2d;
+    border-color: rgba(103, 216, 234, 0.36);
+  }
+  :global(html[data-theme='dark']) .hero-screen-light {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .hero-screen-dark {
+    display: block;
+  }
 
   .float {
     position: absolute;
@@ -388,14 +427,14 @@ const copy = t(locale);
     max-width: none;
   }
   .float-failure {
-    left: -64px;
+    left: -56px;
     bottom: 9%;
-    width: 400px;
+    width: 380px;
   }
   .float-proposal {
-    right: -76px;
-    top: 41%;
-    width: 430px;
+    right: -56px;
+    bottom: 6%;
+    width: 420px;
     animation-duration: 7s;
     animation-direction: alternate-reverse;
   }

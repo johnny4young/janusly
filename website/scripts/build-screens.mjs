@@ -8,12 +8,18 @@ const OUT_DIR = path.join(ROOT, 'dist', 'screens');
 
 const JOBS = [
   { name: 'home.jpg', widths: [640, 1200, 2400] },
-  { name: 'recovery-center.jpg', widths: [480, 960, 1440] },
-  { name: 'ai-studio.jpg', widths: [480, 720, 1440] },
-  { name: 'activity.jpg', widths: [480, 720, 1440] },
+  { name: 'home-dark.jpg', widths: [640, 1200, 2400] },
+  { name: 'run-lanes.jpg', widths: [480, 720, 960, 1440] },
+  { name: 'recovery-center.jpg', widths: [480, 720, 960, 1440] },
+  { name: 'ai-studio.jpg', widths: [480, 720, 960, 1440] },
+  { name: 'publish-requests.jpg', widths: [480, 720, 960, 1440] },
+  { name: 'agents-access.jpg', widths: [480, 720, 960, 1440] },
+  { name: 'activity.jpg', widths: [480, 720, 960, 1440] },
   { name: 'detail-proposal.jpg', widths: [960, 1920] },
+  { name: 'detail-proposal-dark.jpg', widths: [960, 1920] },
   { name: 'detail-activity.jpg', widths: [900, 1800] },
   { name: 'detail-failure.jpg', widths: [640, 1280] },
+  { name: 'detail-failure-dark.jpg', widths: [640, 1280] },
   { name: 'detail-workflows.jpg', widths: [900, 1800] },
 ];
 

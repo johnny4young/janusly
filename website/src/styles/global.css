@@ -40,12 +40,16 @@ button {
 }
 
 a {
-  color: var(--color-primary);
+  color: var(--color-primary-text);
   text-decoration: none;
 }
 
 a:hover {
   color: var(--color-primary-strong);
+}
+
+html[data-theme="dark"] a:hover {
+  color: #a5c9ff;
 }
 
 code,
@@ -79,21 +83,23 @@ section[id] {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-primary);
+  outline: 2px solid var(--color-primary-text);
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--color-primary-ring);
   border-radius: var(--radius-sm);
 }
 
+html[data-theme="dark"] :focus-visible,
 .site-header :focus-visible,
 .hero :focus-visible,
 .trust :focus-visible,
 .why-card.is-featured :focus-visible,
 .tour :focus-visible,
 .access-cli :focus-visible,
+.agents-cli :focus-visible,
 .lightbox :focus-visible {
-  outline-color: #67e8f9;
-  box-shadow: 0 0 0 4px rgba(103, 232, 249, 0.28);
+  outline-color: #67d8ea;
+  box-shadow: 0 0 0 4px rgba(103, 216, 234, 0.28);
 }
 
 .final-inner :focus-visible {
@@ -125,7 +131,7 @@ section[id] {
   font-weight: 700;
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
-  color: var(--color-primary);
+  color: var(--color-primary-text);
 }
 
 .h2 {
@@ -263,7 +269,9 @@ section[id] {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }

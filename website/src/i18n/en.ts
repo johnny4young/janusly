@@ -2,7 +2,7 @@ export const en = {
   meta: {
     title: 'Janusly — The AI operator for your business workflows',
     description:
-      'Design workflows with AI, run them on a durable PostgreSQL queue, and recover failures with the evidence attached. One Go executable, on your infrastructure.',
+      'Design workflows with AI, run them on a durable PostgreSQL queue, govern external coding agents over Remote MCP, and recover failures with the evidence attached.',
   },
   common: {
     languageSelect: 'Language',
@@ -12,9 +12,11 @@ export const en = {
     mobileNav: 'Mobile navigation',
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
+    switchToDark: 'Switch to dark theme',
+    switchToLight: 'Switch to light theme',
     github: 'GitHub',
     requestAccess: 'Request access',
-    seeRecoveryCenter: 'See the Recovery Center',
+    seeProductTour: 'Explore the console',
     readDocs: 'Read the docs',
     talkToUs: 'Talk to us',
     copyCommand: 'Copy command',
@@ -23,86 +25,159 @@ export const en = {
   nav: {
     why: 'Why Janusly',
     product: 'Product',
+    agents: 'Agents',
     access: 'Access',
     faq: 'FAQ',
     docs: 'Docs',
   },
   hero: {
-    pill: 'Self-hosted · one executable · your PostgreSQL',
+    pill: 'Self-hosted · one Go binary · PostgreSQL 18',
     titleBefore: 'The ',
     titleAccent: 'AI operator',
     titleAfter: ' for your business workflows.',
     lede:
-      'Janusly turns intent into a reviewable workflow, checks declared business outcomes, and brings failures into governed recovery. Technical completion is not the same as a verified result. One Go binary, on your infrastructure.',
-    note: 'Docker image or a single binary. PostgreSQL 18. No control plane to rent.',
-    statusBadge: '2 open',
-    screenshotAlt: 'Janusly Home: workspace health, the failures that need a decision and the next action',
-    caption: 'Home, over a seeded organization: health, what needs you and the next action, computed from your runs.',
+      'Janusly turns intent into a reviewable workflow, holds risky writes in a live decision inbox, governs external agents over Remote MCP, and brings failures into recovery with the evidence attached.',
+    note: 'Single Go binary or Docker image. PostgreSQL 18. Light and dark console. No control plane to rent.',
+    statusBadge: '1 waiting · 2 open',
+    screenshotAlt:
+      'Janusly Home decision inbox: a pending tool approval with the exact call payload, deadline ring, and second-person rule beside open recovery failures',
+    caption:
+      'Home decision inbox over a seeded organization: waiting approvals with exact call payloads, deadlines, and open recovery work computed from live runs.',
   },
   trust: {
     ariaLabel: 'Platform facts',
     binary: 'One Go executable',
-    postgres: 'PostgreSQL as the durable queue',
-    mcp: 'MCP client and server',
+    postgres: 'PostgreSQL 18 durable queue',
+    mcp: 'Remote MCP + OAuth',
+    lanes: 'Actor lanes & human gates',
     otel: 'OpenTelemetry built in',
-    credentials: 'Tenant-scoped credentials',
   },
   why: {
     kicker: 'Why Janusly',
     title: 'Design, run, verify and recover in one place.',
     lede:
-      'Design, run, recover and operate live in the same runtime, so a failure on Tuesday is a workflow change on Wednesday, with the evidence attached.',
+      'Authoring, execution, recovery, and agent governance share one runtime, so a failure on Tuesday becomes a qualified workflow change on Wednesday.',
     design: {
       title: 'Design',
       body:
-        'Describe the outcome. AI Studio compiles an intent brief into a workflow you can read, with every tool, credential and approval named before anything runs.',
-      tag: 'Intent brief -> graph',
+        'Describe the outcome. AI Studio compiles an intent brief into readable steps with clear read, write, and approval boundaries, tested in a dry run with external writes off.',
+      tag: 'Intent brief -> dry-run draft',
     },
     run: {
       title: 'Run',
       body:
-        'Every step is a row in your PostgreSQL. Idempotent starts, bounded workers, LISTEN/NOTIFY wake-ups and polling as the fallback, with no separate broker to babysit.',
-      tag: 'PostgreSQL durable queue',
+        'Every step is a row in your PostgreSQL. Idempotent starts, bounded workers, LISTEN/NOTIFY wake-ups, and actor lanes showing system steps, agents, and human decisions together.',
+      tag: 'PostgreSQL 18 · actor lanes',
     },
     recover: {
       title: 'Recover',
       body:
-        'Failures cluster by cause. Replay one, run a campaign over the cluster, or validate an auto-healing draft on a fixture first with external writes suppressed.',
+        'Failures cluster by root cause. Replay one step, launch a campaign over the cluster, or validate an auto-healing draft on a fixture before touching production.',
       tag: 'Fixtures · writes off',
     },
     operate: {
       title: 'Operate',
       body:
-        'AI spend budgets per workflow, alert policies, a global circuit breaker that pauses every entry point until you resume, public status pages, and OTel metrics out of the box.',
-      tag: 'Budgets · circuit breaker',
+        'Three-key write gates, second-person publish approvals, AI spend budgets per workflow, a global circuit breaker, and OpenTelemetry metrics out of the box.',
+      tag: 'Write keys · publish gates',
     },
   },
   product: {
     kicker: 'Product',
-    title: 'What an operator sees on a bad morning.',
-    lede: 'Three surfaces, one runtime, no diagrams: every screen below is the product over a seeded organization.',
+    title: 'Every surface an operator needs, live from one binary.',
+    lede:
+      'Filter by workflow stage and expand any screen to full 1440px detail. Every view below is captured directly from the running product.',
+    filterAria: 'Filter product screens',
+    filterStatus: '{filter}: {count} views shown',
+    filters: {
+      all: 'All views',
+      runs: 'Runs & decisions',
+      recovery: 'Recovery',
+      builder: 'Builder & AI',
+      agents: 'Agents & governance',
+    },
     zoomLabel: 'Expand',
     closeLightbox: 'Close preview',
     screens: {
+      lanes: {
+        category: 'runs',
+        route: '#/runs/1a6217e4',
+        title: 'Run Actor Lanes & Decision Pane',
+        caption:
+          'System steps, multi-agent review, and human approvals on one timeline with the exact tool payload, deadline ring, and keyboard decision shortcuts.',
+        alt: 'Janusly Run page: Actor Lanes timeline showing System, Policy review agents, and People lanes beside the live tool approval decision panel',
+      },
       recovery: {
+        category: 'recovery',
         route: '#/recover',
         title: 'Recovery Center',
-        caption: 'The queue of failed steps, the cluster they belong to, replay campaigns and the auto-healing proposals waiting for a decision.',
-        alt: 'Janusly Recovery Center: the failure queue with the automation panel open',
+        caption:
+          'Failed steps clustered by cause, single or cluster replay, Recovery Lab dry runs, and supervised auto-healing proposals.',
+        alt: 'Janusly Recovery Center: failure queue grouped by DNS lookup cluster with Suggest fix, Replay in Lab, and automation patterns',
       },
       studio: {
+        category: 'builder',
         route: '#/ai-studio',
-        title: 'AI Studio',
-        caption: 'An intent brief compiled from a sentence, the capabilities it binds to, and a proposal you read before it becomes a draft.',
-        alt: 'Janusly AI Studio: a compiled intent brief and a workflow proposal',
+        title: 'AI Studio & Builder',
+        caption:
+          'An intent brief compiled into proposed steps on the canvas with read/write badges, authorship provenance, and catalog checks before applying.',
+        alt: 'Janusly AI Studio: proposed workflow steps on the canvas with read, approval, and write badges beside the review proposal panel',
+      },
+      publish: {
+        category: 'agents',
+        route: '#/publishRequests',
+        title: 'Publish Requests',
+        caption:
+          'Agent-authored drafts list every outbound host, credential name, diff from production, and qualification receipt before a person releases them.',
+        alt: 'Janusly Publish Requests: pending draft from Claude Code showing external host hooks.example.com, credential refunds_token, and structural diff',
+      },
+      agentsAccess: {
+        category: 'agents',
+        route: '#/operations/agents',
+        title: 'Agents & Access',
+        caption:
+          'Scoped external MCP clients with expiry and rate limits, the three-key write governance matrix, and tools that always wait for a person.',
+        alt: 'Janusly Settings Agents and Access: scoped MCP clients for Claude Code, Codex, and CI with three-key write controls and approval-required tools',
       },
       activity: {
+        category: 'runs',
         route: '#/runs',
-        title: 'Activity',
-        caption: 'Runs and recoveries in one timeline, each with its status and the next action.',
-        alt: 'Janusly Activity: runs and recovery cases in one chronological table',
+        title: 'Activity Timeline',
+        caption:
+          'Runs and recovery cases in one chronological table, each with its current status and direct next action.',
+        alt: 'Janusly Activity: chronological table of runs and linked recovery cases with status badges and next actions',
       },
     },
+  },
+  agents: {
+    kicker: 'External agents · Remote MCP',
+    title: 'Govern Claude Code and Codex without handing over the keys.',
+    lede:
+      'Connect the coding agents your team already uses over Remote MCP with OAuth or scoped tokens. Every write checks three independent keys, and every publish request carries qualification proof.',
+    cliLabel: 'Connect Claude Code over Remote MCP & print the session hook config',
+    cliCmd: 'claude mcp add --transport http janusly https://your-host/mcp && janusly hook config claude-code',
+    cards: [
+      {
+        icon: 'lucide:key-round',
+        title: 'Scoped MCP clients & OAuth',
+        body: 'Issue per-agent credentials for read, propose, test, or publish with expiration, rate limits, and one-click token rotation or revocation.',
+      },
+      {
+        icon: 'lucide:shield-alert',
+        title: 'Three-key write governance',
+        body: 'Outbound writes only execute when the server operator, the organization, and the agent ceiling all agree—plus per-tool human approval gates.',
+      },
+      {
+        icon: 'lucide:git-branch',
+        title: 'Coding sessions to workflow drafts',
+        body: 'Record Claude Code or Codex sessions in the Agent activity map, trace linked runs, and convert verified MCP tool calls into reviewable workflow drafts.',
+      },
+      {
+        icon: 'lucide:user-check',
+        title: 'Second-person publish gate',
+        body: 'Agent drafts show external hosts, secret names, diffs, and passed fixture receipts so another team member can approve or reject with full context.',
+      },
+    ],
   },
   access: {
     kicker: 'Access',
@@ -121,7 +196,7 @@ export const en = {
   faq: {
     kicker: 'FAQ',
     title: 'Questions operators ask first.',
-    lede: 'Deployment footprint, data custody, deterministic fallbacks, MCP interoperability and localization.',
+    lede: 'Deployment footprint, data custody, deterministic fallbacks, external agent governance, and localization.',
     securityLink: 'Read security posture',
     items: [
       {
@@ -133,16 +208,20 @@ export const en = {
         a: 'Workflow state and evidence live in your PostgreSQL. Configured integrations and AI providers receive the data needed for their calls. Credentials are encrypted at rest and withheld from lists, logs and error payloads; authorized provider calls use them.',
       },
       {
+        q: 'How does Janusly govern external agents like Claude Code or Codex?',
+        a: 'External agents connect over Remote MCP with OAuth or scoped tokens limited to the capabilities you grant. Outbound writes stay blocked unless server, organization, and agent write keys are all enabled, high-risk tools wait in the Home decision inbox, and draft publishes go through a qualified publish request.',
+      },
+      {
         q: 'What happens when the AI provider is down or over budget?',
         a: 'AI calls return a deterministic fallback envelope when unavailable or over budget. A fallback is not proof that the business objective was met: configured outcome checks can still reject it or quarantine downstream work.',
       },
       {
-        q: 'Can it use my existing tools and agents?',
-        a: 'Yes. Janusly is an MCP client for your tools and an MCP server that exposes your workflows to the agents you already run.',
+        q: 'Can it use my existing tools and MCP servers?',
+        a: 'Yes. Janusly is an outbound MCP client for your tools and a Remote MCP server that exposes your workflows, qualifications, and recovery actions to the agents you already run.',
       },
       {
-        q: 'Is it available in Spanish?',
-        a: 'The product ships in English and Spanish, and so does this site.',
+        q: 'Is it available in Spanish and dark mode?',
+        a: 'Yes. Both the product console and this site ship in English and Spanish with full light and dark theme parity.',
       },
     ],
   },

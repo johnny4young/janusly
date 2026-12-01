@@ -70,10 +70,13 @@ const faqSchema = {
     padding-top: 0.25rem;
     font-size: 0.9375rem;
     font-weight: 700;
-    color: var(--color-primary);
+    color: var(--color-primary-text);
   }
   .faq-link:hover {
     color: var(--color-primary-strong);
+  }
+  :global(html[data-theme='dark']) .faq-link:hover {
+    color: #a5c9ff;
   }
   .faq-link:hover .btn-arrow {
     transform: translateX(3px);
@@ -106,6 +109,11 @@ const faqSchema = {
     font-size: var(--text-body);
     line-height: 1.6;
     color: var(--color-ink-soft);
+  }
+  @media (pointer: coarse), (max-width: 960px) {
+    .faq-link {
+      min-height: 44px;
+    }
   }
   @media (max-width: 900px) {
     .faq {

@@ -4,15 +4,15 @@
 
 /* -------------------------------------------------------------------------- */
 /*  Janusly marketing design tokens                                           */
-/*  Lifted from the product's web/src/styles/foundations.css so the site and  */
-/*  the app read as one brand: light surfaces, blue → cyan accent, Inter      */
-/*  Tight display/body, JetBrains Mono for ids and code.                      */
+/*  Aligned 1:1 with web/src/styles/foundations.css (Light + Dark + Agent     */
+/*  teal) so janusly.app and the product runtime read as one interface.       */
 /* -------------------------------------------------------------------------- */
 @theme {
-  /* Color — surfaces */
-  --color-bg: #f7f9fc;
+  /* Color — light surfaces */
+  --color-bg: #f7f8fc;
   --color-surface: #ffffff;
-  --color-surface-muted: #f1f5f9;
+  --color-surface-elevated: #f3f4fb;
+  --color-surface-muted: #eef1f8;
   --color-border: #e2e8f0;
   --color-border-strong: #cbd5e1;
 
@@ -24,23 +24,35 @@
   /* Color — brand */
   --color-primary: #245bff;
   --color-primary-strong: #1537cc;
+  --color-primary-text: #245bff;
   --color-primary-soft: #eef4ff;
   --color-primary-ring: rgba(36, 91, 255, 0.18);
   --color-accent: #06b6d4;
   --color-accent-text: #0e7490;
   --color-accent-soft: #ecfeff;
 
+  /* Color — agent & governance lane (matches --color-we-agent) */
+  --color-agent: #0e7490;
+  --color-agent-text: #0e7490;
+  --color-agent-soft: #ecfeff;
+  --color-agent-border: rgba(14, 116, 144, 0.28);
+
   /* Color — semantic */
   --color-success: #10b981;
+  --color-success-text: #0f6b4f;
   --color-success-soft: #ecfdf5;
+  --color-warning-text: #b45309;
+  --color-warning-soft: #fffbeb;
   --color-danger: #ef4444;
+  --color-danger-text: #b42318;
   --color-danger-soft: #fef2f2;
 
-  /* Color — dark band (product tour) */
+  /* Color — night bands (hero & product tour) */
   --color-night-deep: #060a18;
-  --color-night: #0f172a;
-  --color-night-elevated: #1e293b;
-  --color-night-border: #334155;
+  --color-night: #0a0f1f;
+  --color-night-surface: #131a2d;
+  --color-night-elevated: #19223a;
+  --color-night-border: #283149;
   --color-night-text: #cbd5e1;
   --color-night-muted: #94a3b8;
 
@@ -84,4 +96,46 @@
   --shadow-md: 0 12px 28px rgba(15, 23, 42, 0.14);
   --shadow-lg: 0 24px 48px rgba(15, 23, 42, 0.14);
   --shadow-primary: 0 6px 16px rgba(36, 91, 255, 0.18);
+}
+
+/* Dark theme tokens — exact match to web/src/styles/foundations.css */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg: #0a0f1f;
+  --color-surface: #131a2d;
+  --color-surface-elevated: #19223a;
+  --color-surface-muted: #1e2745;
+  --color-border: #283149;
+  --color-border-strong: #364065;
+
+  --color-ink: #f1f3f9;
+  --color-ink-soft: #cbd2e0;
+  --color-muted: #9aa4bc;
+
+  --color-primary: #1f66d1;
+  --color-primary-strong: #1a55b0;
+  --color-primary-text: #7fb0f5;
+  --color-primary-soft: rgba(31, 102, 209, 0.2);
+  --color-primary-ring: rgba(127, 176, 245, 0.28);
+  --color-accent: #17a7c4;
+  --color-accent-text: #67d8ea;
+  --color-accent-soft: rgba(23, 167, 196, 0.16);
+
+  --color-agent: #0e7490;
+  --color-agent-text: #67d8ea;
+  --color-agent-soft: rgba(14, 116, 144, 0.22);
+  --color-agent-border: rgba(103, 216, 234, 0.34);
+
+  --color-success-text: #4cc7a2;
+  --color-success-soft: rgba(76, 199, 162, 0.14);
+  --color-warning-text: #e9a63a;
+  --color-warning-soft: rgba(233, 166, 58, 0.16);
+  --color-danger-text: #ee7f7b;
+  --color-danger-soft: rgba(238, 127, 123, 0.14);
+
+  --shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.35), 0 1px 3px rgba(2, 6, 23, 0.28);
+  --shadow-md: 0 12px 28px rgba(2, 6, 23, 0.45);
+  --shadow-lg: 0 24px 48px rgba(2, 6, 23, 0.55);
+  --shadow-primary: 0 6px 20px rgba(31, 102, 209, 0.36);
 }

@@ -57,6 +57,7 @@ const organization = {
     <meta name="twitter:image" content={ogImage} />
     <meta name="theme-color" content="#060a18" />
     <meta name="generator" content={Astro.generator} />
+    <script is:inline src="/scripts/theme.js"></script>
     <script is:inline type="application/ld+json" set:html={JSON.stringify(organization)} />
   </head>
   <body>

@@ -27,6 +27,17 @@ const copy = t(locale);
     </nav>
 
     <div class="header-actions">
+      <button
+        type="button"
+        class="theme-toggle"
+        data-theme-toggle
+        data-dark-label={copy.common.switchToDark}
+        data-light-label={copy.common.switchToLight}
+        aria-label={copy.common.switchToDark}
+      >
+        <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+        <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>
+      </button>
       <div class="header-language"><LanguageSelect locale={locale} currentPath={currentPath} /></div>
       <a href={SITE.social.githubUrl} class="btn btn-night btn-sm header-github" rel="external noopener">{copy.common.github}</a>
       <a href="#access" class="btn btn-primary btn-sm header-cta">{copy.common.requestAccess}</a>
@@ -52,7 +63,20 @@ const copy = t(locale);
     <a href={SITE.social.githubUrl} class="mobile-nav-link" rel="external noopener">{copy.common.github}</a>
     <div class="mobile-nav-footer">
       <a href="#access" class="btn btn-primary mobile-nav-cta">{copy.common.requestAccess}</a>
-      <div class="mobile-language"><LanguageSelect locale={locale} currentPath={currentPath} /></div>
+      <div class="mobile-controls">
+        <button
+          type="button"
+          class="theme-toggle"
+          data-theme-toggle
+          data-dark-label={copy.common.switchToDark}
+          data-light-label={copy.common.switchToLight}
+          aria-label={copy.common.switchToDark}
+        >
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>
+        </button>
+        <div class="mobile-language"><LanguageSelect locale={locale} currentPath={currentPath} /></div>
+      </div>
     </div>
   </nav>
 </header>
@@ -70,7 +94,7 @@ const copy = t(locale);
     padding: 0.625rem 0.875rem;
     border-radius: var(--radius-sm);
     background: var(--color-ink);
-    color: #ffffff;
+    color: var(--color-bg);
     font-weight: 600;
   }
   .skip-link:focus {
@@ -152,13 +176,50 @@ const copy = t(locale);
   }
   .site-header :global(.language-option.is-current) {
     background: #ffffff;
-    color: var(--color-ink);
+    color: #0f172a;
   }
   .header-actions {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.625rem;
     flex-shrink: 0;
+  }
+  .theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: var(--radius-pill);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-night-text);
+    flex-shrink: 0;
+    transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  }
+  .theme-toggle:hover {
+    color: #ffffff;
+    border-color: rgba(103, 216, 234, 0.55);
+    background: rgba(103, 216, 234, 0.12);
+  }
+  .theme-toggle .icon-sun {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .theme-toggle .icon-moon {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .theme-toggle .icon-sun {
+    display: block;
+    color: #67d8ea;
+  }
+  .mobile-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .mobile-controls .theme-toggle {
+    width: 44px;
+    height: 44px;
   }
   .nav-toggle {
     display: none;
@@ -221,10 +282,16 @@ const copy = t(locale);
   .mobile-language {
     display: flex;
   }
-  @media (max-width: 960px) {
+  @media (pointer: coarse), (max-width: 960px) {
+    .header-cta {
+      min-height: 44px;
+    }
+  }
+  @media (max-width: 1080px) {
     .primary-nav,
     .header-github,
-    .header-language {
+    .header-language,
+    .header-actions > .theme-toggle {
       display: none;
     }
     .nav-toggle {
@@ -244,7 +311,7 @@ const copy = t(locale);
       display: none;
     }
   }
-  @media (min-width: 961px) {
+  @media (min-width: 1081px) {
     .mobile-nav {
       display: none !important;
     }
