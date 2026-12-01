@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { page } from 'vitest/browser'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import '../styles/canvas.css'
 import { projectVisibleEdges, projectVisibleNodes } from '../canvas-projections'
@@ -36,13 +37,13 @@ function proposal() {
   return response
 }
 
-function mount() {
+function mount(size = { width: 1024, height: 720 }) {
   useWorkflowStore.getState().hydrateWorkflow(current)
   const { nodes, edges } = useWorkflowStore.getState()
   const onNodeClick = vi.fn()
   const onNodesChange = vi.fn()
   const view = render(
-    <div style={{ width: 1024, height: 720, position: 'relative' }}>
+    <div style={{ ...size, position: 'relative' }}>
       <CanvasWorkspace
         nodes={projectVisibleNodes(nodes, new Map(), [], null)}
         edges={projectVisibleEdges(edges, null)}
@@ -58,13 +59,17 @@ function mount() {
   return { ...view, onNodeClick, onNodesChange }
 }
 
+const viewportZoom = (container: HTMLElement) =>
+  Number(/scale\(([\d.]+)\)/.exec(container.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform ?? '')?.[1])
+
 const proposed = (container: HTMLElement, mark: string) => container.querySelectorAll(`.workflow-node[data-proposal="${mark}"]`)
 
 describe('CanvasWorkspace with an AI proposal under review', () => {
   beforeAll(async () => { await initI18n('en') })
-  afterEach(() => {
+  afterEach(async () => {
     cleanup()
     act(() => setProposalPreview(null))
+    await page.viewport(414, 896)
   })
 
   it('draws proposed steps dashed and tagged, read-only, until hidden with G', async () => {
@@ -124,13 +129,49 @@ describe('CanvasWorkspace with an AI proposal under review', () => {
     expect(container.querySelectorAll('.react-flow__node')).toHaveLength(2)
   })
 
-  it('shows every proposed step on the minimap, though the review never stores node sizes', async () => {
+  it('hides the minimap over a drawn proposal', async () => {
     const { container } = mount()
     const large = proposal()
     const extra = ['one', 'two', 'three', 'four'].map(id => ({ id, type: 'noop', label: id, config: {} }))
     large.proposal.workflow = { ...large.proposal.workflow, nodes: [...large.proposal.workflow.nodes, ...extra], ui: undefined }
     large.proposal.diff = { ...large.proposal.diff, nodesAdded: ['ask', ...extra.map(node => node.id)] }
     act(() => setProposalPreview(large))
-    await waitFor(() => expect(container.querySelectorAll('.react-flow__minimap-node')).toHaveLength(7))
+    await waitFor(() => expect(proposed(container, 'added')).toHaveLength(5))
+    expect(container.querySelector('.react-flow__minimap')).toBeNull()
+  })
+
+  it('fits a small proposal at full size rather than enlarging it', async () => {
+    const { container } = mount()
+    const row = proposal()
+    row.proposal.workflow = { ...row.proposal.workflow, ui: { positions: { tick: { x: 0, y: 0 }, ask: { x: 260, y: 0 }, refund: { x: 520, y: 0 } } } }
+    act(() => setProposalPreview(row))
+    await waitFor(() => expect(proposed(container, 'added')).toHaveLength(1))
+    await waitFor(() => expect(viewportZoom(container)).toBe(1))
+  })
+
+  it('zooms out further on a phone so the whole proposal fits', async () => {
+    await page.viewport(375, 812)
+    const { container } = mount({ width: 343, height: 420 })
+    const wide = proposal()
+    const extra = ['one', 'two', 'three'].map(id => ({ id, type: 'noop', label: id, config: {} }))
+    wide.proposal.workflow = {
+      ...wide.proposal.workflow,
+      nodes: [...wide.proposal.workflow.nodes, ...extra],
+      edges: [...wide.proposal.workflow.edges, { from: 'refund', to: 'one' }, { from: 'one', to: 'two' }, { from: 'two', to: 'three' }],
+      ui: undefined,
+    }
+    wide.proposal.diff = { ...wide.proposal.diff, nodesAdded: ['ask', ...extra.map(node => node.id)] }
+    act(() => setProposalPreview(wide))
+    await waitFor(() => expect(proposed(container, 'added')).toHaveLength(4))
+    const frame = container.querySelector('.react-flow')!.getBoundingClientRect()
+    const controls = container.querySelector('.react-flow__controls')!.getBoundingClientRect()
+    await waitFor(() => {
+      expect(viewportZoom(container)).toBeLessThan(0.45)
+      for (const node of container.querySelectorAll('.react-flow__node')) {
+        const box = node.getBoundingClientRect()
+        expect(box.left).toBeGreaterThanOrEqual(controls.right)
+        expect(box.right).toBeLessThanOrEqual(frame.right)
+      }
+    })
   })
 })

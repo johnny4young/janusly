@@ -315,6 +315,12 @@ its menus, then the four actions). Popovers in the chrome close through
 `useDismiss` (a press outside or Escape).
 
 The Builder (`inspector`, `ai-studio`) has no sidebar and uses the full width.
+Its right rail (`.workspace-panel`) is a full-height 440 px column with a 1 px
+left border and the surface background; the sections at the top of a rail
+panel (`.panel-stack > .we-card`) lie flat on it, divided by a rule. At 1100 px
+and below the Builder keeps one screen: the canvas takes the remaining height
+and the rail docks under it with its own scroll, as a bottom sheet on a phone.
+The minimap is hidden there and over a drawn proposal.
 `BuilderTopBar` shows `Workflows › name`, a chip for what the canvas holds
 (`v4`, `Draft · v4`, `+ N proposed changes` while a proposal is drawn) and the
 actions Validate, Test draft (`POST /runs/draft-test`, validation mode, so
@@ -634,7 +640,13 @@ also drops the brief. While the review is open, the editor canvas draws the
 proposal in place of the live graph (`proposal-preview.ts` holds it,
 `buildProposalPreview` lays it out as Apply would and marks steps and paths new,
 changed or removed from the proposal's complete `diff` lists): new steps are
-dashed cyan, and the canvas is read-only with live problems hidden. G or the
+dashed cyan, and the canvas is read-only with live problems hidden. Opening
+the review fits the proposal at up to full size between the banner and the
+version ribbon, with the board's 36 px side margin; a phone (760 px and below)
+lowers the minimum zoom from 0.45 to 0.15 and keeps the zoom controls clear, so
+the whole proposal fits. Apply, Ask for a revision and Discard sit in a footer
+pinned to the foot of the rail (`ProposalReviewActions`) while the review
+scrolls above it; a phone gives Apply its own row and drops the note. G or the
 banner's Hide shows the live graph again; a canvas edit expires the proposal as
 before. Applying or dropping it clears the drawing, and Save and Run stay
 separate. Each Solution Pack lists its required credentials and

@@ -9,6 +9,8 @@
 import { useEffect, useState } from 'react'
 
 export const MOBILE_WORKSPACE_QUERY = '(max-width: 760px)'
+/** The Builder docks its rail under the canvas and drops the minimap at and below this width. */
+export const COMPACT_WORKSPACE_QUERY = '(max-width: 1100px)'
 /** Where the sidebar is an icon rail with no room for destination content. */
 export const SIDEBAR_RAIL_QUERY = '(min-width: 761px) and (max-width: 1100px)'
 

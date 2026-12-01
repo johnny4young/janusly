@@ -1,5 +1,6 @@
 
-import { describe, expect, it, vi } from 'vitest'
+import { page } from 'vitest/browser'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, waitFor } from '@testing-library/react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { WorkflowCanvas } from './WorkflowCanvas'
@@ -56,6 +57,8 @@ function mountCanvas(overrides: Partial<Parameters<typeof WorkflowCanvas>[0]> = 
 }
 
 describe('WorkflowCanvas (browser mode)', () => {
+  afterEach(async () => { await page.viewport(414, 896) })
+
   it('stops editing while another view covers it', async () => {
     useWorkflowStore.setState({ canvasCovered: true })
     try {
@@ -231,6 +234,8 @@ describe('WorkflowCanvas (browser mode)', () => {
   })
 
   it('does not create a node when a palette payload is dropped on canvas chrome', async () => {
+    // Wide enough for the minimap, which is chrome too.
+    await page.viewport(1440, 900)
     const onAddNode = vi.fn()
     const nodes = Array.from({ length: 6 }, (_, index) => makeNode(
       `chrome-${index}`,
@@ -323,9 +328,13 @@ describe('WorkflowCanvas (browser mode)', () => {
     small.unmount()
 
     const sixNodes = Array.from({ length: 6 }, (_, index) => makeNode(`large-${index}`, `Large ${index}`, { x: index * 140, y: 0 }))
+    await page.viewport(1440, 900)
     const large = mountCanvas({ nodes: sixNodes, edges: [] })
     await large.findByText('Large 0')
-    expect(await large.findByRole('img', { name: 'Workflow overview map' })).toBeInTheDocument()
+    expect(await large.findByRole('img', { name: 'Workflow overview map' })).toBeVisible()
+    // A narrow canvas has no room for it beside the graph.
+    await page.viewport(768, 1024)
+    await waitFor(() => expect(large.queryByRole('img', { name: 'Workflow overview map' })).toBeNull())
   })
 
   it('renders run observation mode as immutable while keeping pan, zoom, focus, and live status visible', async () => {

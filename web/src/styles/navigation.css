@@ -121,17 +121,18 @@
 .top-bar-workflow-name:focus { background: var(--we-surface); box-shadow: 0 0 0 2px var(--we-primary-ring); }
 .top-bar-workflow-name:disabled { opacity: 1; cursor: default; }
 
+/* Inline-block, not flex, so a cut label ends in an ellipsis. */
 .builder-chip {
-  align-items: center;
   background: var(--we-surface);
   border: 1px solid var(--we-line-strong);
   border-radius: var(--we-radius-pill);
   color: var(--we-ink-soft);
-  display: inline-flex;
+  display: inline-block;
   flex-shrink: 1;
   font-size: 11.5px;
   font-weight: 600;
   height: 22px;
+  line-height: 20px;
   min-width: 0;
   overflow: hidden;
   padding: 0 8px;

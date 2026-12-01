@@ -3,6 +3,7 @@
  */
 
 import { fireEvent, render, screen } from '@testing-library/react'
+import { page } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AuthoringCapabilityCatalog,
@@ -93,9 +94,26 @@ function panelProps(overrides: Partial<Parameters<typeof AiStudioPanel>[0]> = {}
   }
 }
 
+/** Builds a proposal inside a 440 px rail at desktop width and returns the review. */
+async function openReviewInRail(overrides: Partial<Parameters<typeof AiStudioPanel>[0]> = {}) {
+  await page.viewport(1440, 900)
+  const view = render(
+    <aside className="workspace-panel" style={{ width: 440, height: 520 }}>
+      <div className="workspace-panel-stack"><AiStudioPanel {...panelProps(overrides)} /></div>
+    </aside>,
+  )
+  await screen.findByTestId('capability-catalog-summary')
+  fireEvent.click(screen.getByRole('button', { name: /Compile intent brief/i }))
+  await screen.findByTestId('intent-brief')
+  fireEvent.click(screen.getByRole('button', { name: /Build proposal/i }))
+  const review = await screen.findByTestId('workflow-proposal')
+  return { rail: view.container.querySelector<HTMLElement>('.workspace-panel')!, review }
+}
+
 describe('<AiStudioPanel /> provider guidance (browser)', () => {
-  afterEach(() => {
+  afterEach(async () => {
     initI18n('en')
+    await page.viewport(414, 896)
   })
 
   it('renders visible Anthropic guidance in English local mode', async () => {
@@ -161,6 +179,44 @@ describe('<AiStudioPanel /> provider guidance (browser)', () => {
     // The review replaces the stages and names its own step.
     expect(screen.queryByTestId('ai-authoring-steps')).toBeNull()
     expect(screen.getByText(/^Step 3 of 4/)).toHaveTextContent('Step 3 of 4 · Review the proposal, then apply')
+  })
+
+  it('lays the review flat on a full-height rail with its actions pinned to the foot', async () => {
+    const { rail, review } = await openReviewInRail()
+    const railStyle = getComputedStyle(rail)
+    expect(railStyle.borderLeftWidth).toBe('1px')
+    expect(railStyle.borderTopWidth).toBe('0px')
+    const reviewStyle = getComputedStyle(review)
+    expect(reviewStyle.boxShadow).toBe('none')
+    expect(reviewStyle.borderTopWidth).toBe('0px')
+
+    const actions = screen.getByTestId('proposal-review-actions')
+    expect(review).not.toContainElement(actions)
+    expect(actions).toHaveAccessibleName('Review proposal')
+    const atFoot = () => Math.abs(actions.getBoundingClientRect().bottom - rail.getBoundingClientRect().bottom) <= 1
+    expect(rail.scrollHeight).toBeGreaterThan(rail.clientHeight)
+    expect(atFoot()).toBe(true)
+    rail.scrollTop = rail.scrollHeight / 3
+    expect(atFoot()).toBe(true)
+    const apply = screen.getByRole('button', { name: /Apply to canvas/i })
+    const revise = screen.getByRole('button', { name: /Ask for a revision/i })
+    expect(Math.round(apply.getBoundingClientRect().top)).toBe(Math.round(revise.getBoundingClientRect().top))
+  })
+
+  it('scrolls an opened diff above the pinned actions', async () => {
+    const changed = proposal()
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+    changed.proposal.workflow.nodes = ids.map(id => ({ id, type: 'noop', label: `Step ${id}`, config: {} })) as typeof changed.proposal.workflow.nodes
+    changed.proposal.changes = { truncated: false, entries: ids.map(id => ({
+      kind: 'step_changed' as const, nodeId: id, nodeType: 'noop', label: `Step ${id}`, upstream: [], fieldsTruncated: false,
+      fields: [{ path: 'config.note', before: '"old"', after: '"new"', masked: false }],
+    })) }
+    await openReviewInRail({ onProposeWorkflow: vi.fn(async () => changed) })
+    fireEvent.click(screen.getByRole('button', { name: 'Show what changes in Step f' }))
+    const diff = screen.getByTestId('proposal-diff-f').getBoundingClientRect()
+    const actions = screen.getByTestId('proposal-review-actions').getBoundingClientRect()
+    expect(diff.height).toBeGreaterThan(0)
+    expect(diff.bottom).toBeLessThanOrEqual(actions.top)
   })
 
   it('renders visible Best-of-N backoff with accessible AI status contrast', async () => {

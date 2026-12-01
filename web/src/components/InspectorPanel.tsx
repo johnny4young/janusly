@@ -236,7 +236,7 @@ export function InspectorPanel({
     return (
       <section ref={entityRef} className="we-card ui-inspector-card" tabIndex={-1} data-testid={`inspector-node-${selectedNode.id}`}>
         <div className="split-row">
-          <div>
+          <div className="ui-inspector-heading">
             <div className="section-kicker">{t('rightPanel.inspector.stepKicker')}</div>
             <h3>{selectedNode.data.label?.trim() || getNodeLabel(selectedNode.data.type)}</h3>
             <p className="helper-text mono">

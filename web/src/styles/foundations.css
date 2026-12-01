@@ -568,9 +568,9 @@ a { color: var(--we-primary-text); }
   grid-template-columns: 208px 1fr;
 }
 
-/* The Builder has no sidebar: the canvas takes the full width beside its panel. */
+/* The Builder has no sidebar: the canvas takes the full width beside its 440 px rail, the board's measure. */
 .workspace-grid--no-sidebar {
-  grid-template-columns: minmax(480px, 1fr) minmax(340px, 400px);
+  grid-template-columns: minmax(480px, 1fr) 440px;
 }
 
 /* Contextual main slot. When the workspace renders an admin / read-only
@@ -699,11 +699,27 @@ a { color: var(--we-primary-text); }
 .workspace-panel {
   min-height: 0;
   overflow: auto;
-  background: var(--we-surface-panel);
 }
 
-.workspace-sidebar { border-right: 1px solid var(--we-line); }
-.workspace-panel { border-left: 1px solid var(--we-line); }
+.workspace-sidebar {
+  background: var(--we-surface-panel);
+  border-right: 1px solid var(--we-line);
+}
+
+/* The Builder's rail is one full-height column and the surface itself. */
+.workspace-panel {
+  background: var(--we-surface);
+  border-left: 1px solid var(--we-line);
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-panel > * { flex: 1 0 auto; }
+
+.workspace-panel .panel-stack {
+  gap: 16px;
+  padding: 22px;
+}
 
 .workspace-main {
   min-width: 0;
@@ -736,6 +752,21 @@ a { color: var(--we-primary-text); }
 .we-card[data-severity="danger"] { border-color: var(--we-danger-text); }
 .we-card[data-severity="warning"] { border-color: var(--we-warning-text); }
 .we-card { padding: 14px; }
+
+/* Top-level cards in the Builder's rail lie flat on it, divided by a rule. Kept at a
+   card's own specificity so a card variant still restyles itself. */
+.workspace-panel :where(.panel-stack > .we-card) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.workspace-panel :where(.panel-stack > * + .we-card) {
+  border-top: 1px solid var(--we-line);
+  padding-top: 16px;
+}
 
 .we-card__header {
   align-items: center;
