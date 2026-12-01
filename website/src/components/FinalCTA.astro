@@ -12,7 +12,7 @@ const copy = t(locale);
 ---
 
 <section class="final">
-  <div class="container final-inner">
+  <div class="container final-inner" data-reveal>
     <div class="final-copy">
       <h2>{copy.finalCta.title}</h2>
       <p>{copy.finalCta.body}</p>
@@ -38,10 +38,12 @@ const copy = t(locale);
     align-items: center;
     justify-content: space-between;
     gap: 2.5rem;
-    padding: clamp(2.25rem, 4.5vw, 3.75rem) clamp(1.5rem, 4.5vw, 4rem);
-    border-radius: 20px;
+    padding: clamp(2.5rem, 6vw, 5rem) clamp(1.5rem, 5vw, 4.5rem);
+    border-radius: 28px;
     background:
-      radial-gradient(65% 110% at 92% 10%, rgba(103, 232, 249, 0.22) 0%, rgba(103, 232, 249, 0) 60%),
+      linear-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px) 0 0 / 56px 56px,
+      linear-gradient(90deg, rgba(255, 255, 255, 0.07) 1px, transparent 1px) 0 0 / 56px 56px,
+      radial-gradient(65% 110% at 92% 10%, rgba(103, 232, 249, 0.4) 0%, rgba(103, 232, 249, 0) 60%),
       linear-gradient(135deg, var(--color-primary-strong) 0%, var(--color-primary) 50%, #0891b2 100%);
     color: #ffffff;
     box-shadow:
@@ -56,8 +58,8 @@ const copy = t(locale);
     max-width: 40rem;
   }
   .final-copy h2 {
-    font-size: clamp(1.75rem, 3vw, 2.375rem);
-    line-height: 1.08;
+    font-size: clamp(1.875rem, 4vw, 3.25rem);
+    line-height: 1.04;
     letter-spacing: var(--tracking-tight);
     font-weight: 800;
   }

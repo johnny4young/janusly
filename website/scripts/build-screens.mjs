@@ -7,10 +7,14 @@ const SRC_DIR = path.join(ROOT, 'public', 'screens');
 const OUT_DIR = path.join(ROOT, 'dist', 'screens');
 
 const JOBS = [
-  { name: 'recovery-queue.jpg', widths: [440, 790] },
+  { name: 'home.jpg', widths: [640, 1200, 2400] },
   { name: 'recovery-center.jpg', widths: [480, 960, 1440] },
   { name: 'ai-studio.jpg', widths: [480, 720, 1440] },
-  { name: 'home.jpg', widths: [480, 720, 1440] },
+  { name: 'activity.jpg', widths: [480, 720, 1440] },
+  { name: 'detail-proposal.jpg', widths: [960, 1920] },
+  { name: 'detail-activity.jpg', widths: [900, 1800] },
+  { name: 'detail-failure.jpg', widths: [640, 1280] },
+  { name: 'detail-workflows.jpg', widths: [900, 1800] },
 ];
 
 async function main() {

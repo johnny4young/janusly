@@ -99,6 +99,27 @@
   );
   syncScroll();
 
+  // Scroll reveal, skipped under reduced motion
+  var revealEls = document.querySelectorAll('[data-reveal]');
+  var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (revealEls.length && !calm && 'IntersectionObserver' in window) {
+    document.documentElement.classList.add('reveal-on');
+    var revealObserver = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-in');
+            revealObserver.unobserve(entry.target);
+          }
+        });
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 }
+    );
+    Array.prototype.forEach.call(revealEls, function (el) {
+      revealObserver.observe(el);
+    });
+  }
+
   // Accessible screenshot lightbox (<dialog>)
   var dialog = document.getElementById('screen-lightbox');
   var dialogImg = dialog ? dialog.querySelector('[data-lightbox-img]') : null;

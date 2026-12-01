@@ -37,6 +37,7 @@
   --color-danger-soft: #fef2f2;
 
   /* Color — dark band (product tour) */
+  --color-night-deep: #060a18;
   --color-night: #0f172a;
   --color-night-elevated: #1e293b;
   --color-night-border: #334155;
@@ -48,8 +49,8 @@
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, monospace;
 
   /* Type scale — fluid clamps for desktop ↔ mobile */
-  --text-display: clamp(2.5rem, 5.2vw, 4rem);   /* 40–64px */
-  --text-h2: clamp(1.75rem, 3vw, 2.5rem);       /* 28–40px */
+  --text-display: clamp(2.5rem, 7.2vw, 5.25rem); /* 40–84px */
+  --text-h2: clamp(1.875rem, 3.6vw, 3rem);      /* 30–48px */
   --text-h3: 1.25rem;                           /* 20px */
   --text-lede: clamp(1.0625rem, 1.5vw, 1.25rem);/* 17–20px */
   --text-body: 1rem;                            /* 16px */

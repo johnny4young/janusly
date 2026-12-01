@@ -432,7 +432,10 @@ by the real UI):
 cd web && PLAYWRIGHT_SKIP_WEB_SERVER=1 JANUSLY_E2E_RUNTIME_BASE_URL=http://127.0.0.1:33011 \
   E2E_API_URL=http://127.0.0.1:33011 JANUSLY_MARKETING_SCREENS_DIR=/tmp/screens \
   pnpm exec playwright test e2e/marketing-screens.spec.ts --project=chromium
-sips -s format jpeg -s formatOptions 78 -Z 1440 /tmp/screens/home.png --out website/public/screens/home.jpg
+sips -s format jpeg -s formatOptions 78 -Z 1440 /tmp/screens/activity.png --out website/public/screens/activity.jpg
+# the hero capture keeps more pixels; detail-*.png crops keep their native size
+sips -s format jpeg -s formatOptions 76 -Z 2400 /tmp/screens/home.png --out website/public/screens/home.jpg
+sips -s format jpeg -s formatOptions 84 /tmp/screens/detail-failure.png --out website/public/screens/detail-failure.jpg
 ```
 
 `.github/workflows/deploy-website.yml` deploys `dist/` to the Cloudflare
