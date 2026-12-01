@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -75,13 +76,14 @@ var (
 
 // Deps are the shared API dependencies. Issuer is the public base URL.
 type Deps struct {
-	Audit   audit.Writer
-	Pool    *pgxpool.Pool
-	Limiter *ratelimit.Limiter
-	Routes  httpkit.Registrar
-	Issuer  string
-	Logger  *slog.Logger
-	Now     func() time.Time
+	Audit     audit.Writer
+	Pool      *pgxpool.Pool
+	Limiter   *ratelimit.Limiter
+	Routes    httpkit.Registrar
+	Issuer    string
+	Logger    *slog.Logger
+	Now       func() time.Time
+	MarkRoute func(*http.Request)
 }
 
 type service struct {
@@ -112,12 +114,21 @@ func Mount(mux *http.ServeMux, deps Deps) {
 		s.logger = slog.Default()
 	}
 	if deps.Issuer != "" {
-		mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.resourceMetadata)
-		mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.resourceMetadata)
-		mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.serverMetadata)
-		mux.HandleFunc("POST /oauth/register", s.register)
-		mux.HandleFunc("GET /oauth/authorize", s.authorize)
-		mux.HandleFunc("POST /oauth/token", s.token)
+		public := func(fn http.HandlerFunc) http.HandlerFunc {
+			if deps.MarkRoute == nil {
+				return fn
+			}
+			return func(w http.ResponseWriter, r *http.Request) {
+				deps.MarkRoute(r)
+				fn(w, r)
+			}
+		}
+		mux.HandleFunc("GET /.well-known/oauth-protected-resource", public(s.resourceMetadata))
+		mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", public(s.resourceMetadata))
+		mux.HandleFunc("GET /.well-known/oauth-authorization-server", public(s.serverMetadata))
+		mux.HandleFunc("POST /oauth/register", public(s.register))
+		mux.HandleFunc("GET /oauth/authorize", public(s.authorize))
+		mux.HandleFunc("POST /oauth/token", public(s.token))
 	}
 
 	// Consent creates an agent client, so it needs what creating one needs.
@@ -202,7 +213,22 @@ func loopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// validRedirect accepts https anywhere and http only on loopback (RFC 8252).
+func redirectHostAllowed(hostname string) bool {
+	raw := strings.TrimSpace(os.Getenv("JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS"))
+	if raw == "" {
+		return true
+	}
+	target := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	for entry := range strings.SplitSeq(raw, ",") {
+		if strings.TrimSuffix(strings.ToLower(strings.TrimSpace(entry)), ".") == target && target != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// validRedirect accepts https (optionally constrained by
+// JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS) and http only on loopback (RFC 8252).
 // No wildcards, fragments or credentials, and no private schemes yet.
 func validRedirect(raw string) bool {
 	parsed, err := url.Parse(raw)
@@ -216,7 +242,7 @@ func validRedirect(raw string) bool {
 	}
 	switch parsed.Scheme {
 	case "https":
-		return true
+		return loopbackHost(parsed.Hostname()) || redirectHostAllowed(parsed.Hostname())
 	case "http":
 		return loopbackHost(parsed.Hostname())
 	}

@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -163,6 +164,7 @@ func run() error {
 		return err
 	}
 	logger := boot.NewLogger()
+	slog.SetDefault(logger)
 
 	// Tracing exports nothing unless console or OTLP/HTTP is explicitly selected.
 	// Shutdown flushes the batch queue so spans are not dropped on SIGTERM.
@@ -311,6 +313,9 @@ func run() error {
 	})
 	defer runner.Shutdown()
 
+	streamCtx, cancelStreams := context.WithCancel(context.Background())
+	defer cancelStreams()
+
 	var mcpHandler, hookHandler, gateOpenHandler, gatePollHandler http.Handler
 	oauthIssuer := ""
 	if cfg.MCPHTTP.Enabled {
@@ -332,8 +337,15 @@ func run() error {
 		}, agentHTTP)
 		// The hooks bridge is the same remote agent surface: same switch,
 		// transport rules and token checks.
+		gateHub := agentsessions.NewGateHub()
+		runner.Go("agent-gate-hub", func(ctx context.Context) {
+			gateHub.Listen(ctx, pool)
+		})
 		hookAuth := mcpserver.Deps{Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Transport: "hooks", Logger: logger}
-		hookDeps := agentsessions.IngestDeps{Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString}
+		hookDeps := agentsessions.IngestDeps{
+			Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
+			ShutdownCtx: streamCtx, GateHub: gateHub,
+		}
 		hookHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.Ingest(hookDeps)), agentHTTP)
 		gateOpenHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.OpenGate(hookDeps)), agentHTTP)
 		gatePollHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.PollGate(hookDeps)), agentHTTP)
@@ -345,6 +357,7 @@ func run() error {
 		AgentGateOpenHandler:        gateOpenHandler,
 		AgentGatePollHandler:        gatePollHandler,
 		OAuthIssuer:                 oauthIssuer,
+		ShutdownCtx:                 streamCtx,
 		AuthoringExperienceEnabled:  cfg.AuthoringExperienceEnabled,
 		AuthoringExperienceMode:     cfg.AuthoringExperienceMode,
 		Audit:                       auditWriter,
@@ -357,10 +370,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var shutdownPublicOnce sync.Once
+	runShutdownPublic := func(drainCtx context.Context) error {
+		var shutdownErr error
+		shutdownPublicOnce.Do(func() {
+			shutdownErr = shutdownPublicAPI(drainCtx)
+		})
+		return shutdownErr
+	}
 	defer func() {
 		drainCtx, cancelDrain := context.WithTimeout(context.Background(), feedbackMemoryDrainGrace)
 		defer cancelDrain()
-		if err := shutdownPublicAPI(drainCtx); err != nil {
+		if err := runShutdownPublic(drainCtx); err != nil {
 			logger.Error("V1 server shutdown incomplete", "reason", "feedback_memory_drain")
 		}
 	}()
@@ -386,6 +407,8 @@ func run() error {
 	}
 
 	logger.Info("shutdown", "grace", shutdownGrace.String())
+	// Release long-lived SSE streams and agent-gate long-polls before closing HTTP servers.
+	cancelStreams()
 	graceCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	var problems []error
@@ -396,7 +419,7 @@ func run() error {
 	}
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), feedbackMemoryDrainGrace)
 	defer cancelDrain()
-	if err := shutdownPublicAPI(drainCtx); err != nil {
+	if err := runShutdownPublic(drainCtx); err != nil {
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)

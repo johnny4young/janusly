@@ -3,6 +3,7 @@
 package agentsessions
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -27,11 +28,13 @@ var (
 
 // IngestDeps are what the ingest handler needs.
 type IngestDeps struct {
-	Pool    *pgxpool.Pool
-	Limiter *ratelimit.Limiter
-	Logger  *slog.Logger
-	NewID   func() string
-	Now     func() time.Time
+	Pool        *pgxpool.Pool
+	Limiter     *ratelimit.Limiter
+	Logger      *slog.Logger
+	NewID       func() string
+	Now         func() time.Time
+	ShutdownCtx context.Context
+	GateHub     *GateHub
 }
 
 // Ingest handles POST /agent-sessions/events for an authenticated principal.

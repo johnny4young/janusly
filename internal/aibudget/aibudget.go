@@ -89,22 +89,43 @@ func Check(ctx context.Context, pool *pgxpool.Pool, orgID string) CheckResult {
 	return result
 }
 
-// CheckScoped resolves the composite budget: the workflow override (a
-// workflow_budgets row with a positive limit) bites BEFORE the org
-// default; a missing/zero override falls through to Check.
-// Workflow spend sums this month's usage rows stamped with that
-// workflowId (the recorder writes metadata.workflowId at the chokepoint).
+// combineScoped resolves the stricter outcome between the org ceiling and a
+// workflow override. A workflow budget may block before the org limit, but it
+// can never relax an exceeded org block ceiling.
+func combineScoped(org, wf CheckResult) CheckResult {
+	switch {
+	case !wf.Allowed:
+		return wf
+	case !org.Allowed:
+		return org
+	case wf.ExceededAt != nil:
+		return wf
+	case org.ExceededAt != nil:
+		return org
+	case wf.WarningThresholdCrossed:
+		return wf
+	case org.WarningThresholdCrossed:
+		return org
+	default:
+		return wf
+	}
+}
+
+// CheckScoped resolves the composite budget: both the workflow override (when
+// configured) and the org ceiling are evaluated, and the stricter limit wins so
+// a generous workflow override cannot bypass an exceeded org block ceiling.
 func CheckScoped(ctx context.Context, pool *pgxpool.Pool, orgID, workflowID string) CheckResult {
+	orgResult := Check(ctx, pool, orgID)
 	if workflowID == "" {
-		return Check(ctx, pool, orgID)
+		return orgResult
 	}
 	row, err := store.New(pool).GetWorkflowBudget(ctx, store.GetWorkflowBudgetParams{
 		OrgID: orgID, WorkflowID: workflowID,
 	})
 	if err != nil || row.MonthlyUsd <= 0 {
-		return Check(ctx, pool, orgID)
+		return orgResult
 	}
-	limit := float64(row.MonthlyUsd)
+	limit := row.MonthlyUsd
 	policy := row.Policy
 	if policy != "block" {
 		policy = "warn"
@@ -121,26 +142,30 @@ func CheckScoped(ctx context.Context, pool *pgxpool.Pool, orgID, workflowID stri
 		spent = summed
 	}
 	scope := "workflow"
-	result := CheckResult{
+	wfResult := CheckResult{
 		MonthlyUsdSpent: spent, MonthlyUsdLimit: &limit,
 		Policy: policy, WarningPercent: warnPercent,
 		WarningThresholdCrossed: spent >= limit*warnPercent/100,
 		ResolvedScope:           &scope,
 	}
 	exceeded := spent >= limit
-	result.Allowed = policy != "block" || !exceeded
+	wfResult.Allowed = policy != "block" || !exceeded
 	if exceeded {
-		result.ExceededAt = &scope
+		wfResult.ExceededAt = &scope
 	}
-	return result
+	return combineScoped(orgResult, wfResult)
 }
 
-// Gate runs the chokepoint and writes the matching audit rows: EVERY
-// block audits billing.budget.exceeded (deliberately not deduped — each
-// block is a real event), a crossed warning audits billing.budget.warned
-// at most once per 24h per scope.
+// Gate runs the org-scoped budget chokepoint and writes matching audit rows.
 func Gate(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, orgID, userID, action string) CheckResult {
-	result := Check(ctx, pool, orgID)
+	return GateScoped(ctx, pool, writer, orgID, "", userID, action)
+}
+
+// GateScoped runs the composite org+workflow chokepoint and writes matching
+// audit rows: EVERY block audits billing.budget.exceeded, and a crossed warning
+// audits billing.budget.warned at most once per 24h per org.
+func GateScoped(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, orgID, workflowID, userID, action string) CheckResult {
+	result := CheckScoped(ctx, pool, orgID, workflowID)
 	if !result.Allowed {
 		writer.WriteAs(ctx, pool, orgID, userID, "billing.budget.exceeded", audit.Options{
 			TargetType: "ai", Metadata: map[string]any{
@@ -175,7 +200,7 @@ func Gate(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, orgID, u
 // "budget_blocked".
 func GuardedGenerateText(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, client ai.Client,
 	userID, action string, input ai.GenerateTextInput) (*ai.GenerateTextResult, *ai.AIError) {
-	gate := Gate(ctx, pool, writer, input.Context.OrgID, userID, action)
+	gate := GateScoped(ctx, pool, writer, input.Context.OrgID, input.Context.WorkflowID, userID, action)
 	if !gate.Allowed {
 		return nil, &ai.AIError{Class: "budget_blocked", Message: "monthly AI budget exceeded", BeforeEgress: true}
 	}

@@ -230,3 +230,36 @@ func TestConfigWithGateCoversTheWait(t *testing.T) {
 		t.Fatalf("config: %+v %+v", pre, post)
 	}
 }
+
+func TestGatedHookFailsClosedOnLocalAndPayloadErrors(t *testing.T) {
+	token := "jly_agent_" + strings.Repeat("g", 43)
+	cases := []struct {
+		name    string
+		payload string
+		url     string
+		tok     string
+	}{
+		{"invalid_url", gatedPayload, "http://janusly.example.com", token},
+		{"bad_token", gatedPayload, "http://127.0.0.1:3001", "not-an-agent-token"},
+		{"malformed_json", "{not-json", "http://127.0.0.1:3001", token},
+		{"secret_identity", `{"session_id":"ghp_` + strings.Repeat("a", 36) + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t1"}`, "http://127.0.0.1:3001", token},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			cfg := ConfigFromEnv(env(tc.url, tc.tok), []string{"claude-code", "--gate"})
+			Run(context.Background(), strings.NewReader(tc.payload), &stdout, &stderr, cfg)
+			if decisionOf(t, stdout.String()) != "ask" {
+				t.Fatalf("gated hook must ask on %s, got stdout=%q stderr=%q", tc.name, stdout.String(), stderr.String())
+			}
+			// Without --gate, observation-only hooks stay silent.
+			stdout.Reset()
+			stderr.Reset()
+			cfgUngated := ConfigFromEnv(env(tc.url, tc.tok), []string{"claude-code"})
+			Run(context.Background(), strings.NewReader(tc.payload), &stdout, &stderr, cfgUngated)
+			if stdout.Len() != 0 {
+				t.Fatalf("ungated hook must stay silent on %s, got %q", tc.name, stdout.String())
+			}
+		})
+	}
+}

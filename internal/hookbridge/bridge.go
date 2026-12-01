@@ -81,21 +81,35 @@ func (c Config) now() time.Time {
 	return time.Now()
 }
 
+func askIfGated(stdout io.Writer, cfg Config) {
+	if !cfg.Gated {
+		return
+	}
+	runtime := cfg.Runtime
+	if runtime == "" {
+		runtime = hookwire.RuntimeClaudeCode
+	}
+	printDecision(stdout, runtime, hookwire.DecisionAsk, "")
+}
+
 // Run reads one payload and sends it. Problems go to stderr as one line that
 // never carries the token or the payload. stdout carries only a gate's decision.
 func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, cfg Config) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxPayloadBytes+1))
 	if err != nil || len(raw) > maxPayloadBytes {
 		note(stderr, "payload not read")
+		askIfGated(stdout, cfg)
 		return
 	}
 	endpoint, err := Endpoint(cfg.URL)
 	if err != nil {
 		note(stderr, err.Error())
+		askIfGated(stdout, cfg)
 		return
 	}
 	if !strings.HasPrefix(cfg.Token, tokenPrefix) {
 		note(stderr, "JANUSLY_AGENT_TOKEN is not an agent token")
+		askIfGated(stdout, cfg)
 		return
 	}
 	event, err := Build(raw, cfg.Runtime, cfg.now())
@@ -104,11 +118,13 @@ func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, cfg Con
 	}
 	if err != nil {
 		note(stderr, err.Error())
+		askIfGated(stdout, cfg)
 		return
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		note(stderr, "event not encoded")
+		askIfGated(stdout, cfg)
 		return
 	}
 	status, reply, err := send(ctx, cfg, http.MethodPost, endpoint, body, SendTimeout)

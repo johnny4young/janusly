@@ -102,6 +102,8 @@ type V1Server struct {
 	workos                     workosClient
 	feedbackMemory             *feedbackMemoryPool
 	oauthIssuer                string
+	serverDone                 <-chan struct{}
+	streamShutdownDone         <-chan struct{}
 }
 
 // V1ServerOptions describes process-owned audit policy and feedback-memory work.
@@ -142,6 +144,9 @@ type V1ServerOptions struct {
 	// OAuthIssuer, when set, mounts the OAuth authorization server for remote
 	// MCP under this public base URL.
 	OAuthIssuer string
+	// ShutdownCtx, when cancelled, signals long-lived SSE streams to exit cleanly
+	// so http.Server.Shutdown does not block until its deadline.
+	ShutdownCtx context.Context
 	// rateLimitNow is the package-local fixed-window clock seam for tests.
 	rateLimitNow func() time.Time
 }
@@ -177,6 +182,10 @@ func newV1HandlerWithWorkOS(
 		return nil, nil, fmt.Errorf("feedback memory pool options: %w", err)
 	}
 	serverCtx, cancelServer := context.WithCancel(context.Background())
+	var streamShutdownDone <-chan struct{}
+	if options.ShutdownCtx != nil {
+		streamShutdownDone = options.ShutdownCtx.Done()
+	}
 	server := &V1Server{
 		authoringExperienceEnabled: options.AuthoringExperienceEnabled,
 		authoringExperienceMode:    experienceMode,
@@ -184,6 +193,7 @@ func newV1HandlerWithWorkOS(
 		engine:                     eng, pool: pool, audit: options.Audit, resolver: auth.NewResolver(pool, auth.ConfigFromEnv()),
 		oauthIssuer: options.OAuthIssuer,
 		newID:       uuid.NewString, hub: newStreamHub(), workos: client, feedbackMemory: feedbackMemory,
+		serverDone: serverCtx.Done(), streamShutdownDone: streamShutdownDone,
 	}
 	if server.experienceReader == nil {
 		server.experienceReader = server.experienceRegistry()
@@ -413,6 +423,7 @@ func (s *V1Server) mountAPIRoutes(mux *http.ServeMux) {
 	agentsessions.Mount(mux, agentsessions.Deps{Audit: s.audit, Pool: s.pool, Routes: s})
 	oauth.Mount(mux, oauth.Deps{
 		Audit: s.audit, Pool: s.pool, Limiter: s.limiter, Routes: s, Issuer: s.oauthIssuer,
+		MarkRoute: markRoutePattern,
 	})
 	s.mountUpstreamHealthRoutes(mux)
 	s.mountAutoHealingRoutes(mux)

@@ -12,6 +12,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,6 +59,27 @@ type Decision struct {
 	Reason            string
 	PolicyKey         string
 	SessionTTLSeconds int
+}
+
+const mfaWarnInterval = 10 * time.Minute
+
+var (
+	mfaWarnMu   sync.Mutex
+	mfaWarnSeen = map[string]time.Time{}
+)
+
+func shouldLogMFAWarn(orgID string, mode auth.Mode, now time.Time) bool {
+	key := orgID + "\x00" + string(mode)
+	mfaWarnMu.Lock()
+	defer mfaWarnMu.Unlock()
+	if last, ok := mfaWarnSeen[key]; ok && now.Sub(last) < mfaWarnInterval {
+		return false
+	}
+	if len(mfaWarnSeen) >= 1024 {
+		clear(mfaWarnSeen)
+	}
+	mfaWarnSeen[key] = now
+	return true
 }
 
 // Evaluator owns the fail-soft policy reads and rejection audit chokepoint.
@@ -227,7 +250,8 @@ func (e *Evaluator) Evaluate(ctx context.Context, input Input) Decision {
 		})
 		return decision
 	}
-	if config.MFARequired && (input.Mode == auth.ModeSupabase || input.Mode == auth.ModeJanuslySession) {
+	if config.MFARequired && (input.Mode == auth.ModeSupabase || input.Mode == auth.ModeJanuslySession) &&
+		shouldLogMFAWarn(input.OrgID, input.Mode, time.Now()) {
 		slog.Warn("[auth-policy] MFA is required but the principal has no verifiable MFA claim; allowing marker-only policy",
 			"orgId", input.OrgID, "mode", input.Mode)
 	}

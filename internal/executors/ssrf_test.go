@@ -27,7 +27,7 @@ func staticResolver(ips ...string) ResolveFunc {
 func validateTarget(t *testing.T, rawURL string, resolve ResolveFunc) error {
 	t.Helper()
 	e := &httpExecutor{opts: HTTPOptions{Resolve: resolve, AllowPrivate: denyAll()}}
-	_, err := e.validate(context.Background(), rawURL, &pinnedDialer{byHost: map[string]net.IP{}})
+	_, err := e.validate(context.Background(), rawURL, &pinnedDialer{byHost: map[string][]net.IP{}})
 	return err
 }
 
@@ -86,20 +86,20 @@ func TestHostnameResolvingToPrivateIsBlocked(t *testing.T) {
 
 func TestPublicTargetValidatesAndPins(t *testing.T) {
 	e := &httpExecutor{opts: HTTPOptions{
-		Resolve: staticResolver("93.184.216.34"), AllowPrivate: denyAll(),
+		Resolve: staticResolver("93.184.216.34", "93.184.216.35"), AllowPrivate: denyAll(),
 	}}
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	target, err := e.validate(context.Background(), "https://api.example.com/v1", pins)
 	if err != nil || target.Host != "api.example.com" {
 		t.Fatalf("public target must validate: %v %v", target, err)
 	}
-	if pinned := pins.byHost["api.example.com"]; pinned == nil || pinned.String() != "93.184.216.34" {
-		t.Fatalf("first validated address must be pinned, got %v", pinned)
+	if pinned := pins.byHost["api.example.com"]; len(pinned) != 2 || pinned[0].String() != "93.184.216.34" || pinned[1].String() != "93.184.216.35" {
+		t.Fatalf("validated addresses must be pinned, got %v", pinned)
 	}
 }
 
 func TestDialRefusesUnvalidatedAndPrivatePins(t *testing.T) {
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	if _, err := pins.dial(context.Background(), "tcp", "sneaky.example:80"); err == nil ||
 		!strings.Contains(err.Error(), "refusing to dial unvalidated host") {
 		t.Fatalf("unvalidated host must not dial: %v", err)
@@ -123,12 +123,12 @@ func TestRebindingResolverCannotRedirectTheDial(t *testing.T) {
 		return []net.IP{net.ParseIP("169.254.169.254")}, nil
 	}
 	e := &httpExecutor{opts: HTTPOptions{Resolve: rebinding, AllowPrivate: denyAll()}}
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	if _, err := e.validate(context.Background(), "http://rebind.example/", pins); err != nil {
 		t.Fatalf("first (public) answer must validate: %v", err)
 	}
-	if got := pins.byHost["rebind.example"].String(); got != "93.184.216.34" {
-		t.Fatalf("pin must hold the validated answer, got %s", got)
+	if pinned := pins.byHost["rebind.example"]; len(pinned) != 1 || pinned[0].String() != "93.184.216.34" {
+		t.Fatalf("pin must hold the validated answer, got %v", pinned)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("resolver consulted %d times; pinning requires exactly one", calls.Load())

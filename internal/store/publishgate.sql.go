@@ -392,6 +392,56 @@ func (q *Queries) InsertPublishRequest(ctx context.Context, arg InsertPublishReq
 	return i, err
 }
 
+const insertSessionWorkflowDraft = `-- name: InsertSessionWorkflowDraft :one
+INSERT INTO workflow_drafts (id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, origin)
+VALUES ($1, $2, $3, $4,
+        $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, created_by, (origin->>'sessionId'))
+WHERE (origin->>'kind' = 'observed_session' AND (origin->>'sessionId') IS NOT NULL)
+DO NOTHING
+RETURNING id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, created_at, origin
+`
+
+type InsertSessionWorkflowDraftParams struct {
+	ID            string
+	OrgID         string
+	WorkflowID    string
+	BaseVersionID pgtype.Text
+	Document      json.RawMessage
+	Fixtures      json.RawMessage
+	Digest        string
+	CreatedBy     string
+	Origin        json.RawMessage
+}
+
+func (q *Queries) InsertSessionWorkflowDraft(ctx context.Context, arg InsertSessionWorkflowDraftParams) (WorkflowDraft, error) {
+	row := q.db.QueryRow(ctx, insertSessionWorkflowDraft,
+		arg.ID,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.BaseVersionID,
+		arg.Document,
+		arg.Fixtures,
+		arg.Digest,
+		arg.CreatedBy,
+		arg.Origin,
+	)
+	var i WorkflowDraft
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.WorkflowID,
+		&i.BaseVersionID,
+		&i.Document,
+		&i.Fixtures,
+		&i.Digest,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.Origin,
+	)
+	return i, err
+}
+
 const insertWorkflowDraft = `-- name: InsertWorkflowDraft :one
 INSERT INTO workflow_drafts (id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, origin)
 VALUES ($1, $2, $3, $4,

@@ -18,6 +18,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -62,39 +63,58 @@ func normalizeHostname(hostname string) string {
 	return strings.TrimSuffix(h, ".")
 }
 
-// isPrivateIPv4 ports the contract's class table: 0/8, 10/8, 127/8, CGNAT
-// 100.64/10, link-local 169.254/16 (metadata included), 172.16/12,
-// 192.168/16, and everything from 224 up (multicast + reserved).
-func isPrivateIPv4(a, b byte) bool {
-	switch {
-	case a == 0 || a == 10 || a == 127:
-		return true
-	case a == 100 && b >= 64 && b <= 127:
-		return true
-	case a == 169 && b == 254:
-		return true
-	case a == 172 && b >= 16 && b <= 31:
-		return true
-	case a == 192 && b == 168:
-		return true
-	case a >= 224:
-		return true
-	default:
-		return false
-	}
+const maxPinnedIPs = 8
+
+var blockedIPPrefixes = []netip.Prefix{
+	// IPv4 private, loopback, CGNAT, link-local/metadata, 6to4 relay, benchmark, documentation, multicast and reserved.
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// IPv6 deprecated IPv4-compatible/unspecified/loopback, SIIT, NAT64, discard, Teredo, benchmark, ORCHID, docs, 6to4, ULA, link/site-local, multicast.
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
 }
 
-// IsPrivateIP reports whether the address falls in a blocked class,
-// including IPv4-mapped IPv6 forms and the contract's IPv6 set (::1, ::,
-// ULA fc/fd, link-local fe80, multicast ff).
+// IsPrivateIP reports whether the address falls in a blocked class, including
+// IPv4-mapped IPv6 forms and reserved IPv6 transition/link-local ranges.
 func IsPrivateIP(ip net.IP) bool {
-	if v4 := ip.To4(); v4 != nil {
-		return isPrivateIPv4(v4[0], v4[1])
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
 	}
-	text := strings.ToLower(ip.String())
-	return text == "::1" || text == "::" ||
-		strings.HasPrefix(text, "fc") || strings.HasPrefix(text, "fd") ||
-		strings.HasPrefix(text, "fe80:") || strings.HasPrefix(text, "ff")
+	addr = addr.Unmap()
+	for _, prefix := range blockedIPPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // isPrivateHost classifies a hostname that is itself an IP literal.
@@ -103,17 +123,19 @@ func isPrivateHost(host string) bool {
 	return ip != nil && IsPrivateIP(ip)
 }
 
-// pinnedDialer resolves nothing at dial time: it dials exactly the address
-// validated for each host, and refuses hosts nobody validated.
+// pinnedDialer resolves nothing at dial time: it dials only validated
+// addresses for each host, and refuses hosts nobody validated.
 type pinnedDialer struct {
 	mu     sync.Mutex
-	byHost map[string]net.IP
+	byHost map[string][]net.IP
 }
 
-func (p *pinnedDialer) pin(host string, ip net.IP) {
+func (p *pinnedDialer) pin(host string, ips ...net.IP) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.byHost[normalizeHostname(host)] = ip
+	copied := make([]net.IP, len(ips))
+	copy(copied, ips)
+	p.byHost[normalizeHostname(host)] = copied
 }
 
 func (p *pinnedDialer) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -124,15 +146,43 @@ func (p *pinnedDialer) dial(ctx context.Context, network, addr string) (net.Conn
 	p.mu.Lock()
 	pinned, ok := p.byHost[normalizeHostname(host)]
 	p.mu.Unlock()
-	if !ok {
+	if !ok || len(pinned) == 0 {
 		return nil, fmt.Errorf("refusing to dial unvalidated host: %s", host)
 	}
-	if IsPrivateIP(pinned) {
-		// Defence in depth — the validation above already refused it.
-		return nil, fmt.Errorf("Pinned HTTP target IP is private and blocked: %s", pinned) //nolint:staticcheck // contract message is the wire contract
+	// Validate every pinned IP upfront before touching a socket.
+	for _, ip := range pinned {
+		if IsPrivateIP(ip) {
+			return nil, fmt.Errorf("Pinned HTTP target IP is private and blocked: %s", ip) //nolint:staticcheck // contract message is the wire contract
+		}
 	}
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, network, net.JoinHostPort(pinned.String(), port))
+	var lastErr error
+	for i, ip := range pinned {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctxErr
+		}
+		perAttempt := 5 * time.Second
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, context.DeadlineExceeded
+			}
+			left := len(pinned) - i
+			perAttempt = min(max(remaining/time.Duration(left), time.Second), remaining)
+		}
+		dialer := net.Dialer{Timeout: perAttempt}
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
 }
 
 type httpExecutor struct {
@@ -210,8 +260,8 @@ func (e *httpExecutor) validate(ctx context.Context, rawURL string, pins *pinned
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("HTTP target did not resolve to any address: %s", hostname) //nolint:staticcheck // contract message is the wire contract
 	}
-	// Pin the first validated address: the dialer never consults DNS again.
-	pins.pin(hostname, ips[0])
+	// Pin up to maxPinnedIPs validated addresses: the dialer never consults DNS again.
+	pins.pin(hostname, ips[:min(len(ips), maxPinnedIPs)]...)
 	return target, nil
 }
 
@@ -307,7 +357,7 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 		timeoutMs = float64(*resolvedConfig.TimeoutMS)
 	}
 
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	target, err := e.validate(ctx, rawURL, pins)
 	if err != nil {
 		return nil, err
@@ -491,7 +541,7 @@ func consumeStreamToPreview(body io.Reader, previewCap, maxBytes int) (string, i
 // (the operator opted out of the posture).
 func NewPinnedHTTPClient(ctx context.Context, rawURL string, opts HTTPOptions) (*http.Client, error) {
 	executor := &httpExecutor{opts: normalizeHTTPOptions(opts)}
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	if _, err := executor.validate(ctx, rawURL, pins); err != nil {
 		return nil, err
 	}

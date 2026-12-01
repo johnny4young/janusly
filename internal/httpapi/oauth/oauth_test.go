@@ -72,3 +72,18 @@ func TestClientNameIsPrintable(t *testing.T) {
 		t.Fatalf("clientName: %q", clientName("  Claude\u202e Code\n"))
 	}
 }
+
+func TestAllowedRedirectHostsAllowlist(t *testing.T) {
+	t.Setenv("JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS", "claude.ai., app.trusted.example")
+	for redirect, want := range map[string]bool{
+		"https://claude.ai/cb":             true,
+		"https://app.trusted.example/cb":   true,
+		"http://127.0.0.1:8123/cb":         true,
+		"http://localhost/cb":              true,
+		"https://untrusted.example.com/cb": false,
+	} {
+		if got := validRedirect(redirect); got != want {
+			t.Fatalf("validRedirect(%q) = %v want %v", redirect, got, want)
+		}
+	}
+}

@@ -1,17 +1,20 @@
 package agentsessions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/agentclient"
 	"github.com/johnny4young/janusly/internal/agentsession"
@@ -30,7 +33,103 @@ func init() { audit.RegisterRuntimeAction(gateDecidedAction) }
 // client's creator from deciding its gates.
 const SecondPersonKey = "agents.publishRequiresSecondPerson"
 
-const gatePollInterval = time.Second
+const (
+	gateNotifyChannel        = "janusly_agent_gates"
+	gatePollInterval         = time.Second
+	gatePollIntervalListenOK = 5 * time.Second
+	gateListenPingInterval   = 90 * time.Second
+	gateConnCloseTimeout     = 2 * time.Second
+)
+
+// GateHub fans Postgres gate-decision notifications to active long-pollers.
+// Loss degrades cleanly to per-request polling.
+type GateHub struct {
+	mu        sync.Mutex
+	subs      map[string][]chan struct{}
+	listening atomic.Bool
+}
+
+// NewGateHub returns a ready notification hub for agent gates.
+func NewGateHub() *GateHub {
+	return &GateHub{subs: map[string][]chan struct{}{}}
+}
+
+func (h *GateHub) subscribe(gateID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	h.subs[gateID] = append(h.subs[gateID], ch)
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		subs := h.subs[gateID]
+		for i, candidate := range subs {
+			if candidate == ch {
+				h.subs[gateID] = append(subs[:i], subs[i+1:]...)
+				break
+			}
+		}
+		if len(h.subs[gateID]) == 0 {
+			delete(h.subs, gateID)
+		}
+	}
+}
+
+func (h *GateHub) wake(gateID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ch := range h.subs[gateID] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Listen owns one hijacked LISTEN connection until ctx is cancelled.
+func (h *GateHub) Listen(ctx context.Context, pool *pgxpool.Pool) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		pooled, err := pool.Acquire(ctx)
+		if err == nil {
+			conn := pooled.Hijack()
+			if _, listenErr := conn.Exec(ctx, "listen "+gateNotifyChannel); listenErr == nil {
+				h.listening.Store(true)
+				for {
+					waitCtx, cancelWait := context.WithTimeout(ctx, gateListenPingInterval)
+					notification, waitErr := conn.WaitForNotification(waitCtx)
+					cancelWait()
+					if waitErr != nil {
+						if errors.Is(waitErr, context.DeadlineExceeded) && ctx.Err() == nil {
+							pingCtx, cancelPing := context.WithTimeout(ctx, gateConnCloseTimeout)
+							pingErr := conn.Ping(pingCtx)
+							cancelPing()
+							if pingErr == nil {
+								continue
+							}
+						}
+						break
+					}
+					h.wake(notification.Payload)
+				}
+				h.listening.Store(false)
+			}
+			closeCtx, cancelClose := context.WithTimeout(context.Background(), gateConnCloseTimeout)
+			_ = conn.Close(closeCtx)
+			cancelClose()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
 
 // pollSlots bounds the long polls one client holds open in this process, so
 // polling costs at most that many queries a second per client.
@@ -96,17 +195,45 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 		} else {
 			wait = 0
 		}
+		gateID := r.PathValue("gateId")
+		var wake <-chan struct{}
+		if deps.GateHub != nil && wait > 0 {
+			var unsubscribe func()
+			wake, unsubscribe = deps.GateHub.subscribe(gateID)
+			defer unsubscribe()
+		}
+		var shutdownDone <-chan struct{}
+		if deps.ShutdownCtx != nil {
+			shutdownDone = deps.ShutdownCtx.Done()
+		}
 		deadline := time.Now().Add(time.Duration(wait) * time.Second)
 		for {
-			reply, err := agentsession.ReadGate(r.Context(), deps.Pool, principal, r.PathValue("gateId"), now())
-			if err != nil || reply.Decision != hookwire.DecisionPending || !time.Now().Before(deadline) {
+			reply, err := agentsession.ReadGate(r.Context(), deps.Pool, principal, gateID, now())
+			remaining := time.Until(deadline)
+			if err != nil || reply.Decision != hookwire.DecisionPending || remaining <= 0 {
 				writeGate(w, deps, reply, err)
 				return
 			}
+			interval := gatePollInterval
+			if deps.GateHub != nil && deps.GateHub.listening.Load() {
+				interval = gatePollIntervalListenOK
+			}
+			if remaining < interval {
+				interval = remaining
+			}
+			timer := time.NewTimer(interval)
 			select {
 			case <-r.Context().Done():
+				timer.Stop()
 				return
-			case <-time.After(gatePollInterval):
+			case <-shutdownDone:
+				timer.Stop()
+				// Return pending immediately so the bridge re-polls cleanly without holding shutdown.
+				writeGate(w, deps, reply, nil)
+				return
+			case <-wake:
+				timer.Stop()
+			case <-timer.C:
 			}
 		}
 	}
@@ -185,6 +312,8 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if err != nil {
 		return internalError()
 	}
+	// Best-effort wake-up for any long-poller waiting on this gate.
+	_, _ = s.pool.Exec(r.Context(), "SELECT pg_notify($1, $2)", gateNotifyChannel, decided.ID)
 	s.audit.Write(r.Context(), s.pool, rc.Auth, gateDecidedAction, audit.Options{
 		TargetType: "agent_gate", TargetID: decided.ID,
 		Metadata: map[string]any{

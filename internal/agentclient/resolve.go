@@ -142,8 +142,10 @@ func (r Resolver) Resolve(ctx context.Context, token string) (*Principal, error)
 			permissions[permission] = true
 		}
 	}
-	// Telemetry only; a failed touch must not fail the call.
-	_ = q.TouchAgentClientLastUsed(ctx, row.ID)
+	// Telemetry only; skip the DB roundtrip when touched within the last minute.
+	if row.LastUsedAt == nil || r.now().Sub(*row.LastUsedAt) >= time.Minute {
+		_ = q.TouchAgentClientLastUsed(ctx, row.ID)
+	}
 	return &Principal{
 		ClientID: row.ID, OrgID: row.OrgID, Name: row.Name, CreatedBy: row.CreatedBy,
 		Capabilities:     capabilities,

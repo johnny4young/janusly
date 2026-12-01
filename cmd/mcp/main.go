@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/johnny4young/janusly/internal/migrate"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/usage"
 	"github.com/johnny4young/janusly/internal/writegate"
 )
 
@@ -54,6 +56,7 @@ func run() error {
 	}
 	// Logs go to stderr — stdout belongs to the MCP transport.
 	logger := boot.NewStderrLogger()
+	slog.SetDefault(logger)
 
 	if err := migrate.AssertMigrated(ctx, cfg.DatabaseURL); err != nil {
 		return err
@@ -66,6 +69,7 @@ func run() error {
 	if err := boot.ProbeMigrations(ctx, pool); err != nil {
 		return err
 	}
+	usage.SetRecorder(usage.NewDBRecorder(pool))
 
 	dbPools, err := tools.NewDBPools(cfg.DBToolMaxProcessPools)
 	if err != nil {
