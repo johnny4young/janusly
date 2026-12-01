@@ -105,7 +105,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 	}
 	newID := s.NewID
 	if newID == nil {
-		newID = func() string { return uuid.Must(uuid.NewV7()).String() }
+		newID = uuid.NewString
 	}
 	wf := request.Workflow
 

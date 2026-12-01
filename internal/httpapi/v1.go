@@ -192,7 +192,7 @@ func newV1HandlerWithWorkOS(
 		experienceReader:           options.ExperienceReader,
 		engine:                     eng, pool: pool, audit: options.Audit, resolver: auth.NewResolver(pool, auth.ConfigFromEnv()),
 		oauthIssuer: options.OAuthIssuer,
-		newID:       func() string { return uuid.Must(uuid.NewV7()).String() }, hub: newStreamHub(), workos: client, feedbackMemory: feedbackMemory,
+		newID:       uuid.NewString, hub: newStreamHub(), workos: client, feedbackMemory: feedbackMemory,
 		serverDone: serverCtx.Done(), streamShutdownDone: streamShutdownDone,
 	}
 	if server.experienceReader == nil {

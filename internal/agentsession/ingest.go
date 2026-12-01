@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -93,7 +94,7 @@ func ingest(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Prin
 		return Result{}, err
 	}
 
-	params := eventParams(principal, session.ID, event, now, newID())
+	params := eventParams(principal, session.ID, event, now, uuid.Must(uuid.NewV7()).String())
 	stale := session.EndedAt != nil && now.Sub(*session.EndedAt) > StaleAfter
 	switch {
 	case session.EventCount >= MaxStoredPerSession:
