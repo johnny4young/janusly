@@ -18,9 +18,11 @@ var hookEvents = map[string][]string{
 		"PermissionDenied", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"},
 	hookwire.RuntimeCodex: {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
 		"SubagentStart", "SubagentStop", "Stop", "SessionEnd"},
+	hookwire.RuntimeCursor: {"sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "postToolUseFailure",
+		"subagentStart", "subagentStop", "stop", "sessionEnd"},
 }
 
-// Main serves `janusly hook [claude-code|codex]`, `janusly hook doctor` and
+// Main serves `janusly hook [claude-code|codex|cursor]`, `janusly hook doctor` and
 // `janusly hook config <runtime>`. Only doctor and config exit non-zero.
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) > 0 {
@@ -89,8 +91,30 @@ func printConfig(stdout, stderr io.Writer, cfg Config) int {
 	runtime := cfg.Runtime
 	events, ok := hookEvents[runtime]
 	if !ok {
-		_, _ = fmt.Fprintln(stderr, "usage: janusly hook config claude-code|codex")
+		_, _ = fmt.Fprintln(stderr, "usage: janusly hook config claude-code|codex|cursor")
 		return 2
+	}
+	if runtime == hookwire.RuntimeCursor {
+		hooks := map[string]any{}
+		for _, event := range events {
+			timeout, command, failClosed := 5, "janusly hook "+runtime, false
+			switch event {
+			case "sessionEnd":
+				timeout = 3
+			case "preToolUse":
+				if cfg.Gated {
+					timeout, command, failClosed = int((cfg.GateWait + gateTimeoutSlack).Seconds()), command+" --gate", true
+				}
+			}
+			entry := map[string]any{"command": command, "timeout": timeout}
+			if failClosed {
+				entry["failClosed"] = true
+			}
+			hooks[event] = []any{entry}
+		}
+		encoded, _ := json.MarshalIndent(map[string]any{"version": 1, "hooks": hooks}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(encoded))
+		return 0
 	}
 	hooks := map[string]any{}
 	for _, event := range events {

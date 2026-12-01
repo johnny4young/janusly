@@ -2116,10 +2116,16 @@ export interface ApiRequests {
     "nodeId": string
     "runId": string
   }
-  /** Start an exact saved workflow version or an ad-hoc document */
+  /** Start a saved workflow by id/version or an ad-hoc document */
   "POST /start": {
     "input"?: RunInput
     "workflow": WorkflowDoc
+    "workflowId"?: string
+    "workflowVersionId"?: string
+  } | {
+    "input"?: RunInput
+    "workflow"?: null
+    "workflowId": string
     "workflowVersionId"?: string
   }
   /** Ingest a normalized inbound email event */
@@ -2904,7 +2910,7 @@ export interface ApiResponses {
     "ok": true
     "runId": string
   }
-  /** Start an exact saved workflow version or an ad-hoc document */
+  /** Start a saved workflow by id/version or an ad-hoc document */
   "POST /start": {
     "runId": string
   }
@@ -3102,7 +3108,7 @@ export interface ApiSuccessStatuses {
   "POST /run/cancel": 200
   /** Redrive by run and node (revive-in-place) */
   "POST /runs/redrive": 200
-  /** Start an exact saved workflow version or an ad-hoc document */
+  /** Start a saved workflow by id/version or an ad-hoc document */
   "POST /start": 200
   /** Ingest a normalized inbound email event */
   "POST /triggers/email/ingest": 200

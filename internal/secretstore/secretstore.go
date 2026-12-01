@@ -64,8 +64,10 @@ var (
 )
 
 var (
-	rootKeyMu     sync.Mutex
-	cachedRootKey []byte
+	rootKeyMu        sync.Mutex
+	cachedRootKey    []byte
+	cachedPrevKeys   [][]byte
+	cachedPrevLoaded bool
 
 	// First warning per (row id, reason) per process: silent nils made a
 	// split root-key misconfiguration (API vs worker) undiagnosable.
@@ -114,6 +116,10 @@ func decodeRootKey(raw string) ([]byte, error) {
 func loadRootKey() ([]byte, error) {
 	rootKeyMu.Lock()
 	defer rootKeyMu.Unlock()
+	return loadRootKeyLocked()
+}
+
+func loadRootKeyLocked() ([]byte, error) {
 	if cachedRootKey != nil {
 		return cachedRootKey, nil
 	}
@@ -140,17 +146,84 @@ func loadRootKey() ([]byte, error) {
 	return nil, ErrRootKeyMissing
 }
 
+func decodeKeyList(raw string) ([][]byte, error) {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	})
+	keys := make([][]byte, 0, len(fields))
+	for _, entry := range fields {
+		key, err := decodeRootKey(entry)
+		if err != nil {
+			for _, decoded := range keys {
+				zero(decoded)
+			}
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+func loadPreviousRootKeysLocked() ([][]byte, error) {
+	if cachedPrevLoaded {
+		return cachedPrevKeys, nil
+	}
+	if inline := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS")); inline != "" {
+		keys, err := decodeKeyList(inline)
+		if err != nil {
+			return nil, err
+		}
+		cachedPrevKeys = keys
+		cachedPrevLoaded = true
+		return keys, nil
+	}
+	if file := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS_FILE")); file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, ErrRootKeyInvalid
+		}
+		keys, err := decodeKeyList(string(raw))
+		if err != nil {
+			return nil, err
+		}
+		cachedPrevKeys = keys
+		cachedPrevLoaded = true
+		return keys, nil
+	}
+	cachedPrevLoaded = true
+	return nil, nil
+}
+
+func loadRootKeys() (current []byte, previous [][]byte, err error) {
+	rootKeyMu.Lock()
+	defer rootKeyMu.Unlock()
+	current, err = loadRootKeyLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	previous, err = loadPreviousRootKeysLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	return current, previous, nil
+}
+
 // AssertCredentialRootKeyUsable is the boot-time probe: a malformed
-// inline key or unreadable key file fails fast at deploy time instead of
-// surfacing as the first credential write's 500. An unset key stays
+// inline key, rotation key, or unreadable key file fails fast at deploy time
+// instead of surfacing as the first credential write's 500. An unset key stays
 // legal (legacy-env-only deployments) and reports configured=false.
 func AssertCredentialRootKeyUsable() (bool, error) {
 	inline := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_MASTER_KEY"))
 	file := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_MASTER_KEY_FILE"))
+	prevInline := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS"))
+	prevFile := strings.TrimSpace(os.Getenv("JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS_FILE"))
 	if inline == "" && file == "" {
+		if prevInline != "" || prevFile != "" {
+			return true, ErrRootKeyMissing
+		}
 		return false, nil
 	}
-	if _, err := loadRootKey(); err != nil {
+	if _, _, err := loadRootKeys(); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -343,7 +416,7 @@ func ResolveCredentialSecretRefWithError(
 		warnResolutionFailure("unsupported_key_version", orgID, id)
 		return "", ErrResolutionUnavailable
 	}
-	rootKey, err := loadRootKey()
+	currentKey, previousKeys, err := loadRootKeys()
 	if err != nil {
 		warnResolutionFailure("root_key_unavailable", orgID, id)
 		return "", ErrResolutionUnavailable
@@ -352,9 +425,17 @@ func ResolveCredentialSecretRefWithError(
 		decoded, _ := base64.StdEncoding.DecodeString(value)
 		return decoded
 	}
-	dataKey, err := openAesGcm(
-		append(b64(row.WrappedKey), b64(row.WrapTag)...), rootKey, b64(row.WrapNonce),
-		aad("wrap", row.OrgID, row.CredentialID, row.Version))
+	wrapped := append(b64(row.WrappedKey), b64(row.WrapTag)...)
+	wrapNonce := b64(row.WrapNonce)
+	wrapAAD := aad("wrap", row.OrgID, row.CredentialID, row.Version)
+	dataKey, err := openAesGcm(wrapped, currentKey, wrapNonce, wrapAAD)
+	if err != nil {
+		for _, candidate := range previousKeys {
+			if dataKey, err = openAesGcm(wrapped, candidate, wrapNonce, wrapAAD); err == nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		warnResolutionFailure("decrypt_failed", orgID, id)
 		return "", ErrResolutionUnavailable
@@ -367,6 +448,7 @@ func ResolveCredentialSecretRefWithError(
 		warnResolutionFailure("decrypt_failed", orgID, id)
 		return "", ErrResolutionUnavailable
 	}
+	defer zero(plaintext)
 	return string(plaintext), nil
 }
 
@@ -387,6 +469,11 @@ func ResetForTests() {
 	rootKeyMu.Lock()
 	zero(cachedRootKey)
 	cachedRootKey = nil
+	for _, key := range cachedPrevKeys {
+		zero(key)
+	}
+	cachedPrevKeys = nil
+	cachedPrevLoaded = false
 	rootKeyMu.Unlock()
 	warnedMu.Lock()
 	warned = map[string]bool{}

@@ -275,6 +275,33 @@ func (q *Queries) DeleteAutoHealingClaim(ctx context.Context, id string) error {
 	return err
 }
 
+const deleteExpiredOrphanTriggerEventsBatch = `-- name: DeleteExpiredOrphanTriggerEventsBatch :execrows
+DELETE FROM trigger_events WHERE id IN (
+  SELECT te.id FROM trigger_events te
+  WHERE te.org_id = $1::text
+    AND te.run_id IS NULL
+    AND te.status NOT IN ('buffered', 'backfilling')
+    AND te.created_at < $2::timestamptz
+  ORDER BY te.created_at, te.id
+  LIMIT $3
+)
+`
+
+type DeleteExpiredOrphanTriggerEventsBatchParams struct {
+	TargetOrg string
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Terminal orphan/skipped trigger events not attached to any run and not parked for backfill.
+func (q *Queries) DeleteExpiredOrphanTriggerEventsBatch(ctx context.Context, arg DeleteExpiredOrphanTriggerEventsBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredOrphanTriggerEventsBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteExpiredRunEventsBatch = `-- name: DeleteExpiredRunEventsBatch :execrows
 
 
@@ -299,6 +326,73 @@ type DeleteExpiredRunEventsBatchParams struct {
 // run_events scopes through the parent run (it has no org column).
 func (q *Queries) DeleteExpiredRunEventsBatch(ctx context.Context, arg DeleteExpiredRunEventsBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredRunEventsBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredRunsBatch = `-- name: DeleteExpiredRunsBatch :execrows
+WITH expired AS (
+  SELECT r.id
+  FROM runs r
+  WHERE r.org_id = $1::text
+    AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+    AND r.created_at < $2::timestamptz
+    AND NOT EXISTS (
+      SELECT 1 FROM run_events re
+      WHERE re.run_id = r.id
+        AND (
+          $3::boolean
+          OR (re.hold_until IS NOT NULL AND re.hold_until > now())
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM dead_letters dl
+      WHERE dl.org_id = r.org_id AND dl.run_id = r.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM recovery_cases rc
+      WHERE rc.org_id = r.org_id AND rc.run_id = r.id
+        AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM auto_healing_runs ahr
+      WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM runs child
+      WHERE child.parent_run_id = r.id
+    )
+  ORDER BY r.created_at, r.id
+  LIMIT $4
+  FOR UPDATE OF r SKIP LOCKED
+),
+del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired)),
+del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
+del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
+del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired))
+DELETE FROM runs WHERE id IN (SELECT id FROM expired)
+`
+
+type DeleteExpiredRunsBatchParams struct {
+	TargetOrg               string
+	Cutoff                  time.Time
+	ProtectUnarchivedEvents bool
+	BatchSize               int32
+}
+
+// Batched per-org retention for terminal runs and their child history tables.
+// Active/paused runs, runs with open dead letters or open recovery cases, and
+// runs carrying an active legal hold on run_events never age out.
+func (q *Queries) DeleteExpiredRunsBatch(ctx context.Context, arg DeleteExpiredRunsBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredRunsBatch,
+		arg.TargetOrg,
+		arg.Cutoff,
+		arg.ProtectUnarchivedEvents,
+		arg.BatchSize,
+	)
 	if err != nil {
 		return 0, err
 	}

@@ -110,7 +110,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 	wf := request.Workflow
 
 	var rolloutAssignment *engine.RolloutAssignment
-	if wf.ID != "" && request.Rerun == nil && request.DraftTest == nil {
+	if wf.ID != "" && request.RequestedVersionID == "" && request.Rerun == nil && request.DraftTest == nil {
 		assignment, err := s.Engine.ResolveWorkflowRolloutAssignment(ctx, request.OrgID, wf.ID, newID())
 		if err != nil {
 			return Result{}, fmt.Errorf("resolve workflow rollout assignment: %w", err)

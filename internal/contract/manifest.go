@@ -189,10 +189,15 @@ var Routes = []Route{
 		Response: qualificationEnvelope},
 	{Method: "GET", Path: "/v1/templates", Summary: "Built-in workflow authoring templates",
 		Response: arr(templateCatalogEntry)},
-	{Method: "POST", Path: "/v1/start", Summary: "Start an exact saved workflow version or an ad-hoc document",
-		Request: closedObj(map[string]any{
-			"workflow": workflowDoc, "workflowVersionId": str(), "input": runInput,
-		}, "workflow"),
+	{Method: "POST", Path: "/v1/start", Summary: "Start a saved workflow by id/version or an ad-hoc document",
+		Request: map[string]any{"oneOf": []any{
+			closedObj(map[string]any{
+				"workflow": workflowDoc, "workflowId": str(), "workflowVersionId": str(), "input": runInput,
+			}, "workflow"),
+			closedObj(map[string]any{
+				"workflow": map[string]any{"type": "null"}, "workflowId": str(), "workflowVersionId": str(), "input": runInput,
+			}, "workflowId"),
+		}},
 		Response: closedObj(map[string]any{"runId": str()}, "runId")},
 	{Method: "POST", Path: "/v1/webhooks/{workflowId}", Summary: "Ingest one webhook trigger event",
 		Request: closedObj(map[string]any{

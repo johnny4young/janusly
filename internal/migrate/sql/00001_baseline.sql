@@ -3823,7 +3823,7 @@ CREATE TABLE public.agent_sessions (
     last_event_at timestamp with time zone NOT NULL,
     ended_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT agent_sessions_runtime_check CHECK (runtime IN ('claude-code', 'codex')),
+    CONSTRAINT agent_sessions_runtime_check CHECK (runtime IN ('claude-code', 'codex', 'cursor')),
     CONSTRAINT agent_sessions_status_check CHECK (status IN ('running', 'ended')),
     CONSTRAINT agent_sessions_ended_check CHECK ((status = 'ended') = (ended_at IS NOT NULL)),
     CONSTRAINT agent_sessions_external_check CHECK (char_length(external_session_id) BETWEEN 1 AND 200),
@@ -3934,5 +3934,9 @@ CREATE TABLE public.handoffs (
 CREATE UNIQUE INDEX handoffs_open_context_idx ON public.handoffs (org_id, requested_by, context_digest) WHERE status = 'open';
 CREATE INDEX handoffs_org_open_idx ON public.handoffs (org_id, created_at) WHERE status = 'open';
 CREATE INDEX handoffs_org_answered_idx ON public.handoffs (org_id, answered_at) INCLUDE (answered_by) WHERE answered_at IS NOT NULL;
+
+CREATE INDEX run_start_idempotency_org_run_idx ON public.run_start_idempotency USING btree (org_id, run_id);
+CREATE INDEX trigger_events_org_run_idx ON public.trigger_events USING btree (org_id, run_id) WHERE (run_id IS NOT NULL);
+CREATE INDEX trigger_events_org_orphan_created_idx ON public.trigger_events USING btree (org_id, created_at, id) WHERE ((run_id IS NULL) AND (status <> ALL (ARRAY['buffered'::text, 'backfilling'::text])));
 
 -- +goose StatementEnd

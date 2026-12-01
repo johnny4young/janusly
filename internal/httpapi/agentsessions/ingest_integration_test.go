@@ -474,3 +474,42 @@ func TestIngestReusedEventIDAcrossSessionsIsStoredOnce(t *testing.T) {
 		t.Fatalf("duplicates %d, receipts %d, counted %d", duplicates, receipts, counted)
 	}
 }
+
+func TestIngestAcceptsCursorRuntime(t *testing.T) {
+	h := newIngestHarness(t, false)
+	tn := seedTenant(t, h.pool, "cursor")
+	client := issue(t, h.pool, tn, "report")
+	session := "cursor-sess-" + uuid.NewString()
+
+	body, err := json.Marshal(map[string]any{
+		"specversion": "1.0",
+		"id":          hookwire.EventID(session, hookwire.TypeSessionStarted),
+		"source":      hookwire.Source(hookwire.RuntimeCursor),
+		"type":        hookwire.TypeSessionStarted,
+		"time":        time.Now().UTC().Format(time.RFC3339Nano),
+		"data": map[string]any{
+			"sessionId":      session,
+			"project":        "janusly",
+			"runtimeVersion": "1.4.2",
+			"model":          "claude-4-sonnet",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := h.post(t, client.Token, body, signedBy(client.Token))
+	if res.status != http.StatusAccepted || res.body["outcome"] != "applied" {
+		t.Fatalf("cursor ingest: %d %s", res.status, res.raw)
+	}
+
+	var runtime, project, version string
+	if err := h.pool.QueryRow(t.Context(), `
+		SELECT runtime, coalesce(project, ''), coalesce(runtime_version, '')
+		FROM agent_sessions
+		WHERE org_id = $1 AND external_session_id = $2`, tn.org, session).Scan(&runtime, &project, &version); err != nil {
+		t.Fatal(err)
+	}
+	if runtime != hookwire.RuntimeCursor || project != "janusly" || version != "1.4.2" {
+		t.Fatalf("unexpected cursor session row: runtime=%q project=%q version=%q", runtime, project, version)
+	}
+}

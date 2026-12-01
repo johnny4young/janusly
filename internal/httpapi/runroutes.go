@@ -73,6 +73,7 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 	}
 	var body struct {
 		Workflow          json.RawMessage `json:"workflow"`
+		WorkflowID        string          `json:"workflowId"`
 		WorkflowVersionID string          `json:"workflowVersionId"`
 		Input             any             `json:"input"`
 	}
@@ -80,6 +81,53 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 	if err != nil || json.Unmarshal(raw, &body) != nil {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
 			map[string]any{"field": "workflow"})
+	}
+	body.WorkflowID = strings.TrimSpace(body.WorkflowID)
+	body.WorkflowVersionID = strings.TrimSpace(body.WorkflowVersionID)
+	if len(body.WorkflowID) > 256 {
+		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
+			map[string]any{"field": "workflowId"})
+	}
+	if len(body.WorkflowVersionID) > 256 {
+		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
+			map[string]any{"field": "workflowVersionId"})
+	}
+	trimmedWorkflow := strings.TrimSpace(string(body.Workflow))
+	hasInlineWorkflow := trimmedWorkflow != "" && trimmedWorkflow != "null"
+	if !hasInlineWorkflow {
+		body.Workflow = nil
+	}
+	if !hasInlineWorkflow && body.WorkflowID != "" {
+		q := store.New(s.pool)
+		if _, err := q.GetWorkflow(r.Context(), store.GetWorkflowParams{ID: body.WorkflowID, OrgID: rc.orgID}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return opError(http.StatusNotFound, "workflow_not_found", "Workflow not found", nil)
+			}
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+		if body.WorkflowVersionID != "" {
+			version, err := q.GetWorkflowVersionByID(r.Context(), store.GetWorkflowVersionByIDParams{
+				ID: body.WorkflowVersionID, OrgID: rc.orgID, WorkflowID: body.WorkflowID,
+			})
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return opError(http.StatusNotFound, "workflow_version_not_found", "Workflow version not found", nil)
+				}
+				return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+			}
+			body.Workflow = version.DagJson
+		} else {
+			latest, err := q.GetLatestWorkflowVersion(r.Context(), store.GetLatestWorkflowVersionParams{
+				WorkflowID: body.WorkflowID, OrgID: rc.orgID,
+			})
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return opError(http.StatusNotFound, "workflow_not_found", "Workflow not found", nil)
+				}
+				return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+			}
+			body.Workflow = latest.DagJson
+		}
 	}
 	// The web sends the FLAT workflow JSON when starting without input
 	// (Node accepts both shapes) — an absent "workflow" key means the
@@ -91,15 +139,14 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
 			map[string]any{"field": "workflow"})
 	}
-	body.WorkflowVersionID = strings.TrimSpace(body.WorkflowVersionID)
-	if len(body.WorkflowVersionID) > 256 {
-		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
-			map[string]any{"field": "workflowVersionId"})
-	}
 	wf, issues := domain.Parse(body.Workflow)
 	if wf == nil {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
 			map[string]any{"field": "workflow." + contractField(issues)})
+	}
+	if hasInlineWorkflow && body.WorkflowID != "" && wf.ID != body.WorkflowID {
+		return opError(http.StatusBadRequest, "invalid_input", "workflowId does not match workflow.id",
+			map[string]any{"field": "workflowId"})
 	}
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if len(idempotencyKey) > 256 {

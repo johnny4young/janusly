@@ -1,7 +1,27 @@
 # Janusly
 
 Janusly is the AI operator for business workflows. It combines workflow design,
-execution, recovery, integrations, and operations in one deployable runtime.
+execution, recovery, integrations, external agent governance, and operations in
+one deployable runtime.
+
+## Agent Platform
+
+Alongside business workflow execution, Janusly includes a governed Agent Platform
+for coding and operational agents (**Claude Code**, **Codex**, and **Cursor**):
+
+- **Agent Clients & Remote MCP with OAuth**: issue scoped, expiring credentials
+  or browser-approved OAuth grants (`JANUSLY_MCP_HTTP_ENABLED=true`) with
+  three-key write governance (server, organization, and agent ceiling).
+- **Hooks Bridge & Tool Gates**: `janusly hook config <claude-code|codex|cursor>`
+  streams signed, redacted session telemetry to `/agent-sessions/events` and can
+  hold gated tools (`--gate`) for a human decision in Home.
+- **Observed Sessions to Workflow Drafts**: convert verified MCP tool sequences
+  from an observed session into a reviewable workflow draft and open it in the
+  Builder.
+- **Publish Requests**: agent-proposed drafts carry outbound hosts, credential
+  names, diffs, and qualification receipts for second-person human approval.
+
+See [MCP](docs/mcp.md) and [agent platform architecture](docs/architecture/agent-platform.md).
 
 ## Architecture
 
@@ -106,6 +126,7 @@ See [development](docs/development.md), [local deployment](docs/local-deployment
 | `make test-integration` | Run integration tests against PostgreSQL 18. |
 | `make test-e2e` | Exercise the embedded React application and real API image. |
 | `make test-e2e-full` | Opt-in full Playwright suite against a running `make dev` stack. |
+| `make verify-fast` | Run lint, unit tests, and frontend checks without Docker. |
 | `make verify` | Run the complete local acceptance ladder. |
 | `make qualify-real-provider` | Explicit-cost Anthropic product check over 20 EN/ES cases; requires consent, a local key, and an external durable ledger. Up to four calls per case and 160 lifetime calls remain under one cumulative USD 6 ceiling. |
 

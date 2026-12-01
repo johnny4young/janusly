@@ -174,14 +174,14 @@ func TestDoctorAndConfig(t *testing.T) {
 		}
 		server.Close()
 	}
-	for _, runtime := range []string{"claude-code", "codex"} {
+	for _, runtime := range []string{"claude-code", "codex", "cursor"} {
 		var out bytes.Buffer
 		if Main(context.Background(), []string{"config", runtime}, nil, &out, io.Discard, env("", "")) != 0 ||
 			!json.Valid(out.Bytes()) || !strings.Contains(out.String(), "janusly hook "+runtime) {
 			t.Fatalf("config %s: %s", runtime, out.String())
 		}
 	}
-	if Main(context.Background(), []string{"config", "cursor"}, nil, io.Discard, io.Discard, env("", "")) != 2 {
+	if Main(context.Background(), []string{"config", "unknown-runtime"}, nil, io.Discard, io.Discard, env("", "")) != 2 {
 		t.Fatal("unknown runtime accepted")
 	}
 }

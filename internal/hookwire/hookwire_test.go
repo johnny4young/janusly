@@ -65,7 +65,7 @@ func TestParseIsStrict(t *testing.T) {
 		},
 		"transcript path":       func(e map[string]any) { e["data"].(map[string]any)["transcriptPath"] = "/tmp/x.jsonl" },
 		"unknown type":          func(e map[string]any) { e["type"] = "io.janusly.agent.command.run" },
-		"unknown runtime":       func(e map[string]any) { e["source"] = "janusly-hook/1/cursor" },
+		"unknown runtime":       func(e map[string]any) { e["source"] = "janusly-hook/1/unknown-runtime" },
 		"foreign source":        func(e map[string]any) { e["source"] = "evil/claude-code" },
 		"short id":              func(e map[string]any) { e["id"] = "abc" },
 		"spec version":          func(e map[string]any) { e["specversion"] = "0.3" },

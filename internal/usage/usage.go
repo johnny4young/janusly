@@ -165,7 +165,7 @@ func NewDBRecorder(pool *pgxpool.Pool) Recorder {
 			return err
 		}
 		return store.New(pool).InsertUsageEvent(ctx, store.InsertUsageEventParams{
-			ID: uuid.NewString(), OrgID: record.OrgID,
+			ID: uuid.Must(uuid.NewV7()).String(), OrgID: record.OrgID,
 			UserID: pgtype.Text{String: record.UserID, Valid: record.UserID != ""},
 			RunID:  pgtype.Text{String: record.RunID, Valid: record.RunID != ""},
 			Metric: "llm.completion", Quantity: int32(quantity), Metadata: metadata,

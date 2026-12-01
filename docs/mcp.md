@@ -76,5 +76,38 @@ only when the explicit MCP permission ceiling includes `ai.write`; candidate
 authority remains deterministic. MCP never exposes an approval tool, provider
 diagnosis prose, stable evidence identifiers, or active approval grants.
 
-See [MCP client architecture](architecture/mcp-client.md) and
-[MCP server architecture](architecture/mcp-server.md).
+## Remote MCP, OAuth, and Hooks Bridge
+
+When `JANUSLY_MCP_HTTP_ENABLED=true`, the main `janusly` executable also serves
+the remote Agent Platform surfaces over HTTP:
+
+- `POST /mcp`: Streamable HTTP MCP authenticated with scoped Agent Client
+  tokens (`jly_agent_*`) or OAuth 2.1 + PKCE grants approved on `/oauth/consent`.
+  Set `JANUSLY_WEB_BASE_URL` to enable OAuth discovery (`/.well-known/oauth-*`)
+  and `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` to restrict non-loopback OAuth
+  redirect hosts in production.
+- `POST /agent-sessions/events` and `/agent-sessions/gates/*`: HMAC-signed
+  hooks bridge for **Claude Code**, **Codex**, and **Cursor**. Print ready-to-use
+  client configuration with:
+
+```bash
+janusly hook config claude-code
+janusly hook config codex
+janusly hook config cursor
+```
+
+Pass `--gate` to fail closed on gated tools until an operator approves or denies
+the tool call from the Home decision inbox.
+
+- **Observed sessions to drafts & publish gates**: `sessions.to_draft` (and
+  `POST /v1/agent-sessions/{id}/draft`) converts verified Janusly MCP tool calls
+  into a workflow draft without leaking private session paths or prompts. Agent
+  proposals submitted through MCP publish tools enter **Publish Requests**
+  (`/v1/publish-requests`, approved or rejected via
+  `POST /v1/publish-requests/{id}/approve` or `/reject`) where a second person
+  inspects outbound hosts, credential names, diffs, and qualification receipts
+  before releasing to production.
+
+See [MCP client architecture](architecture/mcp-client.md),
+[MCP server architecture](architecture/mcp-server.md), and
+[agent platform architecture](architecture/agent-platform.md).

@@ -35,7 +35,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/ai"
@@ -149,7 +148,7 @@ func (e *Engine) scanOrgForHealing(ctx context.Context, orgID string, since time
 		// Claim BEFORE diagnosing: the sweep ticks on every replica, so an
 		// unclaimed diagnosis pays for two LLM calls and proposes the same
 		// repair twice. The claim loses cleanly against a concurrent one.
-		runID := uuid.NewString()
+		runID := newEventID()
 		claimed, err := q.ClaimAutoHealingCandidate(ctx, store.ClaimAutoHealingCandidateParams{
 			ID: runID, OrgID: orgID, DeadLetterID: candidate.ID,
 			Signature: clusterSignature, LoopAttemptCount: int32(attempts) + 1,

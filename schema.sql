@@ -266,7 +266,7 @@ CREATE TABLE public.agent_sessions (
     CONSTRAINT agent_sessions_counts_check CHECK (((event_count >= 0) AND (last_seq >= 0))),
     CONSTRAINT agent_sessions_ended_check CHECK (((status = 'ended'::text) = (ended_at IS NOT NULL))),
     CONSTRAINT agent_sessions_external_check CHECK (((char_length(external_session_id) >= 1) AND (char_length(external_session_id) <= 200))),
-    CONSTRAINT agent_sessions_runtime_check CHECK ((runtime = ANY (ARRAY['claude-code'::text, 'codex'::text]))),
+    CONSTRAINT agent_sessions_runtime_check CHECK ((runtime = ANY (ARRAY['claude-code'::text, 'codex'::text, 'cursor'::text]))),
     CONSTRAINT agent_sessions_status_check CHECK ((status = ANY (ARRAY['running'::text, 'ended'::text])))
 );
 
@@ -3886,6 +3886,13 @@ CREATE INDEX run_nodes_waiting_target_idx ON public.run_nodes USING btree (waiti
 
 
 --
+-- Name: run_start_idempotency_org_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX run_start_idempotency_org_run_idx ON public.run_start_idempotency USING btree (org_id, run_id);
+
+
+--
 -- Name: run_summary_memory_jobs_due_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4177,6 +4184,20 @@ CREATE UNIQUE INDEX trigger_events_org_dedupe_idx ON public.trigger_events USING
 --
 
 CREATE INDEX trigger_events_org_node_idx ON public.trigger_events USING btree (org_id, workflow_version_id, node_id);
+
+
+--
+-- Name: trigger_events_org_orphan_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX trigger_events_org_orphan_created_idx ON public.trigger_events USING btree (org_id, created_at, id) WHERE ((run_id IS NULL) AND (status <> ALL (ARRAY['buffered'::text, 'backfilling'::text])));
+
+
+--
+-- Name: trigger_events_org_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX trigger_events_org_run_idx ON public.trigger_events USING btree (org_id, run_id) WHERE (run_id IS NOT NULL);
 
 
 --
