@@ -1337,6 +1337,12 @@ export type ToolApprovalDecision = {
   "earlierDecisions": {
     "approved": number
     "denied": number
+    "recent": ({
+      "decidedAt": string
+      "decidedBy": DecisionActor
+      "runId": string
+      "status": "approved" | "denied"
+    })[]
   }
   "excluded": ({
     "actor": DecisionActor

@@ -31,6 +31,12 @@ export function isToolApprovalDecision(value: unknown): value is Api.ToolApprova
     earlierDecisions: shape({
       approved: isInteger,
       denied: isInteger,
+      recent: arrayOf(shape({
+        decidedAt: isString,
+        decidedBy: isDecisionActor,
+        runId: isString,
+        status: literal("approved", "denied"),
+      })),
     }),
     excluded: arrayOf(shape({
       actor: isDecisionActor,

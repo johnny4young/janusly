@@ -1,9 +1,11 @@
 import { mkdir } from 'node:fs/promises'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { pollUntilTerminal, startRun } from './_helpers/demo-helpers'
+import { execPostgresSql } from './_helpers/postgres'
 import { openWorkspaceSection } from './_helpers/workspace-navigation'
 
 const EVIDENCE_DIR = process.env.JANUSLY_EVIDENCE_DIR
+const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3001'
 
 async function captureWorkspace(page: Page, filename: string): Promise<void> {
   const workspace = page.locator('.workspace-main')
@@ -103,4 +105,59 @@ test('Recovery Center remains usable on mobile and the builder is one tap away',
 
   const overflow = await page.locator('.workspace-main').evaluate((main) => main.scrollWidth - main.clientWidth)
   expect(overflow).toBeLessThanOrEqual(2)
+})
+
+// A person other than the viewer starts a run whose write needs approval, so the viewer may decide it.
+async function prepareToolApproval(page: Page, request: APIRequestContext): Promise<string> {
+  const orgId = await prepareEmptySession(page)
+  await execPostgresSql(`INSERT INTO org_members (id, org_id, user_id, email, role) VALUES
+    ('${orgId}-viewer', '${orgId}', 'dev-user', 'ana.ruiz@acme.test', 'admin'),
+    ('${orgId}-starter', '${orgId}', 'jon.lee', 'jon.lee@acme.test', 'editor')`)
+  const as = (user: string) => ({ 'Content-Type': 'application/json', 'x-org-id': orgId, 'x-user-id': user })
+  const policy = await request.post(`${API_URL}/org/tool-approval-policy`, { headers: as('dev-user'), data: { tool: 'slack.post', required: true } })
+  expect(policy.ok(), await policy.text()).toBe(true)
+  const workflow = {
+    id: `home-refund-${orgId}`, name: 'Customer refunds',
+    nodes: [{ id: 'refund', type: 'tool', label: 'Refund $49.00', config: { tool: 'slack.post', input: { credential: 'missing', text: 'Refund 49.00' } } }],
+    edges: [],
+  }
+  const started = await request.post(`${API_URL}/start`, { headers: as('jon.lee'), data: workflow })
+  expect(started.ok(), await started.text()).toBe(true)
+  let approvalId = ''
+  await expect.poll(async () => {
+    const inbox = await request.get(`${API_URL}/v1/needs-you?dayStart=${encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString())}`, { headers: as('dev-user') })
+    const items = ((await inbox.json()) as { data: { items: Array<{ kind: string; id?: string }> } }).data.items
+    approvalId = items.find((item) => item.kind === 'tool_approval')?.id ?? ''
+    return approvalId
+  }, { timeout: 30_000 }).not.toBe('')
+  return approvalId
+}
+
+test('Home decides a tool approval in its pane with the keyboard', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const approvalId = await prepareToolApproval(page, request)
+  await page.goto('/')
+
+  const detail = page.getByTestId('home-decision-detail')
+  await expect(detail.getByRole('heading', { name: 'Approve Refund $49.00?' })).toBeVisible()
+  await expect(detail.getByTestId('home-detail-call')).toContainText('slack.post')
+  await expect(detail.getByTestId('home-detail-deciders')).toContainText('You')
+  await expect(detail.getByTestId('home-detail-deciders')).toContainText('not Jon L., who started this run')
+  await expect(detail.getByTestId('home-detail-approve')).toHaveAttribute('aria-keyshortcuts', 'a')
+  await captureWorkspace(page, 'web-en-home-decision-detail')
+
+  // A key moves through the list first; A then decides the selected request once it has settled.
+  const row = page.getByTestId(`home-inbox-row-tool_approval:${approvalId}`)
+  await row.focus()
+  await page.waitForTimeout(1_100)
+  await page.keyboard.press('a')
+
+  await expect(page.getByText('Approved: Refund $49.00')).toBeVisible()
+  await expect(row).toHaveCount(0)
+  const decided = await request.get(`${API_URL}/v1/needs-you/tool-approvals/${approvalId}`, {
+    headers: { 'x-org-id': await page.evaluate(() => window.localStorage.getItem('janusly:activeOrg') ?? ''), 'x-user-id': 'dev-user' },
+  })
+  const view = ((await decided.json()) as { data: { approval: { status: string; decidedBy: { id: string } | null } } }).data.approval
+  expect(view.status).toBe('approved')
+  expect(view.decidedBy?.id).toBe('dev-user')
 })

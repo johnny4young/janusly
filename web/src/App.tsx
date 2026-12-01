@@ -636,6 +636,11 @@ export default function App() {
         onStartRecoveryDrill: canInstallPacks
           ? () => injectPackFailure('failed-payment-recovery', 'billing_secret_unbound')
           : undefined,
+        draftReview: {
+          canReadMembers: tenantPermissions.includes('members.read'),
+          onOpenWorkflow: openWorkflow,
+          onOpenWorkflowVersion: openWorkflowVersion,
+        },
       }}
       observedRun={observedRun}
       runNodes={runNodes}

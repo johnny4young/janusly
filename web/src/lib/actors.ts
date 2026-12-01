@@ -34,7 +34,7 @@ function clientActor(clientId: string, name: string | null | undefined, t: Trans
 function personActor(id: string, email: string | null | undefined, userId: string | null, t: Translate): Actor {
   return {
     kind: 'person',
-    name: id === userId ? t('runExplain.you') : email ?? id,
+    name: id === userId ? t('actor.you') : email ?? id,
     monogram: email ? monogramOf(email) : null,
   }
 }

@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 715.9,
+  "artifactGzipKiB": 726.5,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 663.9
+    "maxGzipKiB": 674.0
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -37,7 +37,7 @@
       "assets": [
         "workflow-workspace.js"
       ],
-      "maxGzipKiB": 16.5
+      "maxGzipKiB": 16.6
     },
     "eagerCss": {
       "label": "Eager stylesheet",
@@ -49,11 +49,11 @@
   },
   "routeBudgets": {
     "home": {
-      "maxTransferredKiB": 288,
+      "maxTransferredKiB": 302,
       "maxLongTaskMs": 500
     },
     "homeEs": {
-      "maxTransferredKiB": 294,
+      "maxTransferredKiB": 308,
       "maxLongTaskMs": 500
     },
     "workflowBuilder": {
@@ -73,7 +73,7 @@
       "maxLongTaskMs": 200
     },
     "localeSwitch": {
-      "maxTransferredKiB": 58,
+      "maxTransferredKiB": 59,
       "maxLongTaskMs": 200
     }
   },
@@ -89,7 +89,7 @@
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,
     "app-workspace.css": 3.78,
-    "app-workspace.js": 94.44,
+    "app-workspace.js": 104.52,
     "AuditLogPanel.css": 0.43,
     "AuditLogPanel.js": 1.64,
     "authoring-contract.js": 1.9,
@@ -104,8 +104,8 @@
     "BudgetSettingsPanel.js": 3.27,
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
-    "catalog-en.js": 47.21,
-    "catalog-es.js": 52.44,
+    "catalog-en.js": 52.5,
+    "catalog-es.js": 58.27,
     "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
@@ -115,6 +115,8 @@
     "ExternalRuntimePanel.js": 2.54,
     "FailureClustersCard.css": 0.61,
     "FailureClustersCard.js": 2.82,
+    "HomeDecisionDetail.css": 1.72,
+    "HomeDecisionDetail.js": 5.48,
     "HomeInsights.css": 3.13,
     "HomeInsights.js": 7.57,
     "HomeWorkingNow.js": 0.88,
@@ -123,6 +125,7 @@
     "index.js": 0.82,
     "json-envelope-equality.js": 0.43,
     "lazy-ui.js": 0.99,
+    "LoadOlderEvents.js": 1.0,
     "McpConnectionsPanel.js": 3.07,
     "MembersPanel.css": 0.48,
     "MembersPanel.js": 3.38,
@@ -155,11 +158,15 @@
     "ReplayCampaignsCard.js": 2.28,
     "RollbackConfirmDialog.js": 1.43,
     "rolldown-runtime.js": 0.41,
+    "RunActorLanes.css": 1.71,
+    "RunActorLanes.js": 5.76,
     "RunExplainChat.css": 0.74,
     "RunExplainChat.js": 4.86,
     "RunInputDialog.js": 3.26,
     "RunsPanel.css": 3.76,
     "RunsPanel.js": 26.51,
+    "RunStepsTable.css": 0.79,
+    "RunStepsTable.js": 1.46,
     "RunWorkspace.css": 0.77,
     "RunWorkspace.js": 2.43,
     "ScheduleHistoryPanel.css": 0.71,
@@ -178,6 +185,8 @@
     "supabase-runtime.js": 21.13,
     "ToolInputFields.js": 1.51,
     "UpstreamHealthPanel.js": 2.39,
+    "useToolApprovalRead.css": 0.2,
+    "useToolApprovalRead.js": 1.14,
     "VersionHistoryPanel.css": 0.79,
     "VersionHistoryPanel.js": 3.11,
     "VitalSignsStrip.css": 0.94,
@@ -193,11 +202,6 @@
     "WorkflowRolloutPanel.css": 0.4,
     "WorkflowRolloutPanel.js": 2.9,
     "WorkflowSloPanel.js": 1.22,
-    "WorkflowStatusPageCard.js": 1.19,
-    "RunActorLanes.js": 5.76,
-    "RunActorLanes.css": 1.71,
-    "RunStepsTable.js": 1.46,
-    "RunStepsTable.css": 0.79,
-    "LoadOlderEvents.js": 1.0
+    "WorkflowStatusPageCard.js": 1.19
   }
 }

@@ -9,26 +9,25 @@
  *   row's requesters keep the viewer from deciding their own request.
  */
 
-import { memo, useEffect, useId, useState, type ReactNode } from 'react'
+import { memo, useId, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 
-import { contractApi } from '../api'
 import { formatCompactDuration } from '../constants'
 import { useNow } from '../hooks/useNow'
 import { useRunActivity } from '../hooks/useRunActivity'
 import { useRunMap } from '../hooks/useRunMap'
+import { useToolApprovalRead, type ToolApprovalRead } from '../hooks/useToolApprovalRead'
 import { useT } from '../i18n'
 import type { Translate } from '../i18n/resources'
 import { getResolvedLocale } from '../i18n/runtime'
 import { actorFromRunView, actorFromView, actorName, PERSON_ACTOR, SYSTEM_ACTOR, type Actor } from '../lib/actors'
-import type { ApiResponse, DecisionActor } from '../lib/api-types.generated'
-import { isGetNeedsYouToolApprovalsApprovalIdResponse } from '../lib/api-guards/operations/GetNeedsYouToolApprovalsApprovalId'
+import type { DecisionActor } from '../lib/api-types.generated'
 import { formatList } from '../lib/format-list'
+import { readHumanFormWaiting } from '../lib/human-form-waiting'
 import type { RunMap } from '../run-map'
 import {
   getRunWaitingInfo,
   getToolApprovalRequest,
-  readHumanFormWaiting,
   type RunWaitKind,
   type RunWaitingInfo,
   type ToolApprovalDecision,
@@ -39,9 +38,9 @@ import type { RunNode } from '../types'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import { DeadlineRing } from './ui/DeadlineRing'
+import { ExactCall } from './ExactCall'
 import './RunDecisionPanel.css'
 
-type DecisionRead = ApiResponse<'GET /needs-you/tool-approvals/{approvalId}'>
 type WriteLease = NonNullable<RunMap['nodes'][number]['writeLease']>
 
 export type RunDecisionPanelProps = {
@@ -117,7 +116,7 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
   const waiting = getRunWaitingInfo(node)
   const request = getToolApprovalRequest(node)
   // Read again only when the request or who may decide it changes.
-  const detail = useDecisionRead(request?.approvalId ?? null, `${request?.paramsDigest}:${request?.eligibleApprovers}`)
+  const { read: detail } = useToolApprovalRead(request?.approvalId ?? null, `${request?.paramsDigest}:${request?.eligibleApprovers}`)
   const call = detail?.approval ?? request
   const nodeId = node.nodeId
   const ring = waiting.deadlineAt && waiting.timeoutState !== 'escalated'
@@ -162,7 +161,7 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
       {request && call && (
         <>
           {detail && <Trail request={request} detail={detail} userId={userId} />}
-          <ExactCall nodeId={nodeId} tool={request.tool} params={call.params} masked={call.maskedPaths} />
+          <ExactCall label={t('rightPanel.runs.toolApproval.params')} tool={request.tool} params={call.params} masked={call.maskedPaths} testId={`tool-approval-params-${nodeId}`} />
           {lease && <WriteAttempts lease={lease} />}
         </>
       )}
@@ -170,27 +169,10 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
   )
 }
 
-/** The server's read of one tool approval; a failed read leaves the run row's facts. */
-function useDecisionRead(approvalId: string | null, refreshKey: string): DecisionRead | null {
-  const [read, setRead] = useState<DecisionRead | null>(null)
-  useEffect(() => {
-    if (!approvalId) return
-    const controller = new AbortController()
-    contractApi(
-      'GET /needs-you/tool-approvals/{approvalId}',
-      `/v1/needs-you/tool-approvals/${encodeURIComponent(approvalId)}`,
-      undefined,
-      { signal: controller.signal, guard: isGetNeedsYouToolApprovalsApprovalIdResponse },
-    ).then(setRead, () => { if (!controller.signal.aborted) setRead(null) })
-    return () => controller.abort()
-  }, [approvalId, refreshKey])
-  return read?.approval.id === approvalId ? read : null
-}
-
 type ActionsProps = Pick<BlockProps, 'node' | 'userId' | 'canStartRuns' | 'onApproveNode' | 'onOpenForm' | 'shortcuts'> & {
   waiting: RunWaitingInfo
   request: ToolApprovalRequest | null
-  detail: DecisionRead | null
+  detail: ToolApprovalRead | null
   step: string
 }
 
@@ -324,7 +306,7 @@ function deadlineSentence(waiting: RunWaitingInfo, time: string, t: Translate): 
 }
 
 /** How the call came to wait: who asked, why it was held, who may decide and what happens next. */
-function Trail({ request, detail, userId }: { request: ToolApprovalRequest; detail: DecisionRead; userId: string | null }) {
+function Trail({ request, detail, userId }: { request: ToolApprovalRequest; detail: ToolApprovalRead; userId: string | null }) {
   const { t } = useT()
   const requester = actorFromView(detail.approval.requester, userId, t)
   const at = new Date(detail.approval.createdAt).toLocaleTimeString(getResolvedLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -377,41 +359,6 @@ function TrailStep({ actor, detail, next, testId, children }: { actor: Actor; de
       </div>
     </li>
   )
-}
-
-/** The call exactly as it will run, with hidden values marked where they sit. */
-function ExactCall({ nodeId, tool, params, masked }: { nodeId: string; tool: string; params: unknown; masked: string[] }) {
-  const { t } = useT()
-  const hidden = new Set(masked)
-  return (
-    <pre className="we-run-decision__call we-machine-text" aria-label={t('rightPanel.runs.toolApproval.params')} data-testid={`tool-approval-params-${nodeId}`}>
-      {tool} {renderJson(params, '', 0, hidden, t('runDecision.hiddenValue'))}
-    </pre>
-  )
-}
-
-function renderJson(value: unknown, path: string, depth: number, hidden: ReadonlySet<string>, hiddenLabel: string): ReactNode {
-  if (hidden.has(path)) {
-    return <span className="we-run-decision__mask" title={hiddenLabel} data-testid="tool-approval-mask">{JSON.stringify(value)}</span>
-  }
-  const pad = '  '.repeat(depth + 1)
-  const close = '  '.repeat(depth)
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]'
-    return ['[\n', ...value.flatMap((item, index) => [
-      pad, <span key={index}>{renderJson(item, `${path}[${index}]`, depth + 1, hidden, hiddenLabel)}</span>, index < value.length - 1 ? ',\n' : '\n',
-    ]), `${close}]`]
-  }
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value)
-    if (entries.length === 0) return '{}'
-    return ['{\n', ...entries.flatMap(([key, item], index) => [
-      `${pad}${JSON.stringify(key)}: `,
-      <span key={key}>{renderJson(item, path ? `${path}.${key}` : key, depth + 1, hidden, hiddenLabel)}</span>,
-      index < entries.length - 1 ? ',\n' : '\n',
-    ]), `${close}}`]
-  }
-  return JSON.stringify(value) ?? 'null'
 }
 
 function WriteAttempts({ lease }: { lease: WriteLease }) {

@@ -6,16 +6,23 @@ export const INBOX_FILTERS: readonly InboxFilter[] = ['all', 'approvals', 'draft
 
 type Kind = NeedsYouItem['kind']
 
-/** Per kind: the label a row carries, its filter and what the requester asks (an i18n suffix). */
-const KINDS: Record<Kind, { label: string; filter: Exclude<InboxFilter, 'all'>; ask: string }> = {
-  tool_approval: { label: 'approval', filter: 'approvals', ask: 'write' },
-  agent_gate: { label: 'approval', filter: 'approvals', ask: 'write' },
-  approval: { label: 'approval', filter: 'approvals', ask: 'approval' },
+/** How the decision pane frames a kind: its kind line and how it is answered. */
+export type DecisionFamily = 'write' | 'step' | 'recovery' | 'draft' | 'handoff' | 'form'
+
+/** Per kind: the label a row carries, its filter, what the requester asks (an i18n suffix) and its pane family. */
+const KINDS: Record<Kind, { label: string; filter: Exclude<InboxFilter, 'all'>; ask: string; family: DecisionFamily }> = {
+  tool_approval: { label: 'approval', filter: 'approvals', ask: 'write', family: 'write' },
+  agent_gate: { label: 'approval', filter: 'approvals', ask: 'write', family: 'write' },
+  approval: { label: 'approval', filter: 'approvals', ask: 'approval', family: 'step' },
   // A recovery patch is a write a person approves before it runs.
-  recovery_patch: { label: 'recovery', filter: 'approvals', ask: 'patch' },
-  publish_request: { label: 'draft', filter: 'drafts', ask: 'publish' },
-  handoff: { label: 'handoff', filter: 'handoffs', ask: 'handoff' },
-  human_form: { label: 'form', filter: 'forms', ask: 'form' },
+  recovery_patch: { label: 'recovery', filter: 'approvals', ask: 'patch', family: 'recovery' },
+  publish_request: { label: 'draft', filter: 'drafts', ask: 'publish', family: 'draft' },
+  handoff: { label: 'handoff', filter: 'handoffs', ask: 'handoff', family: 'handoff' },
+  human_form: { label: 'form', filter: 'forms', ask: 'form', family: 'form' },
+}
+
+export function familyOf(item: NeedsYouItem): DecisionFamily {
+  return KINDS[item.kind].family
 }
 
 export function kindLabel(item: NeedsYouItem): string {

@@ -23,6 +23,7 @@ import { WorkflowDiffView } from './WorkflowDiffView'
 import { ActorGlyph } from './ui/ActorGlyph'
 import { Button } from './ui/Button'
 import { FormField } from './ui/Form'
+import './PublishRequestDetail.css'
 
 type Detail = ApiResponse<'GET /publish-requests/{id}'>
 type Refusal = NonNullable<Detail['request']['viewer']['refusal']>
@@ -40,6 +41,7 @@ const REJECT_ONLY: ReadonlySet<Refusal> = new Set(['stale_base', 'creator_unknow
 export function PublishRequestDetail({
   id,
   names,
+  embedded = false,
   onDecided,
   onOpenWorkflow,
   onOpenWorkflowVersion,
@@ -47,6 +49,8 @@ export function PublishRequestDetail({
 }: {
   id: string
   names: ActorNames
+  /** Inside the Home decision pane, which already names the draft and its deadline. */
+  embedded?: boolean
   onDecided: () => void
   onOpenWorkflow: (id: string) => void
   onOpenWorkflowVersion: (workflowId: string, versionId: string, targetTab?: ActiveTab) => Promise<boolean>
@@ -133,7 +137,7 @@ export function PublishRequestDetail({
   return (
     <article className="we-publish-request" aria-labelledby={`${formId}-title`} data-testid="publish-request-detail">
       <header className="we-publish-request__header">
-        <h3 id={`${formId}-title`}>{title}</h3>
+        <h3 id={`${formId}-title`} className={embedded ? 'we-sr-only' : undefined}>{title}</h3>
         <span className="we-pill" data-tone={STATUS_TONE[request.status]} data-testid="publish-request-status">
           {t(`publishRequests.status.${request.status}`)}
         </span>
@@ -155,7 +159,7 @@ export function PublishRequestDetail({
         <dd><ActorGlyph actor={requesterActor(request, names, t)} size="sm" withName testId="publish-request-requester" /></dd>
         <dt>{t('publishRequests.field.onBehalfOf')}</dt>
         <dd><ActorGlyph actor={actorFromId(request.onBehalfOf, names, t)} size="sm" withName /></dd>
-        {request.status === 'pending' && (
+        {request.status === 'pending' && !embedded && (
           <>
             <dt>{t('workflowsDashboard.columnExpires')}</dt>
             <dd>{formatWhen(request.expiresAt)}</dd>
@@ -315,12 +319,14 @@ export function PublishRequestDetail({
             <div className="we-publish-request__actions">
               {request.viewer.canDecide && (
                 <Button variant="primary" loading={deciding === 'approve'} loadingLabel={t('common.working')}
-                  disabled={deciding !== null} onClick={() => void decide('approve')} data-testid="publish-request-approve">
+                  disabled={deciding !== null} onClick={() => void decide('approve')} data-testid="publish-request-approve"
+                  aria-keyshortcuts={embedded ? 'a' : undefined}>
                   {t('publishRequests.decision.approve')}
                 </Button>
               )}
               <Button variant="danger" loading={deciding === 'reject'} loadingLabel={t('common.working')}
-                disabled={deciding !== null} onClick={() => void decide('reject')} data-testid="publish-request-reject">
+                disabled={deciding !== null} onClick={() => void decide('reject')} data-testid="publish-request-reject"
+                aria-keyshortcuts={embedded ? 'd' : undefined}>
                 {t('publishRequests.decision.reject')}
               </Button>
             </div>

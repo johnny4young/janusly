@@ -24,7 +24,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 
-import { isKeyboardShortcutTypingTarget } from '../keyboard-shortcut-target'
+import { useDecisionKeys } from '../lib/decision-keys'
 import { getToolApprovalRequest } from '../run-observability'
 import type { RunEvent } from '../types'
 import { useT } from '../i18n'
@@ -52,9 +52,10 @@ export type RunWorkspaceProps = Omit<
   runsPanelVariant?: RunsPanelProps['variant']
 }
 
+// Nothing is intercepted while focus is elsewhere or in a field or dialog.
+const RUN_DECISION_KEYS = ['a', 'd']
 const VIEW_ORDER: readonly RunWorkspaceView[] = ['overview', 'timeline', 'steps', 'events', 'ask']
 const EMPTY_RUN_EVENTS: RunEvent[] = []
-const DECISION_KEY_SETTLE_MS = 1_000
 
 export type RunWorkspaceNavigationProps = {
   activeView: RunWorkspaceView
@@ -168,10 +169,7 @@ export function RunWorkspace({
     .filter(node => node.status === 'waiting')
     .map(node => `${node.nodeId}:${getToolApprovalRequest(node)?.approvalId ?? ''}`)
     .join('|'), [runsProps.runNodes])
-  const shownAt = useRef(0)
-  useEffect(() => {
-    shownAt.current = Date.now()
-  }, [activeRunId, decisionKey])
+  const { paneRef: bodyRef, onKeyDown: decideByKey } = useDecisionKeys(`${activeRunId}|${decisionKey}`, RUN_DECISION_KEYS)
 
   // The keys listen here, so focus held by the page around this moves inside.
   const rootRef = useRef<HTMLDivElement>(null)
@@ -193,7 +191,6 @@ export function RunWorkspace({
   }
 
   // The wait pill moves focus to the decision beside the tabs; without one it opens Overview.
-  const bodyRef = useRef<HTMLDivElement>(null)
   const openDecision = () => {
     const decision = bodyRef.current?.querySelector<HTMLElement>('.we-run-decision')
     if (!decision) return selectView('overview')
@@ -277,18 +274,6 @@ export function RunWorkspace({
       </section>
     </>
   )
-
-  // Scoped to the page: nothing is intercepted while focus is elsewhere or in a field or dialog.
-  const decideByKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    const key = event.key.toLowerCase()
-    if ((key !== 'a' && key !== 'd') || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (isKeyboardShortcutTypingTarget(event.target) || (event.target as HTMLElement).closest?.('[role="dialog"]')) return
-    if (Date.now() - shownAt.current < DECISION_KEY_SETTLE_MS) return
-    const button = bodyRef.current?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${key}"]:not(:disabled)`)
-    if (!button) return
-    event.preventDefault()
-    button.click()
-  }
 
   return (
     <div ref={rootRef} tabIndex={-1} className="we-run-workspace" data-testid="run-workspace" onKeyDown={decideByKey}>

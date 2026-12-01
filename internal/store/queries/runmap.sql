@@ -177,20 +177,6 @@ WHERE org_id = sqlc.arg(org_id) AND run_id = sqlc.arg(run_id) AND node_id <> sql
 ORDER BY finished_at DESC, node_id DESC
 LIMIT sqlc.arg(page_limit);
 
--- Earlier answers to the same step across the workflow's last 200 runs.
--- name: CountEarlierToolDecisions :one
-WITH recent AS (
-  SELECT r.id FROM runs r
-  WHERE r.org_id = sqlc.arg(org_id) AND r.workflow_id = sqlc.arg(workflow_id)::text
-  ORDER BY r.created_at DESC, r.id DESC
-  LIMIT 200
-)
-SELECT count(*) FILTER (WHERE t.status = 'approved')::int AS approved,
-       count(*) FILTER (WHERE t.status = 'denied')::int AS denied
-FROM tool_approval_requests t
-JOIN recent ON t.run_id = recent.id
-WHERE t.org_id = sqlc.arg(org_id) AND t.node_id = sqlc.arg(node_id) AND t.id <> sqlc.arg(id);
-
 -- name: ListMemberEmails :many
 SELECT user_id, coalesce(email, '')::text AS email FROM org_members
 WHERE org_id = sqlc.arg(org_id) AND user_id = ANY(sqlc.arg(user_ids)::text[]);
@@ -248,3 +234,22 @@ SELECT
 FROM runs r
 LEFT JOIN workflow_versions v ON v.org_id = r.org_id AND v.id = r.workflow_version_id
 WHERE r.org_id = sqlc.arg(org_id) AND r.id = sqlc.arg(run_id);
+
+-- Earlier answers to the same step across the workflow's last 200 runs: the
+-- latest five, each carrying the approved and denied totals of the window.
+-- name: ListEarlierToolDecisions :many
+WITH recent AS (
+  SELECT r.id FROM runs r
+  WHERE r.org_id = sqlc.arg(org_id) AND r.workflow_id = sqlc.arg(workflow_id)::text
+  ORDER BY r.created_at DESC, r.id DESC
+  LIMIT 200
+)
+SELECT t.run_id, t.status, t.decided_by::text AS decided_by, t.decided_at::timestamptz AS decided_at,
+       (count(*) FILTER (WHERE t.status = 'approved') OVER ())::int AS approved,
+       (count(*) FILTER (WHERE t.status = 'denied') OVER ())::int AS denied
+FROM tool_approval_requests t
+JOIN recent ON t.run_id = recent.id
+WHERE t.org_id = sqlc.arg(org_id) AND t.node_id = sqlc.arg(node_id) AND t.id <> sqlc.arg(id)
+  AND t.status IN ('approved', 'denied')
+ORDER BY t.decided_at DESC, t.id DESC
+LIMIT 5;

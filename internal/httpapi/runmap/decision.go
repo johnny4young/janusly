@@ -60,6 +60,15 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	for _, member := range approvers {
 		ids = append(ids, member.UserID)
 	}
+	recent, err := q.ListEarlierToolDecisions(ctx, store.ListEarlierToolDecisionsParams{
+		OrgID: rc.OrgID, WorkflowID: row.WorkflowID, NodeID: row.NodeID, ID: row.ID,
+	})
+	if err != nil {
+		return internalError()
+	}
+	for _, decision := range recent {
+		ids = append(ids, decision.DecidedBy)
+	}
 	names, err := actornames.Load(ctx, q, rc.OrgID, permissions, ids)
 	if err != nil {
 		return internalError()
@@ -78,12 +87,6 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 		return internalError()
 	}
 	steps, total, err := s.priorSteps(r, rc, row, workflow)
-	if err != nil {
-		return internalError()
-	}
-	earlier, err := q.CountEarlierToolDecisions(ctx, store.CountEarlierToolDecisionsParams{
-		OrgID: rc.OrgID, WorkflowID: row.WorkflowID, NodeID: row.NodeID, ID: row.ID,
-	})
 	if err != nil {
 		return internalError()
 	}
@@ -109,8 +112,25 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 		"excluded":         excluded(row, names, creators),
 		"ifDenied":         ifDenied,
 		"priorSteps":       map[string]any{"steps": steps, "total": total},
-		"earlierDecisions": map[string]any{"approved": earlier.Approved, "denied": earlier.Denied},
+		"earlierDecisions": earlierDecisions(recent, names),
 	})
+}
+
+// earlierDecisions renders the window's totals and its latest decisions on
+// the same step; every row carries the same totals.
+func earlierDecisions(rows []store.ListEarlierToolDecisionsRow, names actornames.Names) map[string]any {
+	approved, denied := int32(0), int32(0)
+	if len(rows) > 0 {
+		approved, denied = rows[0].Approved, rows[0].Denied
+	}
+	recent := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		recent = append(recent, map[string]any{
+			"runId": row.RunID, "status": row.Status, "decidedBy": names.Actor(row.DecidedBy),
+			"decidedAt": optionalTime(&row.DecidedAt),
+		})
+	}
+	return map[string]any{"approved": approved, "denied": denied, "recent": recent}
 }
 
 // excluded names the people the request refuses and why, most specific

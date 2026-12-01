@@ -11,7 +11,8 @@
 
 import { isTerminalRunStatus } from '@/lib/status'
 import type { ApiResponse } from './lib/api-types.generated'
-import { getToolApprovalRequest, readHumanFormWaiting } from './run-observability'
+import { readHumanFormWaiting } from './lib/human-form-waiting'
+import { getToolApprovalRequest } from './run-observability'
 import type { RunNode, RunSummary } from './types'
 
 export type RunMap = ApiResponse<'GET /runs/{runId}/map'>
