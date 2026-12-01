@@ -325,7 +325,7 @@ func (s *V1Server) workflowBudgetCore(r *http.Request, rc v1Request) opResult {
 	}
 	row, err := q.UpsertWorkflowBudget(ctx, store.UpsertWorkflowBudgetParams{
 		ID: "wb-" + workflowID + "-" + rc.orgID, OrgID: rc.orgID, WorkflowID: workflowID,
-		MonthlyUsd: float32(*body.MonthlyUsd), WarnPercent: warnPercent, Policy: policy,
+		MonthlyUsd: *body.MonthlyUsd, WarnPercent: warnPercent, Policy: policy,
 		UpdatedBy: pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 	})
 	if err != nil {

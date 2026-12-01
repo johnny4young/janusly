@@ -1228,7 +1228,7 @@ type WorkflowBudget struct {
 	ID          string
 	OrgID       string
 	WorkflowID  string
-	MonthlyUsd  float32
+	MonthlyUsd  float64
 	WarnPercent int32
 	Policy      string
 	UpdatedBy   pgtype.Text

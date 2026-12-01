@@ -114,4 +114,18 @@ func TestBudgetGateLadder(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("blocked call must never reach the provider: %d hits", hits.Load())
 	}
+
+	// 5. A generous workflow override cannot bypass an exceeded org block ceiling.
+	wfID := "wf-override-" + org
+	if _, err := pool.Exec(ctx, `INSERT INTO workflows (id, org_id, name) VALUES ($1, $2, 'Override WF')`, wfID, org); err != nil {
+		t.Fatalf("seed workflow: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_budgets (id, org_id, workflow_id, monthly_usd, warn_percent, policy)
+		VALUES ($1, $2, $3, 1000.0, 80, 'block')`, "wb-"+org, org, wfID); err != nil {
+		t.Fatalf("seed workflow budget: %v", err)
+	}
+	scoped := CheckScoped(ctx, pool, org, wfID)
+	if scoped.Allowed || scoped.ExceededAt == nil || *scoped.ExceededAt != "org" {
+		t.Fatalf("org block ceiling must not be bypassed by workflow override: %+v", scoped)
+	}
 }

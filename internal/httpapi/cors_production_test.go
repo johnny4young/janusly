@@ -19,3 +19,22 @@ func TestWildcardOriginRefusedUnderEveryProductionSpelling(t *testing.T) {
 		t.Fatal("development keeps the wildcard convenience")
 	}
 }
+
+func TestWebBaseURLAllowedSameOriginInProduction(t *testing.T) {
+	t.Setenv("JANUSLY_ENV", "production")
+	t.Setenv("API_ALLOWED_ORIGINS", "")
+	t.Setenv("JANUSLY_WEB_BASE_URL", "https://App.Janusly.Example:443/path")
+	if !isAllowedRequestOrigin("https://app.janusly.example") {
+		t.Fatal("JANUSLY_WEB_BASE_URL origin must be normalized and allowed for same-origin session requests")
+	}
+	if isAllowedRequestOrigin("https://attacker.example") {
+		t.Fatal("unrelated origin must stay refused")
+	}
+	// Malformed or hostless JANUSLY_WEB_BASE_URL must not panic or allow empty-host origins.
+	for _, bad := range []string{"://bad", "http://:8080", "https://user:pw@app.example"} {
+		t.Setenv("JANUSLY_WEB_BASE_URL", bad)
+		if got := webBaseOrigin(); got != "" {
+			t.Fatalf("webBaseOrigin(%q) = %q, want empty", bad, got)
+		}
+	}
+}

@@ -266,6 +266,12 @@ func (s *V1Server) streamRun(w http.ResponseWriter, r *http.Request, rc v1Reques
 			case <-r.Context().Done():
 				fallback.Stop()
 				return
+			case <-s.serverDone:
+				fallback.Stop()
+				return
+			case <-s.streamShutdownDone:
+				fallback.Stop()
+				return
 			}
 		}
 		fallback.Stop()

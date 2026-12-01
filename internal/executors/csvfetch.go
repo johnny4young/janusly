@@ -355,7 +355,7 @@ func (e *httpExecutor) openStream(ctx context.Context, in Input) (*http.Response
 	if resolved.MaxRedirects != nil {
 		maxRedirects = *resolved.MaxRedirects
 	}
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	target, err := e.validate(ctx, rawURL, pins)
 	if err != nil {
 		return nil, nil, err

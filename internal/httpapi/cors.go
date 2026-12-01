@@ -26,17 +26,53 @@ type requestIDKey struct{}
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
+func webBaseOrigin() string {
+	raw := strings.TrimSpace(os.Getenv("JANUSLY_WEB_BASE_URL"))
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return ""
+	}
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
 func allowedOrigins() []string {
 	configured := os.Getenv("API_ALLOWED_ORIGINS")
 	if configured == "" {
 		configured = defaultAllowedOrigins
 	}
 	parts := strings.Split(configured, ",")
-	out := make([]string, 0, len(parts))
+	out := make([]string, 0, len(parts)+1)
+	seen := make(map[string]bool, len(parts)+1)
 	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
+		if trimmed := strings.TrimSpace(part); trimmed != "" && !seen[trimmed] {
 			out = append(out, trimmed)
+			seen[trimmed] = true
 		}
+	}
+	// Same-origin browser requests from JANUSLY_WEB_BASE_URL are always allowed
+	// so production SSO cookie sessions work without duplicating API_ALLOWED_ORIGINS.
+	if base := webBaseOrigin(); base != "" && !seen[base] {
+		out = append(out, base)
 	}
 	return out
 }

@@ -16,7 +16,7 @@ import (
 // divergence between copies used to be a silent security regression.
 func TestRedirectPolicyIsOneSharedPosture(t *testing.T) {
 	executor := &httpExecutor{opts: HTTPOptions{Resolve: staticResolver("93.184.216.34"), AllowPrivate: denyAll()}}
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 
 	hop := func(raw string) *http.Request {
 		u, err := url.Parse(raw)

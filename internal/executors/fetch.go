@@ -75,7 +75,7 @@ func FetchHTTPTarget(ctx context.Context, rawURL string, opts FetchOptions) (Fet
 		return FetchResult{}, fmt.Errorf("HTTP maxRedirects must be between 0 and %d", httpMaxRedirects)
 	}
 
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	target, err := executor.validate(ctx, rawURL, pins)
 	if err != nil {
 		return FetchResult{}, err

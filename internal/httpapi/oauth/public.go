@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -166,23 +167,58 @@ func (s *service) authorize(w http.ResponseWriter, r *http.Request) {
 	case !scopesOK:
 		fail("invalid_scope", "unknown scope")
 	default:
-		// Bounded per client, so one caller's requests never crowd out another's.
-		if pending, err := q.CountPendingOAuthRequests(r.Context(), store.CountPendingOAuthRequestsParams{
-			OauthClientID: client.ID, Now: s.now().UTC(),
+		// Serialize pending-request admission per OAuth client inside one
+		// transaction so concurrent authorize calls cannot bypass maxPendingPerClient.
+		tx, err := s.pool.Begin(r.Context())
+		if err != nil {
+			fail("server_error", "the request could not be stored")
+			return
+		}
+		defer func() {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+			_ = tx.Rollback(rbCtx)
+			cancel()
+		}()
+		if _, err := tx.Exec(r.Context(), "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "oauth_authorize:"+client.ID); err != nil {
+			fail("server_error", "the request could not be stored")
+			return
+		}
+		txq := store.New(tx)
+		now := s.now().UTC()
+		if pending, err := txq.CountPendingOAuthRequests(r.Context(), store.CountPendingOAuthRequestsParams{
+			OauthClientID: client.ID, Now: now,
 		}); err != nil || pending >= maxPendingPerClient {
 			fail("temporarily_unavailable", "too many pending requests for this client; retry later")
 			return
 		}
-		// A total ceiling too: past it the oldest unanswered request makes room.
-		if total, err := q.CountAllPendingOAuthRequests(r.Context()); err == nil && total >= maxPendingRequests {
-			_ = q.EvictOldestPendingOAuthRequest(r.Context())
+		// A total ceiling too: serialize eviction across clients with a consistent lock order.
+		total, err := txq.CountAllPendingOAuthRequests(r.Context())
+		if err != nil {
+			fail("server_error", "the request could not be stored")
+			return
 		}
-		request, err := q.InsertOAuthRequest(r.Context(), store.InsertOAuthRequestParams{
+		if total >= maxPendingRequests {
+			if _, err := tx.Exec(r.Context(), "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "oauth_authorize_global_evict"); err != nil {
+				fail("server_error", "the request could not be stored")
+				return
+			}
+			if total, err = txq.CountAllPendingOAuthRequests(r.Context()); err != nil {
+				fail("server_error", "the request could not be stored")
+				return
+			}
+			if total >= maxPendingRequests {
+				if err := txq.EvictOldestPendingOAuthRequest(r.Context()); err != nil {
+					fail("server_error", "the request could not be stored")
+					return
+				}
+			}
+		}
+		request, err := txq.InsertOAuthRequest(r.Context(), store.InsertOAuthRequestParams{
 			ID: uuid.NewString(), OauthClientID: client.ID, RedirectUri: redirect,
 			CodeChallenge: query.Get("code_challenge"), Scopes: scopes, State: state,
-			Resource: Resource(s.issuer), ExpiresAt: s.now().UTC().Add(requestTTL),
+			Resource: Resource(s.issuer), ExpiresAt: now.Add(requestTTL),
 		})
-		if err != nil {
+		if err != nil || tx.Commit(r.Context()) != nil {
 			fail("server_error", "the request could not be stored")
 			return
 		}

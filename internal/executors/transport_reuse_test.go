@@ -65,7 +65,7 @@ func TestSharedPinnedTransportDialsOnlyThroughRequestPins(t *testing.T) {
 
 	// Pins on the context: the dial goes through them, and the pinned
 	// dialer's own private-address check is what rejects loopback here.
-	pins := &pinnedDialer{byHost: map[string]net.IP{}}
+	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	pins.pin("127.0.0.1", net.ParseIP("127.0.0.1"))
 	req, _ = http.NewRequestWithContext(withPins(context.Background(), pins), http.MethodGet, server.URL, nil)
 	res, err = client.Do(req)

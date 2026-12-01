@@ -142,13 +142,30 @@ func SaveDraft(ctx context.Context, pool *pgxpool.Pool, in SaveInput) (SavedDraf
 		return SavedDraft{}, err
 	}
 	origin, _ := json.Marshal(map[string]any{"kind": "observed_session", "sessionId": session.ID})
-	saved := SavedDraft{
-		Conversion: Convertibility(events), Built: built,
-		Checks: publishgate.StaticChecks(wf, parsed, fixtures, authoring.NewBuilder(pool, in.Catalog).Build(ctx, in.OrgID)),
-	}
-	saved.Draft, err = q.InsertWorkflowDraft(ctx, store.InsertWorkflowDraftParams{
+	draft, err := q.InsertSessionWorkflowDraft(ctx, store.InsertSessionWorkflowDraftParams{
 		ID: "draft_" + in.NewID(), OrgID: in.OrgID, WorkflowID: wf.ID, Document: document,
 		Fixtures: json.RawMessage(`[]`), Digest: digest, CreatedBy: in.CreatedBy, Origin: origin,
 	})
-	return saved, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, lookupErr := q.GetWorkflowDraftByOrigin(ctx, store.GetWorkflowDraftByOriginParams{
+			OrgID: in.OrgID, CreatedBy: in.CreatedBy, SessionID: session.ID,
+		})
+		if lookupErr != nil {
+			return SavedDraft{}, lookupErr
+		}
+		existingBuilt, buildErr := BuildDraft(existing.WorkflowID, name, events)
+		if buildErr != nil {
+			return SavedDraft{}, buildErr
+		}
+		return SavedDraft{Draft: existing, Conversion: Convertibility(events), Built: existingBuilt, Unchanged: true}, nil
+	}
+	if err != nil {
+		return SavedDraft{}, err
+	}
+	return SavedDraft{
+		Draft:      draft,
+		Conversion: Convertibility(events),
+		Built:      built,
+		Checks:     publishgate.StaticChecks(wf, parsed, fixtures, authoring.NewBuilder(pool, in.Catalog).Build(ctx, in.OrgID)),
+	}, nil
 }
