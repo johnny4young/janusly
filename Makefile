@@ -12,7 +12,7 @@ GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || printf '%040d' 0)
 GIT_TREE := $(shell git rev-parse 'HEAD^{tree}' 2>/dev/null || printf '%040d' 0)
 
 .PHONY: dev build artifact supply-chain db-up db-down db-reset migrate generate lint test \
-	test-integration test-ha test-ha-current-db test-route-parity test-ci test-e2e test-e2e-full verify verify-current-db vuln deadcode frontend-install \
+	test-integration test-ha test-ha-current-db test-route-parity test-ci test-e2e test-e2e-full verify verify-fast verify-current-db vuln deadcode frontend-install \
 	frontend-audit frontend-build contract qualify-local qualify-local-selftest backup-local \
 	restore-local recovery-local-selftest recovery-local-drill load-soak-local-selftest \
 	qualify-oci-local qualify-private-metrics-local qualify-real-provider qualify-pagerduty pricing-check
@@ -176,6 +176,14 @@ restore-local:
 
 verify:
 	bash scripts/verify-isolated.sh
+
+# Fast local feedback loop without Docker E2E or full PG integration.
+verify-fast:
+	$(MAKE) test-ci
+	$(MAKE) lint
+	$(MAKE) deadcode
+	go test -race ./...
+	cd web && $(PNPM) test && $(PNPM) test:scripts
 
 # Internal seam used by scripts/verify-isolated.sh after it has created and
 # migrated a fresh PostgreSQL 18 database. Callers that opt into this target

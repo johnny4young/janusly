@@ -70,10 +70,10 @@ for web in true false; do for go in true false; do for website in true false; do
   if [[ "$web" == true || "$go" == true ]]; then product=true; fi
   needs=$(jq -n --arg web "$web" --arg go "$go" --arg website "$website" --arg product "$product" '
     {changes:{result:"success",outputs:{web:$web,go:$go,website:$website,product:$product}}} +
-    ({frontend:$web,backend:$go,integration:$go,ha:$go,parity:$product,e2e:$product,website:$website} |
+    ({frontend:$web,"backend-checks":$go,backend:$go,integration:$go,ha:$go,parity:$product,"e2e-image":$product,e2e:$product,website:$website} |
       with_entries(.value = {result:(if .value == "true" then "success" else "skipped" end)}))')
   NEEDS_JSON="$needs" bash "$root/scripts/ci-gate.sh" >/dev/null
-  for job in changes frontend backend integration ha parity e2e website; do
+  for job in changes frontend backend-checks backend integration ha parity e2e-image e2e website; do
     for result in failure cancelled missing skipped success; do
       [[ $(jq -r --arg job "$job" '.[$job].result' <<< "$needs") == "$result" ]] && continue
       broken=$(jq --arg job "$job" --arg result "$result" '.[$job].result = $result' <<< "$needs")

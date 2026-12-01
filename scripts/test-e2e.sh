@@ -8,6 +8,9 @@ postgres_port=${JANUSLY_E2E_POSTGRES_PORT:-35432}
 internal_port=${JANUSLY_E2E_INTERNAL_PORT:-}
 pnpm_command=${PNPM:-pnpm --ignore-workspace}
 docker_bin=${JANUSLY_E2E_DOCKER_BIN:-docker}
+skip_build=${JANUSLY_E2E_SKIP_BUILD:-false}
+e2e_shard=${JANUSLY_E2E_SHARD:-}
+only_experience=${JANUSLY_E2E_ONLY_EXPERIENCE:-false}
 attempted=0
 experience_spec=e2e/authoring-experience.spec.ts
 experience_profiles=(review shadow off disabled)
@@ -118,6 +121,17 @@ validate_configuration() {
   validate_port JANUSLY_E2E_INTERNAL_PORT "$internal_port"
   [[ "$internal_port" != "$app_port" && "$internal_port" != "$postgres_port" ]] ||
     die "internal metrics port must differ from the application and PostgreSQL ports"
+  if [[ "$skip_build" != "true" && "$skip_build" != "false" ]]; then
+    die "JANUSLY_E2E_SKIP_BUILD must be true or false"
+  fi
+  if [[ "$only_experience" != "true" && "$only_experience" != "false" ]]; then
+    die "JANUSLY_E2E_ONLY_EXPERIENCE must be true or false"
+  fi
+  if [[ -n "$e2e_shard" ]]; then
+    [[ "$only_experience" == "false" ]] || die "JANUSLY_E2E_SHARD and JANUSLY_E2E_ONLY_EXPERIENCE cannot both be set"
+    [[ "$e2e_shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || die "JANUSLY_E2E_SHARD must be index/total (e.g. 1/3)"
+    ((BASH_REMATCH[1] <= BASH_REMATCH[2])) || die "JANUSLY_E2E_SHARD index exceeds total"
+  fi
 }
 
 resolve_build_identity() {
@@ -202,9 +216,18 @@ attempted=1
 
 cd "$root"
 compose up -d --wait postgres
-compose build janusly
-compose run --rm janusly migrate
-compose up -d janusly
+compose_run_flags=()
+compose_up_flags=()
+if [[ "$skip_build" == "true" ]]; then
+  "$docker_bin" image inspect "${IMAGE:-janusly:local}" >/dev/null 2>&1 ||
+    die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
+  compose_run_flags=(--pull=never)
+  compose_up_flags=(--no-build --pull=never)
+else
+  compose build janusly
+fi
+compose run --rm ${compose_run_flags[@]+"${compose_run_flags[@]}"} janusly migrate
+compose up -d ${compose_up_flags[@]+"${compose_up_flags[@]}"} janusly
 
 origin="http://127.0.0.1:$app_port"
 wait_ready() {
@@ -232,35 +255,43 @@ if [[ ! -x ${playwright[0]} ]]; then
   # documented nested-worktree command when node_modules is not materialized.
   read -r -a playwright <<<"$pnpm_command exec playwright"
 fi
-PLAYWRIGHT_SKIP_WEB_SERVER=1 \
-JANUSLY_SMOKE=1 \
-JANUSLY_TEXT_SEARCH_E2E=1 \
-JANUSLY_E2E_PRIVATE_HTTP=1 \
-COMPOSE_PROJECT_NAME="$project" \
-JANUSLY_E2E_RUNTIME_BASE_URL="$origin" \
-E2E_API_URL="$origin" \
-E2E_UPSTREAM_HOST=host.docker.internal \
-E2E_UPSTREAM_BIND=0.0.0.0 \
-  "${playwright[@]}" test "${specs[@]}" --project=chromium
+if [[ "$only_experience" != "true" ]]; then
+  shard_args=()
+  if [[ -n "$e2e_shard" ]]; then
+    shard_args=(--shard="$e2e_shard")
+  fi
+  PLAYWRIGHT_SKIP_WEB_SERVER=1 \
+  JANUSLY_SMOKE=1 \
+  JANUSLY_TEXT_SEARCH_E2E=1 \
+  JANUSLY_E2E_PRIVATE_HTTP=1 \
+  COMPOSE_PROJECT_NAME="$project" \
+  JANUSLY_E2E_RUNTIME_BASE_URL="$origin" \
+  E2E_API_URL="$origin" \
+  E2E_UPSTREAM_HOST=host.docker.internal \
+  E2E_UPSTREAM_BIND=0.0.0.0 \
+    "${playwright[@]}" test "${specs[@]}" --project=chromium ${shard_args[@]+"${shard_args[@]}"}
+fi
 
 # Keep the default-off smoke lane separate from the opted-in history journeys.
 # Each profile replaces only this harness's executable; PostgreSQL and all
 # source registrations stay inside its uniquely owned Compose project.
-for profile in "${experience_profiles[@]}"; do
-  compose stop janusly
-  experience_enabled=true
-  experience_mode=$profile
-  memory_enabled=true
-  if [[ $profile == disabled ]]; then
-    experience_enabled=false
-    experience_mode=review
-  fi
-  compose up -d --force-recreate janusly
-  wait_ready
-  PLAYWRIGHT_SKIP_WEB_SERVER=1 \
-  JANUSLY_EXPERIENCE_E2E_PROFILE="$profile" \
-  JANUSLY_E2E_RUNTIME_BASE_URL="$origin" \
-  E2E_API_URL="$origin" \
-    "${playwright[@]}" test "$experience_spec" --project=chromium --workers=1 --retries=0 \
-      --output "../output/playwright/authoring-experience-$profile"
-done
+if [[ -z "$e2e_shard" ]]; then
+  for profile in "${experience_profiles[@]}"; do
+    compose stop janusly
+    experience_enabled=true
+    experience_mode=$profile
+    memory_enabled=true
+    if [[ $profile == disabled ]]; then
+      experience_enabled=false
+      experience_mode=review
+    fi
+    compose up -d --force-recreate ${compose_up_flags[@]+"${compose_up_flags[@]}"} janusly
+    wait_ready
+    PLAYWRIGHT_SKIP_WEB_SERVER=1 \
+    JANUSLY_EXPERIENCE_E2E_PROFILE="$profile" \
+    JANUSLY_E2E_RUNTIME_BASE_URL="$origin" \
+    E2E_API_URL="$origin" \
+      "${playwright[@]}" test "$experience_spec" --project=chromium --workers=1 --retries=0 \
+        --output "../output/playwright/authoring-experience-$profile"
+  done
+fi
