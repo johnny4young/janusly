@@ -17,6 +17,7 @@ import { PanelErrorFallback } from './components/PanelErrorFallback'
 import { ShellSidebar } from './components/ShellSidebar'
 import { UserMenu, type OperatorStatus } from './components/UserMenu'
 import { WorkspaceArea, WorkspaceAreaLoading } from './components/WorkspaceArea'
+import { SIDEBAR_RAIL_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { needsYouCount as countOf, useNeedsYou } from './hooks/useNeedsYou'
 import type { CommandPaletteProps } from './components/CommandPalette'
 import type { RecoveryCenterPanelProps } from './components/RecoveryCenterPanel'
@@ -152,6 +153,8 @@ function WorkspaceContent(props: AppWorkspaceProps) {
   // The count leads to Home, so only a viewer who can open Home reads it; the Builder shows no count.
   const needsYou = useNeedsYou(!authoringMode && canOpenTab('home', permissions))
   const needsYouCount = countOf(needsYou)
+  // The rail has no room for Working now, so it is not mounted (nor read) there.
+  const sidebarRail = useMediaQuery(SIDEBAR_RAIL_QUERY)
   const operator: OperatorStatus = {
     stream: header.streamStatus,
     dlq: permissions.includes('dlq.read') ? header.openRecoveryCount : null,
@@ -369,7 +372,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           permissions={permissions}
           needsYouCount={needsYouCount}
           onOpenTab={props.onOpenTab}
-          footer={activeTab === 'home' ? (
+          footer={activeTab === 'home' && !sidebarRail ? (
             <Suspense fallback={null}>
               <HomeWorkingNow
                 canReadAgents={permissions.includes('agents.read')}

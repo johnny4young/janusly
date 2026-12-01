@@ -75,8 +75,6 @@
   .shell-sidebar__shortcut,
   .shell-sidebar__count { margin-left: 0; }
 
-  /* Destination content needs the full sidebar; the rail keeps only the destinations. */
-  .shell-sidebar__footer { display: none; }
 }
 
 @media (max-width: 760px) {

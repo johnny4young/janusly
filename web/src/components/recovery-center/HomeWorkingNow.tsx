@@ -61,10 +61,13 @@ export function HomeWorkingNow({
       <ul>
         {agents.map((agent) => {
           // A call within the current minute is later than the floored clock; read it as now, not ahead.
-          const at = Math.max(minute, Date.parse(agent.lastUsedAt))
+          const lastUsed = Date.parse(agent.lastUsedAt)
+          const at = Math.max(minute, lastUsed)
           // The sidebar column is narrow: the visible label drops "ago"; the title and reader keep it.
           const meta = agent.readOnly ? t('home.workingNow.readOnly') : compactAgo(agent.lastUsedAt, locale, at)
-          const title = t('home.workingNow.agentTitle', { name: agent.name, when: relativeTime(agent.lastUsedAt, locale, at) })
+          // Under a minute the label reads "now"; the title says the same instead of counting seconds.
+          const titleAt = Math.round((at - lastUsed) / 1000) < 60 ? lastUsed : at
+          const title = t('home.workingNow.agentTitle', { name: agent.name, when: relativeTime(agent.lastUsedAt, locale, titleAt) })
           return (
             <li key={agent.id}>
               <button

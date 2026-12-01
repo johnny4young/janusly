@@ -9,6 +9,8 @@
 import { useEffect, useState } from 'react'
 
 export const MOBILE_WORKSPACE_QUERY = '(max-width: 760px)'
+/** Where the sidebar is an icon rail with no room for destination content. */
+export const SIDEBAR_RAIL_QUERY = '(min-width: 761px) and (max-width: 1100px)'
 
 function matchesQuery(query: string): boolean {
   return typeof window !== 'undefined'

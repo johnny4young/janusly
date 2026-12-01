@@ -6,6 +6,8 @@ import { page } from 'vitest/browser'
 import { AppWorkspace } from './AppWorkspace'
 
 vi.mock('./components/RightPanel', () => ({ RightPanel: () => null }))
+vi.mock('./components/RecoveryCenterPanel', () => ({ RecoveryCenterPanel: () => null }))
+vi.mock('./components/recovery-center/HomeWorkingNow', () => ({ HomeWorkingNow: () => <section data-testid="home-working-now" /> }))
 vi.mock('./components/BudgetBlockedBanner', () => ({ BudgetBlockedBanner: () => null }))
 vi.mock('./components/UserMenu', () => ({ UserMenu: () => <button type="button" style={{ width: 28, height: 28 }}>AR</button> }))
 vi.mock('./hooks/useNeedsYou', () => ({
@@ -15,9 +17,9 @@ vi.mock('./hooks/useNeedsYou', () => ({
 
 const PERMISSIONS = ['workflows.read', 'runs.read', 'credentials.read', 'org.config.write', 'recovery.read']
 
-function renderShell() {
+function renderShell(activeTab = 'credentials') {
   const props = {
-    activeTab: 'credentials',
+    activeTab,
     permissions: PERMISSIONS,
     header: {
       environment: 'sandbox', organizationLabel: 'default', workflowName: 'Draft', workflowSaved: false, workflowId: 'draft',
@@ -68,6 +70,24 @@ describe('responsive shell (browser)', () => {
     expect(chip).toHaveAccessibleName('Open Home — 3 decisions wait on you')
     expect(within(bar).getByText('Quick jump')).not.toSatisfy(visible)
     expect(bar.getBoundingClientRect().height).toBe(54)
+  })
+
+  it('mounts Working now beside the full sidebar and in the drawer, never on the rail', async () => {
+    // Desktop first, so the lazy card is loaded and the rail check cannot pass by still loading.
+    await page.viewport(1440, 900)
+    const desktop = renderShell('home')
+    expect(await screen.findByTestId('home-working-now')).toBeInTheDocument()
+    desktop.unmount()
+
+    await page.viewport(768, 1024)
+    const rail = renderShell('home')
+    expect(screen.getByTestId('shell-nav-home')).toBeInTheDocument()
+    expect(screen.queryByTestId('home-working-now')).toBeNull()
+    rail.unmount()
+
+    await page.viewport(375, 812)
+    renderShell('home')
+    expect(await screen.findByTestId('home-working-now')).toBeInTheDocument()
   })
 
   it('opens the sidebar as a drawer from a one-row bar on a phone, keeping the page crumb whole', async () => {

@@ -60,6 +60,15 @@ describe('<HomeWorkingNow />', () => {
     expect(onOpenRuns).toHaveBeenCalledOnce()
   })
 
+  it('says now in the title too when the last call is under a minute before the clock', async () => {
+    const minute = Math.floor(Date.now() / 60_000) * 60_000
+    vi.mocked(contractApi).mockResolvedValue({ ...(list as object), clients: [client('b', 'ops-claude', new Date(minute - 10_000).toISOString(), ['read', 'operate'])] } as never)
+    render(<HomeWorkingNow canReadAgents activeRunCount={0} onOpenAgents={vi.fn()} onOpenRuns={vi.fn()} />)
+    const agent = await screen.findByTestId('home-working-agent-b')
+    expect(within(agent).getByText('now')).toHaveClass('we-home-working__meta')
+    expect(agent).toHaveAccessibleName('ops-claude, last call now')
+  })
+
   it('never reads agents without agents.read and hides when nothing is working', () => {
     const { container } = render(<HomeWorkingNow canReadAgents={false} activeRunCount={0} onOpenAgents={vi.fn()} onOpenRuns={vi.fn()} />)
     expect(contractApi).not.toHaveBeenCalled()

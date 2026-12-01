@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
+import { preloadPanel } from './panel-loaders'
 import { RightPanel, type RightPanelProps } from './RightPanel'
 
 vi.mock('../api', async (importOriginal) => {
@@ -11,6 +12,10 @@ vi.mock('../api', async (importOriginal) => {
   const transport = vi.fn()
   return { ...actual, api: transport, contractApi: (_operation: string, path: string) => transport(path) }
 })
+vi.mock('./panel-loaders', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./panel-loaders')>()),
+  preloadPanel: vi.fn(),
+}))
 vi.mock('./ReportsPanel', () => ({
   ReportsPanel: ({ permissions }: { permissions?: readonly string[] }) => (
     <div data-testid="reports-gates">{permissions?.join(' ')}</div>
@@ -254,6 +259,18 @@ describe('<RightPanel /> recovery task space', () => {
     } finally {
       useWorkflowStore.setState({ budgetBlocked: null })
     }
+  })
+
+  it('starts a Settings page chunk with the destination instead of after it', () => {
+    vi.mocked(preloadPanel).mockClear()
+    render(<RightPanel {...props({ tab: 'credentials' })} />)
+    expect(preloadPanel).toHaveBeenCalledWith('credentials')
+  })
+
+  it('preloads nothing for a page outside Settings', () => {
+    vi.mocked(preloadPanel).mockClear()
+    render(<RightPanel {...props({ tab: 'reports' })} />)
+    expect(preloadPanel).not.toHaveBeenCalled()
   })
 
   it('renders one section bar on the Settings tab, over the open section', async () => {

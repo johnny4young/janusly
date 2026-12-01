@@ -167,6 +167,8 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   // The Settings tab and, for a viewer who can open it, the pages its sections link to.
   const canOpenSettings = !props.permissions || canOpenTab('operations', props.permissions)
   const inSettings = props.tab === 'operations' || (canOpenSettings && workspaceSectionForTab(props.tab)?.settingsSection !== undefined)
+  // The page renders only once the lazy destination resolves; fetch both chunks together.
+  if (inSettings) preloadPanel(props.tab)
   const openRecoveryCount = useMemo(
     () => props.execution.deadLetters.filter((deadLetter) => deadLetter.status === 'open').length,
     [props.execution.deadLetters],
