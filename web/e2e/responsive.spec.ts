@@ -87,8 +87,9 @@ for (const locale of ['en', 'es'] as const) {
     const scope = await page.locator('.authoring-scope-nav').boundingBox()
     const toolbar = page.getByTestId('authoring-ai-toolbar')
     const toolbarBox = await toolbar.boundingBox()
-    expect(scope!.y - panel!.y).toBeLessThanOrEqual(20)
-    expect(toolbarBox!.y + toolbarBox!.height - panel!.y).toBeLessThanOrEqual(110)
+    // The rail's 22 px padding, then the scope tabs and the AI toolbar.
+    expect(scope!.y - panel!.y).toBeLessThanOrEqual(24)
+    expect(toolbarBox!.y + toolbarBox!.height - panel!.y).toBeLessThanOrEqual(120)
     for (const button of await toolbar.getByRole('button').all()) {
       expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     }

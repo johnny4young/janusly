@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   AuthoringCapabilityCatalog,
@@ -190,8 +190,10 @@ describe('<AiStudioPanel />', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide what changes in Refund' }))
     expect(screen.queryByTestId('proposal-diff-check')).toBeNull()
 
-    expect(review.querySelectorAll('.ui-button--primary')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Apply to canvas' })).toBeEnabled()
+    // One primary for the whole rail, in the footer pinned under the review.
+    const rail = review.closest('.proposal-rail')!
+    expect(rail.querySelectorAll('.ui-button--primary')).toHaveLength(1)
+    expect(within(screen.getByTestId('proposal-review-actions')).getByRole('button', { name: 'Apply to canvas' })).toBeEnabled()
     expect(useProposalPreview.getState().proposal).toBe(reviewed)
   })
 

@@ -129,6 +129,14 @@ const MARK_ICON = {
   removed: <Minus size={12} aria-hidden="true" />,
 }
 
+// An opened diff scrolls into the rail's view, clear of the pinned actions below it.
+function revealDiff(node: HTMLPreElement | null) {
+  if (!node) return
+  const actions = node.closest('.proposal-rail')?.querySelector<HTMLElement>('.proposal-review__footer')
+  node.style.scrollMarginBottom = `${actions?.offsetHeight ?? 0}px`
+  node.scrollIntoView?.({ block: 'nearest' })
+}
+
 function ChangeList({ proposal }: { proposal: WorkflowProposalResponse }) {
   const { t } = useT()
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -173,7 +181,7 @@ function ChangeList({ proposal }: { proposal: WorkflowProposalResponse }) {
               </div>
               {expanded && (
                 <>
-                  <pre className="proposal-diff" id={diffId} data-testid={diffId}>
+                  <pre className="proposal-diff" id={diffId} data-testid={diffId} ref={revealDiff}>
                     {entry.fields.map(field => (
                       <span key={field.path}>
                         {field.before !== '' && <span data-side="before">{`- "${field.path}": ${field.before}\n`}</span>}
@@ -207,10 +215,6 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
     proposalCatalogCurrent,
     proposalApplicable,
     experienceAvailable,
-    authoringLoading,
-    applyProposal,
-    reviseProposal,
-    discardProposal,
     authoringError,
   } = model
   const titleRef = useRef<HTMLHeadingElement | null>(null)
@@ -225,9 +229,8 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
   const inputDefaults = Object.entries(proposal.proposal.workflow.inputs?.properties ?? {})
     .filter(([, schema]) => Object.prototype.hasOwnProperty.call(schema, 'default'))
   const signals = [...proposal.proposal.assumptions, ...proposal.proposal.risks]
-  const busy = authoringLoading === 'apply'
   return (
-    <section className="we-card proposal-review" data-testid="workflow-proposal" aria-labelledby="proposal-review-title">
+    <section className="proposal-review" data-testid="workflow-proposal" aria-labelledby="proposal-review-title">
       <header className="proposal-review__header">
         <ActorGlyph actor={JANUSLY_AI} size="lg" />
         <h2 id="proposal-review-title" ref={titleRef} tabIndex={-1}>{t('aiStudio.review.title')}</h2>
@@ -372,25 +375,34 @@ export function ProposalReview({ model }: { model: AiStudioModel }) {
           ].join(' · ')}
         </span>
       </p>
-      <footer className="proposal-review__footer">
-        <div className="proposal-review__actions">
-          <Button
-            variant="primary"
-            size="lg"
-            loading={busy}
-            loadingLabel={t('aiStudio.apply.applying')}
-            disabled={!proposalApplicable}
-            onClick={() => { void applyProposal() }}
-          >
-            {t('aiStudio.apply.action')}
-          </Button>
-          <Button size="lg" disabled={busy} onClick={reviseProposal}>{t('aiStudio.review.revise')}</Button>
-          <Button variant="ghost" size="lg" className="proposal-review__discard" disabled={busy} onClick={discardProposal}>
-            {t('aiStudio.review.discard')}
-          </Button>
-        </div>
-        <p className="proposal-review__note">{t('aiStudio.review.note')}</p>
-      </footer>
     </section>
+  )
+}
+
+/** Apply, revise or discard, pinned to the foot of the rail while the review scrolls above it. */
+export function ProposalReviewActions({ model }: { model: AiStudioModel }) {
+  const { t } = useT()
+  const { proposalApplicable, authoringLoading, applyProposal, reviseProposal, discardProposal } = model
+  const busy = authoringLoading === 'apply'
+  return (
+    <footer className="proposal-review__footer" role="group" aria-labelledby="proposal-review-title" data-testid="proposal-review-actions">
+      <div className="proposal-review__actions">
+        <Button
+          variant="primary"
+          size="lg"
+          loading={busy}
+          loadingLabel={t('aiStudio.apply.applying')}
+          disabled={!proposalApplicable}
+          onClick={() => { void applyProposal() }}
+        >
+          {t('aiStudio.apply.action')}
+        </Button>
+        <Button size="lg" disabled={busy} onClick={reviseProposal}>{t('aiStudio.review.revise')}</Button>
+        <Button variant="ghost" size="lg" className="proposal-review__discard" disabled={busy} onClick={discardProposal}>
+          {t('aiStudio.review.discard')}
+        </Button>
+      </div>
+      <p className="proposal-review__note">{t('aiStudio.review.note')}</p>
+    </footer>
   )
 }

@@ -12,17 +12,21 @@ import { AiStudioHero } from './ai-studio/AiStudioHero'
 import { AuthoringStages } from './ai-studio/AuthoringStages'
 import { CurrentWorkflowSection } from './ai-studio/CurrentWorkflowSection'
 import type { AiStudioPanelProps } from './ai-studio/model'
-import { ProposalReview } from './ai-studio/ProposalReview'
+import { ProposalReview, ProposalReviewActions } from './ai-studio/ProposalReview'
 import { useAiStudioController } from './ai-studio/useAiStudioController'
 
 export function AiStudioPanel(props: AiStudioPanelProps) {
   const model = useAiStudioController(props)
   // A proposal under review replaces the authoring stages; it is drawn on the canvas beside them.
+  // Its actions stay pinned to the foot of the rail while the review scrolls.
   if (model.reviewing) {
     return (
-      <div className="panel-stack">
-        <ProposalReview model={model} />
-        <CurrentWorkflowSection model={model} />
+      <div className="proposal-rail">
+        <div className="panel-stack">
+          <ProposalReview model={model} />
+          <CurrentWorkflowSection model={model} />
+        </div>
+        <ProposalReviewActions model={model} />
       </div>
     )
   }

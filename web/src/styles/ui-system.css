@@ -260,6 +260,8 @@ textarea.ui-control { min-height: 96px; resize: vertical; }
 .ui-config-code--short { min-height: 104px !important; }
 
 .ui-inspector-card > .split-row { align-items: flex-start; }
+/* A long call (a URL with templates) wraps so the status pills stay inside the rail. */
+.ui-inspector-heading { min-width: 0; overflow-wrap: anywhere; }
 .ui-inspector-fields { gap: var(--we-space-4); margin-top: var(--we-space-4); }
 
 .ui-inspector-basics {

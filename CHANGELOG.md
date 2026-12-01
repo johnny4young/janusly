@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Builder's right rail is one full-height column, as in the design: the
+  proposal review and the step inspector lie flat on it instead of floating as
+  cards. While a proposal is reviewed the canvas fits it at up to full size
+  between the banner and the version ribbon and drops the minimap, and Apply to
+  canvas, Ask for a revision and Discard stay pinned to the foot of the rail
+  while the review scrolls. On tablets and phones the rail docks under the
+  canvas with its own scroll (a bottom sheet on a phone), and a phone zooms out
+  far enough to show the whole proposal. A long call in the inspector header
+  wraps instead of pushing its status off the rail.
+
 - The workspace fits tablets and phones. Between 761 and 1100 px the sidebar
   folds to icons that keep their ⌘1–⌘4 shortcuts and Home's count, so the page
   gets the width back; on a phone the menu button in the top bar opens the

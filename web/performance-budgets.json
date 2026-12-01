@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 727.8,
+  "artifactGzipKiB": 728.1,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 675.3
+    "maxGzipKiB": 675.6
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {

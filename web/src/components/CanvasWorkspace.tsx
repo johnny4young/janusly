@@ -17,7 +17,7 @@
  */
 
 import { ReactFlowProvider, addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import type { EdgeMouseHandler, NodeMouseHandler, OnConnect, OnEdgesChange, OnNodesChange } from '@xyflow/react'
 import '../styles/canvas.css'
@@ -94,21 +94,7 @@ function useProposalCanvas() {
       edges: projectVisibleEdges(preview.edges, null),
     }
   }, [getWorkflowJson, proposal])
-  // The drawn graph keeps only React Flow's measurements, which the minimap needs.
-  const [measured, setMeasured] = useState<{ source: WorkflowGraphNode[]; nodes: WorkflowGraphNode[] } | null>(null)
-  const onNodesChange = useCallback<OnNodesChange<WorkflowGraphNode>>((changes) => {
-    const sizes = changes.filter(change => change.type === 'dimensions')
-    if (!graph || sizes.length === 0) return
-    setMeasured(current => ({
-      source: graph.nodes,
-      nodes: applyNodeChanges(sizes, current?.source === graph.nodes ? current.nodes : graph.nodes),
-    }))
-  }, [graph])
-  const shown = hidden || !graph ? null : {
-    nodes: measured?.source === graph.nodes ? measured.nodes : graph.nodes,
-    edges: graph.edges,
-    onNodesChange,
-  }
+  const shown = hidden ? null : graph
   return { proposal, shown }
 }
 
@@ -132,7 +118,7 @@ export function CanvasWorkspace({ tools, ...props }: ComponentProps<typeof Workf
           nodes={nodes}
           {...(shown && { ...PROPOSAL_REVIEW, ...shown })}
           readOnly={props.readOnly || shown !== null}
-          hideToolbar={shown !== null}
+          reviewing={shown !== null}
           refitKey={proposal ? String(shown !== null) : undefined}
           notice={proposal ? banner : null}
           footer={ribbon}

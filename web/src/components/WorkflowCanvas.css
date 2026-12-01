@@ -247,6 +247,21 @@
   padding: 2px 4px;
 }
 
+@media (max-width: 760px) {
+  /* Title and Hide share one row so the graph keeps the canvas. */
+  .canvas-proposal-banner {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px 8px;
+  }
+
+  .canvas-proposal-banner > span:not(:first-child) {
+    font-size: 12px;
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+}
+
 .canvas-footer {
   bottom: 16px;
   left: 16px;

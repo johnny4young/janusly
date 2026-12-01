@@ -29,6 +29,7 @@ import { targetsOnlyReachedBy } from '../canvas-projections'
 import '@xyflow/react/dist/style.css'
 import { Button } from '@/components/ui/Button'
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
+import { COMPACT_WORKSPACE_QUERY, MOBILE_WORKSPACE_QUERY, useMediaQuery } from '../hooks/useMediaQuery'
 import './WorkflowCanvas.css'
 
 type WorkflowCanvasProps = {
@@ -61,8 +62,8 @@ type WorkflowCanvasProps = {
   summary?: ReactNode
   /** A banner over the canvas, such as an AI proposal drawn on it. */
   notice?: ReactNode
-  /** Hide the step and path counts, as while a drawn proposal is reviewed. */
-  hideToolbar?: boolean
+  /** A drawn proposal is under review: no step and path counts or minimap over it. */
+  reviewing?: boolean
   /** Pinned along the bottom of the canvas, above the flow. */
   footer?: ReactNode
   /** Fits the view again whenever this changes to a defined value. */
@@ -84,8 +85,13 @@ function acceptsCanvasDrop(target: EventTarget | null): boolean {
  *  actually change, not on every unrelated store tick from the App root. */
 // The footer's bottom inset plus React Flow's own panel margin.
 const FOOTER_GAP = 31
+const MIN_ZOOM = 0.45
+const NARROW_MIN_ZOOM = 0.15
+// The board's margin around a fitted graph, and the gap kept from floating chrome.
+const REFIT_SIDE = 36
+const REFIT_GAP = 16
 
-export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, hideToolbar = false, footer, refitKey }: WorkflowCanvasProps) {
+export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges, onNodesChange, onEdgesChange, onConnect, onNodeClick, onEdgeClick, onAddNode, onOpenAiStudio, viewportWorkflowId, mode = 'author', readOnly = false, active = true, validationIssues = NO_ISSUES, readiness = null, aiReviewIssues = NO_ISSUES, summary, notice, reviewing = false, footer, refitKey }: WorkflowCanvasProps) {
   const { t } = useT()
   const confirmDialog = useConfirm()
   const observing = mode === 'observe'
@@ -134,13 +140,27 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
   }, [hasFooter])
   const { fitView, getZoom, screenToFlowPosition } = useReactFlow<WorkflowGraphNode, WorkflowGraphEdge>()
   const reduceMotion = usePrefersReducedMotion()
+  // A phone fits the whole graph, so it may zoom out further than a wide screen.
+  const minZoom = useMediaQuery(MOBILE_WORKSPACE_QUERY) ? NARROW_MIN_ZOOM : MIN_ZOOM
+  const compact = useMediaQuery(COMPACT_WORKSPACE_QUERY)
   useEffect(() => {
     if (refitKey === undefined) return
-    // Keep the fitted graph clear of the banner and toolbar floating over the canvas.
+    // Fit the graph at up to full size inside the floating banner, version ribbon and,
+    // on a phone, the zoom controls. A later breakpoint change keeps the viewer's view.
     const frame = frameRef.current
-    const chrome = frame?.querySelector('.canvas-chrome')?.getBoundingClientRect()
-    const top = frame && chrome ? Math.max(0, chrome.bottom - frame.getBoundingClientRect().top) + 16 : 0
-    void fitView({ padding: { top: `${top}px`, right: '6%', bottom: '6%', left: '6%' }, duration: reduceMotion ? 0 : 240 })
+    if (!frame) return
+    const bounds = frame.getBoundingClientRect()
+    const chrome = frame.querySelector('.canvas-chrome')?.getBoundingClientRect()
+    const controls = frame.querySelector('.react-flow__controls')?.getBoundingClientRect()
+    const narrow = window.matchMedia?.(MOBILE_WORKSPACE_QUERY).matches ?? false
+    const top = (chrome ? Math.max(0, chrome.bottom - bounds.top) : 0) + REFIT_GAP
+    const bottom = (footerRef.current?.offsetHeight ?? 0) + REFIT_GAP * 2
+    const left = narrow && controls ? controls.right - bounds.left + REFIT_GAP : REFIT_SIDE
+    void fitView({
+      padding: { top: `${top}px`, right: `${narrow ? REFIT_GAP : REFIT_SIDE}px`, bottom: `${bottom}px`, left: `${left}px` },
+      maxZoom: 1,
+      duration: reduceMotion ? 0 : 240,
+    })
   }, [fitView, reduceMotion, refitKey])
   const resolveNodeTopLeft = useCallback((screenPoint: { x: number; y: number }) => {
     const frame = frameRef.current
@@ -325,7 +345,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
     >
       <div className="canvas-chrome">
         {notice}
-        {!hideToolbar && <div className="canvas-toolbar" aria-label={t(observing ? 'canvas.runMap' : 'canvas.flowMapSummary')}>
+        {!reviewing && <div className="canvas-toolbar" aria-label={t(observing ? 'canvas.runMap' : 'canvas.flowMapSummary')}>
           <div>
             <div className="section-kicker">{t(observing ? 'canvas.runMap' : 'canvas.flowMap')}</div>
             <strong>{t('canvas.steps', { count: nodes.length })}</strong>
@@ -384,7 +404,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
             defaultViewport={restoredViewport ?? undefined}
             onMove={handleMove}
             onMoveEnd={handleMoveEnd}
-            minZoom={0.45}
+            minZoom={minZoom}
             maxZoom={1.35}
             nodesDraggable={editing}
             nodesConnectable={editing}
@@ -400,7 +420,7 @@ export const WorkflowCanvas = React.memo(function WorkflowCanvas({ nodes, edges,
               onZoomOut={persistCurrentViewport}
               onFitView={persistCurrentViewport}
             />
-            {!observing && nodes.length >= MINIMAP_NODE_THRESHOLD && (
+            {!observing && !reviewing && !compact && nodes.length >= MINIMAP_NODE_THRESHOLD && (
               <MiniMap
                 className="workflow-minimap"
                 ariaLabel={t('canvas.minimap')}

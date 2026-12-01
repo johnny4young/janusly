@@ -55,7 +55,7 @@
   border: 1px solid var(--we-line);
   border-radius: 10px;
   margin: 0;
-  padding: 12px 14px;
+  padding: 10px 12px;
 }
 
 .proposal-review__request figcaption {
@@ -67,7 +67,7 @@
 
 .proposal-review__request blockquote {
   color: var(--we-ink);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.45;
   margin: 0;
   overflow-wrap: anywhere;
@@ -266,35 +266,48 @@
   color: var(--we-warning-text);
 }
 
-.proposal-review__footer {
-  display: grid;
-  gap: 8px;
+.proposal-rail {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
 }
 
-/* Beside the canvas the actions stay in view; stacked on a narrow screen they flow. */
-@media (min-width: 1024px) {
-  .proposal-review__footer {
-    background: var(--we-surface);
-    border-top: 1px solid var(--we-line);
-    bottom: 0;
-    margin: 0 -14px -14px;
-    padding: 12px 14px 14px;
-    position: sticky;
-    z-index: 1;
-  }
+/* Pinned to the foot of the rail, which scrolls the review above it. */
+.proposal-review__footer {
+  background: var(--we-surface);
+  border-top: 1px solid var(--we-line);
+  bottom: 0;
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+  padding: 14px 22px 18px;
+  position: sticky;
+  z-index: 1;
 }
 
 .proposal-review__actions {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
+
+.proposal-review__actions > .ui-button { padding-inline: 14px; }
 
 .proposal-review__actions > .ui-button--primary {
-  flex: 1 1 180px;
+  flex: 1 1 auto;
 }
 
-.proposal-review__discard {
+/* A phone's sheet keeps room for the review: Apply on its own row, revise and
+   discard on the next, and no note under them. */
+@media (max-width: 760px) {
+  .proposal-review__footer { padding: 12px 16px max(14px, env(safe-area-inset-bottom)); }
+  .proposal-review__actions > .ui-button { min-height: 40px; }
+  .proposal-review__actions > .ui-button--primary { flex-basis: 100%; }
+  .proposal-review__footer > .proposal-review__note { display: none; }
+}
+
+.proposal-review__actions > .proposal-review__discard {
   color: var(--we-ink-soft);
+  padding-inline: 8px;
 }

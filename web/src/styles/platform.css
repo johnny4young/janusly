@@ -17,6 +17,28 @@
     overflow: visible;
   }
 
+  /* The Builder keeps one screen: the canvas above, its rail docked below with its own scroll. */
+  .app-shell--no-sidebar {
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100svh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .workspace-grid.workspace-grid--no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .workspace-panel {
+    border-left: 0;
+    border-top: 1px solid var(--we-line);
+    grid-column: 1;
+    max-height: 46svh;
+  }
+
   /* The sidebar is a 72 px rail here (rules below); phones override the grid again. */
   .workspace-grid {
     grid-template-columns: 72px minmax(0, 1fr);
@@ -27,17 +49,6 @@
   .workspace-grid--no-panel {
     grid-template-columns: 72px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-  }
-
-  .workspace-grid--no-sidebar {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .workspace-panel {
-    grid-column: 1 / -1;
-    border-left: 0;
-    border-top: 1px solid var(--we-line);
-    max-height: 50vh;
   }
 
   /* Narrow bars: 'N need you' and Quick jump shrink to an icon (and count), never a split pill. */
@@ -84,6 +95,17 @@
     min-height: 100svh;
     overflow: hidden;
   }
+
+  /* On a phone the Builder's rail is a bottom sheet over the canvas edge. */
+  .workspace-panel {
+    border-radius: var(--we-radius-lg) var(--we-radius-lg) 0 0;
+    max-height: 40svh;
+    box-shadow: 0 -14px 28px -20px var(--we-shadow-ink-45);
+    position: relative;
+    z-index: 2;
+  }
+
+  .workspace-panel .panel-stack { padding: 16px; }
 
   .mobile-nav-trigger,
   .mobile-nav-close {
@@ -224,11 +246,6 @@
     visibility: visible;
     pointer-events: auto;
     transition: transform 180ms ease;
-  }
-
-  .workspace-panel {
-    grid-column: 1;
-    max-height: none;
   }
 
   .panel-stack {
