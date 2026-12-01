@@ -190,9 +190,9 @@ describe('<AiStudioPanel /> provider guidance (browser)', () => {
     expect(reviewStyle.boxShadow).toBe('none')
     expect(reviewStyle.borderTopWidth).toBe('0px')
 
-    const actions = screen.getByTestId('proposal-review-actions')
+    const actions = screen.getByRole('group', { name: 'Review proposal' })
+    expect(actions).toBe(screen.getByTestId('proposal-review-actions'))
     expect(review).not.toContainElement(actions)
-    expect(actions).toHaveAccessibleName('Review proposal')
     const atFoot = () => Math.abs(actions.getBoundingClientRect().bottom - rail.getBoundingClientRect().bottom) <= 1
     expect(rail.scrollHeight).toBeGreaterThan(rail.clientHeight)
     expect(atFoot()).toBe(true)

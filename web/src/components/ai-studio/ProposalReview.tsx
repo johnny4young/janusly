@@ -385,7 +385,7 @@ export function ProposalReviewActions({ model }: { model: AiStudioModel }) {
   const { proposalApplicable, authoringLoading, applyProposal, reviseProposal, discardProposal } = model
   const busy = authoringLoading === 'apply'
   return (
-    <footer className="proposal-review__footer" aria-labelledby="proposal-review-title" data-testid="proposal-review-actions">
+    <footer className="proposal-review__footer" role="group" aria-labelledby="proposal-review-title" data-testid="proposal-review-actions">
       <div className="proposal-review__actions">
         <Button
           variant="primary"
