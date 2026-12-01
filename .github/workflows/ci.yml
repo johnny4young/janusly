@@ -126,6 +126,9 @@ jobs:
         with:
           version: v2.12.2
           args: --timeout=10m
+          # Avoid reusing cross-run golangci-lint fact caches that can drop
+          # staticcheck stdlib facts (e.g. testing.T.Fatal); setup-go caches Go builds.
+          skip-cache: true
       - name: Reachable vulnerabilities
         run: go tool govulncheck ./...
       - name: Dead code inventory
