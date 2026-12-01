@@ -256,7 +256,8 @@ jobs:
           name: e2e-image-${{ github.sha }}
           path: /tmp/janusly-e2e.tar.gz
           overwrite: true
-          retention-days: 1
+          # Long enough to re-run a failed shard without rebuilding the image.
+          retention-days: 3
 
   e2e:
     name: Single-runtime E2E (${{ matrix.shard }})

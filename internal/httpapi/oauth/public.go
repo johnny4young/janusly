@@ -141,7 +141,7 @@ func (s *service) authorize(w http.ResponseWriter, r *http.Request) {
 	q := store.New(s.pool)
 	client, err := q.GetOAuthClient(r.Context(), query.Get("client_id"))
 	redirect := query.Get("redirect_uri")
-	if err != nil || !redirectMatches(client.RedirectUris, redirect) {
+	if err != nil || !redirectUsable(client.RedirectUris, redirect) {
 		http.Error(w, "This authorization link is not valid: unknown client or redirect address.", http.StatusBadRequest)
 		return
 	}

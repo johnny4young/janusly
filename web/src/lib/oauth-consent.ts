@@ -32,10 +32,10 @@ function isRequest(value: unknown): value is OAuthConsentRequest {
     typeof item.maxExpiresInDays === 'number' && typeof item.defaultExpiresInDays === 'number'
 }
 
-/** The request id the authorization server put in the URL, if any. */
+/** The request id the authorization server put in the URL, if any, lowercased as the server stores it. */
 export function pendingOAuthRequestId(): string | null {
   const id = new URLSearchParams(window.location.search).get('oauth_request')
-  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : null
 }
 
 export async function getOAuthConsentRequest(id: string): Promise<OAuthConsentRequest> {

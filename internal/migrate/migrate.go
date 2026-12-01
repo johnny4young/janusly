@@ -203,6 +203,18 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("database schema is incomplete: trigger run_events_assign_seq is missing; reset the database and rerun migrate")
 	}
 
+	// Session-draft saves use this index as their ON CONFLICT arbiter; an
+	// older baseline built it non-unique and every save would fail.
+	var draftOriginUnique bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT COALESCE((SELECT indisunique FROM pg_index
+			WHERE indexrelid = to_regclass('public.workflow_drafts_origin_session_idx')), false)`).Scan(&draftOriginUnique); err != nil {
+		return fmt.Errorf("inspect workflow draft origin index: %w", err)
+	}
+	if !draftOriginUnique {
+		return fmt.Errorf("database schema is outdated: index workflow_drafts_origin_session_idx must be unique; reset the database and rerun migrate")
+	}
+
 	var obsoleteSchema bool
 	if err := db.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'drizzle')`).Scan(&obsoleteSchema); err != nil {

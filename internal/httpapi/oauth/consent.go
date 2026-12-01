@@ -117,6 +117,10 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if err != nil {
 		return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
+	if !validRedirect(request.RedirectUri) {
+		return httpkit.Error(http.StatusBadRequest, "redirect_not_allowed",
+			"the client's redirect address is no longer allowed", nil)
+	}
 	if !body.Approve {
 		if _, err := q.DenyOAuthRequest(ctx, store.DenyOAuthRequestParams{ID: id, DecidedBy: text(rc.UserID), Now: now}); err != nil {
 			return requestNotFound()

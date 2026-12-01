@@ -94,10 +94,10 @@ func seedSsoConnection(t *testing.T, pool *pgxpool.Pool, orgID, connectionID str
 // issueCallbackState returns the signed state AND its nonce: the nonce is
 // what the initiating browser carries back as the binding cookie, so a
 // test that wants a legitimate callback must present both.
-func issueCallbackState(t *testing.T, pool *pgxpool.Pool, orgID, callbackURL string, persistNonce bool) (string, string) {
+func issueCallbackState(t *testing.T, pool *pgxpool.Pool, orgID, callbackURL string, persistNonce bool, oauthRequestID ...string) (string, string) {
 	t.Helper()
 	nonce := uuid.NewString()
-	state, err := ssostate.Create(orgID, nonce, callbackURL)
+	state, err := ssostate.Create(orgID, nonce, callbackURL, oauthRequestID...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,5 +587,34 @@ func TestSsoCallbackRequiresTheBrowserThatStartedTheFlow(t *testing.T) {
 	// The browser that actually started the flow still completes it.
 	if status, _, body = callPublicSso(t, server.URL, path, nonce); status != http.StatusFound {
 		t.Fatalf("the initiating browser must still succeed: %d %+v", status, body)
+	}
+}
+
+// An SSO sign-in started from a pending OAuth consent lands back on that
+// request; a state carrying anything but a request id falls back to the
+// plain completion page.
+func TestSsoCallbackReturnsToPendingOAuthConsent(t *testing.T) {
+	const callbackURL = "https://api.example.com/auth/sso/callback"
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "sso-callback-oauth-secret")
+	t.Setenv("JANUSLY_SSO_CALLBACK_URL", callbackURL)
+	t.Setenv("JANUSLY_WEB_BASE_URL", "https://app.example.com/")
+	pool := testPool(t)
+	orgID := "callback-oauth-" + uuid.NewString()
+	connectionID := "conn_oauth_" + uuid.NewString()
+	seedSsoConnection(t, pool, orgID, connectionID)
+	client := &stubWorkOSClient{profile: workos.Profile{
+		ID: "workos-user-" + uuid.NewString(), Email: "alice@acme.com", ConnectionID: connectionID,
+	}}
+	server := newPublicSsoServer(t, pool, client, nil)
+	requestID := uuid.NewString()
+	for oauthRequest, want := range map[string]string{
+		requestID:    "https://app.example.com/?oauth_request=" + requestID + "#/operations/agents",
+		"not-a-uuid": "https://app.example.com/auth/sso/complete",
+	} {
+		state, nonce := issueCallbackState(t, pool, orgID, callbackURL, true, oauthRequest)
+		status, headers, _ := callPublicSso(t, server.URL, "/auth/sso/callback?code=c&state="+url.QueryEscape(state), nonce)
+		if status != http.StatusFound || headers.Get("Location") != want {
+			t.Fatalf("oauth_request %q: status=%d location=%q want %q", oauthRequest, status, headers.Get("Location"), want)
+		}
 	}
 }

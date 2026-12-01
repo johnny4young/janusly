@@ -59,8 +59,12 @@ type Request struct {
 	ServicePrincipal   string
 	Workflow           *domain.Workflow
 	RequestedVersionID string
-	Input              any
-	IdempotencyKey     string
+	// PinVersion runs RequestedVersionID as asked even during a rollout. Only
+	// an explicit saved-version start sets it; the Builder and MCP send the
+	// version they hold and still take the assignment.
+	PinVersion     bool
+	Input          any
+	IdempotencyKey string
 	// Rerun seeds a rerun's node rows. It pins the source run's document, so no
 	// rollout may replace it.
 	Rerun *engine.RerunSeed
@@ -110,7 +114,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 	wf := request.Workflow
 
 	var rolloutAssignment *engine.RolloutAssignment
-	if wf.ID != "" && request.RequestedVersionID == "" && request.Rerun == nil && request.DraftTest == nil {
+	if wf.ID != "" && !request.PinVersion && request.Rerun == nil && request.DraftTest == nil {
 		assignment, err := s.Engine.ResolveWorkflowRolloutAssignment(ctx, request.OrgID, wf.ID, newID())
 		if err != nil {
 			return Result{}, fmt.Errorf("resolve workflow rollout assignment: %w", err)

@@ -522,6 +522,7 @@ WITH expired AS (
       WHERE re.run_id = r.id
         AND (
           sqlc.arg(protect_unarchived_events)::boolean
+          OR re.created_at >= sqlc.arg(events_cutoff)::timestamptz
           OR (re.hold_until IS NOT NULL AND re.hold_until > now())
         )
     )
@@ -550,7 +551,11 @@ del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired)),
 del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
 del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
 del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),
-del_triggers AS (DELETE FROM trigger_events WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired))
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),
+del_actors AS (DELETE FROM run_actors WHERE run_id IN (SELECT id FROM expired)),
+del_memory_jobs AS (DELETE FROM run_summary_memory_jobs WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),
+del_approvals AS (DELETE FROM tool_approval_requests WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),
+del_rollout_outcomes AS (DELETE FROM workflow_rollout_outcomes WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired))
 DELETE FROM runs WHERE id IN (SELECT id FROM expired);
 
 -- Terminal orphan/skipped trigger events not attached to any run and not parked for backfill.

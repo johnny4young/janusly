@@ -206,3 +206,26 @@ func TestExistingSchemaIsNotUpgraded(t *testing.T) {
 		t.Fatal("an existing incompatible schema must not be stamped or upgraded")
 	}
 }
+
+func TestBootGateRefusesNonUniqueDraftOriginIndex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := createMigrationTestDatabase(t)
+	if err := Up(ctx, dsn); err != nil {
+		t.Fatalf("migrate fresh database: %v", err)
+	}
+	db, err := open(dsn)
+	if err != nil {
+		t.Fatalf("open migrated database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, `
+		DROP INDEX workflow_drafts_origin_session_idx;
+		CREATE INDEX workflow_drafts_origin_session_idx ON workflow_drafts (org_id, created_by, (origin->>'sessionId'))
+			WHERE (origin->>'sessionId') IS NOT NULL`); err != nil {
+		t.Fatalf("recreate the older non-unique index: %v", err)
+	}
+	if err := AssertMigrated(ctx, dsn); err == nil || !strings.Contains(err.Error(), "workflow_drafts_origin_session_idx") {
+		t.Fatalf("a non-unique draft origin index must fail the boot gate: %v", err)
+	}
+}

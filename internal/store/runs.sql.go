@@ -344,6 +344,7 @@ WITH expired AS (
       WHERE re.run_id = r.id
         AND (
           $3::boolean
+          OR re.created_at >= $4::timestamptz
           OR (re.hold_until IS NOT NULL AND re.hold_until > now())
         )
     )
@@ -365,14 +366,18 @@ WITH expired AS (
       WHERE child.parent_run_id = r.id
     )
   ORDER BY r.created_at, r.id
-  LIMIT $4
+  LIMIT $5
   FOR UPDATE OF r SKIP LOCKED
 ),
 del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired)),
 del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
 del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
 del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
-del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired))
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_actors AS (DELETE FROM run_actors WHERE run_id IN (SELECT id FROM expired)),
+del_memory_jobs AS (DELETE FROM run_summary_memory_jobs WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_approvals AS (DELETE FROM tool_approval_requests WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_rollout_outcomes AS (DELETE FROM workflow_rollout_outcomes WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired))
 DELETE FROM runs WHERE id IN (SELECT id FROM expired)
 `
 
@@ -380,6 +385,7 @@ type DeleteExpiredRunsBatchParams struct {
 	TargetOrg               string
 	Cutoff                  time.Time
 	ProtectUnarchivedEvents bool
+	EventsCutoff            time.Time
 	BatchSize               int32
 }
 
@@ -391,6 +397,7 @@ func (q *Queries) DeleteExpiredRunsBatch(ctx context.Context, arg DeleteExpiredR
 		arg.TargetOrg,
 		arg.Cutoff,
 		arg.ProtectUnarchivedEvents,
+		arg.EventsCutoff,
 		arg.BatchSize,
 	)
 	if err != nil {

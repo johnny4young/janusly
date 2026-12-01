@@ -40,6 +40,21 @@ func TestEffectsSeparatesOutputsFromStepLiterallyNamedOutputs(t *testing.T) {
 	}
 }
 
+// A pure step named like the outputs sentinel must not become an outbound
+// step just because the workflow's outputs reach out.
+func TestEffectsDoesNotInventAStepForAPureNodeNamedOutputs(t *testing.T) {
+	wf := &domain.Workflow{
+		ID:      "wf-1",
+		Nodes:   []domain.Node{{ID: "/outputs", Type: "noop", Config: map[string]any{}}},
+		Outputs: map[string]string{"secretOut": "{{secret.stripe_key}}"},
+	}
+	for _, entry := range effects(wf) {
+		if entry["kind"] == "step" {
+			t.Fatalf("a pure /outputs node must not be listed as a step: %+v", entry)
+		}
+	}
+}
+
 func TestDocumentNormalizesMissingNodesAndEdges(t *testing.T) {
 	doc := document([]byte(`{"id":"wf-1","nodes":null}`))
 	if nodes, ok := doc["nodes"].([]any); !ok || len(nodes) != 0 {

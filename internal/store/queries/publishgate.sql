@@ -18,6 +18,7 @@ RETURNING *;
 -- name: GetWorkflowDraftByOrigin :one
 SELECT * FROM workflow_drafts
 WHERE org_id = sqlc.arg(org_id) AND created_by = sqlc.arg(created_by)
+  AND origin->>'kind' = 'observed_session'
   AND origin->>'sessionId' = sqlc.arg(session_id)::text
 ORDER BY created_at
 LIMIT 1;

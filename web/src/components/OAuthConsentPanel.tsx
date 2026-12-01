@@ -4,7 +4,7 @@
  * address the code goes to; only capabilities this person can grant are offered.
  */
 import { useEffect, useState } from 'react'
-import { isForbiddenApiError } from '../api'
+import { apiErrorStatus } from '../api'
 import { useAliveRef } from '../hooks/useAliveRef'
 import { useT } from '../i18n'
 import { decideOAuthConsent, getOAuthConsentRequest, pendingOAuthRequestId, type OAuthConsentRequest } from '../lib/oauth-consent'
@@ -24,7 +24,8 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
   const { t } = useT()
   const alive = useAliveRef()
   const [request, setRequest] = useState<OAuthConsentRequest | null>(null)
-  const [state, setState] = useState<'loading' | 'ready' | 'gone' | 'forbidden' | 'failed'>('loading')
+  const [state, setState] = useState<'loading' | 'ready' | 'gone' | 'forbidden' | 'loadFailed' | 'failed'>('loading')
+  const [attempt, setAttempt] = useState(0)
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [days, setDays] = useState(30)
   const [busy, setBusy] = useState(false)
@@ -38,9 +39,12 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
       setDays(loaded.defaultExpiresInDays)
       setState('ready')
     }, (error: unknown) => {
-      if (alive.current) setState(isForbiddenApiError(error) ? 'forbidden' : 'gone')
+      if (!alive.current) return
+      // Only a 404 means the request is gone; anything else may be transient.
+      const status = apiErrorStatus(error)
+      setState(status === 403 ? 'forbidden' : status === 404 ? 'gone' : 'loadFailed')
     })
-  }, [alive, requestId])
+  }, [alive, requestId, attempt])
 
   const decide = async (approve: boolean) => {
     setBusy(true)
@@ -54,6 +58,16 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
   if (state === 'loading') return <p className="helper-text">{t('common.loading')}</p>
   if (state === 'forbidden') {
     return <p className="we-card" role="alert" data-testid="oauth-consent-forbidden">{t('oauthConsent.forbidden')}</p>
+  }
+  if (state === 'loadFailed') {
+    return (
+      <div className="we-card" role="alert" data-testid="oauth-consent-load-failed">
+        <p>{t('oauthConsent.loadFailed')}</p>
+        <Button variant="secondary" onClick={() => { setState('loading'); setAttempt(value => value + 1) }}>
+          {t('common.retry')}
+        </Button>
+      </div>
+    )
   }
   if (state === 'gone' || !request) {
     return <p className="we-card" role="alert" data-testid="oauth-consent-gone">{t('oauthConsent.gone')}</p>

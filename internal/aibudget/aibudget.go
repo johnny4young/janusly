@@ -7,8 +7,8 @@
 // reservation: concurrent/in-flight requests may finish above the configured
 // amount. Fail-soft everywhere: a broken spend query keeps the gate OPEN (the
 // rate-limit posture) — cost governance must never become an outage.
-// The org scope is the runtime's v1; per-workflow workflow_budgets rows are
-// deferred with their surface.
+// GateScoped also applies a workflow_budgets row when the caller names the
+// workflow; Gate checks the org budget only.
 package aibudget
 
 import (

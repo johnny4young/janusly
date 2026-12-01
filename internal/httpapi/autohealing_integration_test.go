@@ -75,6 +75,11 @@ func TestAutoHealingSupervisedLoop(t *testing.T) {
 	if healingID == "" || validationRunID == "" {
 		t.Fatalf("healing row: id=%q validation=%q", healingID, validationRunID)
 	}
+	// A healing run is a mutable entity the UI shortens: random v4, not a
+	// time-ordered v7 whose prefix repeats within a millisecond.
+	if len(healingID) != 36 || healingID[14] != '4' {
+		t.Fatalf("healing run id must be a UUIDv4: %q", healingID)
+	}
 	h.waitRun(validationRunID, "succeeded")
 
 	// Watcher promotes the terminal sandbox to `validated`.

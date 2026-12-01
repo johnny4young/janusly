@@ -60,6 +60,9 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 	heldID := org + "-held"
 	parentID := org + "-parent"
 	childID := org + "-child"
+	// Events keep the default 90-day window, so a 45-day-old run that still
+	// has events outlives the 30-day run window.
+	eventsInWindowID := org + "-events-in-window"
 
 	seedRun(expiredID, "succeeded", old)
 	seedRun(timedOutID, "timed_out", old)
@@ -69,6 +72,24 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 	seedRun(heldID, "succeeded", old)
 	seedRun(parentID, "succeeded", old)
 	seedRun(childID, "succeeded", fresh)
+	seedRun(eventsInWindowID, "succeeded", old)
+	if _, err := pool.Exec(ctx, `INSERT INTO run_events (id, run_id, org_id, type, payload, created_at)
+		VALUES ($1, $2, $3, 'run.completed', '{}', $4)`, org+"-window-ev", eventsInWindowID, org, old); err != nil {
+		t.Fatal(err)
+	}
+	// Run-owned rows that have no foreign key to runs and must go with it.
+	for _, stmt := range []string{
+		`INSERT INTO run_actors (run_id, node_id, role, actor) VALUES ($1, 'n1', 'service', $2)`,
+		`INSERT INTO run_summary_memory_jobs (org_id, run_id) VALUES ($2, $1)`,
+		`INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, expires_at, status)
+			VALUES ($1 || '-approval', $2, $1, 'n1', 'tool', '{}', 'digest', '{}', now(), 'expired')`,
+		`INSERT INTO workflow_rollout_outcomes (run_id, org_id, rollout_id, workflow_id, variant, status)
+			VALUES ($1, $2, 'rollout-ret', 'wf-ret', 'baseline', 'succeeded')`,
+	} {
+		if _, err := pool.Exec(ctx, stmt, expiredID, org); err != nil {
+			t.Fatalf("seed run-owned row: %v", err)
+		}
+	}
 	if _, err := pool.Exec(ctx, `UPDATE runs SET parent_run_id = $1 WHERE id = $2`, parentID, childID); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +133,9 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 	}
 	if exists("runs", "id", expiredID) || exists("runs", "id", timedOutID) ||
 		exists("run_nodes", "run_id", expiredID) ||
-		exists("run_event_sequences", "run_id", expiredID) || exists("run_start_idempotency", "run_id", expiredID) {
+		exists("run_event_sequences", "run_id", expiredID) || exists("run_start_idempotency", "run_id", expiredID) ||
+		exists("run_actors", "run_id", expiredID) || exists("run_summary_memory_jobs", "run_id", expiredID) ||
+		exists("tool_approval_requests", "run_id", expiredID) || exists("workflow_rollout_outcomes", "run_id", expiredID) {
 		t.Fatal("expired terminal runs and their child rows must be deleted")
 	}
 	if exists("trigger_events", "id", orphanTriggerID) {
@@ -121,7 +144,7 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 	if !exists("trigger_events", "id", bufferedTriggerID) {
 		t.Fatal("buffered trigger event awaiting backfill must be preserved")
 	}
-	for _, keep := range []string{runningID, freshID, dlqID, heldID, parentID, childID} {
+	for _, keep := range []string{runningID, freshID, dlqID, heldID, parentID, childID, eventsInWindowID} {
 		if !exists("runs", "id", keep) {
 			t.Fatalf("run %s must be preserved by retention sweep", keep)
 		}

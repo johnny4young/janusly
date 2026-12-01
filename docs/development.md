@@ -29,7 +29,7 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 |---|---|---|
 | Go unit (race) | `go test -race ./...` | Go toolchain |
 | Host test ladder | `make test` | Go, git, jq, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
-| CI classification/gate | `make test-ci` | git, bash, jq; fixture repositories only |
+| CI classification/gate | `make test-ci` | git, bash, jq, python3; fixture repositories only; the same harness regressions as the CI `Changed paths` job |
 | Browser/API route parity | `make test-route-parity` | Go, no database; reads frontend sources |
 | Two-instance HA (race) | `make test-ha` | Docker; owns a fresh PostgreSQL 18 project and migrates twice |
 | Go integration | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL test role with `CREATEDB`; runs `-p 1` |
@@ -38,6 +38,7 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 | Web auth callback | `cd web && pnpm test:auth-e2e` | Playwright browsers; builds its own Supabase-configured bundle and fakes the auth server |
 | Web scripts | `cd web && pnpm test:scripts` | nothing |
 | Web e2e | `make test-e2e` | Docker (fresh compose stack, built image) |
+| Fast local loop | `make verify-fast` | Go and web toolchains; no Docker, PostgreSQL or E2E |
 | Everything | `make verify` | Docker plus the host test/lint toolchains |
 
 `make verify` (`scripts/verify-isolated.sh`) creates a fresh PostgreSQL
@@ -53,6 +54,13 @@ The E2E harness labels its image with the exact Git commit and tree only when
 its source checkout is clean. Standalone `make test-e2e` still accepts WIP, but
 uses unverified placeholder labels rather than claiming the last commit built
 the dirty source. Ambient build-label variables cannot override this choice.
+`JANUSLY_E2E_SHARD=<index>/<total>` runs one Playwright slice of the main
+specs and skips the authoring-experience profiles;
+`JANUSLY_E2E_ONLY_EXPERIENCE=true` runs only those profiles. CI runs three
+slices plus one experience job against a single image built once:
+`JANUSLY_E2E_SKIP_BUILD=true` reuses the preloaded `IMAGE` (default
+`janusly:local`) and, from a clean checkout, refuses an image whose revision
+label is not the current commit.
 When the lane fails it writes the Compose logs to `output/e2e/compose.log`
 before removing the stack; CI uploads them with the Playwright failure output.
 The selected real-executable lane includes `responsive.spec.ts`: its EN/ES

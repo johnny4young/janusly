@@ -87,3 +87,17 @@ func TestAllowedRedirectHostsAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectRegisteredBeforeAllowlistIsRefused(t *testing.T) {
+	registered := []string{"https://evil.example/cb", "http://127.0.0.1/cb"}
+	if !redirectUsable(registered, "https://evil.example/cb") {
+		t.Fatal("without an allowlist a registered https redirect is usable")
+	}
+	t.Setenv("JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS", "claude.ai")
+	if redirectUsable(registered, "https://evil.example/cb") {
+		t.Fatal("a registered redirect outside the allowlist must not receive codes")
+	}
+	if !redirectUsable(registered, "http://127.0.0.1:8123/cb") {
+		t.Fatal("loopback redirects stay usable on any port")
+	}
+}

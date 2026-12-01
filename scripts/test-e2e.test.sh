@@ -96,8 +96,23 @@ if JANUSLY_E2E_PROJECT=other-project bash "$script" selftest >/dev/null 2>&1; th
   echo "unowned project prefix was accepted" >&2
   exit 1
 fi
-JANUSLY_E2E_PROJECT=janusly-e2e-selftest-5 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_SKIP_BUILD=true bash "$script" selftest >/dev/null
-JANUSLY_E2E_PROJECT=janusly-e2e-selftest-6 JANUSLY_E2E_ONLY_EXPERIENCE=true bash "$script" selftest >/dev/null
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-5 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_SKIP_BUILD=true \
+  bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"1/3","skipBuild":true,"runsMain":true,"runsExperience":false}' ]] ||
+  { echo "a shard must run only its main slice: $selection" >&2; exit 1; }
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-6 JANUSLY_E2E_ONLY_EXPERIENCE=true \
+  bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"","skipBuild":false,"runsMain":false,"runsExperience":true}' ]] ||
+  { echo "experience-only must skip the main lane: $selection" >&2; exit 1; }
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-9 bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"","skipBuild":false,"runsMain":true,"runsExperience":true}' ]] ||
+  { echo "the default run must cover both lanes: $selection" >&2; exit 1; }
+for invalid in JANUSLY_E2E_SKIP_BUILD=yes JANUSLY_E2E_ONLY_EXPERIENCE=1; do
+  if env JANUSLY_E2E_PROJECT=janusly-e2e-selftest-10 "$invalid" bash "$script" selftest >/dev/null 2>&1; then
+    echo "$invalid was accepted" >&2
+    exit 1
+  fi
+done
 if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-7 JANUSLY_E2E_SHARD=4/3 bash "$script" selftest >/dev/null 2>&1; then
   echo "out-of-range shard was accepted" >&2
   exit 1

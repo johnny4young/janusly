@@ -158,6 +158,7 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 	}).Start(r.Context(), runstart.Request{
 		OrgID: rc.orgID, CreatedBy: rc.userID, ServicePrincipal: servicePrincipal(rc), Workflow: wf,
 		RequestedVersionID: body.WorkflowVersionID, Input: body.Input,
+		PinVersion:     !hasInlineWorkflow && body.WorkflowID != "" && body.WorkflowVersionID != "",
 		IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
