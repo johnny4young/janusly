@@ -221,7 +221,7 @@ compose_up_flags=()
 if [[ "$skip_build" == "true" ]]; then
   "$docker_bin" image inspect "${IMAGE:-janusly:local}" >/dev/null 2>&1 ||
     die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
-  compose_run_flags=(--no-build)
+  compose_run_flags=(--pull=never)
   compose_up_flags=(--no-build --pull=never)
 else
   compose build janusly

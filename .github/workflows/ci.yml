@@ -100,6 +100,8 @@ jobs:
           cache: true
       - name: Format
         run: test -z "$(find cmd internal e2e -name '*.go' -type f -exec gofmt -l {} +)"
+      - name: Build
+        run: go build ./...
       - name: Local database port contract
         run: bash scripts/local-db-port.test.sh
       - name: Recovery guard contracts
@@ -143,8 +145,6 @@ jobs:
         with:
           go-version: 1.26.11
           cache: true
-      - name: Build
-        run: go build ./...
       - name: Unit and race tests
         run: go test -race -timeout 15m ./...
 
