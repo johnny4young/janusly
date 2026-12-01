@@ -11,8 +11,8 @@ jq -er '
     then . else error("missing or invalid classification flags") end |
   if ($flags.product == "true") == ($flags.web == "true" or $flags.go == "true")
     then . else error("inconsistent product classification") end |
-  {frontend: $flags.web, backend: $flags.go, integration: $flags.go,
-   ha: $flags.go, parity: $flags.product, e2e: $flags.product, website: $flags.website} |
+  {frontend: $flags.web, "backend-checks": $flags.go, backend: $flags.go, integration: $flags.go,
+   ha: $flags.go, parity: $flags.product, "e2e-image": $flags.product, e2e: $flags.product, website: $flags.website} |
   to_entries | map(
     .key as $job | (if .value == "true" then "success" else "skipped" end) as $expected |
     if $needs[$job].result == $expected

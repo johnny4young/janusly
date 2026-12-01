@@ -94,5 +94,15 @@ if JANUSLY_E2E_PROJECT=other-project bash "$script" selftest >/dev/null 2>&1; th
   echo "unowned project prefix was accepted" >&2
   exit 1
 fi
+JANUSLY_E2E_PROJECT=janusly-e2e-selftest-5 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_SKIP_BUILD=true bash "$script" selftest >/dev/null
+JANUSLY_E2E_PROJECT=janusly-e2e-selftest-6 JANUSLY_E2E_ONLY_EXPERIENCE=true bash "$script" selftest >/dev/null
+if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-7 JANUSLY_E2E_SHARD=4/3 bash "$script" selftest >/dev/null 2>&1; then
+  echo "out-of-range shard was accepted" >&2
+  exit 1
+fi
+if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-8 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_ONLY_EXPERIENCE=true bash "$script" selftest >/dev/null 2>&1; then
+  echo "conflicting shard and experience-only options were accepted" >&2
+  exit 1
+fi
 
 echo "test-e2e harness self-test passed"
