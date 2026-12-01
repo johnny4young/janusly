@@ -1,7 +1,7 @@
 /**
  * Global keyboard-shortcut listener for the Janusly Studio shell. Owns the
  * single `document` keydown handler that drives the command palette, the
- * keyboard-shortcuts overlay, the sidebar-search focus jump, save, and
+ * keyboard-shortcuts overlay, save, and
  * sign-out. Extracted from `App` so the shell isn't carrying the raw DOM
  * listener inline.
  *
@@ -14,7 +14,7 @@
  *                  field — it must beat the browser's "save page" dialog)
  *   Cmd/Ctrl+1–4 — open Home, Workflows, Activity, or Settings
  *   ?            — toggle keyboard-shortcuts overlay (when not typing in a field)
- *   /            — focus the sidebar search (when not typing in a field)
+ *   /            — open the command palette (when not typing in a field)
  *   Ctrl+Shift+Q — sign out (matches the kbd shown in the user menu)
  */
 
@@ -35,12 +35,8 @@ export type KeyboardShortcutHandlers = {
   onTogglePalette: () => void
   /** Toggle the keyboard-shortcuts overlay (`?`). */
   onToggleShortcuts: () => void
-  /**
-   * Focus the sidebar search (`/`). Returns `true` when a search input was
-   * found and focused so the handler can suppress the default `/` keypress
-   * only in that case (mirrors the original conditional `preventDefault`).
-   */
-  onFocusSidebarSearch: () => boolean
+  /** Open the command palette (`/`). */
+  onOpenPalette: () => void
   /** Save the current workflow (Cmd/Ctrl+S). */
   onSave: () => void
   /** Open one of the four global workspace destinations (Cmd/Ctrl+1–4). */
@@ -59,7 +55,7 @@ export type KeyboardShortcutHandlers = {
 export function useKeyboardShortcuts({
   onTogglePalette,
   onToggleShortcuts,
-  onFocusSidebarSearch,
+  onOpenPalette,
   onSave,
   onOpenDestination,
   onSignOut,
@@ -88,12 +84,11 @@ export function useKeyboardShortcuts({
         onToggleShortcuts()
         return
       }
-      if (event.key === '/' && !isTypingInForm && !event.metaKey && !event.ctrlKey) {
-        // Focus the sidebar search input via a stable data attribute so a
-        // future CSS class rename doesn't silently no-op the shortcut.
-        if (onFocusSidebarSearch()) {
-          event.preventDefault()
-        }
+      // An open modal owns the keyboard; Quick jump does not open over it.
+      if (event.key === '/' && !isTypingInForm && !event.metaKey && !event.ctrlKey
+        && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault()
+        onOpenPalette()
         return
       }
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'q') {
@@ -103,5 +98,5 @@ export function useKeyboardShortcuts({
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [onTogglePalette, onToggleShortcuts, onFocusSidebarSearch, onSave, onOpenDestination, onSignOut])
+  }, [onTogglePalette, onToggleShortcuts, onOpenPalette, onSave, onOpenDestination, onSignOut])
 }

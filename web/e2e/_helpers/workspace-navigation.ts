@@ -21,12 +21,27 @@ export async function openReports(page: Page): Promise<void> {
   await expect(page.getByTestId('reports-panel')).toBeVisible()
 }
 
+/** The workspace the session is in, named by the account menu's trigger. */
+export async function expectWorkspaceName(page: Page, name: string): Promise<void> {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await expect(page.getByTestId('user-menu-trigger')).toHaveAttribute('title', new RegExp(`· ${escaped}$`))
+}
+
+/** The Builder has no sidebar; its Workflows crumb leads back to the list, where the sidebar shows. */
+async function leaveBuilder(page: Page): Promise<void> {
+  const crumb = page.getByTestId('builder-breadcrumb-workflows')
+  if (!await crumb.isVisible().catch(() => false)) return
+  await crumb.click()
+  await page.locator('#workspace-sidebar:visible, .mobile-nav-bar:visible').first().waitFor()
+}
+
 export async function openWorkspaceDestination(
   page: Page,
   destination: string,
   force = false,
 ): Promise<void> {
   await page.locator('.app-shell').waitFor({ state: 'visible' })
+  await leaveBuilder(page)
 
   const sidebar = page.locator('#workspace-sidebar')
   let destinationButton = sidebar.getByRole('button', {
@@ -43,7 +58,7 @@ export async function openWorkspaceDestination(
   if (!await destinationButton.isVisible().catch(() => false)) {
     await mobileTrigger.waitFor({ state: 'visible' })
     await mobileTrigger.click()
-    await sidebar.locator('.builder-sidebar').waitFor({ state: 'visible' })
+    await sidebar.locator('.shell-sidebar').waitFor({ state: 'visible' })
     destinationButton = sidebar.getByRole('button', {
       name: destination,
       exact: true,
@@ -53,19 +68,53 @@ export async function openWorkspaceDestination(
   await destinationButton.click()
 }
 
+/** Settings pages with their own route, by label, and the bar section that opens them. */
+const SETTINGS_PAGES: Record<string, { section: string; entry: string }> = {
+  Connections: { section: 'integrations', entry: 'credentials' },
+  Conexiones: { section: 'integrations', entry: 'credentials' },
+  Tools: { section: 'integrations', entry: 'marketplace' },
+  Herramientas: { section: 'integrations', entry: 'marketplace' },
+  Team: { section: 'access', entry: 'members' },
+  Equipo: { section: 'access', entry: 'members' },
+}
+
+/** Settings has one section bar: "Workspace" lands on it, a page with its own route opens from its section's entry. */
+async function openSettingsSection(page: Page, destination: string, section: string): Promise<void> {
+  const bar = page.getByTestId('settings-section-bar')
+  if (!await bar.isVisible().catch(() => false)) await openWorkspaceDestination(page, destination)
+  await bar.waitFor({ state: 'visible' })
+  if (section === 'Workspace' || section === 'Espacio de trabajo') return
+  const target = SETTINGS_PAGES[section]
+  if (!target) {
+    await bar.getByRole('button', { name: section, exact: true }).click()
+    return
+  }
+  await bar.getByTestId(`settings-section-${target.section}`).click()
+  await page.getByTestId(`settings-entry-${target.entry}`).getByRole('button').click()
+}
+
 export async function openWorkspaceSection(
   page: Page,
   destination: string,
   section: string,
 ): Promise<void> {
+  if (destination === 'Settings' || destination === 'Configuración') {
+    await openSettingsSection(page, destination, section)
+    return
+  }
   const activity = destination === 'Activity' || destination === 'Actividad'
   const recover = section === 'Recover' || section === 'Recuperar'
+
   const runPage = page.getByTestId('run-page')
   const sectionNav = page.getByTestId('workspace-section-nav')
   const sectionButton = sectionNav.getByRole('button', {
     name: section,
     exact: true,
   })
+  if (section === 'Build' || section === 'Crear') {
+    await openBuilder(page, destination, sectionButton)
+    return
+  }
   if (await sectionButton.count() === 0) await openWorkspaceDestination(page, destination)
   if (activity) {
     // A run's page hides the section tabs. Recover lists the open run's waits, so it is
@@ -103,6 +152,16 @@ export async function openWorkspaceSection(
     await page.getByTestId('activity-open-run-history').click()
     await runHistory.waitFor({ state: 'visible' })
   }
+}
+
+/** The Builder shows no sections (AI Studio is Build too); a workflow being opened lands there on its own. */
+async function openBuilder(page: Page, destination: string, buildButton: Locator): Promise<void> {
+  const crumb = page.getByTestId('builder-breadcrumb-workflows')
+  if (await crumb.isVisible().catch(() => false)) return
+  if (await buildButton.count() === 0) await openWorkspaceDestination(page, destination)
+  await crumb.or(buildButton).first().waitFor()
+  if (!await crumb.isVisible()) await buildButton.click({ timeout: 5_000 }).catch(() => undefined)
+  await crumb.waitFor()
 }
 
 /** A run's page hides the section tabs; its breadcrumb leads back to the Activity list. */

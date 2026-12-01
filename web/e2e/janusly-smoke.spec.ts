@@ -122,7 +122,7 @@ test('the URL names the workspace: hash routes, deep links and the back button',
 
   // A shared Operations link lands on the named section.
   await page.goto('/#/operations/access')
-  await expect(page.getByTestId('operations-rail-tab-access')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('settings-section-access')).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/#\/operations\/access$/)
 
   // Back means back: the previous tab, not a dead button.
@@ -268,7 +268,7 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
   // The drafted canvas carries the fallback template; save + run it.
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
   await expect(page.getByText('Flow is ready to run')).toBeVisible()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByTestId('builder-save').click()
   await expect(page.getByText(/Saved version \d+/)).toBeVisible()
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByText(/Run started:/)).toBeVisible()
@@ -642,7 +642,6 @@ for (const locale of ['en', 'es'] as const) {
     await expect(health).toContainText(locale === 'en' ? 'No evidence yet' : 'Aún sin evidencia')
     await expect(page.getByTestId('recovery-lab-entry')).toBeVisible()
     await expect(page.getByTestId('home-priority-inbox')).toBeHidden()
-    await expect(page.getByTestId('home-active-work')).toBeHidden()
     await expect(page.getByTestId('recovery-center-greeting').locator('..')).not.toContainText('Recovery posture is clean')
     if (locale === 'es') await page.setViewportSize({ width: 390, height: 844 })
     await page.screenshot({ path: test.info().outputPath(`home-no-evidence-${locale}.png`), animations: 'disabled' })
@@ -669,7 +668,7 @@ for (const locale of ['en', 'es'] as const) {
     // Validation evidence never becomes a successful production sample.
     await expect(health).not.toContainText(locale === 'en' ? 'On track' : 'Todo encaminado')
     await expect(page.getByTestId('recovery-lab-entry')).toBeHidden()
-    await expect(page.getByTestId('home-priority-inbox')).toBeVisible()
+    await expect(page.getByTestId('home-decision-inbox')).toBeVisible()
 
     // The first failed production run is evidence of failure, not an empty sample.
     const start = await request.post(`${API_URL}/start`, { headers: headers(orgId), data: { workflow: {

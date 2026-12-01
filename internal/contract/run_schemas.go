@@ -222,7 +222,28 @@ var needsYouItem = map[string]any{"oneOf": []any{
 		"kind": map[string]any{"const": "recovery_patch"}, "id": str(), "runId": str(), "nodeId": str(),
 		"workflowId": nullableString(),
 	}, "id", "runId", "nodeId", "workflowId"),
+	inboxItem(map[string]any{
+		"kind": map[string]any{"const": "handoff"}, "id": str(), "handoffKind": strEnum(domain.HandoffKinds),
+		"workflowId": nullableString(), "askedBy": decisionActor,
+		"expiresAt": map[string]any{"type": "null"}, "onTimeout": map[string]any{"type": "null"},
+	}, "id", "handoffKind", "workflowId", "askedBy"),
 }}
+
+// A question Janusly AI asks a person to finish a draft. Actor fields are
+// stored ids; an answer leads to the finished proposal or the next question.
+var handoff = closedObj(map[string]any{
+	"id": str(), "kind": strEnum(domain.HandoffKinds), "status": strEnum(domain.HandoffStatuses),
+	"from": str(), "requestedBy": str(), "question": str(), "questions": arr(str()), "answers": arr(str()),
+	"workflowId": nullableString(), "draftName": nullableString(), "createdAt": str(),
+	"answer": nullableString(), "answeredBy": nullableString(), "answeredAt": nullableString(),
+	"outcome": nullable(map[string]any{"oneOf": []any{
+		closedObj(map[string]any{"kind": map[string]any{"const": domain.HandoffOutcomeProposal}, "proposal": workflowProposalResponse}, "kind", "proposal"),
+		closedObj(map[string]any{"kind": map[string]any{"const": domain.HandoffOutcomeHandoff}, "handoffId": str()}, "kind", "handoffId"),
+	}}),
+}, "id", "kind", "status", "from", "requestedBy", "question", "questions", "answers", "workflowId", "draftName",
+	"createdAt", "answer", "answeredBy", "answeredAt", "outcome")
+
+var handoffEnvelope = closedObj(map[string]any{"handoff": handoff}, "handoff")
 
 // Items are sorted by deadline, then oldest first; decidedToday counts every
 // decision people took in the organization since the start of the day.
@@ -257,5 +278,11 @@ var toolApprovalDecision = closedObj(map[string]any{
 		}, "nodeId", "title", "tool", "writes", "status", "finishedAt")),
 		"total": countT(),
 	}, "steps", "total"),
-	"earlierDecisions": closedObj(map[string]any{"approved": countT(), "denied": countT()}, "approved", "denied"),
+	// recent holds the latest five decisions on the same step, newest first.
+	"earlierDecisions": closedObj(map[string]any{
+		"approved": countT(), "denied": countT(),
+		"recent": arr(closedObj(map[string]any{
+			"runId": str(), "status": strEnum([]string{"approved", "denied"}), "decidedBy": decisionActor, "decidedAt": str(),
+		}, "runId", "status", "decidedBy", "decidedAt")),
+	}, "approved", "denied", "recent"),
 }, "approval", "canDecide", "approvers", "excluded", "ifDenied", "priorSteps", "earlierDecisions")

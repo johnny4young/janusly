@@ -7,7 +7,7 @@ import type {
 } from '../types'
 import { hasOnlyKeys, isNonEmptyString, isRecord, isStringArray } from './guards'
 import { isGetWorkflowsVersionsVersionIdResponse } from './api-guards/operations/GetWorkflowsVersionsVersionId'
-import { isPostAiWorkflowProposalsResponse } from './api-guards/operations/PostAiWorkflowProposals'
+import { isWorkflowProposalResponse as isWorkflowProposalWire } from './api-guards/components/WorkflowProposalResponse'
 
 // Wire shape is checked by the generated guards; this module keeps the workflow
 // document rules the canvas depends on and the authoring binding invariants.
@@ -184,7 +184,7 @@ function proposalContractsAreBound(value: WorkflowProposalResponse): boolean {
     && value.proposal.qualification.semantic === hasSemanticContract
 }
 
-function experienceDecisionIsBound(value: import('./api-types.generated').ApiResponse<'POST /ai/workflow-proposals'>): boolean {
+function experienceDecisionIsBound(value: import('./api-types.generated').WorkflowProposalResponse): boolean {
   const decision = value.experienceDecision
   if (!decision) return true
   const validId = (id: string) => isCanonicalNonemptyString(id)
@@ -213,7 +213,7 @@ function experienceDecisionIsBound(value: import('./api-types.generated').ApiRes
  * applicable proposal whose capability bindings are incomplete.
  */
 export function isWorkflowProposalResponse(value: unknown): value is WorkflowProposalResponse {
-  return isPostAiWorkflowProposalsResponse(value)
+  return isWorkflowProposalWire(value)
     && isWorkflowDefinition(value.proposal.workflow)
     && (!value.proposal.applicable || value.bindings.complete)
     && experienceDecisionIsBound(value)

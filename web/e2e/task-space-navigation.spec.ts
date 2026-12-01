@@ -30,16 +30,12 @@ const LOCALES = [
     allWorkflows: 'All workflows',
     emptyWorkflows: 'No flows saved yet',
     runs: 'Runs',
-    workspace: 'Workspace',
     operationsHeading: 'Workspace settings',
     organization: 'Organization',
     access: 'Access',
     connections: 'Connections',
     aiConfiguration: 'AI configuration',
     automation: 'Automation and patterns',
-    primaryGroup: 'Workspace',
-    homeKicker: 'Home',
-    search: 'Search sections…',
     emptyActivity: 'No activity yet',
   },
   {
@@ -55,16 +51,12 @@ const LOCALES = [
     allWorkflows: 'Todos los flujos',
     emptyWorkflows: 'Aún no hay flujos guardados',
     runs: 'Ejecuciones',
-    workspace: 'Espacio de trabajo',
     operationsHeading: 'Configuración del espacio',
     organization: 'Organización',
     access: 'Acceso',
     connections: 'Conexiones',
     aiConfiguration: 'Configuración de IA',
     automation: 'Automatización y patrones',
-    primaryGroup: 'Principal',
-    homeKicker: 'Inicio',
-    search: 'Buscar secciones…',
     emptyActivity: 'Aún no hay actividad',
   },
 ] as const
@@ -125,11 +117,10 @@ test('workflow creation is reachable from the workflow inventory', async ({ page
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', 'en')
     window.localStorage.setItem('janusly:activeTab', 'home')
-    window.localStorage.removeItem('janusly:sidebar:state')
   }, orgId)
   await page.goto('/')
 
-  const sidebar = page.locator('.builder-sidebar')
+  const sidebar = page.locator('.shell-sidebar')
   const workflowsDestination = sidebar.getByRole('button', {
     name: 'Workflows',
     exact: true,
@@ -179,18 +170,17 @@ test('a cold settings chunk keeps the workspace shell and offers a local loading
     window.localStorage.setItem('janusly:activeOrg', activeOrg)
     window.localStorage.setItem('janusly:locale', 'en')
     window.localStorage.setItem('janusly:activeTab', 'home')
-    window.localStorage.removeItem('janusly:sidebar:state')
   }, orgId)
   await page.goto('/')
 
   try {
-    await page.locator('.builder-sidebar').getByRole('button', {
+    await page.locator('.shell-sidebar').getByRole('button', {
       name: 'Settings',
       exact: true,
     }).click()
     await chunkRequested
 
-    await expect(page.locator('.builder-sidebar')).toBeVisible()
+    await expect(page.locator('.shell-sidebar')).toBeVisible()
     await expect(page.locator('.top-bar')).toBeVisible()
     await expect(page.getByTestId('workspace-content-loading')).toBeVisible()
     await expect(page.locator('.boot-screen')).toHaveCount(0)
@@ -199,7 +189,7 @@ test('a cold settings chunk keeps the workspace shell and offers a local loading
     releaseChunk()
   }
 
-  await expect(page.getByRole('heading', { name: 'Workspace settings' })).toBeVisible()
+  await expect(page.getByTestId('settings-section-bar')).toBeVisible()
 })
 
 for (const locale of LOCALES) {
@@ -235,17 +225,13 @@ for (const locale of LOCALES) {
       window.localStorage.setItem('janusly:activeOrg', activeOrg)
       window.localStorage.setItem('janusly:locale', selectedLocale)
       window.localStorage.setItem('janusly:activeTab', 'home')
-      window.localStorage.removeItem('janusly:sidebar:state')
-    }, { activeOrg: orgId, selectedLocale: locale.locale })
+      }, { activeOrg: orgId, selectedLocale: locale.locale })
     await page.goto('/')
 
     const shell = page.locator('.app-shell')
-    const sidebar = page.locator('.builder-sidebar')
-    await expect(
-      page.locator('.we-recovery-center-hero .section-kicker'),
-    ).toHaveText(locale.homeKicker)
-    await expect(sidebar.getByText(locale.primaryGroup, { exact: true }))
-      .toBeVisible()
+    // The destination list; Home pins its Working now card below it.
+    const sidebar = page.locator('.shell-sidebar nav')
+    await expect(page.getByTestId('recovery-center-greeting')).toBeVisible()
     for (const destination of [
       locale.home,
       locale.workflows,
@@ -258,13 +244,12 @@ for (const locale of LOCALES) {
         }),
       ).toBeVisible()
     }
-    await expect(sidebar.getByLabel(locale.search)).toBeVisible()
-    await expect(sidebar.locator('.sb-workflow')).toHaveCount(0)
-    await expect(sidebar.locator('.sb-ai-strip')).toHaveCount(0)
-    await expect(sidebar.locator('.sb-pinned')).toHaveCount(0)
-    await expectReadablePrimaryText(sidebar.locator('.sb-view, .sb-view__meta'))
+    // Four destinations and nothing else: no search, group heading or footer.
+    await expect(sidebar.getByRole('button')).toHaveCount(4)
+    await expect(sidebar.getByRole('searchbox')).toHaveCount(0)
+    await expectReadablePrimaryText(sidebar.locator('.shell-sidebar__label'))
     await expectReadablePrimaryText(page.locator(
-      '.we-recovery-center-hero__copy, .we-home-workspace button, .we-home-workspace p',
+      '.we-recovery-center-hero__copy, .we-home-grid button, .we-home-grid p',
     ))
     await expectAccessible(page, `${locale.locale} Home task space`)
     await capture(
@@ -375,32 +360,29 @@ for (const locale of LOCALES) {
       name: locale.settings,
       exact: true,
     }).click()
-    await expect(sectionNav).toHaveAttribute('data-destination', 'settings')
-    await expect(sectionNav.getByRole('button', {
-      name: locale.workspace,
-      exact: true,
-    })).toHaveAttribute('aria-current', 'page')
+    // Settings has one section bar and no destination tabs above it.
+    await expect(sectionNav).toHaveCount(0)
+    const settingsBar = page.getByTestId('settings-section-bar')
+    await expect(settingsBar.locator('[aria-current="page"]')).toHaveCount(1)
     await expect(page.getByRole('heading', {
       name: locale.operationsHeading,
       exact: true,
-    })).toBeVisible()
-    const settingsRail = page.getByTestId('operations-rail')
+    })).toBeAttached()
     for (const [section, label] of [
       ['organization', locale.organization],
       ['access', locale.access],
       ['integrations', locale.connections],
       ['ai', locale.aiConfiguration],
     ] as const) {
-      const tab = settingsRail.getByTestId(`operations-rail-tab-${section}`)
+      const tab = settingsBar.getByTestId(`settings-section-${section}`)
       await expect(tab).toHaveText(label)
       await tab.click()
       await expect(tab).toHaveAttribute('aria-current', 'page')
-      await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible()
       await expect(page).toHaveURL(new RegExp(`#\\/operations\\/${section}$`))
       await expect(page.getByTestId('workspace-breadcrumb-section')).toHaveText(label)
     }
     await page.setViewportSize({ width: 390, height: 844 })
-    await expect(settingsRail).toBeVisible()
+    await expect(settingsBar).toBeVisible()
     expect(await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )).toBeLessThanOrEqual(2)

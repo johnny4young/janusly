@@ -42,14 +42,12 @@ import {
   computeLongestOpenDowntime,
   computeStreaks,
   decodeOperatorBrief,
-  listActiveRuns,
   presentOperatorBrief,
   readDisplayName,
   readHealthScore,
   homeEvidenceStatus,
   HOME_EVIDENCE_STALE_MS,
   shouldShowOnboarding,
-  summarizeRunsToday,
   type HeatmapDay,
   type OperatorWins,
   type OperatorBrief,
@@ -67,6 +65,7 @@ import {
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { isGetOperationsBriefResponse } from '../lib/api-guards/operations/GetOperationsBrief'
 import { MalformedResponseError } from '../lib/malformed-response'
+import { NEEDS_YOU_LOADING, type NeedsYouRead } from '../hooks/useNeedsYou'
 
 const RECOVERY_CENTER_TAGS = [PLATFORM_TAG, 'recovery', 'runs', 'dlq', 'auto-healing', 'campaigns'] as const
 const EMPTY_HEATMAP: HeatmapDay[] = []
@@ -77,12 +76,21 @@ export type RecoveryCenterPanelProps = {
   runNodes: RunNode[]
   canReadRuns: boolean
   deadLetters: DeadLetter[]
-  onSemanticBlockerRunsChange?: (runIds: string[]) => void
   onOpenTab: (tab: ActiveTab) => void
   onOpenRecoveryCase: (caseId: string) => void
   onOpenRun: (runId: string, targetTab?: ActiveTab) => void | Promise<void>
   onOpenRecoveryQueue: (deadLetterId?: string) => void
   onStartRecoveryDrill?: () => void | Promise<void>
+  /** The viewer's decisions, read once by the shell for its count and this inbox. */
+  needsYou?: NeedsYouRead
+  /** What an agent draft's review needs to open the workflow, a version or a qualification run. */
+  draftReview: HomeDraftReview
+}
+
+export type HomeDraftReview = {
+  canReadMembers: boolean
+  onOpenWorkflow: (id: string) => void
+  onOpenWorkflowVersion: (workflowId: string, versionId: string, targetTab?: ActiveTab) => Promise<boolean>
 }
 
 type OrgSnapshot<T> = {
@@ -156,18 +164,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   const operatorBriefStatus = operatorBriefSnapshot?.orgId === resolvedOrgId && operatorBriefSnapshot.userId === resolvedUserId
     ? operatorBriefSnapshot.value.status
     : 'loading'
-  const semanticBlockerRunIds = useMemo(
-    () => [...new Set(
-      semanticCases
-        .filter((item) => item.action === 'quarantine' && item.state === 'contained')
-        .map((item) => item.runId),
-    )],
-    [semanticCases],
-  )
-  const publishedSemanticBlockersRef = useRef<{
-    listener: NonNullable<RecoveryCenterPanelProps['onSemanticBlockerRunsChange']>
-    runIds: string[]
-  } | null>(null)
   const ledger = ledgerSnapshot?.orgId === resolvedOrgId ? ledgerSnapshot.value : null
   const operatorWins = winsSnapshot?.orgId === resolvedOrgId && winsSnapshot.userId === resolvedUserId
     ? winsSnapshot.value
@@ -198,22 +194,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   observedOpenIdsRef.current = props.deadLetters
     .filter((deadLetter) => deadLetter.status === 'open')
     .map((deadLetter) => deadLetter.id)
-  useEffect(() => {
-    const listener = props.onSemanticBlockerRunsChange
-    if (!listener) {
-      publishedSemanticBlockersRef.current = null
-      return
-    }
-    const published = publishedSemanticBlockersRef.current
-    if (published?.listener === listener
-      && published.runIds.length === semanticBlockerRunIds.length
-      && published.runIds.every((runId, index) => runId === semanticBlockerRunIds[index])) {
-      return
-    }
-    publishedSemanticBlockersRef.current = { listener, runIds: semanticBlockerRunIds }
-    listener(semanticBlockerRunIds)
-  }, [props.onSemanticBlockerRunsChange, semanticBlockerRunIds])
-
   const pendingVerifiedRecoveryRef = useRef<{
     orgId: string
     totalRecovered: number
@@ -570,7 +550,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     () => props.runNodes.filter((node) => node.status === 'waiting'),
     [props.runNodes],
   )
-  const approvalsPending = Math.max(waitingNodes.length, metrics?.approvalsPending.value ?? 0)
   const heatmapCells = useMemo(
     () => nowMs === null ? [] : buildHeatmapCells(heatmap, 90, nowMs),
     [heatmap, nowMs],
@@ -618,7 +597,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     hour: currentHour,
     displayName: readDisplayName(user),
     openFailures: openFailureCount,
-    pendingApprovals: waitingNodes.length,
     healthScore,
     evidenceStatus: metricsStatus,
     semanticOutcomePosture,
@@ -627,7 +605,6 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     currentHour,
     user,
     openFailureCount,
-    waitingNodes.length,
     healthScore,
     metricsStatus,
     semanticOutcomePosture,
@@ -640,15 +617,18 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     [operatorBrief, i18n.language],
   )
   /* oxlint-enable react/exhaustive-deps */
-  const allActiveRuns = useMemo(
-    () => listActiveRuns(props.runs, props.runs.length),
-    [props.runs],
-  )
-  const activeRuns = allActiveRuns.slice(0, 3)
-  const runsToday = useMemo(
-    () => props.canReadRuns && nowMs !== null ? summarizeRunsToday(props.runs, nowMs) : null,
-    [nowMs, props.canReadRuns, props.runs],
-  )
+  const needsYou = props.needsYou ?? NEEDS_YOU_LOADING
+  const decisions = needsYou.status === 'ready' ? needsYou.inbox.items : null
+  // The inbox already lists approvals and patches awaiting a person, so the brief keeps the rest.
+  const actNow = useMemo(() => {
+    if (!decisions) return recommendedActions
+    const patches = new Set(decisions.flatMap((item) => item.kind === 'recovery_patch' ? [item.id] : []))
+    // Only steps the inbox lists leave, so a viewer who may not decide them still sees them waiting.
+    const steps = new Set(decisions.flatMap((item) => item.kind === 'approval' || item.kind === 'human_form' || item.kind === 'tool_approval'
+      ? [`${item.runId}:${item.nodeId}`] : []))
+    return recommendedActions.filter((action) => !(action.kind === 'run_approval' && steps.has(`${action.target.runId}:${action.target.id}`))
+      && !(action.target.kind === 'recovery_case' && patches.has(action.target.id)))
+  }, [decisions, recommendedActions])
   const handleRecommendedAction = useCallback((action: RecommendedAction) => {
     const { target } = action
     if (target.destination === 'recoveryCase') {
@@ -664,6 +644,8 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   }, [onOpenRecoveryCase, onOpenRecoveryQueue, onOpenRun, onOpenTab])
 
   const showOnboarding = metricsStatus === 'empty'
+    // Drafts, handoffs and gates wait without any run, and only the inbox lists them.
+    && !(decisions && decisions.length > 0)
     && semanticCases.length === 0
     && recommendedActions.length === 0
     && operatorBriefStatus === 'available'
@@ -681,16 +663,16 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
   }, [onOpenTab])
 
   return {
-    activeRuns, allActiveRuns, allClear, allClearDowntimeOverride, approvalsPending, bumpPlatformVersion,
-    celebrationTrigger, dismissIntro, greeting, handleRecommendedAction,
+    actNow, allClear, allClearDowntimeOverride, bumpPlatformVersion,
+    celebrationTrigger, dismissIntro, displayName: readDisplayName(user), greeting, handleRecommendedAction,
     healthScore, longestOpen, memoryPurgeCountdownLabel,
     metrics, metricsError, metricsLoading, metricsStatus, nowMs,
     onOpenActivity: () => props.onOpenTab('runs'), onOpenMemoryGovernance: openMemoryGovernance,
-    onOpenRecoveryQueue: props.onOpenRecoveryQueue,
-    onOpenRun: (runId: string) => props.onOpenRun(runId, 'runs'), onOpenTab: props.onOpenTab,
+    needsYou, onOpenRecoveryCase: props.onOpenRecoveryCase, onOpenRecoveryQueue: props.onOpenRecoveryQueue,
+    onOpenRun: (runId: string) => props.onOpenRun(runId, 'runs'), onOpenTab: props.onOpenTab, draftReview: props.draftReview,
     onStartRecoveryDrill: props.onStartRecoveryDrill, openDeadLetters, openFailureCount,
     operatorBriefStatus, operatorBriefWarnings: operatorBrief?.warnings ?? [], operatorWins,
-    recommendedActions, recoveryClearEligible, runsToday, showOnboarding, streak,
+    recoveryClearEligible, showOnboarding, streak, userId: resolvedUserId,
   }
 }
 

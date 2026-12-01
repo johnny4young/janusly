@@ -61,12 +61,7 @@ export function ShortcutsModal({ open, onClose, permissions }: {
         { keys: ['↑', '↓'], description: t('shortcuts.paletteNav') },
         { keys: ['↵'], description: t('shortcuts.paletteRun') },
         { keys: ['ESC'], description: t('shortcuts.paletteClose') },
-      ],
-    },
-    {
-      title: t('shortcuts.group.sidebar'),
-      items: [
-        { keys: ['/'], description: t('shortcuts.sidebarSearch') },
+        { keys: ['/'], description: t('shortcuts.paletteOpen') },
       ],
     },
     {

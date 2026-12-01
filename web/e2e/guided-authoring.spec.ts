@@ -28,7 +28,7 @@ const LOCALES: LocaleContract[] = [
     locale: 'en',
     flows: 'Workflows',
     home: 'Home',
-    help: 'Help',
+    help: 'Keyboard shortcuts',
     aiPrompt: 'AI prompt',
     minimap: 'Workflow overview map',
     duplicate: 'Duplicate step',
@@ -45,7 +45,7 @@ const LOCALES: LocaleContract[] = [
     locale: 'es',
     flows: 'Flujos',
     home: 'Inicio',
-    help: 'Ayuda',
+    help: 'Atajos de teclado',
     aiPrompt: 'Prompt de IA',
     minimap: 'Mapa general del workflow',
     duplicate: 'Duplicar paso',
@@ -251,7 +251,7 @@ for (const contract of LOCALES) {
       const url = new URL(response.url())
       return response.request().method() === 'POST' && url.pathname === '/workflows/save'
     })
-    await page.locator(`button.sb-workflow__ghost[aria-label="${contract.save}"]`).click()
+    await page.getByTestId('builder-save').click()
     expect((await saveResponse).ok()).toBe(true)
 
     const latest = await request.get(`${API_URL}/workflows/latest?workflowId=${encodeURIComponent(workflowId)}`, {
@@ -276,7 +276,9 @@ for (const contract of LOCALES) {
     await hideUnrelatedOverlays(page)
     await capture(canvas, `web-${contract.locale}-canvas-guided-reloaded`)
 
-    await page.getByRole('button', { name: contract.help, exact: true }).click()
+    // Keyboard help lives in the account menu now that the sidebar has no footer.
+    await page.getByTestId('user-menu-trigger').click()
+    await page.getByRole('button', { name: contract.help }).click()
     const shortcuts = page.getByRole('dialog', { name: contract.shortcuts })
     await expect(shortcuts.getByText(contract.shortcutHome, { exact: true })).toBeVisible()
     await expect(shortcuts.getByText(contract.shortcutStudio, { exact: true })).toBeVisible()

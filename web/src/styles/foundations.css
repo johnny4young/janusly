@@ -138,8 +138,8 @@
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
   --we-border: var(--we-line);
-  --we-grid: color-mix(in srgb, var(--we-primary) 8%, transparent);
-  --we-grid-strong: color-mix(in srgb, var(--we-primary) 16%, transparent);
+  --we-grid-strong: color-mix(in srgb, var(--we-ink) 14%, var(--we-line-strong));
+  --we-edge: color-mix(in srgb, var(--we-ink) 22%, var(--we-line-strong));
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
   --we-text-1: var(--color-we-ink);
@@ -260,8 +260,8 @@
   --we-surface-node-summary: color-mix(in srgb, var(--we-surface) 72%, transparent);
   --we-line: var(--color-we-line);
   --we-line-strong: var(--color-we-line-strong);
-  --we-grid: color-mix(in srgb, #ffffff 4%, transparent);
-  --we-grid-strong: color-mix(in srgb, #ffffff 8%, transparent);
+  --we-grid-strong: color-mix(in srgb, #ffffff 18%, transparent);
+  --we-edge: color-mix(in srgb, #ffffff 34%, transparent);
   --we-ink: var(--color-we-ink);
   --we-ink-soft: var(--color-we-ink-soft);
   --we-text-1: var(--color-we-ink);
@@ -335,18 +335,10 @@ a { color: var(--we-primary-text); }
 .app-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 56px 1fr;
+  grid-template-rows: 54px 1fr;
   height: 100vh;
   overflow: hidden;
-  background:
-    linear-gradient(90deg, var(--we-grid) 1px, transparent 1px),
-    linear-gradient(0deg, var(--we-grid) 1px, transparent 1px),
-    var(--we-bg);
-  background-size: 48px 48px;
-}
-
-.app-shell--with-status {
-  grid-template-rows: minmax(56px, auto) 1fr 32px;
+  background: var(--we-bg);
 }
 
 .mobile-nav-bar,
@@ -372,10 +364,9 @@ a { color: var(--we-primary-text); }
   --we-surface-hover: var(--we-navy-raised-2);
   --we-primary-text: var(--we-on-navy-link);
   display: grid;
-  grid-template-columns: minmax(0, auto) 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
-  border-bottom: 1px solid var(--we-navy-line);
   background: var(--we-navy-gradient);
   color: var(--we-on-navy);
   padding: 0 16px;
@@ -429,12 +420,16 @@ a { color: var(--we-primary-text); }
   max-width: 220px;
 }
 
-/* The section a run's page belongs to: it leads back to that list. */
+/* An earlier crumb leads back to its list; only the last one is bold. */
 .top-bar-breadcrumb__link {
-  color: var(--we-ink);
-  font-weight: 600;
+  color: var(--we-muted);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 500;
   min-height: 24px;
 }
+
+.top-bar-breadcrumb__link:hover { color: var(--we-ink); text-decoration: underline; }
 
 .top-bar-env {
   display: inline-flex;
@@ -458,97 +453,56 @@ a { color: var(--we-primary-text); }
   border: 1px solid var(--we-danger-border-30);
 }
 
-.top-bar-pill-group {
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--we-line);
-  border-radius: var(--we-radius-pill);
-  background: var(--we-surface);
-  overflow: visible;
-}
-
-.top-bar-pill-group:empty { display: none; }
-
-.top-bar-pill-group > * + * {
-  border-left: 1px solid var(--we-line);
-}
-
-.top-bar-cta {
-  display: inline-flex;
+/* Decisions waiting on the viewer: the bar's one amber fill. */
+.top-bar-needs-you {
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--we-radius-pill);
-  border: 0;
-  background: linear-gradient(135deg, var(--we-primary), var(--we-primary-strong));
-  color: var(--we-brand-glyph);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 6px 14px -6px var(--we-primary-shadow);
-  transition: filter 120ms ease, transform 120ms ease;
-}
-
-.top-bar-cta:hover { filter: brightness(1.05); }
-.top-bar-cta:active { transform: translateY(1px); }
-
-/* Attention (1–N open DLQ, no active blocker): amber soft — "there's work",
-   without the emotional weight of a permanent red. */
-.top-bar-cta--attention {
   background: var(--we-warning);
-  color: var(--we-on-warning);
   border: 1px solid var(--we-warning);
-  box-shadow: none;
-  padding: 5px 11px;
+  border-radius: var(--we-radius-pill);
+  color: var(--we-on-warning);
+  display: inline-flex;
+  font-size: 11.5px;
   font-weight: 700;
+  height: 24px;
+  padding: 0 10px;
+  white-space: nowrap;
 }
 
-/* Blocked (a run paused on a human gate right now): the one condition that
-   earns the strongest red. */
-.top-bar-cta--blocked {
-  background: var(--we-danger-solid);
-  box-shadow: 0 6px 14px -6px color-mix(in srgb, var(--we-danger) 55%, transparent);
-}
+.top-bar-needs-you:hover { filter: brightness(1.06); }
 
-.top-bar-cta--clear {
-  background: var(--we-surface);
-  color: var(--we-on-navy-soft);
-  border: 1px solid var(--we-line-strong);
-  box-shadow: none;
-  padding: 5px 11px;
-  font-weight: 600;
-}
-
-.top-bar-cta--clear svg { color: var(--we-on-navy-success); }
-
-.top-bar-cta--clear:hover {
-  background: var(--we-surface-muted);
-  filter: none;
+.top-bar-needs-you:focus-visible {
+  outline: 2px solid var(--we-on-navy-link);
+  outline-offset: 2px;
 }
 
 .top-bar-cmdk {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--we-line);
-  background: var(--we-surface-muted);
-  color: var(--we-muted);
-  font-size: 12px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--we-line-strong);
+  background: transparent;
+  color: var(--we-ink);
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
 }
+
+/* The board's pill carries no icon; phones show only the icon. */
+.top-bar-cmdk > svg { display: none; }
 
 .top-bar-cmdk:hover { border-color: var(--we-on-navy-link); color: var(--we-on-navy); }
 
 .top-bar-cmdk kbd {
   font-family: var(--font-mono);
   font-size: 10px;
-  background: var(--we-surface);
-  border: 1px solid var(--we-line);
+  background: color-mix(in srgb, var(--we-on-navy) 14%, transparent);
+  border: 1px solid var(--we-line-strong);
   border-radius: 4px;
   padding: 1px 5px;
-  color: var(--we-ink-soft);
+  color: var(--we-on-navy);
 }
 
 .brand-mark-lockup {
@@ -565,6 +519,12 @@ a { color: var(--we-primary-text); }
   color: var(--we-navy);
 }
 
+.user-menu__trigger-role {
+  color: var(--we-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .brand-mark-word {
   font-family: var(--font-sans);
   font-weight: 800;
@@ -572,82 +532,12 @@ a { color: var(--we-primary-text); }
   color: var(--we-ink);
 }
 
-/* Bottom status bar — third row of `.app-shell--with-status`. */
-.bottom-status-bar {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 16px;
-  padding: 0 16px;
-  border-top: 1px solid var(--we-line);
-  background: var(--we-surface-overlay);
-  backdrop-filter: blur(10px);
-  font-size: 11px;
-  color: var(--we-muted);
-  font-family: var(--font-mono);
-}
-
-.bottom-status-bar__group {
-  display: inline-flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.bottom-status-bar__group--right { justify-self: end; }
-
-.bottom-status-bar__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-  padding: 0;
-  text-decoration: none;
-}
-
-.bottom-status-bar__item:hover { color: var(--we-primary-text); }
-
-.bottom-status-bar__item--live { color: var(--we-success-text); }
-
-.bottom-status-bar__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--we-radius-pill);
-  background: var(--we-faint);
-}
-
-.bottom-status-bar__item--live .bottom-status-bar__dot {
-  background: var(--we-success);
-  animation: we-pulse 1s ease-in-out infinite;
-}
-
-.bottom-status-bar__sep { color: var(--we-line-strong); }
-
-.bottom-status-bar__item svg { width: 12px; height: 12px; }
-
-.bottom-status-bar__item kbd {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  background: var(--we-surface);
-  border: 1px solid var(--we-line);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--we-ink-soft);
-}
-
 .workspace-grid {
   display: grid;
-  grid-template-columns: 300px minmax(460px, 1fr) 420px;
+  grid-template-columns: 208px minmax(460px, 1fr) 420px;
   min-width: 0;
   width: 100%;
   min-height: 0;
-}
-
-.workspace-grid--authoring {
-  grid-template-columns: 300px minmax(480px, 1fr) minmax(320px, 360px);
 }
 
 /* When the right panel is hidden (Recovery Center / home tab), the main
@@ -656,20 +546,12 @@ a { color: var(--we-primary-text); }
    screen. The mobile breakpoint at 760px overrides this back to a single
    column so the Recovery Center doesn't fight the sidebar for horizontal space. */
 .workspace-grid--no-panel {
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 208px 1fr;
 }
 
-/* Sidebar collapsed to icon-only rail (56px). Toggled via the footer
-   button on `.builder-sidebar`; BuilderSidebar mirrors the state onto
-   `html[data-sidebar-collapsed]` so the outer grid column can shrink too. */
-html[data-sidebar-collapsed="true"] .workspace-grid {
-  grid-template-columns: 56px minmax(460px, 1fr) 420px;
-}
-html[data-sidebar-collapsed="true"] .workspace-grid--authoring {
-  grid-template-columns: 56px minmax(480px, 1fr) minmax(320px, 360px);
-}
-html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
-  grid-template-columns: 56px 1fr;
+/* The Builder has no sidebar: the canvas takes the full width beside its panel. */
+.workspace-grid--no-sidebar {
+  grid-template-columns: minmax(480px, 1fr) minmax(340px, 400px);
 }
 
 /* Contextual main slot. When the workspace renders an admin / read-only
@@ -702,17 +584,10 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
   width: 100%;
 }
 
-/* A roster beside a detail with a five-column table (Agents & access). */
-.workspace-main > [data-layout="contextual"][data-width="wide"] {
+/* Pages that use the whole width: Settings (a roster beside a five-column
+   table on Agents & access) and a run's page. */
+.workspace-main > [data-layout="contextual"][data-page] {
   max-width: 1680px;
-}
-
-/* A run's page sits on the plain page color, without the shell's grid. */
-.workspace-main:has(> [data-layout="contextual"][data-page="run"]) {
-  background: var(--we-bg);
-}
-
-.workspace-main > [data-layout="contextual"][data-page="run"] {
   padding: 24px;
 }
 
@@ -787,7 +662,7 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
    minimal padding so the content owns the viewport edge to edge. */
 @media (max-width: 760px) {
   .workspace-main > [data-layout="contextual"],
-  .workspace-main > [data-layout="contextual"][data-page="run"],
+  .workspace-main > [data-layout="contextual"][data-page],
   .workspace-main > .workspace-area-loading {
     padding: 16px;
   }
@@ -826,7 +701,6 @@ html[data-sidebar-collapsed="true"] .workspace-grid--no-panel {
    Reusable structural shells used by sidebar sections, panel stacks, cards,
    list rows, and common alignment helpers.
    ========================================================================== */
-.builder-sidebar,
 .panel-stack {
   display: flex;
   flex-direction: column;
@@ -1051,8 +925,9 @@ pre.we-machine-text { padding: 10px 12px; }
   display: none;
 }
 
+/* Never display: none, since React Flow measures handles to draw the run's paths. */
 .canvas-frame[data-mode="observe"] .workflow-handle {
-  display: none;
+  pointer-events: none;
 }
 
 .canvas-frame[data-mode="observe"] .react-flow__node {

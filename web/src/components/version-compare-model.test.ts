@@ -48,7 +48,7 @@ describe('buildVersionCompare', () => {
     const graph = buildVersionCompare(before, after)
     const position = (id: string) => graph.nodes.find(node => node.id === id)!.position
     expect(position('fresh')).toEqual({ x: 0, y: 400 })
-    expect(position('old')).toEqual({ x: 260, y: 400 })
+    expect(position('old')).toEqual({ x: 240, y: 400 })
   })
 
   it('carries before and after JSON only for the sides that exist', () => {

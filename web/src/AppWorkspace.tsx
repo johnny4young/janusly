@@ -6,25 +6,18 @@ import type {
   OnEdgesChange,
   OnNodesChange,
 } from '@xyflow/react'
-import {
-  Activity,
-  ChevronRight,
-  PlayCircle,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-} from 'lucide-react'
+import { ChevronRight, Search } from 'lucide-react'
 import { Layout } from './Layout'
 import { BrandMark } from './components/BrandMark'
 import { BudgetBlockedBanner } from './components/BudgetBlockedBanner'
-import { BuilderSidebar } from './components/BuilderSidebar'
+import { BuilderTopBar } from './components/BuilderTopBar'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { useRouteOpsSection } from './components/operations-section-bus'
 import { PanelErrorFallback } from './components/PanelErrorFallback'
-import { UserMenu } from './components/UserMenu'
+import { ShellSidebar } from './components/ShellSidebar'
+import { UserMenu, type OperatorStatus } from './components/UserMenu'
 import { WorkspaceArea, WorkspaceAreaLoading } from './components/WorkspaceArea'
-import { WorkflowHealthBadge } from './components/WorkflowHealthBadge'
-import { WorkflowReadinessBadge } from './components/WorkflowReadinessBadge'
+import { needsYouCount as countOf, useNeedsYou } from './hooks/useNeedsYou'
 import type { CommandPaletteProps } from './components/CommandPalette'
 import type { RecoveryCenterPanelProps } from './components/RecoveryCenterPanel'
 import type { RightPanelProps } from './components/RightPanel'
@@ -46,8 +39,9 @@ import {
   workspaceSectionForTab,
 } from './workspace-locations'
 import { DOCS_URL } from './docs-link'
+import { canOpenTab } from './tab-permissions'
 import { useT } from './i18n'
-import { readBuildId } from './lib/build-id'
+import type { StreamStatus } from './lib/stream-status'
 
 const CanvasWorkspace = lazy(() => import('./components/CanvasWorkspace').then((module) => ({
   default: module.CanvasWorkspace,
@@ -61,10 +55,6 @@ const RecoveryCenterPanel = lazy(() => import('./components/RecoveryCenterPanel'
 const RightPanel = lazy(() => import('./components/RightPanel').then((module) => ({
   default: module.RightPanel,
 })))
-// Ships with the panel beside it, so the top bar adds no chunk or eager code.
-const WorkspaceSectionNav = lazy(() => import('./components/RightPanel').then((module) => ({
-  default: module.WorkspaceSectionNav,
-})))
 const RunInputDialog = lazy(() => import('./components/RunInputDialog').then((module) => ({
   default: module.RunInputDialog,
 })))
@@ -74,13 +64,14 @@ const CommandPalette = lazy(() => import('./components/CommandPalette').then((mo
 const SnippetInsertMenu = lazy(() => import('./components/SnippetInsertMenu').then((module) => ({
   default: module.SnippetInsertMenu,
 })))
+const HomeWorkingNow = lazy(() => import('./components/recovery-center/HomeWorkingNow').then((module) => ({
+  default: module.HomeWorkingNow,
+})))
 const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then((module) => ({
   default: module.ShortcutsModal,
 })))
 
 type WorkspaceEnvironment = 'sandbox' | 'production'
-type RecoveryPosture = 'blocked' | 'attention' | 'clear'
-export type StreamStatus = 'idle' | 'connecting' | 'connected' | 'closed' | 'error'
 
 type CanvasModel = {
   activated: boolean
@@ -105,11 +96,8 @@ type HeaderModel = {
   workflowSaved: boolean
   workflowId: string
   workflowVersion: number | null
-  workflowRunsCount: number
   aiHealth: AiHealth | null
   streamStatus: StreamStatus
-  recoveryPosture: RecoveryPosture
-  recoveryBlockerCount: number
   openRecoveryCount: number
   activeRunCount: number
 }
@@ -133,7 +121,6 @@ type AppWorkspaceProps = {
   onStart: () => unknown
   onOpenTab: (tab: ActiveTab) => void
   onOpenHelp: () => void
-  onOpenRecovery: () => void
   onRecoverRunNode: (runId: string, nodeId: string) => void
   /** Leaves an open run's page for the Activity list. */
   onCloseRun: () => void
@@ -159,16 +146,17 @@ function WorkspaceContent(props: AppWorkspaceProps) {
   const section = workspaceSectionForTab(activeTab)
   const destinationLabel = t(destination.labelKey)
   const settingsPane = useRouteOpsSection()
-  const sectionLabel = activeTab === 'operations' && settingsPane && settingsPane !== 'overview'
+  const sectionLabel = activeTab === 'operations' && settingsPane
     ? t(`operations.section.${settingsPane}.label`)
     : section ? t(section.labelKey) : null
-  const environmentLabel = header.environment === 'production'
-    ? t('topbar.env.production')
-    : t('topbar.env.sandbox')
-  const canWriteWorkflows = permissions.includes('workflows.write')
-  const canReadRecovery = permissions.includes('recovery.read')
-  const canReadDlq = permissions.includes('dlq.read')
-  const canReadRuns = permissions.includes('runs.read')
+  // The count leads to Home, so only a viewer who can open Home reads it; the Builder shows no count.
+  const needsYou = useNeedsYou(!authoringMode && canOpenTab('home', permissions))
+  const needsYouCount = countOf(needsYou)
+  const operator: OperatorStatus = {
+    stream: header.streamStatus,
+    dlq: permissions.includes('dlq.read') ? header.openRecoveryCount : null,
+    activeRuns: permissions.includes('runs.read') ? header.activeRunCount : null,
+  }
   // An open run on Activity is a page of its own, named last in the breadcrumb.
   const runPage = activeTab === 'runs' && observedRun ? observedRun : null
 
@@ -198,7 +186,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           fallback={({ reset }) => <PanelErrorFallback onRetry={reset} />}
         >
           <Suspense fallback={<WorkspaceAreaLoading />}>
-            <RecoveryCenterPanel {...home} />
+            <RecoveryCenterPanel {...home} needsYou={needsYou} />
           </Suspense>
         </ErrorBoundary>
       )
@@ -230,6 +218,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 validationIssues={props.rightPanel.authoring.validationIssues}
                 readiness={props.rightPanel.authoring.readinessResult}
                 aiReviewIssues={props.rightPanel.authoring.aiReviewIssues}
+                tools={props.rightPanel.catalog.tools}
               />
             </Suspense>
           </div>
@@ -245,13 +234,13 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 onRecoverNode={(nodeId) => props.onRecoverRunNode(observedRun.id, nodeId)}
                 permissions={permissions}
                 execution={props.rightPanel.execution}
+                tools={props.rightPanel.catalog.tools}
               />
             </Suspense>
           ) : (
             <div
               data-layout="contextual"
-              data-width={(activeTab === 'operations' && settingsPane === 'agents') || runPage ? 'wide' : undefined}
-              data-page={runPage ? 'run' : undefined}
+              data-page={runPage ? 'run' : destination.id === 'settings' ? 'settings' : undefined}
             >
               {rightPanelElement}
             </div>
@@ -280,28 +269,41 @@ function WorkspaceContent(props: AppWorkspaceProps) {
 
   const workspace = (
     <Layout
-      authoring={authoringMode}
-      header={
+      header={authoringMode ? (
+        <BuilderTopBar
+          activeTab={activeTab}
+          permissions={permissions}
+          workflowName={header.workflowName}
+          workflowId={header.workflowId}
+          workflowSaved={header.workflowSaved}
+          workflowVersion={header.workflowVersion}
+          environment={header.environment}
+          aiHealth={header.aiHealth}
+          docsUrl={DOCS_URL}
+          operator={operator}
+          onWorkflowNameChange={props.onWorkflowNameChange}
+          onValidate={props.onValidate}
+          onSave={props.onSave}
+          onStart={props.onStart}
+          onOpenTab={props.onOpenTab}
+          onOpenHelp={props.onOpenHelp}
+          onReadinessResult={props.onReadinessResult}
+        />
+      ) : (
         <>
           <div className="top-bar-left">
-            <BrandMark size={32} />
+            <BrandMark size={30} />
             <nav className="top-bar-breadcrumb" aria-label={t('layout.workflowStatus')}>
-              <span>{header.organizationLabel}</span>
-              <ChevronRight size={12} aria-hidden="true" />
-              {authoringMode ? (
-                <input
-                  className="top-bar-workflow-name"
-                  value={header.workflowName}
-                  onChange={(event) => props.onWorkflowNameChange(event.target.value)}
-                  aria-label={t('sidebar.field.name')}
-                  disabled={!canWriteWorkflows}
-                  data-testid="top-bar-workflow-name"
-                />
-              ) : <b>{destinationLabel}</b>}
-              {authoringMode && header.workflowVersion !== null && (
-                <span data-testid="top-bar-workflow-version">v{header.workflowVersion}</span>
+              {activeTab === 'home' && (
+                <>
+                  <span>{header.organizationLabel}</span>
+                  <ChevronRight size={12} aria-hidden="true" />
+                </>
               )}
-              {!authoringMode && activeTab !== 'home' && sectionLabel && sectionLabel !== destinationLabel && (
+              {activeTab === 'home' || !sectionLabel || sectionLabel === destinationLabel
+                ? <b aria-current={runPage ? undefined : 'page'}>{destinationLabel}</b>
+                : <span>{destinationLabel}</span>}
+              {activeTab !== 'home' && sectionLabel && sectionLabel !== destinationLabel && (
                 <>
                   <ChevronRight size={12} aria-hidden="true" />
                   {runPage ? (
@@ -313,7 +315,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                     >
                       {sectionLabel}
                     </button>
-                  ) : <b data-testid="workspace-breadcrumb-section">{sectionLabel}</b>}
+                  ) : <b aria-current="page" data-testid="workspace-breadcrumb-section">{sectionLabel}</b>}
                 </>
               )}
               {runPage && (
@@ -322,66 +324,19 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                   <b aria-current="page" title={runPage.id} data-testid="workspace-breadcrumb-run">{runPage.id.slice(0, 8)}</b>
                 </>
               )}
-              {authoringMode && (
-                <span className={`top-bar-env top-bar-env--${header.environment}`}>
-                  {environmentLabel}
-                </span>
-              )}
             </nav>
           </div>
-          {authoringMode && (
-            <ErrorBoundary resetKey={activeTab} logTag="top-bar:sections" fallback={null}>
-              <Suspense fallback={null}>
-                <WorkspaceSectionNav activeTab={activeTab} permissions={permissions} onOpenTab={props.onOpenTab} />
-              </Suspense>
-            </ErrorBoundary>
-          )}
           <div className="top-bar-right">
-            <div className="top-bar-pill-group">
-              {activeTab === 'inspector' && canWriteWorkflows && (
-                <WorkflowReadinessBadge
-                  onOpenProblems={() => document
-                    .querySelector<HTMLButtonElement>('[data-shortcut="authoring-problems"]')
-                    ?.click()}
-                  onResult={props.onReadinessResult}
-                />
-              )}
-              {authoringMode && permissions.includes('workflows.read') && (
-                <WorkflowHealthBadge workflowId={header.workflowSaved ? header.workflowId : undefined} />
-              )}
-            </div>
-            {canReadRecovery && (
+            {/* Home leads with the same count, so the chip only shows elsewhere. */}
+            {activeTab !== 'home' && needsYouCount !== null && needsYouCount > 0 && (
               <button
                 type="button"
-                className={`top-bar-cta top-bar-cta--${header.recoveryPosture}`}
-                onClick={() => (
-                  header.recoveryPosture === 'clear'
-                    ? props.onOpenTab('home')
-                    : props.onOpenRecovery()
-                )}
-                aria-label={
-                  header.recoveryPosture === 'blocked'
-                    ? t('topbar.blockerAria', { count: header.recoveryBlockerCount })
-                    : header.recoveryPosture === 'attention'
-                      ? t('topbar.recoverAria', { count: header.openRecoveryCount })
-                      : t('topbar.allClearAria')
-                }
+                className="top-bar-needs-you"
+                onClick={() => props.onOpenTab('home')}
+                aria-label={t('topbar.needsYouAria', { count: needsYouCount })}
+                data-testid="top-bar-needs-you"
               >
-                {header.recoveryPosture === 'clear' ? (
-                  <>
-                    <ShieldCheck size={13} aria-hidden="true" />
-                    <span>{t('topbar.allClear')}</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldAlert size={13} aria-hidden="true" />
-                    <span>
-                      {header.recoveryPosture === 'blocked'
-                        ? t('topbar.blocker', { count: header.recoveryBlockerCount })
-                        : t('topbar.recover', { count: header.openRecoveryCount })}
-                    </span>
-                  </>
-                )}
+                {t('topbar.needsYou', { count: needsYouCount })}
               </button>
             )}
             <button
@@ -397,28 +352,31 @@ function WorkspaceContent(props: AppWorkspaceProps) {
             <UserMenu
               aiHealth={header.aiHealth}
               docsUrl={DOCS_URL}
+              operator={operator}
               onOpenTab={props.onOpenTab}
               onOpenShortcuts={props.onOpenHelp}
             />
           </div>
         </>
-      }
-      sidebar={
-        <BuilderSidebar
+      )}
+      sidebar={authoringMode ? null : (
+        <ShellSidebar
           activeTab={activeTab}
-          aiHealth={header.aiHealth}
-          streamStatus={header.streamStatus}
-          workflowEnv={header.environment}
-          workflowVersion={header.workflowVersion}
-          workflowRunsCount={header.workflowRunsCount}
           permissions={permissions}
-          onValidate={() => { void props.onValidate() }}
-          onSave={() => { void props.onSave() }}
+          needsYouCount={needsYouCount}
           onOpenTab={props.onOpenTab}
-          onOpenHelp={props.onOpenHelp}
-          onStart={() => { void props.onStart() }}
+          footer={activeTab === 'home' ? (
+            <Suspense fallback={null}>
+              <HomeWorkingNow
+                canReadAgents={permissions.includes('agents.read')}
+                activeRunCount={permissions.includes('runs.read') ? header.activeRunCount : null}
+                onOpenAgents={() => props.onOpenTab('multiAgent')}
+                onOpenRuns={() => props.onOpenTab('runs')}
+              />
+            </Suspense>
+          ) : null}
         />
-      }
+      )}
       main={workspaceMain}
       panel={workspacePanel}
       overlay={
@@ -438,81 +396,10 @@ function WorkspaceContent(props: AppWorkspaceProps) {
           )}
         </Suspense>
       }
-      statusBar={
-        <>
-          <div className="bottom-status-bar__group">
-            <span className={`bottom-status-bar__item ${header.streamStatus === 'connected' ? 'bottom-status-bar__item--live' : ''}`}>
-              <span className="bottom-status-bar__dot" />
-              <span>{t(streamStatusLabelKey(header.streamStatus))}</span>
-            </span>
-            {canReadDlq && (
-              <>
-                <span className="bottom-status-bar__sep" aria-hidden="true">|</span>
-                <span className="bottom-status-bar__item">
-                  <Activity size={12} aria-hidden="true" />
-                  <span>{t('statusBar.dlq', { dlq: header.openRecoveryCount })}</span>
-                </span>
-              </>
-            )}
-            {canReadRuns && (
-              <>
-                <span className="bottom-status-bar__sep" aria-hidden="true">|</span>
-                <span className="bottom-status-bar__item">
-                  <PlayCircle size={12} aria-hidden="true" />
-                  <span>{t('statusBar.activeRuns', { count: header.activeRunCount })}</span>
-                </span>
-              </>
-            )}
-          </div>
-          <div className="bottom-status-bar__group bottom-status-bar__group--right">
-            {DOCS_URL && (
-              <>
-                <a
-                  className="bottom-status-bar__item"
-                  href={DOCS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="status-bar-docs"
-                >
-                  {t('statusBar.docs')}
-                </a>
-                <span className="bottom-status-bar__sep" aria-hidden="true">|</span>
-              </>
-            )}
-            <span className="bottom-status-bar__item">
-              {header.organizationLabel} · build <span>{readBuildId()}</span>
-            </span>
-            <span className="bottom-status-bar__sep" aria-hidden="true">|</span>
-            <button
-              type="button"
-              className="bottom-status-bar__item bottom-status-bar__item--button"
-              onClick={props.onOpenHelp}
-              aria-label={t('statusBar.shortcuts')}
-            >
-              <kbd>?</kbd>
-              <span>{t('statusBar.shortcuts')}</span>
-            </button>
-          </div>
-        </>
-      }
     />
   )
 
   return workspace
-}
-
-/** Keep a resting stream distinct from a real transport outage. */
-export function streamStatusLabelKey(status: StreamStatus): string {
-  switch (status) {
-    case 'connected':
-      return 'statusBar.operatorOnline'
-    case 'connecting':
-      return 'statusBar.operatorConnecting'
-    case 'idle':
-      return 'statusBar.operatorIdle'
-    default:
-      return 'statusBar.operatorOffline'
-  }
 }
 
 // Memoized for the same reason as RightPanel: App re-renders on every store

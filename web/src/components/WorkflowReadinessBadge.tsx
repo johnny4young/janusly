@@ -16,9 +16,8 @@
  * cross-panel reactivity hook bumped on save / run / DLQ replay). Semantic
  * edits are debounced; canvas-only position changes do not trigger a request.
  *
- * Used in `App.tsx`'s header next to the workflow name. Self-contained —
- * no `react-flow` / `zustand` imports beyond `useWorkflowStore` for the
- * platform-version subscription.
+ * The Builder top bar runs the check and shows its summary under Workflow
+ * details; the canvas and Problems read the result it reports.
  */
 
 import { useEffect, useState } from 'react'
@@ -31,60 +30,62 @@ import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 
 const WORKFLOW_READINESS_TAGS = [PLATFORM_TAG, 'workflows', 'credentials', 'mcp'] as const
 
-export function WorkflowReadinessBadge({
-  onOpenProblems,
-  onResult,
-}: {
-  onOpenProblems: () => void
-  onResult?: (result: ReadinessResult | null) => void
-}) {
-  const { t } = useT()
-  // Select the canvas-to-JSON helper directly off the store rather than
-  // accepting it as a prop. App.tsx's destructuring of the whole store
-  // produces a fresh local binding on every re-render (which happens on
-  // every node drag, every polling tick), and a prop-based dependency
-  // would refetch readiness on every one of those. The selector path
-  // returns the stable function reference, so the effect below only refires
-  // for an explicit platform tick or serialized-workflow revision.
+export type WorkflowReadiness = {
+  result: ReadinessResult | null
+  loading: boolean
+  error: boolean
+}
+
+/** Runs the readiness check while `enabled` and reports each result, null while stale. */
+export function useWorkflowReadiness(
+  enabled: boolean,
+  onResult?: (result: ReadinessResult | null) => void,
+): WorkflowReadiness {
+  // Select the canvas-to-JSON helper directly off the store: it is a stable
+  // reference, so the effect only refires for a platform tick or a semantic
+  // workflow revision, never for a node drag or a polling tick.
   const getWorkflowJson = useWorkflowStore((state) => state.getWorkflowJson)
   const platformVersion = useInvalidationNonce(WORKFLOW_READINESS_TAGS)
   const workflowRevision = useWorkflowStore((state) => state.workflowRevision)
-  const [result, setResult] = useState<ReadinessResult | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [state, setState] = useState<WorkflowReadiness>({ result: null, loading: false, error: false })
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
-    setLoading(true)
-    setError(null)
-    setResult(null)
+    setState({ result: null, loading: true, error: false })
     onResult?.(null)
     // Semantic edits can arrive on every keystroke. Debounce the deterministic
-    // API check while still clearing stale findings immediately; canvas drags
-    // never increment `workflowRevision` and therefore never reach this path.
+    // API check while still clearing stale findings immediately.
     const timer = window.setTimeout(() => {
-      const workflow = getWorkflowJson()
-      api('/workflows/readiness', { method: 'POST', body: JSON.stringify({ workflow }) })
+      api('/workflows/readiness', { method: 'POST', body: JSON.stringify({ workflow: getWorkflowJson() }) })
         .then((payload) => {
           if (cancelled) return
           const next = payload as ReadinessResult
-          setResult(next)
+          setState({ result: next, loading: false, error: false })
           onResult?.(next)
-          setLoading(false)
         })
-        .catch((err) => {
+        .catch(() => {
           if (cancelled) return
-          setError(err instanceof Error ? err.message : t('badges.readiness.unavailable'))
+          setState({ result: null, loading: false, error: true })
           onResult?.(null)
-          setLoading(false)
         })
     }, 180)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [getWorkflowJson, onResult, platformVersion, t, workflowRevision])
+  }, [enabled, getWorkflowJson, onResult, platformVersion, workflowRevision])
 
+  return state
+}
+
+/** The readiness summary; it opens the canonical authoring Problems scope. */
+export function ReadinessSummary({ readiness, onOpenProblems }: {
+  readiness: WorkflowReadiness
+  onOpenProblems: () => void
+}) {
+  const { t } = useT()
+  const { result, loading, error } = readiness
   if (error) {
     return <span className="we-readiness-badge we-readiness-badge--error">{t('badges.readiness.unavailable')}</span>
   }
@@ -114,6 +115,7 @@ export function WorkflowReadinessBadge({
         className="we-readiness-badge__summary"
         onClick={onOpenProblems}
         aria-label={t('badges.readiness.aria', { summary: summaryLabel })}
+        data-testid="workflow-readiness-summary"
       >
         <Icon size={14} aria-hidden="true" />
         <span>{summaryLabel}</span>

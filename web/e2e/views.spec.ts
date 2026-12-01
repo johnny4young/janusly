@@ -1,4 +1,4 @@
-import { addCanvasStep, openWorkflowAiAction, openWorkspaceSection } from './_helpers/workspace-navigation'
+import { addCanvasStep, openWorkflowAiAction, openWorkspaceDestination, openWorkspaceSection } from './_helpers/workspace-navigation'
 import { expect, test, type Page } from '@playwright/test'
 
 function installConsoleErrorGuards(page: Page) {
@@ -11,7 +11,7 @@ function installConsoleErrorGuards(page: Page) {
 }
 
 const views = [
-  { destination: 'Home', selector: '.we-home-header .section-kicker', text: 'Home' },
+  { destination: 'Home', selector: '.we-home-header', text: 'Ask Janusly' },
   { destination: 'Workflows', section: 'Build', text: 'Describe the outcome. Janusly builds the flow.', ai: true },
   { destination: 'Workflows', section: 'All workflows', heading: 'Flows' },
   { destination: 'Workflows', section: 'Build', heading: 'Build' },
@@ -33,10 +33,7 @@ test('workspace views can be opened independently', async ({ page }) => {
     } else if (view.section) {
       await openWorkspaceSection(page, view.destination, view.section)
     } else {
-      await page.locator('.builder-sidebar').getByRole('button', {
-        name: view.destination,
-        exact: true,
-      }).click()
+      await openWorkspaceDestination(page, view.destination, true)
     }
 
     if (view.heading) {

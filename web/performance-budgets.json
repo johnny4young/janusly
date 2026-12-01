@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 709.4,
+  "artifactGzipKiB": 726.5,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 657.8
+    "maxGzipKiB": 674.0
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -37,7 +37,7 @@
       "assets": [
         "workflow-workspace.js"
       ],
-      "maxGzipKiB": 16.4
+      "maxGzipKiB": 16.6
     },
     "eagerCss": {
       "label": "Eager stylesheet",
@@ -49,11 +49,11 @@
   },
   "routeBudgets": {
     "home": {
-      "maxTransferredKiB": 272,
+      "maxTransferredKiB": 302,
       "maxLongTaskMs": 500
     },
     "homeEs": {
-      "maxTransferredKiB": 277,
+      "maxTransferredKiB": 308,
       "maxLongTaskMs": 500
     },
     "workflowBuilder": {
@@ -73,7 +73,7 @@
       "maxLongTaskMs": 200
     },
     "localeSwitch": {
-      "maxTransferredKiB": 56,
+      "maxTransferredKiB": 59,
       "maxLongTaskMs": 200
     }
   },
@@ -88,8 +88,8 @@
     "AiGuidanceSettingsPanel.js": 1.31,
     "AlertPoliciesPanel.css": 0.39,
     "AlertPoliciesPanel.js": 4.24,
-    "app-workspace.css": 2.85,
-    "app-workspace.js": 93.82,
+    "app-workspace.css": 3.78,
+    "app-workspace.js": 104.52,
     "AuditLogPanel.css": 0.43,
     "AuditLogPanel.js": 1.64,
     "authoring-contract.js": 1.9,
@@ -104,9 +104,9 @@
     "BudgetSettingsPanel.js": 3.27,
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
-    "catalog-en.js": 47,
-    "catalog-es.js": 52.29,
-    "CommandPalette.js": 6.11,
+    "catalog-en.js": 52.5,
+    "catalog-es.js": 58.27,
+    "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
     "ExperimentsPanel.css": 1.05,
@@ -115,13 +115,17 @@
     "ExternalRuntimePanel.js": 2.54,
     "FailureClustersCard.css": 0.61,
     "FailureClustersCard.js": 2.82,
+    "HomeDecisionDetail.css": 1.72,
+    "HomeDecisionDetail.js": 5.48,
     "HomeInsights.css": 3.13,
     "HomeInsights.js": 7.57,
+    "HomeWorkingNow.js": 0.88,
     "icons-vendor.js": 6.17,
     "index.css": 25.44,
     "index.js": 0.82,
     "json-envelope-equality.js": 0.43,
     "lazy-ui.js": 0.99,
+    "LoadOlderEvents.js": 1.0,
     "McpConnectionsPanel.js": 3.07,
     "MembersPanel.css": 0.48,
     "MembersPanel.js": 3.38,
@@ -129,10 +133,10 @@
     "MemoryGovernancePanel.js": 0.83,
     "MultiAgentTimeline.css": 1.06,
     "MultiAgentTimeline.js": 1.78,
-    "OperationsPage.css": 1.36,
-    "OperationsPage.js": 6.56,
+    "OperationsPage.css": 0.47,
+    "OperationsPage.js": 5.15,
     "PermissionGrantsPanel.css": 0.88,
-    "PermissionGrantsPanel.js": 3.2,
+    "PermissionGrantsPanel.js": 3.56,
     "PlaybookMatchCard.js": 0.95,
     "PlaybookPromotionCard.js": 1.25,
     "PublishRequestDetail.js": 3.43,
@@ -154,17 +158,23 @@
     "ReplayCampaignsCard.js": 2.28,
     "RollbackConfirmDialog.js": 1.43,
     "rolldown-runtime.js": 0.41,
+    "RunActorLanes.css": 1.71,
+    "RunActorLanes.js": 5.76,
     "RunExplainChat.css": 0.74,
     "RunExplainChat.js": 4.86,
     "RunInputDialog.js": 3.26,
     "RunsPanel.css": 3.76,
     "RunsPanel.js": 26.51,
+    "RunStepsTable.css": 0.79,
+    "RunStepsTable.js": 1.46,
     "RunWorkspace.css": 0.77,
     "RunWorkspace.js": 2.43,
     "ScheduleHistoryPanel.css": 0.71,
     "ScheduleHistoryPanel.js": 1.96,
     "schemas.js": 17.88,
     "ScimDirectorySettingsPanel.js": 2.41,
+    "SettingsSectionBar.css": 0.5,
+    "SettingsSectionBar.js": 0.72,
     "ShortcutsModal.css": 0.74,
     "ShortcutsModal.js": 1.07,
     "SlackInteractionsPanel.css": 0.46,
@@ -175,6 +185,8 @@
     "supabase-runtime.js": 21.13,
     "ToolInputFields.js": 1.51,
     "UpstreamHealthPanel.js": 2.39,
+    "useToolApprovalRead.css": 0.2,
+    "useToolApprovalRead.js": 1.14,
     "VersionHistoryPanel.css": 0.79,
     "VersionHistoryPanel.js": 3.11,
     "VitalSignsStrip.css": 0.94,
@@ -190,11 +202,6 @@
     "WorkflowRolloutPanel.css": 0.4,
     "WorkflowRolloutPanel.js": 2.9,
     "WorkflowSloPanel.js": 1.22,
-    "WorkflowStatusPageCard.js": 1.19,
-    "RunActorLanes.js": 5.76,
-    "RunActorLanes.css": 1.71,
-    "RunStepsTable.js": 1.46,
-    "RunStepsTable.css": 0.79,
-    "LoadOlderEvents.js": 1.0
+    "WorkflowStatusPageCard.js": 1.19
   }
 }

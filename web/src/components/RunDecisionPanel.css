@@ -164,24 +164,6 @@
   font-weight: 600;
 }
 
-.we-run-decision__call {
-  border: 1px solid var(--we-navy-line-strong);
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.6;
-  margin: 0;
-  overflow-x: auto;
-  padding: 12px 14px;
-  white-space: pre;
-}
-
-.we-run-decision__mask {
-  background: var(--we-navy-raised);
-  border-radius: 4px;
-  color: var(--we-on-navy-muted);
-  padding: 1px 5px;
-}
-
 .we-run-decision__lease {
   border: 1px solid var(--we-line);
   border-radius: 10px;

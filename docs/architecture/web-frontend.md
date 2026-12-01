@@ -115,7 +115,30 @@ panel's unsaved-work guard (`useOpenVersion`); "Compare any two" picks two chips
 the draft included, and opens `VersionCanvasCompare`. A failed read hides the
 ribbon; Version History reports it. The canvas places a footer through
 `WorkflowCanvas`'s `footer` slot, which lifts React Flow's bottom controls by the
-footer's height.
+footer's height. Chips name people by their short name ("Ana R."), keeping the full
+name in the tooltip and for screen readers.
+
+Each step on the canvas (`WorkflowStepNode`) shows what it does, its title, the exact
+call in mono and who last changed it. `lib/step-anatomy.ts` reads the class from the
+step's type and config: a tool step is Reads or Writes from the tool catalog's
+`writeSide` (neutral until the catalog loads), an HTTP step from its method, an MCP
+step always writes, an agent reads only unless `allowWriteTools`, and a step every
+path reaches only on error reads On error. A step whose tool the organization's
+`tools.approvalRequired` lists carries "needs approval". `lib/node-authorship.ts`
+credits each step to the oldest version of the unbroken run, ending at the canvas
+version, in which its type, label and config were what they are now (position is not
+a change); `useStepAuthors` reads up to four pages of history and leaves a step
+unattributed rather than credit the oldest version read. A step edited on the canvas
+reads as the viewer's draft. Both reach the nodes through `CanvasStepFactsContext`, so
+the projections stay locale- and catalog-free.
+
+The flow runs left to right. `layoutSteps` places a step without a stored position in
+its longest-path column, level with its first placed parent; a step reached only by a
+downward path (on error, or a branch's "no", read by `routesDown`) sits under its
+parent, and both leave through the bottom anchor. A path that only tests its own
+step's `output.result` is labelled yes or no; other conditions keep their expression.
+In observe mode the handles stay laid out but hidden: React Flow measures them to draw
+the paths.
 
 The authoring controller and source Apply lose ownership on the first identity,
 organization, canvas, navigation or grant change, even if the store returns to
@@ -226,10 +249,8 @@ defined there and are passed to `contractApi` as its `guard` option (see
 reader, `src/lib/org-config-model.ts`. AI Studio and the Inspector load
 lazily like every other tab panel: `src/components/panel-loaders.ts` holds one
 dynamic importer per tab, `RightPanel` builds its `lazy()` components from
-them, and `WorkspaceSectionNav` reuses those importers on hover/focus. On the
-canvas tabs `AppWorkspace` renders that navigation in the top bar, lazily from
-the `RightPanel` chunk, and `RightPanel` omits it; every other tab keeps it as
-the panel's header row. The
+them, and `WorkspaceSectionNav` reuses those importers on hover/focus. It is
+the panel's header row on every tab except the canvas tabs. The
 `authoring-workspace` group also contains shared dependencies, so its code can
 load before an authoring panel mounts. `lazy()` defers mounting, not necessarily
 transfer; a second destination-level preload effect is unnecessary. First-open
@@ -269,6 +290,28 @@ own component styles. Action menus use `Menu` (`components/ui/Menu.tsx`): arrow
 keys, Home/End and optional single-key shortcuts move or select, Escape and Tab
 close and return focus to the trigger, and fixed positioning keeps the menu
 visible inside tables that scroll.
+
+## Shell chrome
+
+`ShellSidebar` lists only the four destinations with their ⌘1–⌘4 shortcuts; Home
+shows the number of decisions waiting on the viewer (`GET /v1/needs-you`, read once
+by `useNeedsYou` for viewers who can open Home and shared with Home's inbox) in
+place of its shortcut, and away from Home the top bar repeats it as the amber
+"N need you" chip that opens Home. On Home the sidebar pins a Working now card:
+agent clients that called in the last day (last call, or read-only when no granted
+capability writes; `agents.read`) and the active run count (`runs.read`). Recovery is
+reached from Activity's Recover section. There is no status bar: the operator
+stream, open dead letters and active runs sit in the account menu's footer, and
+`/` opens Quick jump.
+
+The Builder (`inspector`, `ai-studio`) has no sidebar and uses the full width.
+`BuilderTopBar` shows `Workflows › name`, a chip for what the canvas holds
+(`v4`, `Draft · v4`, `+ N proposed changes` while a proposal is drawn) and the
+actions Validate, Test draft (`POST /runs/draft-test`, validation mode, so
+writes are skipped), Save as vN and Run. Save names one past the newest saved
+version the store knows (`newestSavedVersion`, fed by open, save and the version
+ribbon's read). Readiness, the workflow score, sandbox/production mode and the AI mode live under Workflow details; the
+readiness check keeps running from the bar and feeds the canvas and Problems.
 
 ## Routing
 
@@ -447,16 +490,20 @@ remains the standalone route.
 
 The eager shell owns the core locale catalog. Non-home main and authoring-panel
 slots own a `WorkspaceArea`: the workspace namespace and lazy route chunk load
-behind an accessible, height-preserving skeleton while the sidebar, top bar and
-status bar remain interactive. The same local boundary contains a rejected
+behind an accessible, height-preserving skeleton while the sidebar and top bar
+remain interactive. The same local boundary contains a rejected
 chunk or render failure and offers an in-place retry; navigation changes reset
 only the failed area. Full-screen boot UI is reserved for application bootstrap,
 not route-level loading.
 
-Settings keeps one workspace destination and a permission-aware focused-area
-rail. The configuration-first order is Organization, Access, Agents & access,
-Connections and AI configuration, followed by Reliability, Usage and
-Infrastructure. Organization owns workspace-wide data governance and audit
+Settings keeps one workspace destination and one permission-aware section bar
+(`SettingsSectionBar`) with the current section filled. The configuration-first
+order is Organization, Access, Agents & access, Connections and AI configuration,
+followed by Reliability, Usage and Infrastructure; Settings opens on the first
+section the viewer may open, and Quick jump lists each one. Settings pages with
+their own route (`#/credentials`, `#/members`, `#/marketplace`) render under the
+same bar with their section filled (`SETTINGS_TAB_SECTION`: Connections, Access,
+Connections) and open from an entry card in that section. Organization owns workspace-wide data governance and audit
 history; Access owns membership, roles, authentication, SSO and SCIM; Agents &
 access owns the actors that are not people. Access's permission matrix holds unsaved grants
 per role apart from server state and drops a draft once it matches that state,
@@ -479,8 +526,10 @@ Janusly AI, agent steps behind `org.config.write`, outbound MCP servers behind
 `WriteKeysPanel` with a `focus` that scopes the actor's row to it, and, for an
 admin, reads its last 24 hours from `GET /v1/audit/activity` and `GET /v1/audit`;
 "Open the audit log" hands the actor to `AuditLogPanel` through
-`audit-filter-bus`. The area widens the content measure while it is open, and the
-write keys table stacks by container width. The write keys table reads
+`audit-filter-bus`. Settings uses the wide content measure; the roster takes up
+to 380px, "Can change" names write tools as verbs with the exact tool ids as
+their tooltip and screen-reader text, and the write keys table moves the kind of
+write above its keys at mid container widths and stacks each row when narrow. The write keys table reads
 `GET /v1/write-keys` and refreshes on organization config, agent client, MCP and
 workflow changes; an organization consent switch posts to `/org/config`, and
 the always-ask-a-person row edits the tool approval policy one tool at a time
@@ -489,16 +538,13 @@ client create and token dialogs live in a second chunk that loads when one
 opens. An issued token stays
 in the panel's state while its dialog is open and is copied only through the
 Clipboard API; the issuing requests carry a private abort signal so request
-dedup never holds their response. Focused areas expose their own heading,
-remain horizontally reachable on narrow screens and mount only their active
-cards. The hash owns the open area: `OperationsPage` follows
+dedup never holds their response. The section bar scrolls sideways on narrow
+screens, and only the active section's cards mount. The hash owns the open area: `OperationsPage` follows
 `#/operations/<section>` while mounted, opening an area pushes a history entry,
 a hash naming no openable area is rewritten to the one on screen, and the shell
 breadcrumb names the routed area (the `operations.section.*` copy stays in the
-core catalog so it paints before the workspace catalog loads). The Find a setting
-index reads the counts on its cards only while it is open, each behind the
-permission of its panel; a denied or failed read omits that count. Attention dots
-carry their reason in the rail tab's `title` and the dot's accessible name. The AI budget card meters spend from `/billing/budget` and reads workflow overrides one visible row at a time, because no list endpoint exists. Its filter searches the 100 workflows `GET /workflows` returns by default, and says so when a full list has no match. On narrow Connections views, the primary action stacks
+core catalog so it paints before the workspace catalog loads). Attention dots
+carry their reason in the bar tab's `title` and the dot's accessible name. The AI budget card meters spend from `/billing/budget` and reads workflow overrides one visible row at a time, because no list endpoint exists. Its filter searches the 100 workflows `GET /workflows` returns by default, and says so when a full list has no match. On narrow Connections views, the primary action stacks
 inside the card. The inventory is a virtualized table (name, type, health, used
 by, last used, expiry, owner) that scrolls sideways on its own, with Rotate and
 Revoke pinned to the right edge above phone width. A header counts connections
@@ -511,8 +557,7 @@ as the usage rows behind it, so an older use reads as none in 30 days, not never
 The API has no rotation timestamp (`updated_at` also moves on expiry edits), so
 the header has no not-rotated count. Create, Rotate and Revoke load together as
 one lazy chunk on first open; the first requested dialog wins while it loads, and
-the trigger keeps focus until the dialog takes it. The overview no longer presents a credential-only count as if
-it represented every connection type.
+the trigger keeps focus until the dialog takes it.
 
 Rotate and Revoke share `AffectedWorkflowList`. Revoke reads
 `referencingWorkflowIds` from a fresh `GET /credentials/health` when its dialog
@@ -806,7 +851,13 @@ network request. The cold path is what the caps protect: `index.css`, `workflow-
 route budgets in `performance/routes.performance.spec.ts` only ratchet down. The review workspace fix that keeps ordinary AI Studio results and the example registry across unrelated refreshes added a measured 0.3 KiB of reset logic; the artifact and worst-locale caps moved by exactly that (605.9 → 606.3 and 562.0 → 562.1 KiB). In 2026-11 the owner approved moving the artifact, worst-locale and per-chunk caps by each workspace redesign change's measured cost, stated in its pull request. The owner approved one exception for the self-hosted
 Inter Tight face, which every cold load downloads: the Home route budget moved
 250 → 252 KiB and the Spanish Home budget 250 → 257 KiB (measured 251.6 and
-256.9 KiB).
+256.9 KiB). The decision inbox moved the Home route budgets by its measured cost
+the same way, with main already measuring 278.9 / 284.6 / 57.7 KiB on Home, Spanish
+Home and the locale switch: 272 → 288, 277 → 294 and 56 → 58 KiB. The decision pane
+loads only once the inbox has a decision and moved them by its measured cost, with
+main measuring 288.0 / 293.7 / 58.0 KiB: 288 → 302, 294 → 308 and 58 → 59 KiB; the
+artifact and worst-locale caps moved 715.9 → 726.5 and 663.9 → 674.0 KiB, and the eager
+`workflow-workspace` cap by the 100 B its preload map grew (16.5 → 16.6 KiB).
 
 ## Closing failures without recovery
 
@@ -829,19 +880,48 @@ all-clear celebration or promise undo of external effects.
 
 ### Home signals
 
-Home shows what needs a decision now; every trend, breakdown and history lives
-in Reports. The Operator prompt closes the What needs you card, and a Today strip
-sits below it. Today's runs and success come from the loaded run page in the
-operator's timezone, so they read `100+` once a full page is today's and are
-absent without `runs.read`; open failures and pending approvals link to where
-they are acted on. A recurring failure reaches the inbox through the operator
-brief. An AI budget banner renders only once `/billing/budget` reports the
-warning threshold crossed.
+Home is the decision inbox. The hero leads with how many decisions wait on the
+viewer, in Fraunces, and an amber line counts approvals that lapse within 30
+minutes. One list replaces the old priority card and Today strip: filter chips
+(All, Approvals with recovery patches, Agent drafts, Handoffs, Forms) carry their
+counts; "Closing soon" holds every decision with a real deadline, soonest first,
+with its deadline ring, and "No deadline" the rest, oldest first. Each row shows
+the requester's glyph and name (agents and people in mono), what they ask and the
+kind. The selected row has a full outline over a tint; J and K move it while focus
+is inside the list, and the footer totals the day's decisions by the viewer and
+by others since the viewer's local midnight. The selected decision sits beside the
+list and is answered there. Its header names the kind, asks the question and shows
+the deadline ring with what the deadline does ("until 10:42, then it is denied",
+from the request's own timeout rule). A tool approval reads
+`GET /v1/needs-you/tool-approvals/{approvalId}` and shows the exact call in mono
+on navy with its digest and masked values (`ExactCall`, shared with the run's
+decision panel and the canvas inspector), the tool calls the run made first, who
+may decide and who may not, what a denial does, and two collapsed disclosures:
+earlier decisions on the step and how the run got here. Approve binds the digest
+of the read that rendered the call; a refused decision re-reads the request so the
+pane names who decided first. Agent gates decide through their session route,
+approval steps resume through `POST /v1/resume`, and recovery patches open their
+case, where the patch is approved against its exact binding. Forms, agent drafts
+and handoffs answer in the pane: the form reads its schema and one-use token from
+`/status` and opens the run-input form, the draft embeds the publish request
+review (`PublishRequestDetail` with `embedded`), and a handoff takes a written
+answer. The form and draft review sit behind `I18nNamespaceGate namespace="workspace"`
+because Home renders with the core catalog only. A, D and O press Approve, Deny
+and Open from the list or the pane (`lib/decision-keys.ts`, shared with the run
+page), never from a field, a dialog or the cards below the pane, and only once the
+button has been enabled on screen for a second; a decision that succeeded keeps
+its buttons locked until the inbox drops it. The decision on screen stays pinned when a later
+read adds a sooner one, and a tool approval whose deadline passes while open reads as denied. The ranked setup step closes the list. Ranked operator-brief
+work that is not a decision (failure clusters, triage, outcome incidents) stays
+under Act now, without the approvals and patches the inbox already lists, and
+workspace health with its contributors sits below it. Trends, breakdowns and
+history live in Reports. An AI budget banner renders only once `/billing/budget`
+reports the warning threshold crossed.
 
 The Operator panel is a lazy chunk with its own stylesheet, loaded the first time
-the operator asks or opens Suggestions. It is a non-modal side panel: Home stays
-usable behind it, focus moves into it on open, and closing or Escape returns focus
-to the field. A typed question goes to `/ai/explain-workflow` when a draft is
+the operator opens Ask Janusly in the hero. It is a non-modal side panel that holds
+the question field: Home stays usable behind it, the field takes focus on open, and
+closing or Escape returns focus to Ask Janusly. A typed question goes to `/ai/explain-workflow` when a draft is
 loaded, otherwise to `/ai/explain-run` for the most recent open failure. The
 panel cites only the run in the response's `report.summary.runId`. Its action opens
 the recovery case when that run is the failed run Home asked about; workflow
@@ -849,7 +929,7 @@ answers return no run, so they cite nothing and offer only AI Studio. A fallback
 answer always says that no AI provider answered, and shows the report's root
 cause, failed step, error and next action with the full report one click away.
 
-A failure cluster or open failure in What needs you that names a run has an
+A failure cluster or open failure under Act now that names a run has an
 Investigate action. It opens a second lazy, non-modal side panel that reads
 `GET /v1/runs/{runId}/investigation` and shows the same rules-based result as
 Steps, an ordered list of checks with their evidence runs, or Tree, the question

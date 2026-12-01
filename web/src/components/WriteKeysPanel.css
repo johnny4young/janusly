@@ -40,7 +40,7 @@
 .we-write-keys__table td {
   border-bottom: 1px solid var(--we-line);
   font-size: 12.5px;
-  padding: 11px 14px;
+  padding: 11px 12px;
   text-align: left;
   vertical-align: middle;
 }
@@ -54,8 +54,8 @@
   padding-block: 9px;
 }
 
-.we-write-keys__table thead th:first-child { width: 21%; }
-.we-write-keys__table thead th:last-child { width: 17%; }
+.we-write-keys__table thead th:first-child { width: 20%; }
+.we-write-keys__table thead th:last-child { width: 140px; }
 
 .we-write-keys__table tbody th { font-weight: 400; }
 
@@ -86,22 +86,6 @@
   color: var(--we-warning-text);
   display: block;
 }
-
-.we-write-keys__step {
-  align-items: center;
-  border: 1px solid var(--we-line);
-  border-radius: var(--we-radius-pill);
-  color: var(--we-text-2);
-  display: inline-flex;
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  height: 18px;
-  justify-content: center;
-  width: 18px;
-}
-
-.we-write-keys__table thead .we-write-keys__step { margin-right: 6px; }
 
 .we-write-keys__key {
   align-items: flex-start;
@@ -143,10 +127,10 @@
 }
 
 .we-write-keys__tool {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 3px 9px;
+  min-height: 24px;
+  padding: 3px 10px;
 }
 
 .we-write-keys__add {
@@ -164,8 +148,36 @@
 
 .we-write-keys__add .ui-control { min-height: 30px; min-width: 180px; padding-block: 4px; width: auto; }
 
+/* Mid-width panes give the keys the row's width: the kind of write heads its row. */
+@container (min-width: 601px) and (max-width: 880px) {
+  .we-write-keys__table,
+  .we-write-keys__table thead,
+  .we-write-keys__table tbody { display: block; }
+
+  .we-write-keys__table tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 140px;
+  }
+
+  .we-write-keys__table thead th:first-child { display: none; }
+
+  .we-write-keys__table tbody th[scope="row"] {
+    align-items: baseline;
+    border-bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    grid-column: 1 / -1;
+    padding-bottom: 0;
+  }
+
+  .we-write-keys__table tbody th[scope="row"] .we-write-keys__detail { margin-top: 0; }
+
+  .we-write-keys__table td[colspan="3"] { grid-column: span 3; }
+}
+
 /* Narrow panes stack each row; every cell names its key. */
-@container (max-width: 680px) {
+@container (max-width: 600px) {
   .we-write-keys__table,
   .we-write-keys__table tbody,
   .we-write-keys__table tr,

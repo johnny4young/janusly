@@ -64,8 +64,7 @@
 }
 
 /* Search */
-/* Inline search box for list panels (Templates / Packs). Same look as the
-   sidebar .sb-search, minus the side gutters + trailing shortcut column. */
+/* Inline search box for list panels (Templates / Packs). */
 .we-panel-search {
   margin: 0 0 10px;
   padding: 6px 10px;
@@ -325,17 +324,15 @@
   gap: 6px;
   padding: 3px 9px 3px 3px;
   border-radius: var(--we-radius-pill);
-  border: 1px solid var(--we-line);
-  background: var(--we-surface);
-  font-size: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--we-ink);
   cursor: pointer;
 }
 
-.user-menu__trigger:hover { border-color: var(--we-primary); }
-
-.user-menu__trigger svg { color: var(--we-faint); }
+.user-menu__trigger:hover { border-color: var(--we-line-strong); }
 
 .user-menu__trigger-avatar {
   width: 22px;
@@ -802,7 +799,7 @@
   padding: 10px 14px;
   border-top: 1px solid var(--we-line);
   background: var(--we-surface-2);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--we-muted);
   font-family: var(--font-mono);
 }
@@ -811,24 +808,26 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--we-success-text);
+  color: var(--we-muted);
+}
+
+.user-menu__footer-live[data-stream="connected"] { color: var(--we-success-text); }
+
+.user-menu__footer-item {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
 }
 
 .user-menu__footer-dot {
   width: 6px;
   height: 6px;
   border-radius: var(--we-radius-pill);
+  background: var(--we-faint);
+}
+
+.user-menu__footer-live[data-stream="connected"] .user-menu__footer-dot {
   background: var(--we-success);
   animation: we-pulse 1.4s ease-in-out infinite;
 }
 
-.user-menu__footer-link {
-  border: 0;
-  background: transparent;
-  color: var(--we-primary-text);
-  cursor: pointer;
-  font: inherit;
-  padding: 0;
-  text-decoration: none;
-  font-weight: 600;
-}

@@ -186,3 +186,33 @@ export function stepsSummary(keys: WriteKeys): StepsSummary {
     blocked: steps.filter((step) => step.result !== 'allowed').length,
   }
 }
+
+/** Plain verbs for the server's write tools, in the order "Can change" lists them. */
+const WRITE_VERBS = [
+  ['saveWorkflows', ['workflows.save']],
+  ['publishWorkflows', ['workflows.publish']],
+  ['startRuns', ['runs.start']],
+  ['cancelRuns', ['runs.cancel']],
+  ['retryDeadLetters', ['dlq.redrive']],
+  ['applyRecovery', ['recovery.cases.diagnose', 'recovery.cases.validate', 'recovery.cases.apply']],
+  ['pauseWorkflows', ['workflows.pause', 'workflows.resume']],
+  ['switchWorkflows', ['workflows.deactivate', 'workflows.reactivate']],
+  ['rollBackWorkflows', ['workflows.rollback']],
+] as const satisfies readonly (readonly [string, readonly string[]])[]
+
+export type WriteVerb = typeof WRITE_VERBS[number][0]
+
+/** Write tools grouped under one verb each; a tool no verb fully covers stays by its exact id. */
+export type WriteGroup = { verb: WriteVerb | null; tools: string[] }
+
+export function writeGroups(tools: readonly string[]): WriteGroup[] {
+  const left = new Set(tools)
+  const groups: WriteGroup[] = []
+  for (const [verb, members] of WRITE_VERBS) {
+    // A verb names its whole group, so it only stands for tools the actor holds all of.
+    if (!members.every((tool) => left.has(tool))) continue
+    for (const tool of members) left.delete(tool)
+    groups.push({ verb, tools: [...members] })
+  }
+  return [...groups, ...[...left].sort().map((tool) => ({ verb: null, tools: [tool] }))]
+}

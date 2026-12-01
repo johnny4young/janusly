@@ -33,7 +33,8 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { PanelErrorFallback } from './PanelErrorFallback'
 import { RunEventsPicker } from './RunEventsPicker'
 import { WorkspaceSectionNav } from './WorkspaceSectionNav'
-export { WorkspaceSectionNav }
+
+const SettingsSectionBar = lazy(() => import('./SettingsSectionBar').then((module) => ({ default: module.SettingsSectionBar })))
 // Every tab panel is code-split out of the eager shell: each renders only when
 // the operator navigates to its tab, behind the shared <Suspense> below. AI
 // Studio and the Inspector (node/edge config) are lazy too — their chunk is
@@ -60,7 +61,8 @@ const AiStudioPanel = lazy(() => panelLoaders['ai-studio']().then((m) => ({ defa
 const AuthoringPanel = lazy(() => panelLoaders.inspector().then((m) => ({ default: m.AuthoringPanel })))
 import { api, contractApi } from '../api'
 import { useWorkflowStore } from '../store'
-import { workspaceDestinationForTab } from '../workspace-locations'
+import { canOpenTab } from '../tab-permissions'
+import { workspaceDestinationForTab, workspaceSectionForTab } from '../workspace-locations'
 import { tTemplateCategory, tTemplateDescription, tTemplateName, useT } from '../i18n'
 import type { WorkflowCreationMode } from './WorkflowsDashboard'
 import { isGetRunUsageResponse } from '../lib/api-guards/operations/GetRunUsage'
@@ -162,6 +164,10 @@ export type RightPanelProps = {
 export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   const { t } = useT()
   const destination = workspaceDestinationForTab(props.tab)
+  // Its sections live on the Settings tab, so a viewer who cannot open that tab gets no bar.
+  const settingsSection = !props.permissions || canOpenTab('operations', props.permissions)
+    ? workspaceSectionForTab(props.tab)?.settingsSection
+    : undefined
   const openRecoveryCount = useMemo(
     () => props.execution.deadLetters.filter((deadLetter) => deadLetter.status === 'open').length,
     [props.execution.deadLetters],
@@ -171,8 +177,9 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
       className="workspace-panel-stack"
       data-destination={destination}
     >
-      {/* The Build layout shows this navigation in the top bar; a run's page leads back through its breadcrumb. */}
-      {!isCanvasTab(props.tab) && !(props.tab === 'runs' && props.execution.activeRunId) && (
+      {/* The Build layout shows this navigation in the top bar; a run's page leads back through its
+          breadcrumb; Settings has its own section bar. */}
+      {!isCanvasTab(props.tab) && destination !== 'settings' && !(props.tab === 'runs' && props.execution.activeRunId) && (
         <WorkspaceSectionNav
           activeTab={props.tab}
           permissions={props.permissions}
@@ -186,6 +193,8 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
         fallback={({ reset }) => <PanelErrorFallback onRetry={reset} />}
       >
         <Suspense fallback={<div className="panel-list"><p className="helper-text">{t('common.working')}</p></div>}>
+          {/* A Settings page with its own route sits under the section bar, its section filled; both appear together. */}
+          {settingsSection && <SettingsSectionBar active={settingsSection} permissions={props.permissions} />}
           <RightPanelRouter {...props} />
         </Suspense>
       </ErrorBoundary>

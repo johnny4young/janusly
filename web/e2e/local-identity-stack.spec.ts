@@ -1,8 +1,7 @@
 import {
   addCanvasStep,
   openWorkflowCreation,
-  openWorkspaceSection,
-} from './_helpers/workspace-navigation'
+  openWorkspaceSection, expectWorkspaceName } from './_helpers/workspace-navigation'
 import { mkdir } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 
@@ -80,7 +79,7 @@ async function createAndRunWorkflow(page: Page, workflowName: string) {
   await addCanvasStep(page, 'Do nothing')
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
   await expect(page.getByText('Flow is ready to run')).toBeVisible()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByTestId('builder-save').click()
   await expect(page.getByText(/Saved version \d+/)).toBeVisible()
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByText(/Run started:/)).toBeVisible()
@@ -112,7 +111,7 @@ test('real local identity covers onboarding, organizations, roles, and truthful 
   await page.getByLabel('Organization name').fill(organizationName)
   await page.getByRole('button', { name: 'Create workspace' }).click()
   await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible()
-  await expect(page.locator('.bottom-status-bar')).toContainText(organizationName)
+  await expectWorkspaceName(page, organizationName)
   await capture(page, 'identity-owner-workspace')
   await openWorkspaceSection(page, 'Workflows', 'Build')
   await expect(page.getByTestId('canvas-empty')).toBeVisible()
@@ -124,10 +123,10 @@ test('real local identity covers onboarding, organizations, roles, and truthful 
   await page.getByRole('button', { name: 'New workspace · invite' }).click()
   await page.getByLabel('Organization name').fill(secondaryOrganizationName)
   await page.getByRole('button', { name: 'Create workspace' }).click()
-  await expect(page.locator('.bottom-status-bar')).toContainText(secondaryOrganizationName)
+  await expectWorkspaceName(page, secondaryOrganizationName)
   await openUserMenu(page)
   await page.getByRole('button', { name: `Switch to ${organizationName}` }).click()
-  await expect(page.locator('.bottom-status-bar')).toContainText(organizationName)
+  await expectWorkspaceName(page, organizationName)
 
   await openTeam(page)
   await page.getByRole('textbox', { name: 'Email', exact: true }).fill(memberEmail)
@@ -139,7 +138,7 @@ test('real local identity covers onboarding, organizations, roles, and truthful 
   await expect(page.getByRole('heading', { name: 'Set up your workspace' })).toBeVisible()
   await page.getByRole('button', { name: /Accept$/ }).click()
   await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible()
-  await expect(page.locator('.bottom-status-bar')).toContainText(organizationName)
+  await expectWorkspaceName(page, organizationName)
   await page.getByRole('button', { name: 'Workflows', exact: true }).click()
   await expect(page.getByRole('button', { name: 'New workflow', exact: true }).first()).toBeDisabled()
   await openTeam(page)
@@ -214,7 +213,7 @@ test('local identity and organization membership survive a complete stack restar
   await page.goto('/')
   await signIn(page, memberEmail)
   await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible()
-  await expect(page.locator('.bottom-status-bar')).toContainText(organizationName)
+  await expectWorkspaceName(page, organizationName)
   await openTeam(page)
   await expect(memberRow(page, memberEmail).getByText('Owner', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Workflows', exact: true }).click()

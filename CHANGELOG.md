@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- Decide from Home. The decision beside the inbox asks its question with the
+  deadline and what happens when it passes. A tool approval shows the exact call
+  with its digest and hidden values, what the agent did first, who can decide
+  and who cannot, what a denial does, and the earlier decisions on that step and
+  how the run got here. Approve, Deny and Open the run work from the keyboard
+  (A, D, O); the first decision wins and the pane names who took it. Agent
+  gates and approval steps are decided in place, forms open their form, agent
+  drafts show their full review, and Janusly AI's questions take an answer
+  right there.
+
+- Home is a decision inbox. It leads with how many decisions wait on you and
+  which approvals expire in under 30 minutes, then lists them in one place:
+  filters for Approvals, Agent drafts, Handoffs and Forms with their counts,
+  "Closing soon" with each deadline ring and "No deadline" oldest first. Pick a
+  decision (J and K move through the list) to see it beside the list with one
+  button to where it is decided, and the footer counts what was decided today
+  by you and by others. Ask Janusly opens the operator panel from the hero;
+  failures to recover stay under Act now and workspace health below them. The
+  sidebar shows who is working now: active agents with their last call or
+  read-only, and the runs in flight. The Today strip, the Active work card and
+  the top bar's "N need you" chip on Home are gone.
+
+- The Builder uses the full width: the sidebar and the Local mode card are gone,
+  and the top bar reads "Workflows › name" with a chip for what the canvas holds
+  ("Draft · v4 + 3 proposed changes") and the actions Validate, Test draft ·
+  writes skipped, Save as v5 and Run. Readiness, the workflow score, the
+  sandbox/production mode and the AI mode open from Workflow details (⋯). The
+  sidebar elsewhere lists only Home, Workflows, Activity and Settings, with the
+  number of decisions waiting on you on Home; the top bar shows the same count
+  as "N need you" in place of the Recovery chip (Recover stays in Activity).
+  The bottom status bar is gone: the operator status, open dead letters and
+  active runs moved to the account menu, and `/` opens Quick jump.
+
+- Builder steps read like the design: each card names what the step does
+  (Trigger, Reads, Writes, Agent · reads only, Asks a person · 1h, Branch, On
+  error), its title, the exact call in mono, and who last changed it in which
+  version ("Ana R. · v4"); a write the organization makes wait for a person
+  shows "needs approval". Healthy steps no longer show "Ready" or the step
+  type's description. The flow runs left to right on a dotted canvas with thin
+  curved paths; error routes and a branch's "no" drop below their step, and
+  branch paths read yes / no. The version ribbon and Version History name
+  people by short name. The proposal review explains each authority row in a
+  sentence ("No new effect. slack.post stays the only write"), shows its diff
+  wrapped instead of cut, and hides the step count while a proposal is drawn.
+  The minimap now shows a drawn proposal's steps, and a run's map in Activity
+  draws its paths again.
+
+- Settings has one section bar (Organization, Access, Agents & access,
+  Connections, AI configuration, Reliability, Usage, Infrastructure) with the
+  open section filled, in place of the Workspace / Connections / Team / Tools
+  tabs and the side list. Settings opens on its first section; "Find a setting"
+  is gone and Quick jump lists every section. Team, the Connections inventory
+  and Tools open from cards in Access and Connections and keep their links.
+  Agents & access uses the full width: "Can change" reads as verbs (start runs,
+  apply recovery…) with the exact tools in their tooltip, the write keys have no
+  column numbers, and the tools that always ask a person sit inline as amber
+  chips. Pages sit on a plain background without grid lines.
+
+- When Janusly AI cannot finish a workflow draft without an answer, it now
+  asks a person instead of failing: `POST /v1/ai/workflow-proposals` returns
+  202 with a handoff holding its question, the question appears in
+  `GET /v1/needs-you` as a `handoff` from Janusly AI, and
+  `POST /v1/handoffs/{handoffId}/answer` resumes the draft, opening the next
+  question or storing the finished proposal for the requester to read with
+  `GET /v1/handoffs/{handoffId}`. Answers count in the day's decisions.
+
 - A run opens as its own full-width page at `#/runs/<runId>`, named last in
   the breadcrumb Activity › Runs › id; Runs leads back to the list, and Back
   and Forward move between the list and the page. The page leaves out the

@@ -215,8 +215,21 @@ func TestDecisionInboxReadModel(t *testing.T) {
 		steps[0].(map[string]any)["writes"] != false {
 		t.Fatalf("prior steps: %v", prior)
 	}
-	if earlier := view["earlierDecisions"].(map[string]any); earlier["approved"] != 1.0 || earlier["denied"] != 1.0 {
+	earlier := view["earlierDecisions"].(map[string]any)
+	if earlier["approved"] != 1.0 || earlier["denied"] != 1.0 {
 		t.Fatalf("earlier decisions: %v", earlier)
+	}
+	recent := earlier["recent"].([]any)
+	statuses := map[string]bool{}
+	for _, raw := range recent {
+		entry := raw.(map[string]any)
+		statuses[entry["status"].(string)] = true
+		if entry["decidedAt"] == nil || entry["decidedBy"].(map[string]any)["kind"] != "person" {
+			t.Fatalf("earlier decision: %v", entry)
+		}
+	}
+	if len(recent) != 2 || !statuses["approved"] || recent[0].(map[string]any)["status"] != "approved" {
+		t.Fatalf("recent earlier decisions: %v", recent)
 	}
 	if raw, _ := json.Marshal(view); strings.Contains(string(raw), "secret") {
 		t.Fatalf("detail leaked a secret-shaped value: %s", raw)

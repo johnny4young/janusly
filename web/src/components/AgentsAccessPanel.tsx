@@ -274,7 +274,7 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
                 selected={sameSelection(current, { kind: 'client', id: client.id })}
                 onSelect={() => setSelected({ kind: 'client', id: client.id })}
                 glyph={<ActorGlyph actor={{ kind: 'agent', name: client.name, monogram: null }} size="lg" />}
-                name={<span className="we-agents__mono">{client.name}</span>}
+                name={client.name}
                 meta={[t(writes ? 'agentsAccess.readWrite' : 'agentsAccess.readOnly'), lastCall]}
                 testId={`agent-client-${client.id}`}
                 openTestId={`agent-client-open-${client.id}`}
@@ -349,7 +349,7 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
                 selected={sameSelection(current, { kind: 'connection', id: connection.id })}
                 onSelect={() => setSelected({ kind: 'connection', id: connection.id })}
                 glyph={<ServerGlyph alias={connection.alias} size="lg" />}
-                name={<span className="we-agents__mono">{connection.alias}</span>}
+                name={connection.alias}
                 meta={[
                   connection.transport,
                   t('agentsAccess.outbound.tools', { count: connection.toolCount ?? 0 }),

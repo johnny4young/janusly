@@ -399,6 +399,25 @@ type ExternalWorkflow struct {
 	UpdatedAt          time.Time
 }
 
+type Handoff struct {
+	ID            string
+	OrgID         string
+	Kind          string
+	FromActor     string
+	RequestedBy   string
+	Question      string
+	Context       json.RawMessage
+	ContextDigest string
+	WorkflowID    pgtype.Text
+	DraftName     pgtype.Text
+	Status        string
+	AnsweredBy    pgtype.Text
+	Answer        pgtype.Text
+	AnsweredAt    *time.Time
+	Outcome       json.RawMessage
+	CreatedAt     time.Time
+}
+
 type InstalledPlugin struct {
 	ID          string
 	OrgID       string

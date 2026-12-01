@@ -46,7 +46,7 @@ function decision(patch: Record<string, unknown> = {}) {
       { nodeId: 'get', title: 'Get charge', tool: 'stripe.charges.get', writes: false, status: 'succeeded', finishedAt: '2026-11-30T10:02:20Z' },
       { nodeId: 'list', title: 'List disputes', tool: 'stripe.disputes.list', writes: false, status: 'succeeded', finishedAt: '2026-11-30T10:02:30Z' },
     ], total: 2 },
-    earlierDecisions: { approved: 0, denied: 0 },
+    earlierDecisions: { approved: 0, denied: 0, recent: [] },
     ...patch,
   }
 }

@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { anyOf, arrayOf, isString, literal, nullable, shape } from "../../guards"
+import { anyOf, arrayOf, isNull, isString, literal, nullable, shape } from "../../guards"
 import { isDecisionActor } from "./DecisionActor"
 
 export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
@@ -62,6 +62,18 @@ export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
     onTimeout: literal("fail", "auto_reject", "escalate", "expire", null),
     requester: isDecisionActor,
     runId: isString,
+    since: isString,
+    title: isString,
+    workflowId: nullable(isString),
+    workflowName: nullable(isString),
+  }), shape({
+    askedBy: isDecisionActor,
+    expiresAt: isNull,
+    handoffKind: literal("authoring_question"),
+    id: isString,
+    kind: literal("handoff"),
+    onTimeout: isNull,
+    requester: isDecisionActor,
     since: isString,
     title: isString,
     workflowId: nullable(isString),

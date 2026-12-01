@@ -26,15 +26,14 @@
 
 .workflow-node {
   background: var(--we-surface);
-  border: 1.5px solid var(--we-line-strong);
-  border-radius: 8px;
+  border: 1px solid var(--we-line-strong);
+  border-radius: 14px;
   box-sizing: border-box;
-  box-shadow: 0 18px 34px -26px var(--we-shadow-ink-45);
-  min-width: 238px;
-  padding: 11px;
+  box-shadow: 0 1px 2px var(--we-shadow-ink-20), 0 12px 22px -16px var(--we-shadow-ink-45);
+  padding: 12px 14px;
   position: relative;
   transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
-  width: 238px;
+  width: 210px;
 }
 
 /* A 24px target around a 12px dot on the node's corner. */
@@ -65,13 +64,13 @@
 /* An AI proposal drawn on the canvas: dashed cyan until it is applied. */
 .workflow-node[data-proposal="added"] {
   background: var(--we-agent-soft);
-  border: 1.5px dashed var(--we-accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--we-accent) 14%, transparent);
+  border: 1.5px dashed var(--we-agent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--we-accent) 12%, transparent);
 }
 
 .workflow-node[data-proposal="changed"] {
-  border-color: var(--we-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--we-accent) 22%, transparent);
+  border: 1.5px solid var(--we-agent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--we-accent) 12%, transparent);
 }
 
 .workflow-node[data-proposal="removed"] {
@@ -84,11 +83,11 @@
   border: 1px solid var(--we-agent);
   border-radius: 4px;
   color: var(--we-brand-glyph);
-  font: 600 10px/1 var(--font-mono);
+  font: 700 10px/1 var(--font-mono);
   padding: 3px 6px;
   position: absolute;
-  right: 16px;
-  top: -9px;
+  right: 10px;
+  top: -10px;
 }
 
 .workflow-node-proposal-tag[data-mark="changed"] {
@@ -103,14 +102,42 @@
   color: var(--we-danger-text);
 }
 
-.workflow-node-proposed-by {
+.workflow-node-foot {
   align-items: center;
-  color: var(--we-agent-text);
   display: flex;
-  font-size: 11px;
-  font-weight: 500;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+  min-width: 0;
+}
+
+.workflow-node-proposed-by,
+.workflow-node-author {
+  align-items: center;
+  color: var(--we-muted);
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 500;
+  gap: 5px;
+  min-width: 0;
+}
+
+.workflow-node-proposed-by { color: var(--we-agent-text); }
+
+.workflow-node-author > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-node-needs-approval {
+  background: var(--we-warning-soft);
+  border: 1px solid var(--we-warning-border-30);
+  border-radius: 4px;
+  color: var(--we-warning-text);
+  font: 700 10px/1.4 var(--font-mono);
+  padding: 1px 5px;
+  white-space: nowrap;
 }
 
 .workflow-node[data-selected="true"] {
@@ -224,59 +251,47 @@
  * (RF's stylesheet is bundled after ours via Vite). Adding the `path`
  * element selector adds one tag weight so our rules win at 0,0,2,1
  * (base, against RF's 0,0,1,0) and 0,0,3,1 (selected, against RF's
- * 0,0,3,0). Without it the edge renders as RF's default 1px grey →
- * grey-on-select instead of faint 1.8px → cobalt 2.8px on selection. */
+ * 0,0,3,0). Without it the edge renders in RF's default grey and
+ * ignores the selection colour. */
 path.react-flow__edge-path.we-edge {
-  stroke: var(--we-faint);
-  stroke-width: 1.8px;
+  stroke: var(--we-edge);
+  stroke-width: 1.6px;
   transition: stroke-width 80ms ease-out, stroke 80ms ease-out;
 }
 path.react-flow__edge-path.we-edge[data-selected="true"] {
   stroke: var(--we-primary);
-  stroke-width: 2.8px;
+  stroke-width: 2.4px;
 }
+/* Short route words in small text on the canvas ground, not pills. */
 .we-edge-label {
   position: absolute;
-  max-width: min(18rem, 42vw);
-  background: var(--we-surface);
-  border: 1px solid var(--we-line);
-  border-radius: var(--we-radius-pill);
-  box-shadow: 0 0 0 3px var(--we-surface);
-  color: var(--we-text-secondary);
-  font-size: 12px;
-  font-family: var(--font-mono);
-  line-height: 1.35;
+  max-width: min(14rem, 42vw);
+  background: var(--we-surface-muted);
+  border-radius: 3px;
+  color: var(--we-muted);
+  font: 700 10px/1.3 var(--font-mono);
   overflow: hidden;
-  padding: 2px 6px;
+  padding: 1px 3px;
   pointer-events: all;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.we-edge-label[data-selected="true"] {
-  border-color: var(--we-primary);
-  color: var(--we-primary-text);
-}
+.we-edge-label[data-proposal="added"] { color: var(--we-agent-text); }
+.we-edge-label[data-selected="true"] { color: var(--we-primary-text); }
 
-/* On-error routes read as the exception path: dashed + danger-toned. */
+/* On-error routes read as the exception path: dotted, under the step that failed. */
 path.react-flow__edge-path.we-edge[data-on-error="true"] {
-  stroke: var(--we-danger);
-  stroke-dasharray: 6 4;
-}
-path.react-flow__edge-path.we-edge[data-on-error="true"][data-selected="true"] {
-  stroke: var(--we-danger);
+  stroke-dasharray: 3 4;
 }
 path.react-flow__edge-path.we-edge[data-proposal="added"] {
-  stroke: var(--we-accent);
+  stroke: var(--we-agent);
   stroke-dasharray: 5 4;
+  stroke-width: 1.8px;
 }
 path.react-flow__edge-path.we-edge[data-proposal="removed"] {
   stroke: var(--we-danger);
   stroke-dasharray: 5 4;
   opacity: 0.6;
-}
-.we-edge-label[data-kind="error"] {
-  border-color: var(--we-danger);
-  color: var(--we-danger-text);
 }
 
 .canvas-toolbar__history {
@@ -299,28 +314,34 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
 }
 
 .workflow-node-head {
-  align-items: center;
+  align-items: start;
   display: grid;
   gap: 8px;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.workflow-node-icon {
-  align-items: center;
-  background: var(--we-surface);
-  border: 1px solid var(--we-line);
-  border-radius: 8px;
-  color: var(--we-primary-text);
-  display: inline-flex;
-  height: 28px;
-  justify-content: center;
-  width: 28px;
+.workflow-node-name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
+
+/* What the step does; color carries meaning only for writes and agents. */
+.workflow-node-kicker {
+  color: var(--we-muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.workflow-node[data-tone="write"] .workflow-node-kicker { color: var(--we-warning-text); }
+.workflow-node[data-tone="agent"] .workflow-node-kicker { color: var(--we-agent-text); }
 
 .workflow-node-title {
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1.2;
+  color: var(--we-ink);
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -349,6 +370,21 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
   margin: 8px 0 0;
 }
 
+/* The exact call, as the engine reads it. */
+.workflow-node-call {
+  background: var(--we-surface-2);
+  border: 1px solid var(--we-line);
+  border-radius: 6px;
+  color: var(--we-ink-soft);
+  display: block;
+  font: 500 11px/1.4 var(--font-mono);
+  margin-top: 6px;
+  overflow: hidden;
+  padding: 4px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workflow-node-summary {
   background: var(--we-surface-node-summary);
   border: 1px solid var(--we-line);
@@ -365,14 +401,31 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
 }
 
 .workflow-handle {
-  background: var(--we-ink);
+  background: var(--we-edge);
   border: 2px solid var(--we-surface);
-  height: 10px;
-  width: 10px;
+  height: 9px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  width: 9px;
 }
 
-.workflow-handle-target { top: -5px; }
-.workflow-handle-source { bottom: -5px; }
+/* Connection points show where they can be used: on a step being pointed at or chosen. */
+.canvas-frame:not([data-mode="observe"]) .react-flow__node:is(:hover, :focus-within) .workflow-handle:not(.workflow-handle-down),
+.canvas-frame:not([data-mode="observe"]) .workflow-node[data-selected="true"] .workflow-handle:not(.workflow-handle-down),
+.canvas-flow-surface:has(.react-flow__connectionline) .workflow-handle:not(.workflow-handle-down) {
+  opacity: 1;
+}
+
+/* Side anchors sit level with the title, so paths stay straight between steps of different heights. */
+.workflow-node > .workflow-handle-target,
+.workflow-node > .workflow-handle-source {
+  top: 34px;
+}
+
+/* Anchors for downward paths only; they take no new connections. */
+.workflow-handle-down {
+  pointer-events: none;
+}
 
 .react-flow__controls {
   border: 1px solid var(--we-line-strong);
@@ -391,6 +444,11 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
   --xy-attribution-background-color: transparent;
 }
 
+/* The library's grey fails contrast on the canvas ground. */
+.canvas-flow-surface .react-flow__attribution a {
+  color: var(--we-muted);
+}
+
 .react-flow__edge-textbg {
   fill: var(--we-surface);
   stroke: var(--we-line);
@@ -401,10 +459,4 @@ path.react-flow__edge-path.we-edge[data-proposal="removed"] {
   fill: var(--we-ink-soft);
   font-size: 11px;
   font-weight: 700;
-}
-
-@media (max-width: 760px) {
-  .workflow-node {
-    min-width: 218px;
-  }
 }

@@ -164,8 +164,11 @@ describe('<AgentsAccessPanel />', () => {
     const panel = await screen.findByTestId('agent-client-detail-c-own')
     expect(within(panel).getByTestId('agents-touch-read')).toHaveTextContent('workflows, runs, and dead letters')
     const change = within(panel).getByTestId('agents-touch-change')
-    // The write keys narrow the ceiling to what the creator still holds.
-    expect(change).toHaveTextContent('runs.start')
+    // The write keys narrow the ceiling to what the creator still holds, named as a verb with its exact tool behind it.
+    const start = within(change).getByTestId('agents-write-verb-startRuns')
+    expect(start).toHaveTextContent(/^start runs/)
+    expect(start).toHaveAttribute('title', 'runs.start')
+    expect(within(change).queryByTestId('agents-write-verb-cancelRuns')).toBeNull()
     expect(change).not.toHaveTextContent('runs.cancel')
     expect(change).toHaveTextContent('only when every key below is on')
     expect(within(panel).getByTestId('agents-touch-not-granted')).toHaveTextContent('Propose, Test, Publish, and Report')

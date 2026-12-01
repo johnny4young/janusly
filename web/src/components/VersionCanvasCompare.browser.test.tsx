@@ -7,6 +7,7 @@ import { initI18n } from '../i18n'
 import { useWorkflowStore } from '../store'
 import type { WorkflowDefinition } from '../types'
 import VersionCanvasCompare from './VersionCanvasCompare'
+import { CanvasStepFactsContext } from './canvas-step-facts'
 
 const before: WorkflowDefinition = {
   id: 'wf',
@@ -59,6 +60,20 @@ afterEach(() => {
 })
 
 describe('VersionCanvasCompare', () => {
+  it('credits no step to the editor canvas it opens over', async () => {
+    const editor = { catalog: { writeSide: null, approvalRequired: new Set<string>() }, authors: new Map([['call', 'draft' as const]]) }
+    const host = <div className="canvas-frame" data-mode="author" style={{ width: 1024, height: 720, position: 'relative' }} />
+    const view = render(<CanvasStepFactsContext.Provider value={editor}>{host}</CanvasStepFactsContext.Provider>)
+    view.rerender(
+      <CanvasStepFactsContext.Provider value={editor}>
+        {host}
+        <VersionCanvasCompare pair={pair} history={history} onClose={vi.fn()} />
+      </CanvasStepFactsContext.Provider>,
+    )
+    await vi.waitFor(() => expect(document.querySelectorAll('.version-compare-node .workflow-node').length).toBeGreaterThan(0))
+    expect(screen.queryAllByTestId('workflow-node-author')).toHaveLength(0)
+  })
+
   it('marks new, modified and deleted steps and counts every change', async () => {
     mount()
     await expect.element(page.getByTestId('version-compare')).toBeVisible()

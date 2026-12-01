@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { deadLetterWireDefaults } from '../src/test/dead-letter-fixture'
 import { isGetDlqEntriesDeadLetterIdResponse } from '../src/lib/api-guards/operations/GetDlqEntriesDeadLetterId'
+import { isGetNeedsYouResponse } from '../src/lib/api-guards/operations/GetNeedsYou'
 
 const budgets = JSON.parse(
   await readFile(resolve(import.meta.dirname, '..', 'performance-budgets.json'), 'utf8'),
@@ -182,6 +183,16 @@ async function stubApi(page: Page) {
         }],
         warnings: [],
       }
+    } else if (pathname === '/needs-you') {
+      body = {
+        items: [{
+          kind: 'tool_approval', id: 'perf-approval', runId: 'run-perf-a', nodeId: 'refund', workflowId: 'workflow-perf', tool: 'http.request',
+          title: 'Refund $49.00', workflowName: 'Customer refunds', requester: { kind: 'agent', id: 'agent:perf', name: 'triage-agent' },
+          since: createdAt, expiresAt: new Date(Date.now() + 18 * 60_000).toISOString(), onTimeout: 'auto_reject',
+        }],
+        decidedToday: { since: createdAt, byYou: 0, byOthers: 0 },
+      }
+      expect(isGetNeedsYouResponse(body), 'performance inbox fixture must match the HTTP contract').toBe(true)
     } else if (pathname === '/dlq/queue') body = { items: rows, nextCursor: null, hasMore: false }
     else if (pathname === '/dlq/counts') body = { total: 2, open: 2, replayed: 0, resolved: 0 }
     else if (pathname.startsWith('/dlq/entries/')) {
@@ -291,7 +302,10 @@ test('production routes stay inside resource and long-task budgets', async ({ pa
   expect(workflowBuilderMeasurement.resources.some((path) => /CanvasWorkspace-.*\.js$/.test(path))).toBe(true)
   await captureElement(canvas, 'web-en-performance-workflow-builder')
 
+  // The Builder has no sidebar; its breadcrumb leads back to the shell.
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click()
   await page.getByRole('button', { name: /^Home\b/ }).click()
+  await expect(page.getByTestId('home-inbox-row-tool_approval:perf-approval')).toBeVisible()
   await resetRouteMeasurement(page)
   await page.getByTestId('recovery-center-action-cta-triage_failures').click()
   const detail = page.getByTestId('activity-recovery-detail')
@@ -393,7 +407,7 @@ test('production routes stay inside resource and long-task budgets', async ({ pa
   await esPage.goto('/')
   const esHome = esPage.locator('.we-recovery-center-hero')
   await expect(esHome).toBeVisible()
-  await expect(esHome.locator('.section-kicker')).toHaveText('Inicio')
+  await expect(esHome.getByRole('heading', { level: 1 })).toHaveText('1 decisión te espera.')
   const esResources = await esPage.evaluate(() => (
     (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
       .map((entry) => new URL(entry.name).pathname)

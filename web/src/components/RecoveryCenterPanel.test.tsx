@@ -8,13 +8,11 @@ import {
 } from './recovery-all-clear-bus'
 import {
   buildGreeting,
-  countActiveRecoveryBlockers,
   decodeOperatorBrief,
   humanizeAge,
   homeEvidenceStatus,
   readHealthScore,
   type RecoveryMetrics,
-  listActiveRuns,
   presentOperatorBrief,
   readErrorSignature,
 } from './recovery-center/recovery-center-model'
@@ -67,6 +65,7 @@ const baseProps = {
   onOpenRecoveryCase: vi.fn(),
   onOpenRun: vi.fn(),
   onOpenRecoveryQueue: vi.fn(),
+  draftReview: { canReadMembers: false, onOpenWorkflow: vi.fn(), onOpenWorkflowVersion: vi.fn(async () => false) },
 }
 
 const baseMetrics = {
@@ -256,55 +255,6 @@ beforeEach(() => {
   baseProps.onOpenRecoveryQueue = vi.fn()
 })
 
-describe('countActiveRecoveryBlockers', () => {
-  it('counts semantic quarantine from the run projection even when every node is terminal', () => {
-    expect(countActiveRecoveryBlockers([
-      {
-        id: 'run-semantic',
-        status: 'waiting',
-        outcomeStatus: 'semantic_quarantined',
-      },
-    ], [
-      { nodeId: 'answer', status: 'succeeded' },
-    ], 'run-semantic')).toBe(1)
-  })
-
-  it('uses the selected node fallback without double-counting a projected run', () => {
-    const waitingNode = [{ nodeId: 'approval', status: 'waiting' }]
-    expect(countActiveRecoveryBlockers([], waitingNode, 'run-selected')).toBe(1)
-    expect(countActiveRecoveryBlockers([
-      { id: 'run-selected', status: 'waiting' },
-    ], waitingNode, 'run-selected')).toBe(1)
-  })
-
-  it('merges semantic case ids without double-counting the run projection', () => {
-    expect(countActiveRecoveryBlockers([
-      { id: 'run-semantic', status: 'waiting' },
-    ], [], null, ['run-semantic', 'run-other'])).toBe(2)
-  })
-})
-
-describe('listActiveRuns', () => {
-  it('keeps only canonical open statuses, newest first, and respects the limit', () => {
-    const runs = [
-      { id: 'old-running', status: 'running', createdAt: '2026-07-28T10:00:00.000Z' },
-      { id: 'done', status: 'succeeded', createdAt: '2026-07-28T14:00:00.000Z' },
-      { id: 'new-waiting', status: 'waiting', createdAt: '2026-07-28T13:00:00.000Z' },
-      { id: 'created', status: 'created', createdAt: '2026-07-28T12:00:00.000Z' },
-      { id: 'stale-paused', status: 'paused', createdAt: '2026-07-28T15:00:00.000Z' },
-    ]
-
-    expect(listActiveRuns(runs, 2).map((run) => run.id)).toEqual([
-      'new-waiting',
-      'created',
-    ])
-  })
-
-  it('returns no rows for a non-positive limit', () => {
-    expect(listActiveRuns([{ id: 'running', status: 'running' }], 0)).toEqual([])
-  })
-})
-
 // ─────────────────────────────────────────────────────────────────────────
 // Operator Brief — the browser validates and localizes without re-ranking.
 // ─────────────────────────────────────────────────────────────────────────
@@ -362,39 +312,34 @@ describe('buildGreeting', () => {
   }
 
   it('says "Good morning" before noon', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'Jane', openFailures: 0, pendingApprovals: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
+    const g = buildGreeting({ hour: 9, displayName: 'Jane', openFailures: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
     expect(g.salutation).toBe('Good morning, Jane.')
   })
   it('says "Good afternoon" 12-17', () => {
-    const g = buildGreeting({ hour: 14, displayName: 'Jane', openFailures: 0, pendingApprovals: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
+    const g = buildGreeting({ hour: 14, displayName: 'Jane', openFailures: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
     expect(g.salutation).toBe('Good afternoon, Jane.')
   })
   it('says "Good evening" after 18', () => {
-    const g = buildGreeting({ hour: 20, displayName: 'Jane', openFailures: 0, pendingApprovals: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
+    const g = buildGreeting({ hour: 20, displayName: 'Jane', openFailures: 0, healthScore: 95, evidenceStatus: 'available', ...semanticClear })
     expect(g.salutation).toBe('Good evening, Jane.')
   })
   it('drops the name filler when displayName is null', () => {
     // Operator with no resolvable name reads cleaner as "Good morning."
     // than "Good morning, there." — the former feels intentional, the
     // latter feels like a stale placeholder.
-    const g = buildGreeting({ hour: 9, displayName: null, openFailures: 0, pendingApprovals: 0, healthScore: null, evidenceStatus: 'empty', ...semanticClear })
+    const g = buildGreeting({ hour: 9, displayName: null, openFailures: 0, healthScore: null, evidenceStatus: 'empty', ...semanticClear })
     expect(g.salutation).toBe('Good morning.')
   })
-  it('subline reflects approvals waiting', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 3, pendingApprovals: 2, healthScore: 80, evidenceStatus: 'available', ...semanticClear })
-    expect(g.subline).toContain('2 approval')
-  })
-  it('subline reflects open failures when no approvals', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 3, pendingApprovals: 0, healthScore: 80, evidenceStatus: 'available', ...semanticClear })
+  it('subline reflects open failures', () => {
+    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 3, healthScore: 80, evidenceStatus: 'available', ...semanticClear })
     expect(g.subline).toContain('3 run')
   })
   it('subline celebrates when health ≥ 80 and no signals', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, pendingApprovals: 0, healthScore: 96, evidenceStatus: 'available', ...semanticClear })
+    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, healthScore: 96, evidenceStatus: 'available', ...semanticClear })
     expect(g.subline).toContain('All clear')
   })
   it('does not describe a zero success score as stable after failures are closed', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, pendingApprovals: 0,
-      healthScore: 0, evidenceStatus: 'available', ...semanticClear })
+    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, healthScore: 0, evidenceStatus: 'available', ...semanticClear })
     expect(g.subline).toContain('Review recent outcomes')
     expect(g.subline).not.toMatch(/Stable|All clear/)
   })
@@ -403,7 +348,6 @@ describe('buildGreeting', () => {
       hour: 9,
       displayName: 'J',
       openFailures: 0,
-      pendingApprovals: 0,
       healthScore: 96,
       evidenceStatus: 'available',
       semanticOutcomePosture: 'attention',
@@ -416,7 +360,6 @@ describe('buildGreeting', () => {
       hour: 9,
       displayName: 'J',
       openFailures: 0,
-      pendingApprovals: 0,
       healthScore: 96,
       evidenceStatus: 'available',
       semanticOutcomePosture: 'unavailable',
@@ -426,8 +369,7 @@ describe('buildGreeting', () => {
     expect(g.subline).not.toContain('All clear')
   })
   it('does not manufacture a healthy history for an empty window', () => {
-    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, pendingApprovals: 0,
-      healthScore: null, evidenceStatus: 'empty', ...semanticClear })
+    const g = buildGreeting({ hour: 9, displayName: 'J', openFailures: 0, healthScore: null, evidenceStatus: 'empty', ...semanticClear })
     expect(g.subline).toContain('No completed runs')
     expect(g.subline).not.toMatch(/clean|All clear/)
   })
@@ -505,8 +447,8 @@ describe('<RecoveryCenterPanel /> — empty state', () => {
     render(<RecoveryCenterPanel {...baseProps} />)
 
     expect(await screen.findByText(/Metrics unavailable/i)).toBeInTheDocument()
-    expect(screen.getByTestId('home-today')).toBeInTheDocument()
-    expect(screen.getByTestId('home-operator-field')).toBeInTheDocument()
+    expect(screen.getByTestId('home-decision-inbox')).toBeInTheDocument()
+    expect(screen.getByTestId('home-operator-open')).toBeInTheDocument()
     expect(screen.queryByTestId('home-contributor-success')).toBeNull()
   })
 
@@ -638,7 +580,7 @@ describe('<RecoveryCenterPanel /> — empty state', () => {
     render(<RecoveryCenterPanel {...baseProps} />)
     await waitFor(() => expect(screen.getByTestId('home-health-summary')).toHaveTextContent('On track'))
     expect(screen.queryByTestId('recovery-lab-entry')).not.toBeInTheDocument()
-    expect(screen.getByTestId('home-priority-inbox')).toBeInTheDocument()
+    expect(screen.getByTestId('home-decision-inbox')).toBeInTheDocument()
     expect(screen.getByTestId('recovery-center-greeting').closest('header')).not.toHaveTextContent('No completed runs')
   })
 
@@ -666,6 +608,30 @@ describe('<RecoveryCenterPanel /> — empty state', () => {
     expect(screen.queryByText(/0x9af2|stripe\.charge|412ms|92 AI/)).toBeNull()
     expect(screen.getByTestId('recovery-center-empty-cta-studio')).toBeInTheDocument()
     expect(screen.getByTestId('recovery-center-empty-cta-recipes')).toBeInTheDocument()
+  })
+
+  it('shows the inbox instead of the first-run intro when decisions wait without any run', async () => {
+    mockRecoveryApi(async (path: string) => {
+      if (path === '/dlq/counts') return { open: 0 }
+      if (path.startsWith('/dlq/queue?')) return { items: [] }
+      if (path === '/recovery/cases?limit=50') return { cases: [] }
+      if (path === '/operations/brief') return operatorBrief()
+      if (path === '/recovery/metrics') return emptyMetrics
+      if (path === '/dlq/clusters') return baseClusters
+      if (path === '/billing/budget' || path.startsWith('/billing/budget?')) {
+        return { allowed: true, monthlyUsdSpent: 0, monthlyUsdLimit: null, policy: 'warn', warningPercent: 80, warningThresholdCrossed: false, exceededAt: null, resolvedScope: null }
+      }
+      throw new Error(`unexpected fetch: ${path}`)
+    })
+    const draft = {
+      kind: 'publish_request', id: 'pr-1', workflowId: 'wf-1', reasons: ['writes'], requestedBy: 'agent:a1', title: 'Churn digest',
+      workflowName: 'Churn digest', requester: { kind: 'agent', id: 'agent:a1', name: 'ops-claude' },
+      since: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), onTimeout: 'expire',
+    }
+    render(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: { items: [draft], decidedToday: { since: '', byYou: 0, byOthers: 0 } } as never }} />)
+    expect(await screen.findByTestId('home-inbox-row-publish_request:pr-1')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('home-health-summary')).toHaveTextContent('Needs attention'))
+    expect(screen.queryByTestId('recovery-lab-entry')).toBeNull()
   })
 
   it('opens AI Studio when the empty-state Studio CTA is clicked', async () => {
@@ -889,8 +855,8 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
     expect(await screen.findByTestId('recovery-center-action-resolve_approvals')).toBeInTheDocument()
     expect(await screen.findByTestId('recovery-center-action-recover_cluster')).toBeInTheDocument()
     expect(screen.getByTestId('recovery-center-action-recover_cluster')).toHaveTextContent('Open recovery queue')
-    expect(screen.getByTestId('home-today')).toBeInTheDocument()
-    expect(screen.getByTestId('home-operator-field')).toBeInTheDocument()
+    expect(screen.getByTestId('home-decision-inbox')).toBeInTheDocument()
+    expect(screen.getByTestId('home-operator-open')).toBeInTheDocument()
     for (const trend of [
       'recovery-center-metric-verified-recovery', 'recovery-center-metric-sla', 'recovery-heatmap',
       'recovery-center-tile-clusters', 'recovery-center-tile-calibration', 'recovery-validation-section',
@@ -977,7 +943,7 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
 
     fireEvent.click(investigate)
     expect(await screen.findByTestId('home-investigation-panel')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
+    fireEvent.click(screen.getByTestId('home-operator-open'))
     expect(await screen.findByTestId('home-operator-panel')).toBeInTheDocument()
     activeOrgId = 'org-b'
     rerender(<RecoveryCenterPanel
@@ -1020,110 +986,83 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
     expect(baseProps.onOpenTab).not.toHaveBeenCalledWith('operations')
   })
 
-  it('opens an active workflow directly in Activity', async () => {
-    const activeRun = {
-      id: 'run-active',
-      status: 'running',
-      workflowId: 'workflow-active',
-      workflowName: 'Invoice monitor',
-      createdAt: '2026-07-28T12:00:00.000Z',
-    }
-    mockRecoveryApi(async (path: string) => {
+  describe('decision inbox', () => {
+    const now = Date.now()
+    const inbox = {
+      decidedToday: { since: new Date(now - 3_600_000).toISOString(), byYou: 2, byOthers: 1 },
+      items: [
+        {
+          kind: 'tool_approval', id: 'ta-1', runId: 'run-1', nodeId: 'refund', workflowId: 'wf-1', tool: 'http.request',
+          title: 'Refund $49.00', workflowName: 'Customer refunds', requester: { kind: 'agent', id: 'agent:a1', name: 'triage-agent' },
+          since: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 18 * 60_000).toISOString(), onTimeout: 'auto_reject',
+        },
+        {
+          kind: 'recovery_patch', id: 'case-1', runId: 'run-2', nodeId: 'post', workflowId: 'wf-2', title: 'Post the invoice',
+          workflowName: 'Invoice sync', requester: { kind: 'agent', id: 'agent:a2', name: 'ops-claude' },
+          since: new Date(now - 7_200_000).toISOString(), expiresAt: null, onTimeout: null,
+        },
+      ],
+    } as const
+    const reads = () => mockRecoveryApi(async (path: string) => {
       if (path === '/dlq/counts') return { open: 0 }
       if (path.startsWith('/dlq/queue?')) return { items: [] }
       if (path === '/recovery/cases?limit=50') return { cases: [] }
-      if (path === '/operations/brief') return operatorBrief()
+      if (path === '/operations/brief') return operatorBrief(
+        briefAction({
+          id: 'resolve_approvals', kind: 'run_approval', priority: 1,
+          target: { kind: 'run_node', id: 'refund', runId: 'run-1', destination: 'runs' },
+        }),
+        briefAction({ id: 'review_case', kind: 'semantic_case', priority: 2, target: { kind: 'recovery_case', id: 'case-1', destination: 'recoveryCase' } }),
+        // A step the viewer may watch but not decide never reaches their inbox, so it stays here.
+        briefAction({
+          id: 'resolve_other', kind: 'run_approval', priority: 2,
+          target: { kind: 'run_node', id: 'sign', runId: 'run-9', destination: 'runs' },
+        }),
+      )
       if (path === '/recovery/metrics') return baseMetrics
-      if (path === '/dlq/clusters') return populatedClusters
-      if (path === '/billing/budget' || path.startsWith('/billing/budget?')) {
-        return { allowed: true, monthlyUsdSpent: 0, monthlyUsdLimit: null, policy: 'warn', warningPercent: 80, warningThresholdCrossed: false, exceededAt: null, resolvedScope: null }
-      }
-      throw new Error(`unexpected fetch: ${path}`)
-    })
-    render(<RecoveryCenterPanel
-      {...baseProps}
-      runs={[...populatedRuns, activeRun] as never}
-      runNodes={[]}
-      deadLetters={populatedDlq as never}
-    />)
-    const row = await screen.findByTestId('home-active-run-run-active')
-    expect(row).toHaveTextContent('Invoice monitor')
-    fireEvent.click(row)
-    expect(baseProps.onOpenRun).toHaveBeenCalledWith('run-active', 'runs')
-  })
-
-  it('routes the Today cells to where each signal is acted on', async () => {
-    mockRecoveryApi(async (path: string) => {
-      if (path === '/dlq/counts') return { open: 0 }
-      if (path.startsWith('/dlq/queue?')) return { items: [] }
-      if (path === '/recovery/cases?limit=50') return { cases: [] }
-      if (path === '/operations/brief') return operatorBrief()
-      if (path === '/recovery/metrics') return baseMetrics
-      if (path === '/dlq/clusters') return populatedClusters
-      throw new Error(`unexpected fetch: ${path}`)
-    })
-    render(<RecoveryCenterPanel
-      {...baseProps}
-      runs={populatedRuns as never}
-      runNodes={populatedNodes as never}
-      deadLetters={populatedDlq as never}
-    />)
-    fireEvent.click(await screen.findByTestId('recovery-center-metric-failures'))
-    expect(baseProps.onOpenRecoveryQueue).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByTestId('recovery-center-metric-approvals'))
-    expect(baseProps.onOpenTab).toHaveBeenLastCalledWith('runs')
-    fireEvent.click(screen.getByTestId('home-today-open-reports'))
-    expect(baseProps.onOpenTab).toHaveBeenLastCalledWith('reports')
-  })
-
-  describe('Today strip', () => {
-    const homeReads = (metrics: unknown = baseMetrics) => mockRecoveryApi(async (path: string) => {
-      if (path === '/dlq/counts') return { open: 0 }
-      if (path.startsWith('/dlq/queue?')) return { items: [] }
-      if (path === '/recovery/cases?limit=50') return { cases: [] }
-      if (path === '/operations/brief') return operatorBrief()
-      if (path === '/recovery/metrics') return metrics
       if (path === '/dlq/clusters') return baseClusters
+      // The detail's own read; failing it leaves the way to the run.
+      if (path.startsWith('/v1/needs-you/tool-approvals/')) throw new Error('offline')
       throw new Error(`unexpected fetch: ${path}`)
     })
-    const at = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()
 
-    it('counts only today\'s runs, and success only among the finished ones', async () => {
-      homeReads()
-      render(<RecoveryCenterPanel
-        {...baseProps}
-        runs={[
-          { id: 'a', status: 'succeeded', createdAt: at(0) },
-          { id: 'b', status: 'failed', createdAt: at(0) },
-          { id: 'c', status: 'running', createdAt: at(0) },
-          { id: 'old', status: 'failed', createdAt: at(2) },
-          { id: 'undated', status: 'failed' },
-        ] as never}
-      />)
-      expect(await screen.findByTestId('home-today-runs')).toHaveTextContent(/3$/)
-      expect(screen.getByTestId('home-today-success')).toHaveTextContent(/50%$/)
+    it('leads with the count, keeps only ranked work the inbox does not list, and opens the selected decision', async () => {
+      reads()
+      render(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: inbox as never }} />)
+      expect(screen.getByTestId('home-hero-count')).toHaveTextContent('2')
+      expect(screen.getByTestId('home-hero-expiring')).toHaveTextContent('1 approval expires in under 30 minutes.')
+      expect(await screen.findByTestId('recovery-center-action-resolve_other')).toBeInTheDocument()
+      expect(screen.queryByTestId('recovery-center-action-resolve_approvals')).toBeNull()
+      expect(screen.queryByTestId('recovery-center-action-review_case')).toBeNull()
+
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Approve Refund $49.00?')
+      fireEvent.click(screen.getByTestId('home-detail-open'))
+      expect(baseProps.onOpenRun).toHaveBeenCalledWith('run-1', 'runs')
+
+      fireEvent.click(screen.getByTestId('home-inbox-row-recovery_patch:case-1'))
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Post the invoice')
+      fireEvent.click(screen.getByTestId('home-detail-open'))
+      expect(baseProps.onOpenRecoveryCase).toHaveBeenCalledWith('case-1')
     })
 
-    it('marks a run page full of today\'s runs as a lower bound', async () => {
-      homeReads()
-      const runs = Array.from({ length: 100 }, (_, index) => ({ id: `r${index}`, status: 'running', createdAt: at(0) }))
-      render(<RecoveryCenterPanel {...baseProps} runs={runs as never} />)
-      expect(await screen.findByTestId('home-today-runs')).toHaveTextContent(/100\+$/)
-      expect(screen.getByTestId('home-today-success')).toHaveTextContent(/—$/)
+    it('keeps the decision on screen when a later read adds a sooner one', async () => {
+      reads()
+      const patchOnly = { ...inbox, items: [inbox.items[1]] }
+      const { rerender } = render(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: patchOnly as never }} />)
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Post the invoice')
+
+      rerender(<RecoveryCenterPanel {...baseProps} needsYou={{ status: 'ready', inbox: inbox as never }} />)
+      expect(await screen.findByTestId('home-detail-question')).toHaveTextContent('Post the invoice')
+      expect(screen.getByTestId('home-decision-detail')).toHaveAttribute('data-decision-key', 'recovery_patch:case-1')
     })
 
-    it('shows no run figures to an operator who cannot read runs', async () => {
-      homeReads()
-      render(<RecoveryCenterPanel {...baseProps} canReadRuns={false} />)
-      await screen.findByTestId('recovery-center-metric-failures')
-      expect(screen.queryByTestId('home-today-runs')).toBeNull()
-      expect(screen.queryByTestId('home-today-success')).toBeNull()
-    })
-
-    it('counts approvals across the workspace, not only the open run', async () => {
-      homeReads({ ...baseMetrics, approvalsPending: { value: 4, display: '4', severity: 'warn', rationale: '' } })
-      render(<RecoveryCenterPanel {...baseProps} />)
-      await waitFor(() => expect(screen.getByTestId('recovery-center-metric-approvals')).toHaveTextContent(/4$/))
+    it('routes the health contributors to where each signal is acted on', async () => {
+      reads()
+      render(<RecoveryCenterPanel {...baseProps} deadLetters={populatedDlq as never} needsYou={{ status: 'ready', inbox: inbox as never }} />)
+      fireEvent.click(await screen.findByTestId('home-contributor-failures'))
+      expect(baseProps.onOpenRecoveryQueue).toHaveBeenCalledOnce()
+      fireEvent.click(await screen.findByTestId('home-contributor-success'))
+      expect(baseProps.onOpenTab).toHaveBeenLastCalledWith('runs')
     })
   })
 
@@ -1330,23 +1269,7 @@ describe('<RecoveryCenterPanel /> — populated state', () => {
 })
 
 describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
-  it('does not republish empty semantic blockers while the Home snapshot is pending', () => {
-    vi.mocked(api).mockImplementation((path: string) => {
-      if (path === '/recovery/home') return new Promise(() => {})
-      return Promise.resolve(null)
-    })
-    const onSemanticBlockerRunsChange = vi.fn()
-    const props = { ...baseProps, onSemanticBlockerRunsChange }
-    const { rerender } = render(<RecoveryCenterPanel {...props} />)
-
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledExactlyOnceWith([])
-    rerender(<RecoveryCenterPanel {...props} />)
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledExactlyOnceWith([])
-  })
-
   it('surfaces semantic work as a priority and opens the exact case', async () => {
-    const onSemanticBlockerRunsChange = vi.fn()
     mockRecoveryApi(async (path: string) => {
       if (path === '/operations/brief') return operatorBrief(briefAction({
         id: 'recovery-case:case-1', kind: 'semantic_case', severity: 'critical',
@@ -1399,14 +1322,9 @@ describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
       throw new Error(`unexpected fetch: ${path}`)
     })
 
-    const props = { ...baseProps, onSemanticBlockerRunsChange }
-    const { rerender } = render(<RecoveryCenterPanel {...props} />)
+    render(<RecoveryCenterPanel {...baseProps} />)
 
     const action = await screen.findByTestId('recovery-center-action-recovery-case:case-1')
-    await waitFor(() => expect(onSemanticBlockerRunsChange).toHaveBeenLastCalledWith(['run-1']))
-    const notifications = onSemanticBlockerRunsChange.mock.calls.length
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenCalledTimes(notifications)
     expect(action).toHaveTextContent('Diagnose a business outcome incident')
     expect(screen.getByText('A declared workflow outcome did not hold. Review bounded evidence and recovery candidates.')).toBeVisible()
     expect(screen.getByTestId('recovery-center-greeting').closest('header'))
@@ -1417,9 +1335,6 @@ describe('<RecoveryCenterPanel /> — semantic outcome incidents', () => {
       expect.stringContaining('/resolve'),
       expect.anything(),
     )
-    activeOrgId = 'org-b'
-    rerender(<RecoveryCenterPanel {...props} />)
-    expect(onSemanticBlockerRunsChange).toHaveBeenLastCalledWith([])
   })
 
   it.each([
@@ -1767,9 +1682,9 @@ describe('Home partial dependencies', () => {
     const view = render(<RecoveryCenterPanel {...baseProps} />)
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
-      expect(screen.getByTestId('recovery-center-metric-failures')).toHaveTextContent(/2$/)
+      expect(screen.getByTestId('home-contributor-failures')).toHaveTextContent(/2$/)
       await act(async () => rejectFull(new Error('old full request failed')))
-      expect(screen.getByTestId('recovery-center-metric-failures')).toHaveTextContent(/2$/)
+      expect(screen.getByTestId('home-contributor-failures')).toHaveTextContent(/2$/)
       expect(screen.getByTestId('home-health-summary')).toHaveTextContent('Status is incomplete')
     } finally { view.unmount(); vi.useRealTimers() }
   })

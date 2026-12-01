@@ -198,7 +198,8 @@ async function capture(locator: Locator, name: string): Promise<void> {
 }
 
 async function waitForHealthRingToSettle(hero: Locator): Promise<void> {
-  const ring = hero.locator('.we-recovery-center-ring')
+  // Health has its own card beside the inbox.
+  const ring = hero.page().getByTestId('home-health-summary').locator('.we-recovery-center-ring')
   await expect(ring).toBeVisible()
   const score = (await ring.getAttribute('aria-label'))?.match(/\d+/)?.[0]
   if (score) await expect(ring.locator('.we-recovery-center-ring__value')).toHaveText(score)
@@ -279,7 +280,7 @@ test('Recovery impact is tenant-safe, personal, localized, and visible in focuse
   const backgroundImpact = await seedPendingBackgroundRecovery(orgId)
   await page.goto('/#/home')
   await page.reload()
-  await expect(page.getByTestId('recovery-center-metric-failures')).toContainText('1')
+  await expect(page.getByTestId('home-contributor-failures')).toContainText('1')
   const readsBeforeCompletion = recoveryReadResponses.length
   await completeBackgroundRecovery(orgId, backgroundImpact)
   expect(await getV1(request, orgId, '/recovery/ledger')).toMatchObject({

@@ -148,8 +148,8 @@
 .we-agents {
   align-items: stretch;
   display: grid;
-  gap: 14px;
-  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: 16px;
+  grid-template-columns: clamp(280px, 27%, 380px) minmax(0, 1fr);
 }
 
 .we-agents__roster,
@@ -265,8 +265,6 @@
   font-family: var(--font-mono);
 }
 
-.we-agents__item-name .we-agents__mono { font-size: 13.5px; }
-
 .we-agents__code {
   color: var(--we-ink);
   font-size: 11px;
@@ -322,7 +320,7 @@
   scroll-margin-top: 12px;
   box-shadow: 0 1px 2px var(--we-shadow-ink-04), 0 10px 24px -18px var(--we-shadow-ink-25);
   min-width: 0;
-  padding: 20px 22px;
+  padding: 20px;
 }
 
 .we-agents__panel {
@@ -438,6 +436,12 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 500;
+}
+
+.we-agents__verb {
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 24px;
 }
 
 .we-agents__muted {

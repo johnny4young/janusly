@@ -1,0 +1,64 @@
+/* Styles for SettingsSectionBar.tsx, shipped with its lazy chunk. */
+
+.we-settings-bar {
+  background: var(--we-surface);
+  border: 1px solid var(--we-line);
+  border-radius: var(--we-radius-md);
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  padding: 6px;
+  scrollbar-width: none;
+}
+
+/* A bar wider than its pane fades at the end, so more sections read as reachable. */
+.we-settings-bar[data-overflow] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+
+.we-settings-bar__tab {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--we-text-2);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 6px;
+  min-height: 34px;
+  padding: 7px 12px;
+  white-space: nowrap;
+}
+
+.we-settings-bar__tab:hover { background: var(--we-surface-muted); color: var(--we-ink); }
+
+.we-settings-bar__tab:focus-visible {
+  box-shadow: var(--we-focus-ring);
+  outline: none;
+}
+
+/* The current section is a filled pill: ink on light, the inverse on dark. */
+.we-settings-bar__tab[aria-current="page"] {
+  background: var(--we-ink);
+  color: var(--we-surface);
+}
+
+.we-settings-bar__dot {
+  background: var(--we-warning);
+  border-radius: var(--we-radius-pill);
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+}
+
+.we-settings-bar__dot[data-severity="danger"] { background: var(--we-danger); }
+
+@media (forced-colors: active) {
+  .we-settings-bar__tab[aria-current="page"] { border: 2px solid CanvasText; }
+}

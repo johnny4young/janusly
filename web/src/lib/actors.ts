@@ -1,6 +1,6 @@
 import type { Translate } from '../i18n/resources'
 import type { DecisionActor, RecoveryActorKind } from './api-types.generated'
-import { monogramOf } from './monogram'
+import { monogramOf, nameWords } from './monogram'
 
 export type ActorKind = 'person' | 'agent' | 'ai' | 'system'
 
@@ -14,9 +14,12 @@ export type ActorNames = {
 }
 
 const AGENT_PREFIX = 'agent:'
+const SYSTEM_PREFIXES = ['system:', 'service-token:']
 
-/** A stored actor id: a member's user id or `agent:<clientId>`. */
+/** A stored actor id: a member's user id, `agent:<clientId>`, `ai:<name>` or an automation id. */
 export function actorFromId(id: string, names: ActorNames, t: Translate): Actor {
+  if (id.startsWith('ai:')) return JANUSLY_AI
+  if (!id || SYSTEM_PREFIXES.some((prefix) => id.startsWith(prefix))) return SYSTEM_ACTOR
   if (id.startsWith(AGENT_PREFIX)) {
     const clientId = id.slice(AGENT_PREFIX.length)
     return clientActor(clientId, names.agents?.get(clientId), t)
@@ -31,7 +34,7 @@ function clientActor(clientId: string, name: string | null | undefined, t: Trans
 function personActor(id: string, email: string | null | undefined, userId: string | null, t: Translate): Actor {
   return {
     kind: 'person',
-    name: id === userId ? t('runExplain.you') : email ?? id,
+    name: id === userId ? t('actor.you') : email ?? id,
     monogram: email ? monogramOf(email) : null,
   }
 }
@@ -48,7 +51,7 @@ export function requesterActor(
 
 /** An actor the server already named; the viewer reads as "You". */
 export function actorFromView(view: DecisionActor, userId: string | null, t: Translate): Actor {
-  if (view.kind === 'system' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
+  if (view.kind === 'system' || view.kind === 'ai' || view.id === null) return { kind: view.kind, name: view.name, monogram: null }
   if (view.kind === 'agent') return clientActor(view.id.slice(AGENT_PREFIX.length), view.name, t)
   return personActor(view.id, view.name, userId, t)
 }
@@ -71,6 +74,19 @@ export function actorFromRecovery(kind: RecoveryActorKind, id: string | null, na
 /** The actor's name, or its kind when no name is known. */
 export function actorName(actor: Actor, t: Translate): string {
   return actor.name ?? t(`actor.kind.${actor.kind}`)
+}
+
+/** A person's short name, "Ana R.", from "Ana Ruiz" or ana.ruiz@example.com. */
+export function shortPersonName(name: string): string {
+  const words = nameWords(name)
+  if (words.length === 0) return name
+  const first = name.includes('@') ? words[0].charAt(0).toUpperCase() + words[0].slice(1) : words[0]
+  return words.length === 1 ? first : `${first} ${words[words.length - 1].charAt(0).toUpperCase()}.`
+}
+
+/** The name to show beside a glyph: people by their short name, everyone else in full. */
+export function shortActorName(actor: Actor, t: Translate): string {
+  return actor.kind === 'person' && actor.name ? shortPersonName(actor.name) : actorName(actor, t)
 }
 
 /** A stored actor id, named for display. */

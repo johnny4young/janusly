@@ -17,9 +17,7 @@
  */
 
 import { t as runtimeT } from '../../i18n/runtime'
-import type { RunNode, RunSummary } from '../../types'
 import type { ApiResponse, FailureCluster as FailureClusterWire } from '../../lib/api-types.generated'
-import { isOpenRunStatus, isTerminalRunStatus } from '@/lib/status'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Types / data shapes — mirror the API envelopes the existing panels read.
@@ -137,35 +135,6 @@ export type CalibrationStatusEnvelope = {
     curveIntercept: number
     lastComputedAt: string | null
   }>
-}
-
-/**
- * Count distinct waiting runs from the bounded platform projection. The
- * selected-run node fallback covers the short bootstrap interval before that
- * run appears in the list without counting it twice afterward.
- */
-export function countActiveRecoveryBlockers(
-  runs: readonly RunSummary[],
-  runNodes: readonly RunNode[],
-  selectedRunId: string | null,
-  semanticBlockerRunIds: readonly string[] = [],
-): number {
-  const waitingRunIds = new Set(
-    runs
-      .filter((run) => run.status === 'waiting')
-      .map((run) => run.id),
-  )
-  for (const runId of semanticBlockerRunIds) {
-    waitingRunIds.add(runId)
-  }
-  if (
-    selectedRunId
-    && !waitingRunIds.has(selectedRunId)
-    && runNodes.some((node) => node.status === 'waiting')
-  ) {
-    waitingRunIds.add(selectedRunId)
-  }
-  return waitingRunIds.size
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -319,38 +288,6 @@ export function presentOperatorBrief(brief: OperatorBrief | null): RecommendedAc
   }))
 }
 
-export function listActiveRuns(runs: readonly RunSummary[], limit = 3): RunSummary[] {
-  const boundedLimit = Math.max(0, Math.floor(limit))
-  return runs
-    .filter((run) => isOpenRunStatus(run.status))
-    .slice()
-    .sort((a, b) => {
-      const aTime = a.createdAt ? Date.parse(a.createdAt) : 0
-      const bTime = b.createdAt ? Date.parse(b.createdAt) : 0
-      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0)
-    })
-    .slice(0, boundedLimit)
-}
-
-export type RunsToday = { count: number; capped: boolean; successRatio: number | null }
-
-const RUN_SUMMARY_PAGE_SIZE = 100
-
-/** Today in the operator's timezone, from the newest-first run page. A page
- *  full of today's runs means the true count may be higher. */
-export function summarizeRunsToday(runs: readonly RunSummary[], nowMs: number): RunsToday {
-  const midnight = new Date(nowMs).setHours(0, 0, 0, 0)
-  const today = runs.filter((run) => run.createdAt && Date.parse(run.createdAt) >= midnight)
-  const terminal = today.filter((run) => isTerminalRunStatus(run.status))
-  return {
-    count: today.length,
-    capped: today.length >= RUN_SUMMARY_PAGE_SIZE,
-    successRatio: terminal.length === 0
-      ? null
-      : terminal.filter((run) => run.status === 'succeeded').length / terminal.length,
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // Hero greeting — adapts to local time + recovery posture.
 // ─────────────────────────────────────────────────────────────────────────
@@ -359,7 +296,6 @@ export function buildGreeting(args: {
   hour: number
   displayName: string | null
   openFailures: number
-  pendingApprovals: number
   healthScore: number | null
   evidenceStatus: HomeEvidenceStatus
   semanticOutcomePosture: 'loading' | 'unavailable' | 'attention' | 'clear'
@@ -385,8 +321,6 @@ export function buildGreeting(args: {
     subline = runtimeT('recoveryCenter.greeting.subline.semanticUnavailable')
   } else if (args.semanticOutcomePosture === 'loading') {
     subline = runtimeT('recoveryCenter.greeting.subline.semanticLoading')
-  } else if (args.pendingApprovals > 0) {
-    subline = runtimeT('recoveryCenter.greeting.subline.approvals', { count: args.pendingApprovals })
   } else if (args.openFailures > 0) {
     subline = runtimeT('recoveryCenter.greeting.subline.failures', { count: args.openFailures })
   } else if (args.evidenceStatus === 'empty') {

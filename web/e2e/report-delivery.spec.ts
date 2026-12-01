@@ -12,7 +12,7 @@ test('run history opens report delivery dialog and surfaces a credential error',
 
   await page.goto('/')
   await expect(page.getByText('dev-user')).toBeVisible()
-  await expect(page.locator('.we-home-header .section-kicker', { hasText: 'Home' })).toBeVisible()
+  await expect(page.getByTestId('recovery-center-greeting')).toBeVisible()
 
   await page.getByRole('button', { name: 'Workflows', exact: true }).click()
   await openWorkflowCreation(page)

@@ -208,7 +208,7 @@ test('queue pressure stays private, observable, and clear in English and Spanish
       locale === 'en' ? 'Settings' : 'Configuración',
       locale === 'en' ? 'Workspace' : 'Espacio de trabajo',
     )
-    await page.getByTestId('operations-rail-tab-infrastructure').click()
+    await page.getByTestId('settings-section-infrastructure').click()
     const chip = page.getByTestId('queue-lag-chip')
     for (const state of states) {
       const requestsBeforeTransition = queueRequestCount

@@ -21,12 +21,15 @@ const draft = [{ id: 'n1', type: 'http', position: { x: 0, y: 0 }, data: { type:
 
 type FieldProps = Parameters<typeof HomeOperatorField>[0]
 
-function setup(props: Partial<FieldProps> = {}) {
+/** Opens Ask Janusly; the question field lives in the panel. */
+async function setup(props: Partial<FieldProps> = {}) {
   const handlers = { onOpenTab: vi.fn(), onOpenRun: vi.fn(), onOpenRecoveryQueue: vi.fn() }
   const element = (next: Partial<FieldProps> = {}) => (
     <HomeOperatorField openFailures={[failedRun]} {...handlers} {...props} {...next} />
   )
   const { rerender } = render(element())
+  fireEvent.click(screen.getByTestId('home-operator-open'))
+  await screen.findByTestId('home-operator-input')
   return { ...handlers, update: (next: Partial<FieldProps>) => rerender(element(next)) }
 }
 
@@ -46,17 +49,18 @@ describe('<HomeOperatorField />', () => {
     useWorkflowStore.setState({ nodes: [], edges: [], currentWorkflowName: 'Orders', currentWorkflowId: 'wf-1' })
   })
 
-  it('shows only the field until the operator asks', async () => {
-    setup()
-    expect(screen.getByTestId('home-operator-field')).toBeInTheDocument()
-    expect(screen.getByTestId('home-operator-ask')).toBeDisabled()
+  it('opens the panel with its question field from Ask Janusly, without calling the API', async () => {
+    render(<HomeOperatorField openFailures={[failedRun]} onOpenTab={vi.fn()} onOpenRun={vi.fn()} onOpenRecoveryQueue={vi.fn()} />)
     expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+    fireEvent.click(screen.getByTestId('home-operator-open'))
+    expect(await screen.findByTestId('home-operator-panel')).toContainElement(screen.getByTestId('home-operator-field'))
+    expect(screen.getByTestId('home-operator-ask')).toBeDisabled()
     expect(api).not.toHaveBeenCalled()
   })
 
   it('answers about the failed run without AI, says so, and cites the returned run', async () => {
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', explanation: '# Run Explain Report', report })
-    const { onOpenRun, onOpenRecoveryQueue } = setup()
+    const { onOpenRun, onOpenRecoveryQueue } = await setup()
 
     ask('What broke?')
 
@@ -84,7 +88,7 @@ describe('<HomeOperatorField />', () => {
 
   it('reports a provider failure with its detail and keeps the deterministic answer', async () => {
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', aiError: 'rate limit', explanation: 'report', report })
-    setup()
+    await setup()
     ask('What broke?')
     const mode = await screen.findByTestId('home-operator-mode')
     expect(mode).toHaveTextContent('The AI provider could not answer')
@@ -94,7 +98,7 @@ describe('<HomeOperatorField />', () => {
   it('treats the missing-key message as no provider, without echoing it', async () => {
     useWorkflowStore.setState({ nodes: draft as never })
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', aiError: 'AI provider not configured', explanation: 'Static answer' })
-    setup()
+    await setup()
     ask('Review this')
     const mode = await screen.findByTestId('home-operator-mode')
     expect(mode).toHaveTextContent('No AI provider is configured')
@@ -103,7 +107,7 @@ describe('<HomeOperatorField />', () => {
 
   it('shows AI prose as the answer with no fallback note', async () => {
     vi.mocked(api).mockResolvedValue({ mode: 'ai', explanation: 'The lookup failed.', report })
-    setup()
+    await setup()
     ask('What broke?')
     expect(await screen.findByText('The lookup failed.')).toBeInTheDocument()
     expect(screen.getByTestId('home-operator-mode')).toHaveTextContent('AI')
@@ -115,7 +119,7 @@ describe('<HomeOperatorField />', () => {
   it('cites nothing and offers no recovery when the API returned no run', async () => {
     useWorkflowStore.setState({ nodes: draft as never })
     vi.mocked(api).mockResolvedValue({ mode: 'ai', explanation: 'It fetches orders.' })
-    const { onOpenTab } = setup()
+    const { onOpenTab } = await setup()
 
     ask('What does this do?')
 
@@ -136,7 +140,7 @@ describe('<HomeOperatorField />', () => {
       explanation: 'x',
       report: { ...report, summary: { runId: 'other-run', status: 'done' } },
     })
-    setup()
+    await setup()
     ask('What broke?')
     expect(await screen.findByTestId('home-operator-citation')).toBeInTheDocument()
     expect(screen.queryByTestId('home-operator-action')).toBeNull()
@@ -144,7 +148,7 @@ describe('<HomeOperatorField />', () => {
 
   it('keeps the action when a newer failure arrives and drops it once the case closes', async () => {
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', explanation: 'x', report })
-    const { update, onOpenRecoveryQueue } = setup()
+    const { update, onOpenRecoveryQueue } = await setup()
     ask('What broke?')
     await screen.findByTestId('home-operator-action')
 
@@ -158,7 +162,7 @@ describe('<HomeOperatorField />', () => {
   })
 
   it('asks for a draft instead of calling the API when there is nothing to explain', async () => {
-    setup({ openFailures: [] })
+    await setup({ openFailures: [] })
     ask('Anything?')
     expect(await screen.findByTestId('home-operator-needs-draft')).toBeInTheDocument()
     expect(api).not.toHaveBeenCalled()
@@ -168,15 +172,13 @@ describe('<HomeOperatorField />', () => {
 
   it('shows a request failure inside the panel', async () => {
     vi.mocked(api).mockRejectedValue(new Error('budget exhausted'))
-    setup()
+    await setup()
     ask('What broke?')
     expect(await screen.findByTestId('home-operator-error')).toHaveTextContent('budget exhausted')
   })
 
   it('keeps all five suggestions and their routes when nothing is loaded', async () => {
-    const { onOpenTab } = setup({ openFailures: [] })
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
-    await screen.findByTestId('home-operator-panel')
+    const { onOpenTab } = await setup({ openFailures: [] })
 
     for (const [id, tab] of [
       ['suggestFix', 'operations'],
@@ -195,9 +197,8 @@ describe('<HomeOperatorField />', () => {
   it('asks the suggestion intents against the right surface', async () => {
     useWorkflowStore.setState({ nodes: draft as never })
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', explanation: 'ok' })
-    setup()
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
-    fireEvent.click(await screen.findByTestId('home-operator-suggestion-spend'))
+    await setup()
+    fireEvent.click(screen.getByTestId('home-operator-suggestion-spend'))
     await screen.findByTestId('home-operator-answer')
     expect(lastBody().path).toBe('/ai/explain-workflow')
     expect(String(lastBody().body.prompt)).toContain('per-run cost')
@@ -211,7 +212,7 @@ describe('<HomeOperatorField />', () => {
     let resolveFirst: (value: unknown) => void = () => {}
     vi.mocked(api).mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
     vi.mocked(api).mockResolvedValueOnce({ mode: 'ai', explanation: 'Second answer' })
-    setup()
+    await setup()
 
     ask('First?')
     await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
@@ -226,26 +227,21 @@ describe('<HomeOperatorField />', () => {
     expect(screen.getByText('Second answer')).toBeInTheDocument()
   })
 
-  it('moves focus into the panel and back to the field on Escape and close', async () => {
-    setup()
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
-    const panel = await screen.findByTestId('home-operator-panel')
-    expect(panel).toHaveFocus()
+  it('focuses the question field on open and returns focus to Ask Janusly on Escape and close', async () => {
+    await setup()
+    const open = screen.getByTestId('home-operator-open')
+    const panel = screen.getByTestId('home-operator-panel')
+    expect(screen.getByTestId('home-operator-input')).toHaveFocus()
     expect(screen.getByRole('dialog', { name: 'Operator' })).toBe(panel)
-    expect(screen.getByTestId('home-operator-suggestions')).toHaveAttribute('aria-expanded', 'true')
+    expect(open).toHaveAttribute('aria-expanded', 'true')
 
-    fireEvent.keyDown(panel, { key: 'Escape' })
-    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
-    expect(screen.getByTestId('home-operator-input')).toHaveFocus()
-
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
-    fireEvent.click(await screen.findByTestId('home-operator-close'))
-    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
-    expect(screen.getByTestId('home-operator-input')).toHaveFocus()
-
-    fireEvent.click(screen.getByTestId('home-operator-suggestions'))
-    await screen.findByTestId('home-operator-panel')
     fireEvent.keyDown(screen.getByTestId('home-operator-input'), { key: 'Escape' })
     expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+    expect(open).toHaveFocus()
+
+    fireEvent.click(open)
+    fireEvent.click(await screen.findByTestId('home-operator-close'))
+    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+    expect(open).toHaveFocus()
   })
 })

@@ -58,6 +58,8 @@ type inboxEntry struct {
 	since        *time.Time
 	expiresAt    *time.Time
 	onTimeout    string
+	// askedBy is who asked for a handoff's draft.
+	askedBy string
 }
 
 func (e inboxEntry) render(names actornames.Names) map[string]any {
@@ -68,6 +70,9 @@ func (e inboxEntry) render(names actornames.Names) map[string]any {
 	view["since"] = optionalTime(e.since)
 	view["expiresAt"] = optionalTime(e.expiresAt)
 	view["onTimeout"] = optionalString(e.onTimeout)
+	if e.askedBy != "" {
+		view["askedBy"] = names.Actor(e.askedBy)
+	}
 	return view
 }
 
@@ -96,7 +101,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	entries := []inboxEntry{}
 	for _, collect := range []func(*http.Request, httpkit.Request, inboxScope) ([]inboxEntry, error){
-		s.runDecisions, s.publishDecisions, s.gateDecisions, s.recoveryDecisions,
+		s.runDecisions, s.publishDecisions, s.gateDecisions, s.recoveryDecisions, s.handoffDecisions,
 	} {
 		found, err := collect(r, rc, scope)
 		if err != nil {
@@ -106,7 +111,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	requesters := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		requesters = append(requesters, entry.requester)
+		requesters = append(requesters, entry.requester, entry.askedBy)
 	}
 	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
@@ -339,6 +344,28 @@ func (s *service) recoveryDecisions(r *http.Request, rc httpkit.Request, scope i
 				"workflowId": optionalString(row.WorkflowID)},
 			title: cmp.Or(row.StepLabel, row.SourceNodeID), workflowName: row.WorkflowName, requester: requester,
 			since: &row.UpdatedAt,
+		})
+	}
+	return entries, nil
+}
+
+// handoffDecisions lists the questions Janusly AI is waiting on a person to
+// answer, as the answer route allows: a person with ai.write.
+func (s *service) handoffDecisions(r *http.Request, rc httpkit.Request, scope inboxScope) ([]inboxEntry, error) {
+	if !scope.permissions["ai.write"] {
+		return nil, nil
+	}
+	rows, err := store.New(s.pool).ListOpenHandoffsForOrg(r.Context(), rc.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]inboxEntry, 0, len(rows))
+	for _, row := range rows {
+		entries = append(entries, inboxEntry{
+			fields: map[string]any{"kind": "handoff", "id": row.ID, "handoffKind": row.Kind,
+				"workflowId": optionalString(row.WorkflowID.String)},
+			title: row.Question, workflowName: row.DraftName.String, requester: row.FromActor,
+			since: &row.CreatedAt, askedBy: row.RequestedBy,
 		})
 	}
 	return entries, nil

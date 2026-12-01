@@ -55,7 +55,7 @@ function options(): AppCommandsOptions {
     runPlatformMutation: vi.fn() as AppCommandsOptions['runPlatformMutation'],
     setValidationIssues: vi.fn(), setAiReviewIssues: vi.fn(), setRunInputOpen: vi.fn(),
     setRunInputServerErrors: vi.fn(), setRunInputSubmitting: vi.fn(), setActivityRecoveryId: vi.fn(),
-    setPaletteOpen: vi.fn(), setShortcutsOpen: vi.fn(), focusSidebarSearch: () => false, t: key => key,
+    setPaletteOpen: vi.fn(), setShortcutsOpen: vi.fn(), t: key => key,
   }
 }
 const boundaries = ['organization', 'identity', 'workflow', 'navigation', 'ai.write', 'workflows.read', 'workflows.write'] as const

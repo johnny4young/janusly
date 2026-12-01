@@ -348,7 +348,10 @@ describe('WorkflowCanvas (browser mode)', () => {
     expect(nodeWrapper.classList.contains('draggable')).toBe(false)
     expect(node).toHaveAttribute('data-status', 'running')
     expect(getComputedStyle(node).animationName).toContain('we-running-node-pulse')
-    expect(getComputedStyle(container.querySelector('.workflow-handle') as HTMLElement).display).toBe('none')
+    // Hidden, but laid out: React Flow measures handles to draw the run's paths.
+    const handle = container.querySelector('.workflow-handle') as HTMLElement
+    expect(getComputedStyle(handle).opacity).toBe('0')
+    expect(getComputedStyle(handle).display).not.toBe('none')
     expect(container.querySelector('.react-flow__controls-interactive')).toBeNull()
     // Node labels mount before React Flow's ResizeObserver supplies the handle
     // dimensions needed to render edges. Wait for that observable layout state.

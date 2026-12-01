@@ -75,6 +75,12 @@ export function versionActor(row: WorkflowVersionRow, t: Translate): Actor {
   return actorFromView(row.actor, useWorkflowStore.getState().userId, t)
 }
 
+/** The signed-in viewer, named the way their saves are. */
+export function viewerActor(t: Translate): Actor {
+  const { userId, identityContext } = useWorkflowStore.getState()
+  return actorFromView({ kind: 'person', id: userId, name: identityContext?.profile.email ?? identityContext?.identity.email ?? null }, userId, t)
+}
+
 /** Who saved a version and how: glyph, name, then the save source or another note. */
 export function VersionSavedBy({ actor, note, source, testId }: {
   actor: Actor
@@ -84,7 +90,7 @@ export function VersionSavedBy({ actor, note, source, testId }: {
 }) {
   return (
     <span className="version-saved-by" data-testid={testId}>
-      <ActorGlyph actor={actor} size="sm" withName />
+      <ActorGlyph actor={actor} size="sm" withName short />
       <span className="version-saved-by__note" data-source={source}>· {note}</span>
     </span>
   )

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import { useWorkflowStore } from '../store'
-import { WorkflowReadinessBadge } from './WorkflowReadinessBadge'
+import { ReadinessBadge as WorkflowReadinessBadge } from '../test/readiness-badge'
 
 vi.mock('../api', () => ({
   api: vi.fn(),

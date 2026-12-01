@@ -3905,4 +3905,34 @@ CREATE INDEX run_events_write_attempts_idx ON public.run_events (run_id, node_id
 CREATE INDEX audit_logs_org_mcp_run_idx ON public.audit_logs (org_id, (metadata #>> '{subject,runId}'), created_at DESC, id DESC)
     WHERE action = 'mcp.tool.invoked' AND (metadata #>> '{subject,runId}') IS NOT NULL;
 
+-- Questions Janusly AI asks a person when it cannot finish a draft alone. An
+-- answer resumes the draft; the requester reads the outcome.
+CREATE TABLE public.handoffs (
+    id text PRIMARY KEY,
+    org_id text NOT NULL,
+    kind text NOT NULL,
+    from_actor text NOT NULL,
+    requested_by text NOT NULL,
+    question text NOT NULL,
+    context jsonb NOT NULL,
+    context_digest text NOT NULL,
+    workflow_id text,
+    draft_name text,
+    status text DEFAULT 'open'::text NOT NULL,
+    answered_by text,
+    answer text,
+    answered_at timestamp with time zone,
+    outcome jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT handoffs_kind_check CHECK (kind IN ('authoring_question')),
+    CONSTRAINT handoffs_status_check CHECK (status IN ('open', 'answered')),
+    CONSTRAINT handoffs_question_check CHECK (char_length(question) BETWEEN 1 AND 300),
+    CONSTRAINT handoffs_draft_name_check CHECK (draft_name IS NULL OR char_length(draft_name) BETWEEN 1 AND 120),
+    CONSTRAINT handoffs_answer_check CHECK (answer IS NULL OR char_length(answer) BETWEEN 1 AND 1000),
+    CONSTRAINT handoffs_answered_check CHECK ((status = 'answered') = (answered_by IS NOT NULL AND answer IS NOT NULL AND answered_at IS NOT NULL AND outcome IS NOT NULL))
+);
+CREATE UNIQUE INDEX handoffs_open_context_idx ON public.handoffs (org_id, requested_by, context_digest) WHERE status = 'open';
+CREATE INDEX handoffs_org_open_idx ON public.handoffs (org_id, created_at) WHERE status = 'open';
+CREATE INDEX handoffs_org_answered_idx ON public.handoffs (org_id, answered_at) INCLUDE (answered_by) WHERE answered_at IS NOT NULL;
+
 -- +goose StatementEnd

@@ -22,6 +22,7 @@ import {
   clientTouch,
   JANUSLY_AI_ACTOR,
   toolAreas,
+  writeGroups,
   type ActivityEntry,
   type AgentCapability,
   type AgentClient,
@@ -123,6 +124,20 @@ function ToolChips({ tools, tone = 'primary' }: { tools: readonly string[]; tone
   return tools.map((tool) => <span key={tool} className="we-pill we-agents__chip" data-tone={tone}>{tool}</span>)
 }
 
+/** Write tools as plain verbs; the exact tool ids behind each verb are its tooltip and screen-reader text. */
+function WriteChips({ tools }: { tools: readonly string[] }) {
+  const { t } = useT()
+  return writeGroups(tools).map(({ verb, tools: ids }) => verb === null
+    ? <ToolChips key={ids[0]} tools={ids} />
+    : (
+      <span key={verb} className="we-pill we-agents__verb" data-tone="primary" title={ids.join(', ')}
+        data-testid={`agents-write-verb-${verb}`} data-tools={ids.join(' ')}>
+        {t(`agentsAccess.verb.${verb}`)}
+        <span className="we-sr-only"> ({ids.join(', ')})</span>
+      </span>
+    ))
+}
+
 function Muted({ children }: { children: ReactNode }) {
   return <span className="we-agents__muted">{children}</span>
 }
@@ -133,7 +148,7 @@ function changeRow(tools: readonly string[], keysBelow: boolean, t: Translate): 
     label: t('agentsAccess.touch.canChange'),
     testId: 'agents-touch-change',
     body: tools.length === 0 ? t('agentsAccess.touch.nothing') : (
-      <><ToolChips tools={tools} /><Muted>{t(keysBelow ? 'agentsAccess.touch.whenKeysBelow' : 'agentsAccess.touch.whenKeys')}</Muted></>
+      <><WriteChips tools={tools} /><Muted>{t(keysBelow ? 'agentsAccess.touch.whenKeysBelow' : 'agentsAccess.touch.whenKeys')}</Muted></>
     ),
   }
 }
@@ -210,7 +225,7 @@ function ClientDetail({ client, catalog, keys, writeKeys, names, canWrite, viewe
               </Button>
             )}
             {canRevoke && (
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => onRevoke(client)}
+              <Button size="sm" variant="danger-outline" disabled={busy} onClick={() => onRevoke(client)}
                 aria-label={t('agentClients.action.revokeNamed', { name: client.name })}>
                 {t('agentClients.action.revoke')}
               </Button>

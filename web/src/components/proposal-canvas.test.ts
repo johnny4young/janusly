@@ -45,7 +45,7 @@ describe('buildProposalPreview', () => {
     const { nodes } = buildProposalPreview(current, proposalFor())
     const placed = new Map(nodes.map(node => [node.id, node.position]))
     expect(placed.get('build')).toEqual({ x: 600, y: 0 })
-    expect(placed.get('old')).toEqual({ x: 860, y: 0 })
+    expect(placed.get('old')).toEqual({ x: 840, y: 0 })
   })
 
   it('keeps removed path ids apart from the proposal path ids', () => {

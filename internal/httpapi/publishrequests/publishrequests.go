@@ -190,17 +190,26 @@ func effects(wf *domain.Workflow) []map[string]any {
 		tool, _ := node.Config["tool"].(string)
 		out = append(out, map[string]any{
 			"kind": "step", "nodeId": node.ID, "type": node.Type, "tool": tool, "target": domain.StepTarget(node.Config),
-			"writes": engine.NodeMayHaveEffect(node), "credentials": domain.CredentialNames(node.Config),
+			"writes": engine.NodeMayHaveEffect(node), "credentials": credentialList(node.Config),
 		})
 	}
 	// Its own kind, never a node id, so a step cannot pass itself off as outputs.
 	if outputs {
 		out = append(out, map[string]any{
 			"kind": "outputs", "nodeId": "", "type": "", "tool": "", "target": "", "writes": false,
-			"credentials": domain.CredentialNames(map[string]any{"outputs": wf.Outputs}),
+			"credentials": credentialList(map[string]any{"outputs": wf.Outputs}),
 		})
 	}
 	return out
+}
+
+// credentialList names the credentials a config uses; the contract needs a
+// list even when it uses none.
+func credentialList(config map[string]any) []string {
+	if names := domain.CredentialNames(config); names != nil {
+		return names
+	}
+	return []string{}
 }
 
 // document decodes a stored workflow; a canonical document with no edges

@@ -105,7 +105,7 @@ test('drained load remains observable and usable in English and Spanish', async 
 
   await changeLocale(page, 'es')
   await openWorkspaceSection(page, 'Configuración', 'Espacio de trabajo')
-  await page.getByTestId('operations-rail-tab-infrastructure').click()
+  await page.getByTestId('settings-section-infrastructure').click()
   await expect(page.getByTestId('queue-lag-chip')).toHaveAttribute('data-state', 'clear')
   await expect(page.getByTestId('maintenance-queue-lag-chip')).toHaveAttribute(
     'data-state',

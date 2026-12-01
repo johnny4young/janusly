@@ -82,10 +82,8 @@ const copy = {
   en: {
     workflows: 'Workflows',
     settings: 'Settings',
-    workspace: 'Workspace',
     team: 'Team',
     connections: 'Connections',
-    openConnections: 'Open Connections',
     addConnection: 'Add connection',
     addConnectionDialog: 'Register a protected secret',
     connectionName: 'Connection name',
@@ -95,10 +93,8 @@ const copy = {
   es: {
     workflows: 'Flujos',
     settings: 'Configuración',
-    workspace: 'Espacio de trabajo',
     team: 'Equipo',
     connections: 'Conexiones',
-    openConnections: 'Abrir Conexiones',
     addConnection: 'Añadir conexión',
     addConnectionDialog: 'Registrar un secreto protegido',
     connectionName: 'Nombre de la conexión',
@@ -276,7 +272,6 @@ async function captureCombination(
     window.localStorage.setItem('janusly:theme', selectedTheme)
     window.localStorage.setItem('janusly:activeTab', 'home')
     window.localStorage.setItem('janusly:recovery:hideIntro', 'true')
-    window.localStorage.setItem('janusly:operations:section', 'overview')
   }, {
     activeOrg: fixture.orgId,
     selectedLocale: locale,
@@ -321,11 +316,7 @@ async function captureCombination(
   await recordFocus(memberEmail, 'member_email_not_focused', interactionFindings)
   surfaces.push(await captureSurface(page, 'team', slug))
 
-  await openWorkspaceSection(page, copy[locale].settings, copy[locale].workspace)
-  await page.getByTestId('settings-index-integrations').click()
-  await page.locator('.we-operations-page__content')
-    .getByRole('button', { name: copy[locale].openConnections, exact: true })
-    .click()
+  await openWorkspaceSection(page, copy[locale].settings, locale === 'en' ? 'Connections' : 'Conexiones')
   await expect(page.getByRole('button', { name: copy[locale].addConnection }).first()).toBeVisible()
   surfaces.push(await captureSurface(page, 'connections', slug))
 

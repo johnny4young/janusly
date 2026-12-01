@@ -24,11 +24,8 @@ func AgentStepActorID(nodeID string) string { return agentStepPrefix + nodeID }
 
 // RunEventActorKindOf classifies a stored run event actor id.
 func RunEventActorKindOf(id string) string {
-	switch {
-	case strings.HasPrefix(id, agentStepPrefix):
+	if strings.HasPrefix(id, agentStepPrefix) {
 		return ActorAgentStep
-	case strings.HasPrefix(id, "ai:"):
-		return ActorAI
 	}
 	return ActorKindOf(id)
 }

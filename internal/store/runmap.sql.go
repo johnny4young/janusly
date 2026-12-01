@@ -24,6 +24,9 @@ WITH decided AS (
   SELECT g.decided_by FROM agent_session_gates g
   WHERE g.org_id = $2 AND g.decided_at >= $3::timestamptz AND g.decided_by IS NOT NULL
   UNION ALL
+  SELECT h.answered_by FROM handoffs h
+  WHERE h.org_id = $2 AND h.answered_at >= $3::timestamptz AND h.answered_by IS NOT NULL
+  UNION ALL
   SELECT rg.granted_by FROM (
     SELECT DISTINCT ra.case_id, ra.case_revision, ra.granted_by FROM recovery_approval_grants ra
     WHERE ra.org_id = $2 AND ra.created_at >= $3::timestamptz
@@ -60,45 +63,6 @@ func (q *Queries) CountDecisionsSince(ctx context.Context, arg CountDecisionsSin
 	row := q.db.QueryRow(ctx, countDecisionsSince, arg.Viewer, arg.OrgID, arg.Since)
 	var i CountDecisionsSinceRow
 	err := row.Scan(&i.ByYou, &i.ByOthers)
-	return i, err
-}
-
-const countEarlierToolDecisions = `-- name: CountEarlierToolDecisions :one
-WITH recent AS (
-  SELECT r.id FROM runs r
-  WHERE r.org_id = $1 AND r.workflow_id = $4::text
-  ORDER BY r.created_at DESC, r.id DESC
-  LIMIT 200
-)
-SELECT count(*) FILTER (WHERE t.status = 'approved')::int AS approved,
-       count(*) FILTER (WHERE t.status = 'denied')::int AS denied
-FROM tool_approval_requests t
-JOIN recent ON t.run_id = recent.id
-WHERE t.org_id = $1 AND t.node_id = $2 AND t.id <> $3
-`
-
-type CountEarlierToolDecisionsParams struct {
-	OrgID      string
-	NodeID     string
-	ID         string
-	WorkflowID string
-}
-
-type CountEarlierToolDecisionsRow struct {
-	Approved int32
-	Denied   int32
-}
-
-// Earlier answers to the same step across the workflow's last 200 runs.
-func (q *Queries) CountEarlierToolDecisions(ctx context.Context, arg CountEarlierToolDecisionsParams) (CountEarlierToolDecisionsRow, error) {
-	row := q.db.QueryRow(ctx, countEarlierToolDecisions,
-		arg.OrgID,
-		arg.NodeID,
-		arg.ID,
-		arg.WorkflowID,
-	)
-	var i CountEarlierToolDecisionsRow
-	err := row.Scan(&i.Approved, &i.Denied)
 	return i, err
 }
 
@@ -221,6 +185,74 @@ func (q *Queries) GetToolApprovalDecision(ctx context.Context, arg GetToolApprov
 		&i.Waiting,
 	)
 	return i, err
+}
+
+const listEarlierToolDecisions = `-- name: ListEarlierToolDecisions :many
+WITH recent AS (
+  SELECT r.id FROM runs r
+  WHERE r.org_id = $1 AND r.workflow_id = $4::text
+  ORDER BY r.created_at DESC, r.id DESC
+  LIMIT 200
+)
+SELECT t.run_id, t.status, t.decided_by::text AS decided_by, t.decided_at::timestamptz AS decided_at,
+       (count(*) FILTER (WHERE t.status = 'approved') OVER ())::int AS approved,
+       (count(*) FILTER (WHERE t.status = 'denied') OVER ())::int AS denied
+FROM tool_approval_requests t
+JOIN recent ON t.run_id = recent.id
+WHERE t.org_id = $1 AND t.node_id = $2 AND t.id <> $3
+  AND t.status IN ('approved', 'denied')
+ORDER BY t.decided_at DESC, t.id DESC
+LIMIT 5
+`
+
+type ListEarlierToolDecisionsParams struct {
+	OrgID      string
+	NodeID     string
+	ID         string
+	WorkflowID string
+}
+
+type ListEarlierToolDecisionsRow struct {
+	RunID     string
+	Status    string
+	DecidedBy string
+	DecidedAt time.Time
+	Approved  int32
+	Denied    int32
+}
+
+// Earlier answers to the same step across the workflow's last 200 runs: the
+// latest five, each carrying the approved and denied totals of the window.
+func (q *Queries) ListEarlierToolDecisions(ctx context.Context, arg ListEarlierToolDecisionsParams) ([]ListEarlierToolDecisionsRow, error) {
+	rows, err := q.db.Query(ctx, listEarlierToolDecisions,
+		arg.OrgID,
+		arg.NodeID,
+		arg.ID,
+		arg.WorkflowID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEarlierToolDecisionsRow
+	for rows.Next() {
+		var i ListEarlierToolDecisionsRow
+		if err := rows.Scan(
+			&i.RunID,
+			&i.Status,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.Approved,
+			&i.Denied,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listMemberEmails = `-- name: ListMemberEmails :many

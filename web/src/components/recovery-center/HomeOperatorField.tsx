@@ -10,8 +10,10 @@ const HomeOperatorPanel = lazy(() => import('./HomeOperatorPanel').then((module)
   default: module.HomeOperatorPanel,
 })))
 
-export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' | 'onAsk' | 'onClose'>) {
+/** Ask Janusly: a button that opens the operator side panel with its question field. */
+export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' | 'onAsk' | 'onClose' | 'composer'>) {
   const { t } = useT()
+  const openRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState('')
   const [open, setOpen] = useState(false)
@@ -20,7 +22,7 @@ export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' 
   const close = () => {
     setOpen(false)
     setRequest(null)
-    inputRef.current?.focus()
+    openRef.current?.focus()
   }
 
   const ask = (next: OperatorRequest) => {
@@ -39,40 +41,42 @@ export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' 
     inputRef.current?.focus()
   }
 
+  const composer = (
+    <form className="we-home-operator" onSubmit={submit} data-testid="home-operator-field">
+      <Sparkles size={14} aria-hidden="true" />
+      <input
+        ref={inputRef}
+        type="text"
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder={t('recoveryCenter.composer.placeholder')}
+        aria-label={t('recoveryCenter.composer.placeholder')}
+        data-testid="home-operator-input"
+      />
+      <Button type="submit" variant="primary" size="sm" disabled={!value.trim()} data-testid="home-operator-ask">
+        {t('home.operator.ask')}
+      </Button>
+    </form>
+  )
+
   return (
     <>
-      <form
-        className="we-home-operator"
-        onSubmit={submit}
-        onKeyDown={(event) => { if (event.key === 'Escape' && open) close() }}
-        data-testid="home-operator-field"
+      <Button
+        ref={openRef}
+        type="button"
+        variant="secondary"
+        size="sm"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        leadingIcon={<Sparkles size={14} />}
+        onClick={() => { if (open) close(); else setOpen(true) }}
+        data-testid="home-operator-open"
       >
-        <Sparkles size={14} aria-hidden="true" />
-        <input
-          ref={inputRef}
-          type="text"
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          placeholder={t('recoveryCenter.composer.placeholder')}
-          aria-label={t('recoveryCenter.composer.placeholder')}
-          data-testid="home-operator-input"
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={open}
-          onClick={() => { if (open) close(); else setOpen(true) }}
-          data-testid="home-operator-suggestions"
-        >
-          {t('home.operator.suggestions')}
-        </Button>
-        <Button type="submit" variant="primary" size="sm" disabled={!value.trim()} data-testid="home-operator-ask">
-          {t('home.operator.ask')}
-        </Button>
-      </form>
+        {t('home.operator.open')}
+      </Button>
       {open && (
         <Suspense fallback={null}>
-          <HomeOperatorPanel {...props} request={request} onAsk={ask} onClose={close} />
+          <HomeOperatorPanel {...props} request={request} onAsk={ask} onClose={close} composer={composer} />
         </Suspense>
       )}
     </>

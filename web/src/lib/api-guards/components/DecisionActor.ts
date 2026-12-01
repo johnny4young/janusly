@@ -7,7 +7,7 @@ import { isShape, isString, literal, nullable } from "../../guards"
 export function isDecisionActor(value: unknown): value is Api.DecisionActor {
   return isShape(value, {
     id: nullable(isString),
-    kind: literal("person", "agent", "system"),
+    kind: literal("person", "agent", "system", "ai"),
     name: nullable(isString),
   })
 }

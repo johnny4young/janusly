@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { expectNoBlockingAccessibilityViolations } from './_helpers/accessibility'
-import { openWorkspaceSection } from './_helpers/workspace-navigation'
+import { openWorkspaceSection, expectWorkspaceName } from './_helpers/workspace-navigation'
 
 const enabled = process.env.JANUSLY_LOCAL_BACKUP_RESTORE_E2E === '1'
 const phase = process.env.JANUSLY_BACKUP_RESTORE_PHASE
@@ -159,7 +159,7 @@ test('application data and managed credential metadata survive a guarded Postgre
     await capture(page, 'backup-seed-en')
   } else {
     await signIn(page)
-    await expect(page.locator('.bottom-status-bar')).toContainText(organizationName)
+    await expectWorkspaceName(page, organizationName)
     await openPersistedWorkflow(page)
     await openPersistedCredential(page)
     await expectHealthySurface(page, 'application after PostgreSQL restore')

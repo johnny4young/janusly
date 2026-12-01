@@ -278,7 +278,7 @@ test('AI and run efficiency are observable in English and Spanish', async ({ pag
       locale === 'en' ? 'Settings' : 'Configuración',
       locale === 'en' ? 'Workspace' : 'Espacio de trabajo',
     )
-    await page.getByTestId('operations-rail-tab-usage').click()
+    await page.getByTestId('settings-section-usage').click()
     const costCard = page.locator('.we-card').filter({ hasText: copy[locale].costHeading }).first()
     const costTable = page.getByTestId('settings-usage-cost-table')
     const cacheSummary = costCard.getByLabel(copy[locale].cacheLabel)

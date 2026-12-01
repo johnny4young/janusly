@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowRight,
   BarChart3,
@@ -30,6 +30,8 @@ export type HomeOperatorPanelProps = {
   onOpenTab: (tab: ActiveTab) => void
   onOpenRun: (runId: string) => void | Promise<void>
   onOpenRecoveryQueue: (deadLetterId?: string) => void
+  /** The question field, owned by the caller so a typed question survives the panel loading. */
+  composer?: ReactNode
 }
 
 type RunEvidence = {
@@ -95,6 +97,7 @@ export function HomeOperatorPanel({
   onOpenTab,
   onOpenRun,
   onOpenRecoveryQueue,
+  composer,
 }: HomeOperatorPanelProps) {
   const { t } = useT()
   const titleId = useId()
@@ -103,7 +106,11 @@ export function HomeOperatorPanel({
   const draftName = useWorkflowStore((state) => state.currentWorkflowName)
   const [settled, setSettled] = useState<{ request: OperatorRequest; outcome: Outcome } | null>(null)
 
-  useEffect(() => { panelRef.current?.focus() }, [])
+  useEffect(() => {
+    // Opening the panel is a request to ask, so its question field takes focus when it has one.
+    const panel = panelRef.current
+    ;(panel?.querySelector<HTMLInputElement>('input') ?? panel)?.focus()
+  }, [])
 
   useEffect(() => {
     if (!request || (!request.runId && useWorkflowStore.getState().nodes.length === 0)) return
@@ -188,6 +195,7 @@ export function HomeOperatorPanel({
       </header>
 
       <div className="we-home-operator-panel__body">
+        {composer}
         <div aria-live="polite" className="we-home-operator-panel__answer">
           {request && <p className="we-home-operator-panel__question">{request.question}</p>}
           {busy && (

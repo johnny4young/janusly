@@ -101,11 +101,12 @@ async function hideUnrelatedOverlays(page: Page): Promise<void> {
 
 async function capture(surface: Locator, name: string): Promise<void> {
   await expect(surface).toBeVisible()
-  await surface.scrollIntoViewIfNeeded()
+  // Center the surface: a focused field can leave its card partly below the fold, and an edge-aligned scroll rounds by a fraction of a pixel.
+  await surface.evaluate(element => element.scrollIntoView({ block: 'center' }))
   const box = await surface.boundingBox()
   const viewport = surface.page().viewportSize()
   if (!box || !viewport || box.x < 0 || box.y < 0 || box.x + box.width > viewport.width || box.y + box.height > viewport.height) {
-    throw new Error(`Evidence surface ${name} is clipped by the viewport`)
+    throw new Error(`Evidence surface ${name} is clipped by the viewport: ${JSON.stringify({ box, viewport })}`)
   }
   if (!EVIDENCE_DIR) return
   await mkdir(EVIDENCE_DIR, { recursive: true })
@@ -142,9 +143,11 @@ async function openRunFromHistory(page: Page, locale: keyof typeof locales, runI
   await expect.poll(async () => history.getByRole('article').filter({ hasText: prefix }).count()).toBeGreaterThan(0)
   await history.getByRole('article').filter({ hasText: prefix }).first().locator('button.list-card-row').click()
   await expect(page.getByTestId('run-sheet-id')).toHaveAttribute('title', runId)
-  // The run's page leaves the live connection to the status bar.
+  // The run's page leaves the live connection to the account menu's operator status.
   await expect(page.getByTestId('run-page')).toBeVisible()
-  await expect(page.locator('.bottom-status-bar__item--live')).toBeVisible()
+  await page.getByTestId('user-menu-trigger').click()
+  await expect(page.getByTestId('user-menu-operator').locator('[data-stream="connected"]')).toBeVisible()
+  await page.getByTestId('user-menu-trigger').click()
   await openWorkspaceSection(
     page,
     locale === 'en' ? 'Activity' : 'Actividad',
@@ -232,7 +235,7 @@ test('approval deadlines and absolute waits are safe, observable, and authorable
     await capture(waitConfig, `web-${locale}-absolute-wait-configured`)
 
     if (locale === 'en') {
-      await page.locator('button.sb-workflow__ghost[aria-label="Save"]').click()
+      await page.getByTestId('builder-save').click()
       await expect(page.getByText(locales.en.saved)).toBeVisible()
       await hideUnrelatedOverlays(page)
       const latest = await request.get(`${API_URL}/workflows/latest?workflowId=${encodeURIComponent(workflowId)}`, {

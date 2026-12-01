@@ -12,6 +12,7 @@ import { AlertCircle, TimerReset, X } from 'lucide-react'
 
 import { api } from '../api'
 import { getResolvedLocale, tApiError, useT } from '../i18n'
+import { formatUnit } from '../lib/unit-format'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { Button } from '@/components/ui/Button'
 import { FieldLabel, SelectControl, TextInput } from '@/components/ui/Form'
@@ -63,8 +64,8 @@ const PACING_OPTIONS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000] as const
 
 function formatEstimate(totalMs: number): string {
   const seconds = Math.ceil(totalMs / 1_000)
-  const [value, unit] = seconds < 120 ? [seconds, 'second'] : [Math.ceil(seconds / 60), 'minute']
-  return `~${new Intl.NumberFormat(getResolvedLocale(), { style: 'unit', unit, unitDisplay: 'short' }).format(value)}`
+  const [value, unit] = seconds < 120 ? [seconds, 'second' as const] : [Math.ceil(seconds / 60), 'minute' as const]
+  return `~${formatUnit(value, unit, getResolvedLocale())}`
 }
 
 function previewEffects(preview: CampaignPreview | null) {
