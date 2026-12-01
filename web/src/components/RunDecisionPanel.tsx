@@ -161,7 +161,7 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
       {request && call && (
         <>
           {detail && <Trail request={request} detail={detail} userId={userId} />}
-          <ExactCall tool={request.tool} params={call.params} masked={call.maskedPaths} testId={`tool-approval-params-${nodeId}`} />
+          <ExactCall label={t('rightPanel.runs.toolApproval.params')} tool={request.tool} params={call.params} masked={call.maskedPaths} testId={`tool-approval-params-${nodeId}`} />
           {lease && <WriteAttempts lease={lease} />}
         </>
       )}

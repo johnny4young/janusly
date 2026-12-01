@@ -856,7 +856,7 @@ the same way, with main already measuring 278.9 / 284.6 / 57.7 KiB on Home, Span
 Home and the locale switch: 272 → 288, 277 → 294 and 56 → 58 KiB. The decision pane
 loads only once the inbox has a decision and moved them by its measured cost, with
 main measuring 288.0 / 293.7 / 58.0 KiB: 288 → 302, 294 → 308 and 58 → 59 KiB; the
-artifact and worst-locale caps moved 715.9 → 726.3 and 663.9 → 673.8 KiB, and the eager
+artifact and worst-locale caps moved 715.9 → 726.5 and 663.9 → 674.0 KiB, and the eager
 `workflow-workspace` cap by the 100 B its preload map grew (16.5 → 16.6 KiB).
 
 ## Closing failures without recovery
@@ -907,9 +907,11 @@ and handoffs answer in the pane: the form reads its schema and one-use token fro
 review (`PublishRequestDetail` with `embedded`), and a handoff takes a written
 answer. The form and draft review sit behind `I18nNamespaceGate namespace="workspace"`
 because Home renders with the core catalog only. A, D and O press Approve, Deny
-and Open from anywhere in the inbox (`lib/decision-keys.ts`, shared with the run
-page), never from a field or dialog and only once the decision has been on screen
-for a second. The ranked setup step closes the list. Ranked operator-brief
+and Open from the list or the pane (`lib/decision-keys.ts`, shared with the run
+page), never from a field, a dialog or the cards below the pane, and only once the
+button has been enabled on screen for a second; a decision that succeeded keeps
+its buttons locked until the inbox drops it. The decision on screen stays pinned when a later
+read adds a sooner one, and a tool approval whose deadline passes while open reads as denied. The ranked setup step closes the list. Ranked operator-brief
 work that is not a decision (failure clusters, triage, outcome incidents) stays
 under Act now, without the approvals and patches the inbox already lists, and
 workspace health with its contributors sits below it. Trends, breakdowns and

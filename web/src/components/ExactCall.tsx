@@ -3,11 +3,18 @@ import { useT } from '../i18n'
 import './ExactCall.css'
 
 /** A tool call exactly as it will run, in mono on navy, with hidden values marked where they sit. */
-export const ExactCall = memo(function ExactCall({ tool, params, masked, testId }: { tool: string; params: unknown; masked: readonly string[]; testId?: string }) {
+export const ExactCall = memo(function ExactCall({ tool, params, masked, label, testId }: {
+  tool: string
+  params: unknown
+  masked: readonly string[]
+  /** The accessible name; "The exact call" when the surface has no heading of its own. */
+  label?: string
+  testId?: string
+}) {
   const { t } = useT()
   const hidden = new Set(masked)
   return (
-    <pre className="we-exact-call we-machine-text" aria-label={t('home.detail.call.title')} data-testid={testId}>
+    <pre className="we-exact-call we-machine-text" aria-label={label ?? t('home.detail.call.title')} data-testid={testId}>
       {tool} {renderJson(params, '', 0, hidden, t('runDecision.hiddenValue'))}
     </pre>
   )

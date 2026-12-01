@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Check, ChevronRight, Circle, X } from 'lucide-react'
 
 import { api } from '../../api'
+import { useNow } from '../../hooks/useNow'
 import { useToolApprovalRead, type ToolApprovalRead } from '../../hooks/useToolApprovalRead'
 import { useT } from '../../i18n'
 import type { Translate } from '../../i18n/resources'
@@ -22,7 +23,7 @@ function shortDigest(digest: string): string {
 }
 
 function named(view: DecisionActor, userId: string | null, t: Translate): string {
-  return view.id !== null && view.id === userId ? t('home.detail.you') : shortActorName(actorFromView(view, userId, t), t)
+  return shortActorName(actorFromView(view, userId, t), t)
 }
 
 function StepMark({ status }: { status: PriorStep['status'] }) {
@@ -34,10 +35,11 @@ function StepMark({ status }: { status: PriorStep['status'] }) {
 /** The tool calls the run made before this one, then this call waiting on the viewer. */
 function DidFirst({ read, agent }: { read: ToolApprovalRead; agent: boolean }) {
   const { t } = useT()
+  const headingId = useId()
   const calls = read.priorSteps.steps.filter((step) => step.tool !== null)
   return (
-    <section className="we-home-detail__panel" aria-labelledby="home-detail-first" data-testid="home-detail-did-first">
-      <h3 id="home-detail-first">{t(agent ? 'home.detail.didFirst.agent' : 'home.detail.didFirst.run')}</h3>
+    <section className="we-home-detail__panel" aria-labelledby={headingId} data-testid="home-detail-did-first">
+      <h3 id={headingId}>{t(agent ? 'home.detail.didFirst.agent' : 'home.detail.didFirst.run')}</h3>
       <ul className="we-home-detail__calls">
         {calls.map((step) => (
           <li key={step.nodeId}>
@@ -158,9 +160,9 @@ function HowHere({ read }: { read: ToolApprovalRead }) {
 }
 
 /** Who took the decision once it is no longer open. */
-function Outcome({ read, userId }: { read: ToolApprovalRead; userId: string | null }) {
+function Outcome({ read, status, userId }: { read: ToolApprovalRead; status: ToolApprovalRead['approval']['status']; userId: string | null }) {
   const { t } = useT()
-  const { status, decidedBy, decidedAt } = read.approval
+  const { decidedBy, decidedAt } = read.approval
   if (status === 'expired') return <p className="we-home-detail__outcome" role="status" data-testid="home-detail-outcome">{t('home.detail.outcome.expired')}</p>
   return (
     <p className="we-home-detail__outcome" role="status" data-status={status} data-testid="home-detail-outcome">
@@ -176,6 +178,10 @@ export function HomeToolApprovalDetail({ item, userId, open }: { item: ToolAppro
   const { t } = useT()
   const [refresh, setRefresh] = useState(0)
   const { read, failed } = useToolApprovalRead(item.id, refresh)
+  const callId = useId()
+  const now = useNow()
+  // The read is a snapshot: once the deadline passes, the request is denied whatever it said.
+  const status = read && read.approval.status === 'pending' && Date.parse(read.approval.expiresAt) <= now ? 'expired' : read?.approval.status
   const { error, decide, action } = useDecide(item)
   const agent = item.requester.kind === 'agent'
 
@@ -196,9 +202,9 @@ export function HomeToolApprovalDetail({ item, userId, open }: { item: ToolAppro
       approve={{ label: t('home.detail.approve'), onClick: () => undefined, disabled: true, testId: 'home-detail-approve' }}
       open={open}
     />
-  ) : read.approval.status !== 'pending' ? (
+  ) : status !== 'pending' ? (
     <>
-      <Outcome read={read} userId={userId} />
+      <Outcome read={read} status={status ?? 'expired'} userId={userId} />
       <DecisionActions open={open} />
     </>
   ) : read.canDecide ? (
@@ -217,9 +223,9 @@ export function HomeToolApprovalDetail({ item, userId, open }: { item: ToolAppro
       {read ? (
         <>
           <div className="we-home-detail__evidence">
-            <section className="we-home-detail__panel" aria-labelledby="home-detail-call">
+            <section className="we-home-detail__panel" aria-labelledby={callId}>
               <header>
-                <h3 id="home-detail-call">{t('home.detail.call.title')}</h3>
+                <h3 id={callId}>{t('home.detail.call.title')}</h3>
                 <span className="we-home-detail__digest" title={read.approval.paramsDigest} data-testid="home-detail-digest">
                   {t('home.detail.call.digest', { digest: shortDigest(read.approval.paramsDigest) })}
                 </span>

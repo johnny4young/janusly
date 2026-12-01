@@ -8,7 +8,7 @@ export function ToolApprovalDetails({ nodeId, request }: { nodeId: string; reque
   return (
     <div className="we-run-overview__payload">
       <strong>{t('rightPanel.runs.toolApproval.params')}</strong>
-      <ExactCall tool={request.tool} params={request.params} masked={request.maskedPaths} testId={`tool-approval-params-${nodeId}`} />
+      <ExactCall label={t('rightPanel.runs.toolApproval.params')} tool={request.tool} params={request.params} masked={request.maskedPaths} testId={`tool-approval-params-${nodeId}`} />
       <dl className="we-run-overview__facts" data-testid={`tool-approval-policy-${nodeId}`}>
         <div>
           <dt>{t('rightPanel.runs.toolApproval.approvers')}</dt>

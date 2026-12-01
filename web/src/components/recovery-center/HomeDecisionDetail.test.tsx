@@ -156,6 +156,23 @@ describe('<HomeDecisionDetail /> for a tool approval', () => {
     expect(await screen.findByTestId('home-detail-read-failed')).toBeInTheDocument()
     expect(screen.getByTestId('home-detail-approve')).toBeDisabled()
   })
+
+  it('treats a request whose deadline passed while open as denied', async () => {
+    // The server read the request while it was still pending.
+    vi.mocked(api).mockResolvedValue(read())
+    vi.setSystemTime(Date.parse('2026-11-30T10:23:00Z'))
+    renderDetail({ item: item('tool_approval') })
+    expect(await screen.findByTestId('home-detail-outcome')).toHaveTextContent('The deadline passed, so it was denied.')
+    expect(screen.queryByTestId('home-detail-approve')).toBeNull()
+  })
+
+  it('names the viewer as You among the people who may decide', async () => {
+    vi.mocked(api).mockResolvedValue(read())
+    renderDetail({ item: item('tool_approval') })
+    const deciders = await screen.findByTestId('home-detail-deciders')
+    expect(within(deciders).getAllByTitle(/You/).length).toBeGreaterThan(0)
+    expect(deciders).not.toHaveTextContent('runExplain')
+  })
 })
 
 describe('<HomeDecisionDetail /> for other kinds', () => {
@@ -169,6 +186,10 @@ describe('<HomeDecisionDetail /> for other kinds', () => {
     renderDetail({ item: gate })
     fireEvent.click(screen.getByTestId('home-detail-approve'))
     await waitFor(() => expect(api).toHaveBeenCalledWith('/v1/agent-sessions/gates/g1/decide', expect.objectContaining({ method: 'POST' })))
+    // Until the inbox drops it, a decided gate cannot be answered again.
+    await waitFor(() => expect(useWorkflowStore.getState().toasts.at(-1)?.message).toBe('Approved: Bash'))
+    expect(screen.getByTestId('home-detail-approve')).toBeDisabled()
+    expect(screen.getByTestId('home-detail-deny')).toBeDisabled()
   })
 
   it('answers a handoff in the pane', async () => {
@@ -183,6 +204,12 @@ describe('<HomeDecisionDetail /> for other kinds', () => {
     fireEvent.click(send)
     await waitFor(() => expect(api).toHaveBeenCalledWith('/v1/handoffs/ho-1/answer', expect.objectContaining({ body: JSON.stringify({ answer: 'UTC' }) })))
     await waitFor(() => expect(useWorkflowStore.getState().toasts.at(-1)?.message).toBe('Janusly AI has one more question.'))
+  })
+
+  it('says when the earlier answers to a draft could not be read', async () => {
+    vi.mocked(api).mockRejectedValue(new Error('offline'))
+    renderDetail({ item: item('handoff') })
+    expect(await screen.findByTestId('home-detail-handoff-read-failed')).toHaveTextContent('Earlier answers to this draft could not be read.')
   })
 
   it('opens a recovery patch where it is approved against its exact patch', () => {
@@ -218,6 +245,30 @@ describe('useDecisionKeys', () => {
     expect(onApprove).not.toHaveBeenCalled()
 
     fireEvent.keyDown(screen.getByTestId('row'), { key: 'A' })
+    expect(onApprove).toHaveBeenCalledOnce()
+  })
+
+  it('waits again when the decision button only becomes enabled after a slow read', async () => {
+    const onApprove = vi.fn()
+    function Late({ ready }: { ready: boolean }) {
+      const keys = useDecisionKeys('ta-soon')
+      return (
+        <div onKeyDown={keys.onKeyDown}>
+          <button type="button" data-testid="row">row</button>
+          <div ref={keys.paneRef}><button type="button" aria-keyshortcuts="a" disabled={!ready} onClick={onApprove}>Approve</button></div>
+        </div>
+      )
+    }
+    const { rerender } = render(<Late ready={false} />)
+    act(() => { vi.setSystemTime(now + 1_500) })
+    rerender(<Late ready />)
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.keyDown(screen.getByTestId('row'), { key: 'a' })
+    expect(onApprove).not.toHaveBeenCalled()
+
+    act(() => { vi.setSystemTime(now + 2_600) })
+    fireEvent.keyDown(screen.getByTestId('row'), { key: 'a' })
     expect(onApprove).toHaveBeenCalledOnce()
   })
 })

@@ -56,6 +56,8 @@ function FormAnswer({ item, open: openRun }: { item: FormItem; open?: ActionSpec
   const addToast = useWorkflowStore((state) => state.addToast)
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const [open, setOpen] = useState(false)
+  // The resume token is spent once the form is sent.
+  const [sent, setSent] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [serverErrors, setServerErrors] = useState<string[] | undefined>()
   const form = read.status === 'ready' ? read.form : null
@@ -73,6 +75,7 @@ function FormAnswer({ item, open: openRun }: { item: FormItem; open?: ActionSpec
         return
       }
       setOpen(false)
+      setSent(true)
       addToast(t('home.detail.toast.submitted', { title: item.title }), 'success')
       bumpPlatformVersion(DECIDED_TAGS)
     } catch (error) {
@@ -86,9 +89,10 @@ function FormAnswer({ item, open: openRun }: { item: FormItem; open?: ActionSpec
   return (
     <>
       {form?.description && <p className="we-home-detail__muted" data-testid="home-detail-form-description">{form.description}</p>}
-      {!form && <p className="we-home-detail__muted" data-testid="home-detail-form-unavailable">{t('home.detail.form.unavailable')}</p>}
+      {read.status === 'error' && <p className="we-home-detail__error" role="alert" data-testid="home-detail-read-failed">{t('home.detail.readFailed')}</p>}
+      {read.status === 'ready' && !form && <p className="we-home-detail__muted" data-testid="home-detail-form-unavailable">{t('home.detail.form.unavailable')}</p>}
       <DecisionActions
-        approve={form ? { label: t('rightPanel.runs.fillForm'), onClick: () => setOpen(true), testId: 'home-detail-fill-form' } : undefined}
+        approve={form ? { label: t('rightPanel.runs.fillForm'), onClick: () => setOpen(true), disabled: sent, testId: 'home-detail-fill-form' } : undefined}
         open={openRun}
       />
       {open && form && (
@@ -114,6 +118,7 @@ export function HomeHandoffAnswer({ item }: { item: Extract<NeedsYouItem, { kind
   const addToast = useWorkflowStore((state) => state.addToast)
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const [handoff, setHandoff] = useState<Handoff | null>(null)
+  const [readFailed, setReadFailed] = useState(false)
   const [answer, setAnswer] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -122,7 +127,7 @@ export function HomeHandoffAnswer({ item }: { item: Extract<NeedsYouItem, { kind
     const controller = new AbortController()
     contractApi('GET /handoffs/{handoffId}', `/v1/handoffs/${encodeURIComponent(item.id)}`, undefined, {
       signal: controller.signal, guard: isGetHandoffsHandoffIdResponse,
-    }).then((data) => setHandoff(data.handoff), () => undefined)
+    }).then((data) => setHandoff(data.handoff), () => { if (!controller.signal.aborted) setReadFailed(true) })
     return () => controller.abort()
   }, [item.id])
 
@@ -147,6 +152,7 @@ export function HomeHandoffAnswer({ item }: { item: Extract<NeedsYouItem, { kind
   // Earlier rounds of the same draft, so the next answer has their context.
   return (
     <>
+      {readFailed && <p className="we-home-detail__muted" role="status" data-testid="home-detail-handoff-read-failed">{t('home.detail.handoff.readFailed')}</p>}
       {handoff && handoff.answers.length > 0 && (
         <ol className="we-home-detail__rounds" data-testid="home-detail-handoff-rounds">
           {handoff.answers.map((given, index) => (
@@ -169,7 +175,7 @@ export function HomeHandoffAnswer({ item }: { item: Extract<NeedsYouItem, { kind
       <DecisionActions
         approve={{
           label: t('home.detail.handoff.send'), onClick: () => void send(), busy: sending,
-          disabled: answer.trim() === '', testId: 'home-detail-handoff-send',
+          disabled: answer.trim() === '' || (handoff !== null && handoff.status !== 'open'), testId: 'home-detail-handoff-send',
         }}
         note={t('home.detail.firstWins')}
       />

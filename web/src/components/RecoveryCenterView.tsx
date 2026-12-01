@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { OnboardingReplayButton } from './OnboardingReplayButton'
 import { OnboardingBanner } from './OnboardingBanner'
 import { RecoveryCenterHero } from './recovery-center/RecoveryCenterHero'
@@ -54,7 +54,12 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
   // A decided or vanished pick falls back to the first row, as the list orders them.
   const fallback = useMemo(() => firstDecision(items, 'all'), [items])
   const selected = items.find((item) => decisionKey(item) === picked) ?? fallback
-  const decisionKeys = useDecisionKeys(selected ? decisionKey(selected) : null)
+  const selectedKey = selected ? decisionKey(selected) : null
+  // Pin what is on screen: a later read that adds a sooner decision never swaps the pane under a key press.
+  useEffect(() => {
+    if (selectedKey !== null && selectedKey !== picked) setPicked(selectedKey)
+  }, [selectedKey, picked])
+  const decisionKeys = useDecisionKeys(selectedKey)
   const openDecision = (item: NeedsYouItem) => {
     const target = decisionTarget(item)
     if (target?.kind === 'run') void onOpenRun(target.runId)
@@ -132,14 +137,14 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
           {secondary}
         </>
       ) : (
-        // A, D and O reach the decision pane from anywhere in the inbox, as J and K move the list.
-        <div className="we-home-grid" onKeyDown={decisionKeys.onKeyDown}>
-          <div className="we-home-grid__main">
+        <div className="we-home-grid">
+          {/* A, D and O reach the decision pane from the list and the pane, never from the cards below it. */}
+          <div className="we-home-grid__main" onKeyDown={decisionKeys.onKeyDown}>
             <HomeDecisionInbox
               key={orgId}
               read={needsYou}
               userId={userId}
-              selectedKey={selected ? decisionKey(selected) : null}
+              selectedKey={selectedKey}
               onSelect={(item) => setPicked(decisionKey(item))}
               setup={<OnboardingBanner onOpenTab={onOpenTab} />}
               onOpenActivity={onOpenActivity}
@@ -147,7 +152,7 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
           </div>
           <div className="we-home-grid__side">
             {selected && (
-              <div ref={decisionKeys.paneRef} className="we-home-grid__decision">
+              <div ref={decisionKeys.paneRef} className="we-home-grid__decision" onKeyDown={decisionKeys.onKeyDown}>
                 <Suspense fallback={<div className="we-card" aria-busy="true" />}>
                   <HomeDecisionDetail
                   key={decisionKey(selected)}

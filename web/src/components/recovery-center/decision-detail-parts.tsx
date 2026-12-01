@@ -92,12 +92,15 @@ export function useDecide(item: NeedsYouItem) {
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const [busy, setBusy] = useState<'approve' | 'deny' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Stays locked after a success until the inbox drops the item or a re-read shows who decided.
+  const [decided, setDecided] = useState(false)
   const decide = async (choice: 'approve' | 'deny', request: () => Promise<unknown>, failure: string): Promise<boolean> => {
     setBusy(choice)
     setError(null)
     try {
       await request()
       addToast(t(choice === 'approve' ? 'home.detail.toast.approved' : 'home.detail.toast.denied', { title: item.title }), 'success')
+      setDecided(true)
       bumpPlatformVersion(DECIDED_TAGS)
       return true
     } catch (caught) {
@@ -107,10 +110,10 @@ export function useDecide(item: NeedsYouItem) {
       setBusy(null)
     }
   }
-  /** Approve or Deny, labelled and locked while either is in flight. */
+  /** Approve or Deny, labelled and locked while either is in flight or once one succeeded. */
   const action = (choice: 'approve' | 'deny', onClick: () => void): ActionSpec => ({
     label: t(choice === 'approve' ? 'home.detail.approve' : 'home.detail.deny'),
-    onClick, busy: busy === choice, disabled: busy !== null, testId: `home-detail-${choice}`,
+    onClick, busy: busy === choice, disabled: busy !== null || decided, testId: `home-detail-${choice}`,
   })
   return { busy, error, decide, action }
 }
