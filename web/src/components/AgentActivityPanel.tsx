@@ -4,14 +4,16 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { useT } from '../i18n'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 import { MultiAgentTimeline, type MultiAgentTimelineProps } from '../MultiAgentTimeline'
+import type { WorkflowDefinition } from '../types'
 import { Button } from './ui/Button'
 import './AgentActivityPanel.css'
 
 const AgentSessionsPanel = lazy(() => import('./AgentSessionsPanel').then(m => ({ default: m.AgentSessionsPanel })))
 
-export function AgentActivityPanel({ canReadSessions, onOpenRun, ...timeline }: MultiAgentTimelineProps & {
+export function AgentActivityPanel({ canReadSessions, onOpenRun, onOpenWorkflowDraft, ...timeline }: MultiAgentTimelineProps & {
   canReadSessions: boolean
   onOpenRun?: (runId: string) => void
+  onOpenWorkflowDraft?: (workflow: WorkflowDefinition) => void
 }) {
   const { t } = useT()
   const [sessions, setSessions] = useState(() => canReadSessions && readRoute()?.agentSessions === true)
@@ -33,7 +35,7 @@ export function AgentActivityPanel({ canReadSessions, onOpenRun, ...timeline }: 
         </div>
       )}
       {sessions
-        ? <Suspense fallback={<p className="helper-text">{t('common.loading')}</p>}><AgentSessionsPanel onOpenRun={onOpenRun} /></Suspense>
+        ? <Suspense fallback={<p className="helper-text">{t('common.loading')}</p>}><AgentSessionsPanel onOpenRun={onOpenRun} onOpenWorkflowDraft={onOpenWorkflowDraft} /></Suspense>
         : <MultiAgentTimeline {...timeline} />}
     </div>
   )

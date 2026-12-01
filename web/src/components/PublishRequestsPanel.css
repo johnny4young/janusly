@@ -7,9 +7,31 @@
 }
 
 .we-publish-requests__views {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px 12px;
+}
+
+.we-publish-requests__group {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.we-publish-requests__group--history {
+  background: var(--we-surface-muted);
+  border: 1px solid var(--we-line);
+  border-radius: 10px;
+  padding: 2px 4px 2px 8px;
+}
+
+.we-publish-requests__group-label {
+  color: var(--we-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  margin-right: 4px;
 }
 
 .we-publish-requests__refresh {

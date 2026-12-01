@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 
@@ -227,7 +229,11 @@ func (s *V1Server) startSso(w http.ResponseWriter, r *http.Request) {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	}
-	state, err := ssostate.Create(orgID, nonce, callbackURL)
+	oauthRequestID := strings.TrimSpace(r.URL.Query().Get("oauth_request"))
+	if oauthRequestID != "" && uuid.Validate(oauthRequestID) != nil {
+		oauthRequestID = ""
+	}
+	state, err := ssostate.Create(orgID, nonce, callbackURL, oauthRequestID)
 	if err != nil {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
@@ -415,7 +421,11 @@ func (s *V1Server) callbackSso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Set-Cookie", browsersession.SessionCookie(sessionToken.Value, decision.SessionTTLSeconds))
-	redirectNoStore(w, strings.TrimSuffix(webBaseURL, "/")+"/auth/sso/complete")
+	target := strings.TrimSuffix(webBaseURL, "/") + "/auth/sso/complete"
+	if state.OAuthRequestID != "" && uuid.Validate(state.OAuthRequestID) == nil {
+		target = strings.TrimSuffix(webBaseURL, "/") + "/?oauth_request=" + url.QueryEscape(state.OAuthRequestID) + "#/operations/agents"
+	}
+	redirectNoStore(w, target)
 }
 
 func (s *V1Server) mountSsoRoutes(mux *http.ServeMux) {

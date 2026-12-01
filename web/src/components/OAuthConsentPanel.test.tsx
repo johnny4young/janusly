@@ -6,14 +6,18 @@ import { initI18n } from '../i18n'
 import { pendingOAuthRequestId } from '../lib/oauth-consent'
 import OAuthConsentPanel from './OAuthConsentPanel'
 
-vi.mock('../api', () => ({ api: vi.fn() }))
+vi.mock('../api', () => ({
+  api: vi.fn(),
+  isForbiddenApiError: (error: unknown) => (error as { status?: number } | null)?.status === 403,
+}))
 
 const request = {
   id: '3f6c1a2e-7d1b-4c9e-9a51-0c8a6a7f2b10', clientName: 'Claude Code', redirectHost: '127.0.0.1:53211', redirectIsLocal: true,
-  organizationId: 'acme',
+  organizationId: 'acme', organizationName: 'Acme Operations',
   capabilities: [
     { capability: 'read', grantable: true, missingPermissions: [] },
     { capability: 'propose', grantable: true, missingPermissions: [] },
+    { capability: 'report', grantable: true, missingPermissions: [] },
     { capability: 'operate', grantable: false, missingPermissions: ['runs.cancel'] },
   ],
   maxExpiresInDays: 90, defaultExpiresInDays: 30, expiresAt: '2026-11-12T10:10:00Z',
@@ -35,7 +39,8 @@ describe('<OAuthConsentPanel />', () => {
     expect(screen.getByText('Claude Code')).toBeVisible()
     expect(screen.getByText('Unverified name')).toBeVisible()
     expect(screen.getByText('127.0.0.1:53211')).toBeVisible()
-    expect(screen.getByText('acme')).toBeVisible()
+    expect(screen.getByTestId('oauth-consent-org')).toHaveTextContent('Acme Operations')
+    expect(screen.getByRole('checkbox', { name: 'Report coding sessions and hold gated tool calls' })).not.toBeChecked()
     const operate = screen.getByRole('checkbox', { name: /Start, cancel, pause and roll back/ })
     expect(operate).toBeDisabled()
     expect(operate).not.toBeChecked()
@@ -83,9 +88,17 @@ describe('<OAuthConsentPanel />', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
+  it('shows a forbidden state when the viewer lacks permission instead of saying expired', async () => {
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }))
+    render(<OAuthConsentPanel navigate={vi.fn()} />)
+    expect(await screen.findByTestId('oauth-consent-forbidden')).toBeVisible()
+  })
+
   it('reads only a well-formed request id from the URL', () => {
-    window.history.replaceState(null, '', `/?oauth_request=${request.id}#/operations/agents`)
-    expect(pendingOAuthRequestId()).toBe(request.id)
+    window.history.replaceState(null, '', `/?oauth_request=${request.id.toUpperCase()}#/operations/agents`)
+    expect(pendingOAuthRequestId()).toBe(request.id.toUpperCase())
+    window.history.replaceState(null, '', '/?oauth_request=------------------------------------#/operations/agents')
+    expect(pendingOAuthRequestId()).toBeNull()
     window.history.replaceState(null, '', '/?oauth_request=../../x#/operations/agents')
     expect(pendingOAuthRequestId()).toBeNull()
     const { container } = render(<OAuthConsentPanel />)

@@ -102,11 +102,19 @@ export function evaluateBundleBudgets(entries, budgets) {
   const artifactLimit = budgets.artifactGzipKiB * 1024
   const explicitlyBudgeted = new Set()
 
-  const localeAssets = budgets.singleLocale.assets
+  const localeGroups = budgets.singleLocale.locales
+    ? Object.values(budgets.singleLocale.locales)
+    : (budgets.singleLocale.assets ?? []).map((name) => [name])
+  const hasEmptyLocale = localeGroups.length === 0
+    || localeGroups.some((group) => !Array.isArray(group) || group.length === 0)
+  const localeAssets = localeGroups.flat()
   const missingLocaleAssets = localeAssets.filter((name) => !byName.has(name))
-  const localeAssetBytes = localeAssets.map((name) => byName.get(name)?.gzipBytes ?? 0)
-  const allLocaleBytes = localeAssetBytes.reduce((sum, bytes) => sum + bytes, 0)
-  const largestLocaleBytes = Math.max(0, ...localeAssetBytes)
+  const localeGroupBytes = localeGroups.map((group) => (
+    [...new Set(group)].reduce((sum, name) => sum + (byName.get(name)?.gzipBytes ?? 0), 0)
+  ))
+  const allLocaleBytes = [...new Set(localeAssets)]
+    .reduce((sum, name) => sum + (byName.get(name)?.gzipBytes ?? 0), 0)
+  const largestLocaleBytes = Math.max(0, ...localeGroupBytes)
   const singleLocaleActual = artifactActual - allLocaleBytes + largestLocaleBytes
   const singleLocaleLimit = budgets.singleLocale.maxGzipKiB * 1024
 
@@ -163,7 +171,7 @@ export function evaluateBundleBudgets(entries, budgets) {
     missing: missingLocaleAssets,
     actualBytes: singleLocaleActual,
     limitBytes: singleLocaleLimit,
-    ok: missingLocaleAssets.length === 0 && singleLocaleActual <= singleLocaleLimit,
+    ok: !hasEmptyLocale && missingLocaleAssets.length === 0 && singleLocaleActual <= singleLocaleLimit,
   }
   return {
     version: budgets.version,

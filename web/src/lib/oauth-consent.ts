@@ -9,6 +9,7 @@ export type OAuthConsentRequest = {
   redirectHost: string
   redirectIsLocal: boolean
   organizationId: string
+  organizationName?: string
   capabilities: OAuthCapability[]
   maxExpiresInDays: number
   defaultExpiresInDays: number
@@ -26,6 +27,7 @@ function isRequest(value: unknown): value is OAuthConsentRequest {
   const item = value as Partial<OAuthConsentRequest> | null
   return !!item && isText(item.id) && isText(item.clientName) && isText(item.redirectHost) &&
     typeof item.redirectIsLocal === 'boolean' && isText(item.organizationId) &&
+    (item.organizationName === undefined || isText(item.organizationName)) &&
     Array.isArray(item.capabilities) && item.capabilities.every(isCapability) &&
     typeof item.maxExpiresInDays === 'number' && typeof item.defaultExpiresInDays === 'number'
 }
@@ -33,7 +35,7 @@ function isRequest(value: unknown): value is OAuthConsentRequest {
 /** The request id the authorization server put in the URL, if any. */
 export function pendingOAuthRequestId(): string | null {
   const id = new URLSearchParams(window.location.search).get('oauth_request')
-  return id && /^[0-9a-f-]{36}$/.test(id) ? id : null
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null
 }
 
 export async function getOAuthConsentRequest(id: string): Promise<OAuthConsentRequest> {

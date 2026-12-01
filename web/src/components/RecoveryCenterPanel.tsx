@@ -658,7 +658,7 @@ function useRecoveryCenterController(props: RecoveryCenterPanelProps) {
     })
 
   const openMemoryGovernance = useCallback(() => {
-    requestOperationsSection('access')
+    requestOperationsSection('organization')
     onOpenTab('operations')
   }, [onOpenTab])
 

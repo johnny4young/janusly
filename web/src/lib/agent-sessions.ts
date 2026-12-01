@@ -37,5 +37,8 @@ export function saveAgentSessionAsDraft(id: string): Promise<AgentSessionDraft> 
 }
 
 export function runtimeLabel(runtime: string): string {
-  return runtime === 'claude-code' ? 'Claude Code' : runtime === 'codex' ? 'Codex' : runtime
+  if (runtime === 'claude-code') return 'Claude Code'
+  if (runtime === 'codex') return 'Codex'
+  if (runtime === 'cursor') return 'Cursor'
+  return runtime
 }

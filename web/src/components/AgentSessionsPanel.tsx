@@ -21,6 +21,7 @@ import {
 import { agentActor } from '../lib/actors'
 import { onRouteChange, readRoute, writeRoute } from '../lib/route'
 import { projectAgentLanes } from '../run-map'
+import type { WorkflowDefinition } from '../types'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { AgentLanes } from './RunAgentLanes'
@@ -64,10 +65,13 @@ function useRoutedSession(): [string | null, (id: string | null) => void] {
   return [id, open]
 }
 
-export function AgentSessionsPanel({ onOpenRun }: { onOpenRun?: (runId: string) => void }) {
+export function AgentSessionsPanel({ onOpenRun, onOpenWorkflowDraft }: {
+  onOpenRun?: (runId: string) => void
+  onOpenWorkflowDraft?: (workflow: WorkflowDefinition) => void
+}) {
   const [selected, open] = useRoutedSession()
   return selected
-    ? <SessionDetail id={selected} onBack={() => open(null)} onOpenRun={onOpenRun} />
+    ? <SessionDetail id={selected} onBack={() => open(null)} onOpenRun={onOpenRun} onOpenWorkflowDraft={onOpenWorkflowDraft} />
     : <SessionList onOpen={open} />
 }
 
@@ -143,7 +147,12 @@ function SessionList({ onOpen }: { onOpen: (id: string) => void }) {
   )
 }
 
-function SessionDetail({ id, onBack, onOpenRun }: { id: string; onBack: () => void; onOpenRun?: (runId: string) => void }) {
+function SessionDetail({ id, onBack, onOpenRun, onOpenWorkflowDraft }: {
+  id: string
+  onBack: () => void
+  onOpenRun?: (runId: string) => void
+  onOpenWorkflowDraft?: (workflow: WorkflowDefinition) => void
+}) {
   const { t } = useT()
   const alive = useAliveRef()
   const [map, setMap] = useState<AgentSessionMap | null>(null)
@@ -217,7 +226,7 @@ function SessionDetail({ id, onBack, onOpenRun }: { id: string; onBack: () => vo
         </div>
       )}
       {map.gates.length > 0 && <SessionGates gates={map.gates} onDecided={() => void load()} />}
-      <SaveAsWorkflow sessionId={session.id} conversion={map.conversion} allowed={map.canConvert} />
+      <SaveAsWorkflow sessionId={session.id} conversion={map.conversion} allowed={map.canConvert} onOpenWorkflowDraft={onOpenWorkflowDraft} />
       {session.truncated && <p className="helper-text" role="note">{t('agentSessions.truncated')}</p>}
       <AgentLanes lanes={lanes} testId="agent-session-lanes" />
     </section>
@@ -276,10 +285,11 @@ function SessionGates({ gates, onDecided }: { gates: readonly AgentSessionGate[]
  * Says how much of the session a workflow can hold before converting: only MCP
  * tool calls become steps. The result is a draft with open placeholders.
  */
-function SaveAsWorkflow({ sessionId, conversion, allowed }: {
+function SaveAsWorkflow({ sessionId, conversion, allowed, onOpenWorkflowDraft }: {
   sessionId: string
   conversion: AgentSessionMap['conversion']
   allowed: boolean
+  onOpenWorkflowDraft?: (workflow: WorkflowDefinition) => void
 }) {
   const { t } = useT()
   const alive = useAliveRef()
@@ -308,9 +318,18 @@ function SaveAsWorkflow({ sessionId, conversion, allowed }: {
           : t('agentSessions.convert.none')}
       </p>
       {saved ? (
-        <p role="status" data-testid="agent-session-draft">
-          {t('agentSessions.convert.saved', { count: saved.placeholders.length })} <code>{saved.draftId}</code>
-        </p>
+        <div className="agent-sessions__saved">
+          <p role="status" data-testid="agent-session-draft">
+            {t('agentSessions.convert.saved', { count: saved.placeholders.length })} <code>{saved.draftId}</code>
+          </p>
+          {onOpenWorkflowDraft && saved.document && (
+            <Button size="sm" variant="primary" leadingIcon={<Workflow size={14} aria-hidden="true" />}
+              data-testid="agent-session-open-draft"
+              onClick={() => onOpenWorkflowDraft(structuredClone(saved.document as WorkflowDefinition))}>
+              {t('agentSessions.convert.openDraft')}
+            </Button>
+          )}
+        </div>
       ) : allowed && conversion.convertible && (
         <Button size="sm" leadingIcon={<Workflow size={14} aria-hidden="true" />} loading={saving} loadingLabel={t('common.working')}
           onClick={() => void save()}>

@@ -19,9 +19,10 @@ const (
 
 // Payload order is the Node wire order and therefore part of the HMAC bytes.
 type Payload struct {
-	OrgID       string `json:"orgId"`
-	Nonce       string `json:"nonce"`
-	CallbackURL string `json:"callbackUrl"`
+	OrgID          string `json:"orgId"`
+	Nonce          string `json:"nonce"`
+	CallbackURL    string `json:"callbackUrl"`
+	OAuthRequestID string `json:"oauthRequestId,omitempty"`
 }
 
 // Token carries the signed value and database expiry derived from the same
@@ -69,13 +70,18 @@ func BrowserBindingMatches(cookieNonce, stateNonce string) bool {
 	return subtle.ConstantTimeCompare([]byte(cookieNonce), []byte(stateNonce)) == 1
 }
 
-// Create signs one ten-minute state token.
-func Create(orgID, nonce, callbackURL string) (Token, error) {
+// Create signs one ten-minute state token, optionally carrying a pending OAuth
+// consent request id so SSO returns the user directly to that consent screen.
+func Create(orgID, nonce, callbackURL string, oauthRequestID ...string) (Token, error) {
 	if orgID == "" || nonce == "" || callbackURL == "" {
 		return Token{}, signedtoken.ErrInvalid
 	}
+	var reqID string
+	if len(oauthRequestID) > 0 {
+		reqID = oauthRequestID[0]
+	}
 	value, envelope, err := signedtoken.Sign(Purpose, Payload{
-		OrgID: orgID, Nonce: nonce, CallbackURL: callbackURL,
+		OrgID: orgID, Nonce: nonce, CallbackURL: callbackURL, OAuthRequestID: reqID,
 	}, TTLSeconds)
 	if err != nil {
 		return Token{}, err

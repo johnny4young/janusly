@@ -10087,6 +10087,9 @@
                             "digest": {
                               "type": "string"
                             },
+                            "document": {
+                              "$ref": "#/components/schemas/WorkflowDoc"
+                            },
                             "draftId": {
                               "type": "string"
                             },
@@ -10113,6 +10116,7 @@
                             "draftId",
                             "workflowId",
                             "digest",
+                            "document",
                             "conversion",
                             "agents",
                             "mcpServers",

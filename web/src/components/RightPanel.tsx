@@ -270,7 +270,7 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'multiAgent') return (
     <PanelChrome title={t('rightPanel.multiAgent.title')} description={t('rightPanel.multiAgent.description')}>
       <AgentActivityPanel events={execution.events} eventsHasMore={execution.eventsHasMore} onLoadOlderEvents={execution.onLoadOlderEvents}
-        canReadSessions={can('runs.read')} onOpenRun={onOpenRun} />
+        canReadSessions={can('runs.read')} onOpenRun={onOpenRun} onOpenWorkflowDraft={catalog.onUseTemplate} />
     </PanelChrome>
   )
   if (props.tab === 'reports') return (
