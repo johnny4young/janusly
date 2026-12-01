@@ -27,7 +27,7 @@ var watchedTables = map[string]bool{
 	"workflow_versions": true, "workflows": true,
 	"scim_user_state": true, "scim_user_groups": true, "scim_group_role_mappings": true,
 	"eval_examples": true, "usage_events": true, "audit_logs": true,
-	"trigger_events": true, "schedule_entries": true,
+	"trigger_events": true, "schedule_entries": true, "run_start_idempotency": true,
 	"rate_limit_windows": true, "sso_state_nonces": true, "auto_healing_runs": true,
 	"tool_approval_requests": true,
 }
@@ -80,7 +80,10 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 		{"cleanupExpiredRateWindows", cleanupExpiredRateWindows, []any{}},
 		{"cleanupExpiredSsoNonces", cleanupExpiredSsoNonces, []any{}},
 		{"listOrgsWithRetainableData", listOrgsWithRetainableData, []any{}},
+		{"deleteExpiredRunEventsBatch", deleteExpiredRunEventsBatch, []any{"org-x", now, int32(100)}},
 		{"deleteExpiredDeadLettersBatch", deleteExpiredDeadLettersBatch, []any{"org-x", now, int32(100)}},
+		{"deleteExpiredRunsBatch", deleteExpiredRunsBatch, []any{"org-x", now, false, int32(100)}},
+		{"deleteExpiredOrphanTriggerEventsBatch", deleteExpiredOrphanTriggerEventsBatch, []any{"org-x", now, int32(100)}},
 		{"listUsageCostModels", listUsageCostModels, []any{"org-x", now}},
 		{"listUsageCostSteps", listUsageCostSteps, []any{"org-x", now, "model-x", int32(10000)}},
 		{"listUsageCostRuns", listUsageCostRuns, []any{"org-x", []string{"run-x"}}},
@@ -144,6 +147,8 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 					literals += "'" + value + "'"
 				case int32:
 					literals += fmt.Sprintf("%d", value)
+				case bool:
+					literals += fmt.Sprintf("%t", value)
 				case []string:
 					quoted := make([]string, 0, len(value))
 					for _, item := range value {

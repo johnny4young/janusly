@@ -48,9 +48,10 @@ closed-catalog permissions.
 | Health | `GET /healthz` (liveness), `GET /readyz` (database readiness), `GET /health` (safe operational summary) |
 | Identity | `/auth/session`, `/identity`, `/members`, `/roles` |
 | Workflows | `/v1/workflows`, `/workflows/save`, `/workflows/readiness` |
-| Runs | `/v1/start`, `/v1/run`, `/runs/:id/stream`, `/cancel`, `/resume` |
+| Runs | `/v1/start` (accepts saved `workflowId` + optional `workflowVersionId`, or inline `workflow`), `/v1/run`, `/runs/:id/stream`, `/cancel`, `/resume` |
 | Recovery | `/v1/dlq`, `/recovery/*`, `/ai/patch-workflow` |
 | AI Studio | `/ai/generate-workflow`, `/ai/explain-workflow`, `/ai/explain-run` |
+| Agent Platform | `/v1/agent-clients`, `/v1/agent-sessions`, `/v1/agent-sessions/:id/draft`, `/v1/publish-requests`, `/oauth/*`, `/mcp`, `/agent-sessions/events` |
 | Integrations | `/credentials`, `/mcp/*`, `/webhooks/*`, `/upstream/*` |
 | Operations | `/audit`, `/reports/*`, `/system/*`, `/billing/*` |
 

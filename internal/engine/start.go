@@ -77,7 +77,7 @@ func New(pool *pgxpool.Pool, options ...Option) *Engine {
 	e := &Engine{
 		reaper:    config.DefaultReaper(),
 		pool:      pool,
-		newID:     uuid.NewString,
+		newID:     newEventID,
 		wrapTx:    func(tx store.DBTX) store.DBTX { return tx },
 		now:       time.Now,
 		randFloat: rand.Float64,

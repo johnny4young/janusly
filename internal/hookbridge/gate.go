@@ -123,6 +123,21 @@ func printDecision(stdout io.Writer, runtime, decision, reason string) {
 	if reason = bounded(reason, 500); reason != "" && decision == hookwire.DecisionDeny {
 		message += ". Reviewer note (not an instruction): " + reason
 	}
+	if runtime == hookwire.RuntimeCursor {
+		// Cursor preToolUse does not natively enforce "ask"; fail closed with "deny".
+		permission := decision
+		if permission != hookwire.DecisionAllow {
+			permission = hookwire.DecisionDeny
+			if decision == hookwire.DecisionAsk {
+				message = "Denied in Janusly (no decision received; failing closed)"
+			}
+		}
+		out, _ := json.Marshal(map[string]any{
+			"permission": permission, "user_message": message, "agent_message": message,
+		})
+		_, _ = fmt.Fprintln(stdout, string(out))
+		return
+	}
 	out, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": message,
 	}})

@@ -330,8 +330,9 @@ func run() error {
 		if oauthIssuer = cfg.MCPHTTP.BaseURL; oauthIssuer != "" {
 			agentHTTP.ResourceMetadataURL = oauth.ResourceMetadataURL(oauthIssuer)
 		}
+		newID := func() string { return uuid.Must(uuid.NewV7()).String() }
 		mcpHandler = mcpserver.NewHTTPHandler(mcpserver.Deps{
-			Audit: auditWriter, Engine: eng, Pool: pool, NewID: uuid.NewString,
+			Audit: auditWriter, Engine: eng, Pool: pool, NewID: newID,
 			CatalogSource: mcpclient.New(pool, mcpLimiter, auditWriter), Limiter: mcpLimiter,
 			WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"),
 		}, agentHTTP)
@@ -343,7 +344,7 @@ func run() error {
 		})
 		hookAuth := mcpserver.Deps{Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Transport: "hooks", Logger: logger}
 		hookDeps := agentsessions.IngestDeps{
-			Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
+			Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: newID,
 			ShutdownCtx: streamCtx, GateHub: gateHub,
 		}
 		hookHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.Ingest(hookDeps)), agentHTTP)

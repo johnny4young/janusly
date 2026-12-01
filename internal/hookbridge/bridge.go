@@ -49,7 +49,7 @@ type Config struct {
 }
 
 // ConfigFromEnv reads JANUSLY_URL and the token from JANUSLY_AGENT_TOKEN_FILE
-// or JANUSLY_AGENT_TOKEN; args may name the runtime (claude-code, codex).
+// or JANUSLY_AGENT_TOKEN; args may name the runtime (claude-code, codex, cursor).
 func ConfigFromEnv(getenv func(string) string, args []string) Config {
 	cfg := Config{URL: strings.TrimSpace(getenv("JANUSLY_URL")), Token: strings.TrimSpace(getenv("JANUSLY_AGENT_TOKEN"))}
 	if path := strings.TrimSpace(getenv("JANUSLY_AGENT_TOKEN_FILE")); path != "" {
@@ -69,6 +69,8 @@ func ConfigFromEnv(getenv func(string) string, args []string) Config {
 			cfg.Runtime = hookwire.RuntimeClaudeCode
 		case hookwire.RuntimeCodex:
 			cfg.Runtime = hookwire.RuntimeCodex
+		case hookwire.RuntimeCursor:
+			cfg.Runtime = hookwire.RuntimeCursor
 		}
 	}
 	return cfg
@@ -81,15 +83,41 @@ func (c Config) now() time.Time {
 	return time.Now()
 }
 
-func askIfGated(stdout io.Writer, cfg Config) {
+func askIfGated(stdout io.Writer, cfg Config, raw []byte) {
 	if !cfg.Gated {
 		return
 	}
 	runtime := cfg.Runtime
 	if runtime == "" {
-		runtime = hookwire.RuntimeClaudeCode
+		if looksLikeCursorPayload(raw) {
+			runtime = hookwire.RuntimeCursor
+		} else {
+			runtime = hookwire.RuntimeClaudeCode
+		}
 	}
 	printDecision(stdout, runtime, hookwire.DecisionAsk, "")
+}
+
+func looksLikeCursorPayload(raw []byte) bool {
+	var probe struct {
+		ConversationID string   `json:"conversation_id"`
+		CursorVersion  string   `json:"cursor_version"`
+		WorkspaceRoots []string `json:"workspace_roots"`
+		HookEvent      string   `json:"hook_event_name"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &probe) != nil {
+		return false
+	}
+	if probe.ConversationID != "" || probe.CursorVersion != "" || len(probe.WorkspaceRoots) > 0 {
+		return true
+	}
+	switch probe.HookEvent {
+	case "sessionStart", "beforeSubmitPrompt", "preToolUse", "beforeMCPExecution", "beforeShellExecution",
+		"postToolUse", "afterMCPExecution", "afterShellExecution", "postToolUseFailure",
+		"subagentStart", "subagentStop", "stop", "sessionEnd":
+		return true
+	}
+	return false
 }
 
 // Run reads one payload and sends it. Problems go to stderr as one line that
@@ -98,18 +126,18 @@ func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, cfg Con
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxPayloadBytes+1))
 	if err != nil || len(raw) > maxPayloadBytes {
 		note(stderr, "payload not read")
-		askIfGated(stdout, cfg)
+		askIfGated(stdout, cfg, nil)
 		return
 	}
 	endpoint, err := Endpoint(cfg.URL)
 	if err != nil {
 		note(stderr, err.Error())
-		askIfGated(stdout, cfg)
+		askIfGated(stdout, cfg, raw)
 		return
 	}
 	if !strings.HasPrefix(cfg.Token, tokenPrefix) {
 		note(stderr, "JANUSLY_AGENT_TOKEN is not an agent token")
-		askIfGated(stdout, cfg)
+		askIfGated(stdout, cfg, raw)
 		return
 	}
 	event, err := Build(raw, cfg.Runtime, cfg.now())
@@ -118,13 +146,13 @@ func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, cfg Con
 	}
 	if err != nil {
 		note(stderr, err.Error())
-		askIfGated(stdout, cfg)
+		askIfGated(stdout, cfg, raw)
 		return
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		note(stderr, "event not encoded")
-		askIfGated(stdout, cfg)
+		askIfGated(stdout, cfg, raw)
 		return
 	}
 	status, reply, err := send(ctx, cfg, http.MethodPost, endpoint, body, SendTimeout)
@@ -225,20 +253,26 @@ var (
 // payload holds only the fields the bridge reads; everything else, including
 // transcript paths, tool inputs and responses, never leaves this function.
 type payload struct {
-	SessionID    string          `json:"session_id"`
-	HookEvent    string          `json:"hook_event_name"`
-	Cwd          string          `json:"cwd"`
-	Model        any             `json:"model"`
-	AgentID      string          `json:"agent_id"`
-	AgentType    string          `json:"agent_type"`
-	ToolName     string          `json:"tool_name"`
-	ToolUseID    string          `json:"tool_use_id"`
-	MCPServer    string          `json:"mcp_server"`
-	DurationMs   *float64        `json:"duration_ms"`
-	TurnID       string          `json:"turn_id"`
-	PromptID     string          `json:"prompt_id"`
-	Source       string          `json:"source"`
-	ToolResponse json.RawMessage `json:"tool_response"`
+	SessionID      string          `json:"session_id"`
+	ConversationID string          `json:"conversation_id"`
+	HookEvent      string          `json:"hook_event_name"`
+	CursorVersion  string          `json:"cursor_version"`
+	Cwd            string          `json:"cwd"`
+	WorkspaceRoots []string        `json:"workspace_roots"`
+	Model          any             `json:"model"`
+	AgentID        string          `json:"agent_id"`
+	AgentType      string          `json:"agent_type"`
+	ToolName       string          `json:"tool_name"`
+	ToolUseID      string          `json:"tool_use_id"`
+	MCPServer      string          `json:"mcp_server"`
+	MCPServerName  string          `json:"mcp_server_name"`
+	Command        string          `json:"command"`
+	DurationMs     *float64        `json:"duration_ms"`
+	TurnID         string          `json:"turn_id"`
+	PromptID       string          `json:"prompt_id"`
+	GenerationID   string          `json:"generation_id"`
+	Source         string          `json:"source"`
+	ToolResponse   json.RawMessage `json:"tool_response"`
 }
 
 // toolInput is read only for a gated call of a client that captures content.
@@ -249,13 +283,26 @@ type toolInput struct {
 // Build maps one hook payload onto the wire event.
 func Build(raw []byte, runtime string, now time.Time) (hookwire.Event, error) {
 	var p payload
-	if err := json.Unmarshal(raw, &p); err != nil || p.SessionID == "" || p.HookEvent == "" {
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return hookwire.Event{}, errNotAHook
+	}
+	if p.SessionID == "" {
+		p.SessionID = p.ConversationID
+	}
+	if p.Cwd == "" && len(p.WorkspaceRoots) > 0 {
+		p.Cwd = p.WorkspaceRoots[0]
+	}
+	if p.SessionID == "" || p.HookEvent == "" {
 		return hookwire.Event{}, errNotAHook
 	}
 	if runtime == "" {
-		runtime = hookwire.RuntimeClaudeCode
-		if p.TurnID != "" {
+		switch {
+		case p.CursorVersion != "" || p.ConversationID != "":
+			runtime = hookwire.RuntimeCursor
+		case p.TurnID != "":
 			runtime = hookwire.RuntimeCodex
+		default:
+			runtime = hookwire.RuntimeClaudeCode
 		}
 	}
 	eventType, status, ok := mapEvent(p.HookEvent)
@@ -268,18 +315,30 @@ func Build(raw []byte, runtime string, now time.Time) (hookwire.Event, error) {
 		if project := bounded(lastSegment(p.Cwd), 120); project != "." && project != ".." {
 			data.Project = project
 		}
+		data.RuntimeVersion = bounded(p.CursorVersion, 120)
 		data.Model = bounded(modelName(p.Model), 120)
 	case hookwire.TypeToolRequested, hookwire.TypeToolCompleted:
-		data.Tool = bounded(p.ToolName, 200)
+		toolName := p.ToolName
+		if toolName == "" && (p.HookEvent == "beforeShellExecution" || p.HookEvent == "afterShellExecution") && strings.TrimSpace(p.Command) != "" {
+			toolName = "Shell"
+		}
+		mcpServer := p.MCPServer
+		if mcpServer == "" {
+			mcpServer = p.MCPServerName
+		}
+		data.Tool = bounded(toolName, 200)
 		data.ToolUseID = bounded(p.ToolUseID, 200)
-		data.ToolKind, data.MCPServer = toolKind(p.ToolName, p.MCPServer)
+		data.ToolKind, data.MCPServer = toolKind(toolName, mcpServer, p.HookEvent)
 		if eventType == hookwire.TypeToolCompleted {
 			data.Status = status
 			if p.DurationMs != nil && *p.DurationMs >= 0 && *p.DurationMs <= 7*24*3600*1000 {
 				ms := int64(*p.DurationMs)
 				data.DurationMs = &ms
 			}
-			if strings.HasPrefix(p.ToolName, "mcp__janusly__") && data.MCPServer == "janusly" && status == "ok" {
+			isJanuslyTool := strings.HasPrefix(toolName, "mcp__janusly__") ||
+				strings.HasPrefix(toolName, "MCP:janusly:") ||
+				p.HookEvent == "afterMCPExecution"
+			if isJanuslyTool && data.MCPServer == "janusly" && status == "ok" {
 				data.JanuslyRefs = januslyRefs(p.ToolResponse)
 			}
 		}
@@ -302,8 +361,17 @@ func Build(raw []byte, runtime string, now time.Time) (hookwire.Event, error) {
 	if turn == "" {
 		turn = p.PromptID
 	}
-	if turn == "" && data.ToolUseID == "" {
-		turn = strconv.FormatInt(now.UnixMilli(), 10)
+	if turn == "" {
+		turn = p.GenerationID
+	}
+	isToolEvent := eventType == hookwire.TypeToolRequested || eventType == hookwire.TypeToolCompleted
+	if (turn == "" && data.ToolUseID == "") || (isToolEvent && data.ToolUseID == "" && p.GenerationID != "" && turn == p.GenerationID) {
+		ts := strconv.FormatInt(now.UnixMilli(), 10)
+		if turn != "" {
+			turn += ":" + ts
+		} else {
+			turn = ts
+		}
 	}
 	event := hookwire.Event{
 		SpecVersion: "1.0", ID: hookwire.EventID(data.SessionID, p.HookEvent, data.ToolUseID, data.AgentID, turn, p.Source),
@@ -313,40 +381,47 @@ func Build(raw []byte, runtime string, now time.Time) (hookwire.Event, error) {
 	return event, nil
 }
 
-// mapEvent names the wire type and status for a native hook event. Claude
-// Code and Codex share these names.
+// mapEvent names the wire type and status for a native hook event. Claude Code
+// and Codex emit PascalCase names; Cursor emits camelCase equivalents.
 func mapEvent(hook string) (string, string, bool) {
 	switch hook {
-	case "SessionStart":
+	case "SessionStart", "sessionStart":
 		return hookwire.TypeSessionStarted, "", true
-	case "UserPromptSubmit":
+	case "UserPromptSubmit", "beforeSubmitPrompt":
 		return hookwire.TypePromptSubmitted, "", true
-	case "PreToolUse":
+	case "PreToolUse", "preToolUse", "beforeMCPExecution", "beforeShellExecution":
 		return hookwire.TypeToolRequested, "", true
-	case "PostToolUse":
+	case "PostToolUse", "postToolUse", "afterMCPExecution", "afterShellExecution":
 		return hookwire.TypeToolCompleted, "ok", true
-	case "PostToolUseFailure":
+	case "PostToolUseFailure", "postToolUseFailure":
 		return hookwire.TypeToolCompleted, "error", true
 	case "PermissionDenied":
 		return hookwire.TypeToolCompleted, "denied", true
-	case "SubagentStart":
+	case "SubagentStart", "subagentStart":
 		return hookwire.TypeSubagentStarted, "", true
-	case "SubagentStop":
+	case "SubagentStop", "subagentStop":
 		return hookwire.TypeSubagentStopped, "ok", true
-	case "Stop":
+	case "Stop", "stop":
 		return hookwire.TypeTurnStopped, "", true
-	case "SessionEnd":
+	case "SessionEnd", "sessionEnd":
 		return hookwire.TypeSessionEnded, "ok", true
 	}
 	return "", "", false
 }
 
-func toolKind(name, server string) (string, string) {
+func toolKind(name, server, hookEvent string) (string, string) {
 	switch {
 	case strings.HasPrefix(name, "mcp__"):
 		if server == "" {
 			server, _, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
 		}
+		return hookwire.ToolMCP, bounded(server, 120)
+	case strings.HasPrefix(name, "MCP:"):
+		if server == "" {
+			server, _, _ = strings.Cut(strings.TrimPrefix(name, "MCP:"), ":")
+		}
+		return hookwire.ToolMCP, bounded(server, 120)
+	case hookEvent == "beforeMCPExecution" || hookEvent == "afterMCPExecution":
 		return hookwire.ToolMCP, bounded(server, 120)
 	case name == "Agent" || name == "Task":
 		return hookwire.ToolAgent, ""

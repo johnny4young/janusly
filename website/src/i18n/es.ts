@@ -153,7 +153,7 @@ export const es: Dictionary = {
   },
   agents: {
     kicker: 'Agentes externos · Remote MCP',
-    title: 'Gobierna Claude Code y Codex sin entregar las llaves.',
+    title: 'Gobierna Claude Code, Codex y Cursor sin entregar las llaves.',
     lede:
       'Conecta los agentes de código que tu equipo ya usa mediante Remote MCP con OAuth o tokens acotados. Cada escritura valida tres llaves independientes y cada publicación lleva prueba de calificación.',
     cliLabel: 'Conecta Claude Code por Remote MCP e imprime la configuración del hook',
@@ -172,7 +172,7 @@ export const es: Dictionary = {
       {
         icon: 'lucide:git-branch',
         title: 'Sesiones de código a borradores',
-        body: 'Registra sesiones de Claude Code o Codex en el mapa de actividad de agentes, rastrea sus ejecuciones y convierte llamadas MCP verificadas en borradores revisables.',
+        body: 'Registra sesiones de Claude Code, Codex o Cursor en el mapa de actividad de agentes, rastrea sus ejecuciones y convierte llamadas MCP verificadas en borradores revisables.',
       },
       {
         icon: 'lucide:user-check',
@@ -210,7 +210,7 @@ export const es: Dictionary = {
         a: 'El estado y la evidencia de los workflows viven en tu PostgreSQL. Las integraciones y proveedores de IA configurados reciben los datos necesarios para sus llamadas. Las credenciales se cifran en reposo y se excluyen de listados, logs y errores; se usan en llamadas autorizadas al proveedor.',
       },
       {
-        q: '¿Cómo gobierna Janusly agentes externos como Claude Code o Codex?',
+        q: '¿Cómo gobierna Janusly agentes externos como Claude Code, Codex o Cursor?',
         a: 'Los agentes se conectan por Remote MCP con OAuth o tokens acotados a las capacidades que autorices. Las escrituras externas permanecen bloqueadas salvo que el servidor, la organización y el agente las habiliten, las herramientas sensibles esperan en la bandeja de decisiones y cada borrador pasa por una solicitud de publicación calificada.',
       },
       {

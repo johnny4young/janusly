@@ -53,13 +53,14 @@ const (
 const (
 	RuntimeClaudeCode = "claude-code"
 	RuntimeCodex      = "codex"
+	RuntimeCursor     = "cursor"
 	sourcePrefix      = "janusly-hook/1/"
 )
 
 // Source is the CloudEvents source for a runtime.
 func Source(runtime string) string { return sourcePrefix + runtime }
 
-var runtimes = []string{RuntimeClaudeCode, RuntimeCodex}
+var runtimes = []string{RuntimeClaudeCode, RuntimeCodex, RuntimeCursor}
 
 // Tool kinds.
 const (

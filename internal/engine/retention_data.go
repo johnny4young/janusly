@@ -37,24 +37,24 @@ type PurgeResult struct {
 type dataRetentionTable struct {
 	name      string
 	configKey string
-	deleteFn  func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32) (int64, error)
+	deleteFn  func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, archiveRunEvents bool) (int64, error)
 }
 
 var dataRetentionTables = []dataRetentionTable{
 	{"run_events", "retention.runEventsDays",
-		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32) (int64, error) {
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ bool) (int64, error) {
 			return q.DeleteExpiredRunEventsBatch(ctx, store.DeleteExpiredRunEventsBatchParams{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
 		}},
 	{"audit_logs", "retention.auditLogsDays",
-		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32) (int64, error) {
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ bool) (int64, error) {
 			return q.DeleteExpiredAuditLogsBatch(ctx, store.DeleteExpiredAuditLogsBatchParams{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
 		}},
 	{"usage_events", "retention.usageEventsDays",
-		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32) (int64, error) {
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ bool) (int64, error) {
 			return q.DeleteExpiredUsageEventsBatch(ctx, store.DeleteExpiredUsageEventsBatchParams{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
@@ -62,8 +62,23 @@ var dataRetentionTables = []dataRetentionTable{
 	// Settled dead letters only; the open queue is operator-owned and never
 	// ages out.
 	{"dead_letters", "retention.deadLettersDays",
-		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32) (int64, error) {
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ bool) (int64, error) {
 			return q.DeleteExpiredDeadLettersBatch(ctx, store.DeleteExpiredDeadLettersBatchParams{
+				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
+			})
+		}},
+	// Terminal runs and their dependent history rows; active/paused runs, parent
+	// runs with retained children, runs with unarchived events (when archival is
+	// enabled), dead letters, active recovery/healing work, or legal holds stay.
+	{"runs", "retention.runsDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, archiveRunEvents bool) (int64, error) {
+			return q.DeleteExpiredRunsBatch(ctx, store.DeleteExpiredRunsBatchParams{
+				TargetOrg: org, Cutoff: cutoff, BatchSize: batch, ProtectUnarchivedEvents: archiveRunEvents,
+			})
+		}},
+	{"trigger_events", "retention.runsDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ bool) (int64, error) {
+			return q.DeleteExpiredOrphanTriggerEventsBatch(ctx, store.DeleteExpiredOrphanTriggerEventsBatchParams{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
 		}},
@@ -97,6 +112,8 @@ func (e *Engine) ProcessDataRetentionSweep(ctx context.Context, batchSize, maxBa
 	}
 	results := map[string]PurgeResult{}
 	for _, orgID := range orgs {
+		archivedVal, _ := orgconfig.ResolveValue("retention.archiveRunEvents", tenantRows[orgID], os.LookupEnv)
+		archiveRunEvents, _ := archivedVal.(bool)
 		for _, table := range dataRetentionTables {
 			resolved, _ := orgconfig.ResolveValue(table.configKey, tenantRows[orgID], os.LookupEnv)
 			windowDays := 0
@@ -112,11 +129,7 @@ func (e *Engine) ProcessDataRetentionSweep(ctx context.Context, batchSize, maxBa
 			// Archival replaces the plain delete for run events when the
 			// tenant opted in: export first, delete exactly what was
 			// exported, and stop the table's drain if the store refuses.
-			archive := false
-			if table.name == "run_events" {
-				archived, _ := orgconfig.ResolveValue("retention.archiveRunEvents", tenantRows[orgID], os.LookupEnv)
-				archive, _ = archived.(bool)
-			}
+			archive := table.name == "run_events" && archiveRunEvents
 			for batch := 0; batch < maxBatches; batch++ {
 				var deleted int64
 				var err error
@@ -125,7 +138,7 @@ func (e *Engine) ProcessDataRetentionSweep(ctx context.Context, batchSize, maxBa
 					archivedRows, err = e.archiveExpiredRunEvents(ctx, q, orgID, cutoff, int32(batchSize))
 					deleted = int64(archivedRows)
 				} else {
-					deleted, err = table.deleteFn(ctx, q, orgID, cutoff, int32(batchSize))
+					deleted, err = table.deleteFn(ctx, q, orgID, cutoff, int32(batchSize), archiveRunEvents)
 				}
 				if err != nil {
 					return results, err

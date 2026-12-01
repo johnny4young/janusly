@@ -89,7 +89,7 @@ func (w Writer) insert(ctx context.Context, exec func(context.Context, string, .
 	if userID != "" {
 		userValue = userID
 	}
-	return exec(ctx, insertSQL, uuid.NewString(), orgID, userValue, string(action), targetType, targetID, metadata,
+	return exec(ctx, insertSQL, uuid.Must(uuid.NewV7()).String(), orgID, userValue, string(action), targetType, targetID, metadata,
 		time.Now().UTC().Truncate(time.Millisecond))
 }
 

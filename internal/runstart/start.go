@@ -105,12 +105,12 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 	}
 	newID := s.NewID
 	if newID == nil {
-		newID = uuid.NewString
+		newID = func() string { return uuid.Must(uuid.NewV7()).String() }
 	}
 	wf := request.Workflow
 
 	var rolloutAssignment *engine.RolloutAssignment
-	if wf.ID != "" && request.Rerun == nil && request.DraftTest == nil {
+	if wf.ID != "" && request.RequestedVersionID == "" && request.Rerun == nil && request.DraftTest == nil {
 		assignment, err := s.Engine.ResolveWorkflowRolloutAssignment(ctx, request.OrgID, wf.ID, newID())
 		if err != nil {
 			return Result{}, fmt.Errorf("resolve workflow rollout assignment: %w", err)

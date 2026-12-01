@@ -18,8 +18,10 @@ from source, **never values collected from a running process**.
   remain unchanged. Deployment environment changes still require restart.
 - **Secret**: authority-bearing material or its control/path; never log values,
   put them in `org_configs`, or forward them to browser builds. Inline master key
-  wins over file, and the successful key is cached until restart. Rotation of a
-  root encryption key requires a separate credential migration, not just an env edit.
+  wins over file, and the successful key is cached until restart. Zero-downtime
+  key rotation sets the new primary in `JANUSLY_CREDENTIAL_MASTER_KEY*` and keeps
+  retired keys in `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS*` until all managed
+  credentials are re-wrapped.
 - **Platform**, **Build**, **CLI**, **Harness** and **Unsupported** are separate
   owners, not extra business settings. Build inputs require a rebuild; CLI/harness
   inputs apply on the next invocation. Platform SDK configuration follows its SDK.
@@ -103,6 +105,8 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_RESUME_TOKEN_SECRET` | Secret | opaque signing secret; required in production; development fallback only; rotation invalidates old tokens | `internal/tokenhmac/tokenhmac.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY` | Secret | 32-byte key encoded as base64 or 64 hex digits; empty; inline wins over file; loaded key is cached | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY_FILE` | Secret | path to encoded 32-byte key; empty; only used without inline key; back up separately from database | `internal/secretstore/secretstore.go` |
+| `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | Secret | comma/whitespace-separated previous 32-byte master keys (base64 or 64 hex) accepted for decryption during zero-downtime key rotation; empty; new writes always use `JANUSLY_CREDENTIAL_MASTER_KEY` | `internal/secretstore/secretstore.go` |
+| `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS_FILE` | Secret | path to newline/comma-separated previous 32-byte master keys; empty; only used without `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_ENV_ALLOWLIST` | Secret | comma-separated exact names/PREFIX_*; empty → reserved-namespace restriction only; reserved always wins | `internal/secretstore/envpolicy.go` |
 | `JANUSLY_API_SERVICE_TOKEN` | Secret | opaque token; empty disables this service-token credential; never a browser build value | `internal/auth/auth.go` |
 | `SUPABASE_SERVICE_ROLE_KEY` | Secret | server key; empty; used with SUPABASE_URL; never expose to browser | `internal/auth/auth.go` |
@@ -197,6 +201,7 @@ silently promoted to valid tenant writes. Boolean fallbacks accept exact
 | `JANUSLY_RETENTION_AUDIT_LOGS_DAYS` | Tenant | `retention.auditLogsDays` | number | `365` | 30..730 |
 | `JANUSLY_RETENTION_USAGE_EVENTS_DAYS` | Tenant | `retention.usageEventsDays` | number | `90` | 30..365 |
 | `JANUSLY_RETENTION_DEAD_LETTERS_DAYS` | Tenant | `retention.deadLettersDays` | number | `180` | 30..730 |
+| `JANUSLY_RETENTION_RUNS_DAYS` | Tenant | `retention.runsDays` | number | `180` | 30..730 |
 | `JANUSLY_RETENTION_RECOVERY_FEEDBACK_DAYS` | Tenant | `retention.recoveryFeedbackDays` | number | `180` | 30..365 |
 | `JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS` | Tenant | `retention.memoryEntriesDays` | number | `90` | 7..730 |
 | `JANUSLY_RETENTION_DELETED_WORKFLOWS_DAYS` | Tenant | `retention.deletedWorkflowsDays` | number | `30` | 1..365 |

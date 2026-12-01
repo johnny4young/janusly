@@ -151,7 +151,7 @@ export const en = {
   },
   agents: {
     kicker: 'External agents · Remote MCP',
-    title: 'Govern Claude Code and Codex without handing over the keys.',
+    title: 'Govern Claude Code, Codex and Cursor without handing over the keys.',
     lede:
       'Connect the coding agents your team already uses over Remote MCP with OAuth or scoped tokens. Every write checks three independent keys, and every publish request carries qualification proof.',
     cliLabel: 'Connect Claude Code over Remote MCP & print the session hook config',
@@ -170,7 +170,7 @@ export const en = {
       {
         icon: 'lucide:git-branch',
         title: 'Coding sessions to workflow drafts',
-        body: 'Record Claude Code or Codex sessions in the Agent activity map, trace linked runs, and convert verified MCP tool calls into reviewable workflow drafts.',
+        body: 'Record Claude Code, Codex, or Cursor sessions in the Agent activity map, trace linked runs, and convert verified MCP tool calls into reviewable workflow drafts.',
       },
       {
         icon: 'lucide:user-check',
@@ -208,7 +208,7 @@ export const en = {
         a: 'Workflow state and evidence live in your PostgreSQL. Configured integrations and AI providers receive the data needed for their calls. Credentials are encrypted at rest and withheld from lists, logs and error payloads; authorized provider calls use them.',
       },
       {
-        q: 'How does Janusly govern external agents like Claude Code or Codex?',
+        q: 'How does Janusly govern external agents like Claude Code, Codex, or Cursor?',
         a: 'External agents connect over Remote MCP with OAuth or scoped tokens limited to the capabilities you grant. Outbound writes stay blocked unless server, organization, and agent write keys are all enabled, high-risk tools wait in the Home decision inbox, and draft publishes go through a qualified publish request.',
       },
       {

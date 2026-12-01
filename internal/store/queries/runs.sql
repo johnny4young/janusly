@@ -507,6 +507,64 @@ LIMIT sqlc.arg(batch_size);
 -- name: DeleteRunEventsByID :execrows
 DELETE FROM run_events WHERE id = ANY(sqlc.arg(ids)::text[]);
 
+-- Batched per-org retention for terminal runs and their child history tables.
+-- Active/paused runs, runs with open dead letters or open recovery cases, and
+-- runs carrying an active legal hold on run_events never age out.
+-- name: DeleteExpiredRunsBatch :execrows
+WITH expired AS (
+  SELECT r.id
+  FROM runs r
+  WHERE r.org_id = sqlc.arg(target_org)::text
+    AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+    AND r.created_at < sqlc.arg(cutoff)::timestamptz
+    AND NOT EXISTS (
+      SELECT 1 FROM run_events re
+      WHERE re.run_id = r.id
+        AND (
+          sqlc.arg(protect_unarchived_events)::boolean
+          OR (re.hold_until IS NOT NULL AND re.hold_until > now())
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM dead_letters dl
+      WHERE dl.org_id = r.org_id AND dl.run_id = r.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM recovery_cases rc
+      WHERE rc.org_id = r.org_id AND rc.run_id = r.id
+        AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM auto_healing_runs ahr
+      WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM runs child
+      WHERE child.parent_run_id = r.id
+    )
+  ORDER BY r.created_at, r.id
+  LIMIT sqlc.arg(batch_size)
+  FOR UPDATE OF r SKIP LOCKED
+),
+del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired)),
+del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
+del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
+del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired))
+DELETE FROM runs WHERE id IN (SELECT id FROM expired);
+
+-- Terminal orphan/skipped trigger events not attached to any run and not parked for backfill.
+-- name: DeleteExpiredOrphanTriggerEventsBatch :execrows
+DELETE FROM trigger_events WHERE id IN (
+  SELECT te.id FROM trigger_events te
+  WHERE te.org_id = sqlc.arg(target_org)::text
+    AND te.run_id IS NULL
+    AND te.status NOT IN ('buffered', 'backfilling')
+    AND te.created_at < sqlc.arg(cutoff)::timestamptz
+  ORDER BY te.created_at, te.id
+  LIMIT sqlc.arg(batch_size)
+);
+
 -- Newest bounded usage slice for one run (the /run/usage read). The
 
 -- explicit NULLS LAST matches the index order — created_at is

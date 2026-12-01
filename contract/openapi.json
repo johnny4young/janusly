@@ -14225,22 +14225,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "input": {
-                    "$ref": "#/components/schemas/RunInput"
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/RunInput"
+                      },
+                      "workflow": {
+                        "$ref": "#/components/schemas/WorkflowDoc"
+                      },
+                      "workflowId": {
+                        "type": "string"
+                      },
+                      "workflowVersionId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "workflow"
+                    ],
+                    "type": "object"
                   },
-                  "workflow": {
-                    "$ref": "#/components/schemas/WorkflowDoc"
-                  },
-                  "workflowVersionId": {
-                    "type": "string"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/RunInput"
+                      },
+                      "workflow": {
+                        "type": "null"
+                      },
+                      "workflowId": {
+                        "type": "string"
+                      },
+                      "workflowVersionId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "workflowId"
+                    ],
+                    "type": "object"
                   }
-                },
-                "required": [
-                  "workflow"
-                ],
-                "type": "object"
+                ]
               }
             }
           },
@@ -14289,7 +14317,7 @@
             "description": "Error — the v1 error envelope"
           }
         },
-        "summary": "Start an exact saved workflow version or an ad-hoc document"
+        "summary": "Start a saved workflow by id/version or an ad-hoc document"
       }
     },
     "/status": {

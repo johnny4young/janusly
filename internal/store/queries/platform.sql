@@ -213,14 +213,42 @@ WITH RECURSIVE run_orgs AS (
   UNION ALL
   SELECT (SELECT min(u.org_id) FROM usage_events u WHERE u.org_id > usage_orgs.org_id)
   FROM usage_orgs WHERE usage_orgs.org_id IS NOT NULL
+), trigger_orgs AS (
+  SELECT min(org_id) AS org_id FROM trigger_events
+  WHERE run_id IS NULL AND status NOT IN ('buffered', 'backfilling')
+  UNION ALL
+  SELECT (
+    SELECT min(te.org_id) FROM trigger_events te
+    WHERE te.run_id IS NULL AND te.status NOT IN ('buffered', 'backfilling')
+      AND te.org_id > trigger_orgs.org_id
+  )
+  FROM trigger_orgs WHERE trigger_orgs.org_id IS NOT NULL
 )
 SELECT org_id::text AS org_id FROM run_orgs
 WHERE org_id IS NOT NULL
+  AND (
+    EXISTS (
+      SELECT 1 FROM runs r
+      JOIN run_events re ON re.run_id = r.id
+      WHERE r.org_id = run_orgs.org_id AND re.created_at < now() - interval '7 days'
+      ORDER BY r.created_at LIMIT 1)
+    OR EXISTS (
+      SELECT 1 FROM runs r
+      WHERE r.org_id = run_orgs.org_id
+        AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+        AND r.created_at < now() - interval '30 days'
+      LIMIT 1)
+  )
+UNION
+SELECT org_id::text FROM trigger_orgs
+WHERE org_id IS NOT NULL
   AND EXISTS (
-    SELECT 1 FROM runs r
-    JOIN run_events re ON re.run_id = r.id
-    WHERE r.org_id = run_orgs.org_id AND re.created_at < now() - interval '7 days'
-    ORDER BY r.created_at LIMIT 1)
+    SELECT 1 FROM trigger_events te
+    WHERE te.org_id = trigger_orgs.org_id
+      AND te.run_id IS NULL
+      AND te.status NOT IN ('buffered', 'backfilling')
+      AND te.created_at < now() - interval '30 days'
+  )
 UNION
 SELECT org_id::text FROM audit_orgs
 WHERE org_id IS NOT NULL
