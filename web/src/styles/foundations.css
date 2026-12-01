@@ -341,7 +341,7 @@ a { color: var(--we-primary-text); }
   background: var(--we-bg);
 }
 
-.mobile-nav-bar,
+.mobile-nav-trigger,
 .mobile-nav-drawer-header,
 .mobile-nav-backdrop {
   display: none;
@@ -411,12 +411,25 @@ a { color: var(--we-primary-text); }
   flex-shrink: 0;
 }
 
-.top-bar-breadcrumb b {
-  color: var(--we-ink);
-  font-weight: 600;
+/* Crumbs give way with an ellipsis, earlier ones first, so the page name stays longest. */
+.top-bar-breadcrumb > span,
+.top-bar-breadcrumb > b,
+.top-bar-breadcrumb > button {
+  flex: 0 20 auto;
+  min-width: 2ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.top-bar-breadcrumb > :last-child { flex-shrink: 1; }
+
+/* A crumb that leads back keeps its whole word. */
+.top-bar-breadcrumb > .top-bar-breadcrumb__link { flex-shrink: 0; }
+
+.top-bar-breadcrumb b {
+  color: var(--we-ink);
+  font-weight: 600;
   max-width: 220px;
 }
 
@@ -468,6 +481,11 @@ a { color: var(--we-primary-text); }
   white-space: nowrap;
 }
 
+/* The icon and bare count stand in for the words on narrow bars. */
+.top-bar-needs-you { gap: 5px; }
+.top-bar-needs-you__icon,
+.top-bar-needs-you__count { display: none; }
+
 .top-bar-needs-you:hover { filter: brightness(1.06); }
 
 .top-bar-needs-you:focus-visible {
@@ -490,7 +508,7 @@ a { color: var(--we-primary-text); }
   cursor: pointer;
 }
 
-/* The board's pill carries no icon; phones show only the icon. */
+/* The board's pill carries no icon; narrow bars show only the icon. */
 .top-bar-cmdk > svg { display: none; }
 
 .top-bar-cmdk:hover { border-color: var(--we-on-navy-link); color: var(--we-on-navy); }
@@ -512,7 +530,8 @@ a { color: var(--we-primary-text); }
   min-width: 0;
 }
 
-.brand-mark-svg { flex-shrink: 0; }
+.brand-mark-svg,
+.top-bar-left > .brand-mark-lockup { flex-shrink: 0; }
 
 .top-bar .user-menu__trigger-avatar {
   background: var(--we-on-navy);
@@ -646,10 +665,8 @@ a { color: var(--we-primary-text); }
   }
 }
 
-/* Tablet (≤1100px): the workspace grid drops to a 260px sidebar + 1fr
-   main with no right column. At that width 48px of side padding feels
-   heavy — step it down to 24px so the panels keep useful content width
-   on common laptop viewports (1024-1100). */
+/* Tablet (≤1100px): the sidebar is a rail and the right column stacks, so
+   24px of side padding keeps useful content width (1024-1100). */
 @media (max-width: 1100px) {
   .workspace-main > [data-layout="contextual"],
   .workspace-main > .workspace-area-loading {

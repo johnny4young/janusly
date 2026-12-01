@@ -1,12 +1,12 @@
 {
   "version": 3,
-  "artifactGzipKiB": 726.5,
+  "artifactGzipKiB": 727.8,
   "singleLocale": {
     "assets": [
       "catalog-en.js",
       "catalog-es.js"
     ],
-    "maxGzipKiB": 674.0
+    "maxGzipKiB": 675.3
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -49,11 +49,11 @@
   },
   "routeBudgets": {
     "home": {
-      "maxTransferredKiB": 302,
+      "maxTransferredKiB": 303,
       "maxLongTaskMs": 500
     },
     "homeEs": {
-      "maxTransferredKiB": 308,
+      "maxTransferredKiB": 309,
       "maxLongTaskMs": 500
     },
     "workflowBuilder": {
@@ -133,8 +133,8 @@
     "MemoryGovernancePanel.js": 0.83,
     "MultiAgentTimeline.css": 1.06,
     "MultiAgentTimeline.js": 1.78,
-    "OperationsPage.css": 0.47,
-    "OperationsPage.js": 5.15,
+    "OperationsPage.css": 0.11,
+    "OperationsPage.js": 3.44,
     "PermissionGrantsPanel.css": 0.88,
     "PermissionGrantsPanel.js": 3.56,
     "PlaybookMatchCard.js": 0.95,
@@ -173,8 +173,8 @@
     "ScheduleHistoryPanel.js": 1.96,
     "schemas.js": 17.88,
     "ScimDirectorySettingsPanel.js": 2.41,
-    "SettingsSectionBar.css": 0.5,
-    "SettingsSectionBar.js": 0.72,
+    "SettingsDestination.css": 0.75,
+    "SettingsDestination.js": 2.83,
     "ShortcutsModal.css": 0.74,
     "ShortcutsModal.js": 1.07,
     "SlackInteractionsPanel.css": 0.46,

@@ -11,7 +11,7 @@
  * Used by `App.tsx` (top-bar header).
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Activity,
   BookOpen,
@@ -54,6 +54,7 @@ import { Button } from './ui/Button'
 import { clearTestData } from '../lib/test-data'
 import { monogramOf } from '../lib/monogram'
 import { streamStatusLabelKey, type StreamStatus } from '../lib/stream-status'
+import { useDismiss } from '../hooks/useDismiss'
 
 /** Live operator facts for the menu footer; a null count is one the viewer may not read. */
 export type OperatorStatus = { stream: StreamStatus; dlq: number | null; activeRuns: number | null }
@@ -121,26 +122,10 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const handler = (event: MouseEvent) => {
-      if (!popoverRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const handler = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setOpen(false)
-      queueMicrotask(() => triggerRef.current?.focus())
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [open])
+  useDismiss(open, [popoverRef], (reason) => {
+    setOpen(false)
+    if (reason === 'escape') queueMicrotask(() => triggerRef.current?.focus())
+  })
 
   const identityEmail = identityContext?.profile.email ?? identityContext?.identity.email ?? userId ?? 'dev-user@local'
   const name = displayName(user, identityContext?.profile.name ?? identityEmail)

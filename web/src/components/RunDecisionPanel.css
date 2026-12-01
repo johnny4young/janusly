@@ -16,6 +16,7 @@
 .we-run-decision__block {
   display: grid;
   gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
@@ -60,6 +61,7 @@
 
 .we-run-decision__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -72,6 +74,13 @@
 
 .we-run-decision__approve {
   flex: 1;
+}
+
+/* A long approve label takes its own row on a phone instead of pushing Deny off the card. */
+.we-run-decision__actions .ui-button { max-width: 100%; }
+
+@container (max-width: 480px) {
+  .we-run-decision__actions .ui-button { flex: 1 1 100%; }
 }
 
 .we-run-decision__note,

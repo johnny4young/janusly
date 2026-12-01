@@ -5367,6 +5367,6 @@
   "home.workingNow.title": "Trabajando ahora",
   "home.workingNow.readOnly": "solo lectura",
   "home.workingNow.agentTitle": "{{name}}, última llamada {{when}}",
-  "home.workingNow.runs_one": "{{count}} run activo",
-  "home.workingNow.runs_other": "{{count}} runs activos"
+  "home.workingNow.runs_one": "{{count}} ejecución activa",
+  "home.workingNow.runs_other": "{{count}} ejecuciones activas"
 }

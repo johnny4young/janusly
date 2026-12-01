@@ -17,17 +17,15 @@
     overflow: visible;
   }
 
+  /* The sidebar is a 72 px rail here (rules below); phones override the grid again. */
   .workspace-grid {
-    grid-template-columns: 208px minmax(0, 1fr);
+    grid-template-columns: 72px minmax(0, 1fr);
     grid-template-rows: minmax(430px, 1fr) minmax(320px, auto);
     min-height: calc(100vh - 54px);
   }
 
-  /* On tablet, the home variant still gives the Recovery Center the full second
-     column (the sidebar stays at 208px). The Recovery Center's own grid handles
-     the inner reflow. */
   .workspace-grid--no-panel {
-    grid-template-columns: 208px minmax(0, 1fr);
+    grid-template-columns: 72px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -41,28 +39,52 @@
     border-top: 1px solid var(--we-line);
     max-height: 50vh;
   }
+
+  /* Narrow bars: 'N need you' and Quick jump shrink to an icon (and count), never a split pill. */
+  .top-bar-needs-you { padding: 0 8px; }
+  .top-bar-needs-you__icon,
+  .top-bar-needs-you__count { display: inline; }
+  .top-bar-needs-you__label { display: none; }
+  .top-bar-cmdk { padding: 0; width: 30px; justify-content: center; }
+  .top-bar-cmdk > span,
+  .top-bar-cmdk kbd { display: none; }
+  .top-bar-cmdk > svg { display: inline; }
+}
+
+/* Tablet: the sidebar folds to a rail of icons that keeps each shortcut and Home's count. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .shell-sidebar { padding: 12px 8px; }
+
+  .shell-sidebar__item {
+    flex-direction: column;
+    gap: 4px;
+    justify-content: center;
+    min-height: 52px;
+    padding: 6px 2px;
+  }
+
+  .shell-sidebar__label {
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+
+  .shell-sidebar__shortcut,
+  .shell-sidebar__count { margin-left: 0; }
+
+  /* Destination content needs the full sidebar; the rail keeps only the destinations. */
+  .shell-sidebar__footer { display: none; }
 }
 
 @media (max-width: 760px) {
   .app-shell {
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     height: 100svh;
     min-height: 100svh;
     overflow: hidden;
-  }
-
-  .app-shell--no-sidebar {
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .mobile-nav-bar {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--we-line);
-    background: var(--we-surface);
-    z-index: 4;
   }
 
   .mobile-nav-trigger,
@@ -70,35 +92,35 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 32px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
     border: 1px solid var(--we-line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--we-surface);
     color: var(--we-ink);
     cursor: pointer;
   }
 
+  /* The trigger sits on the navy bar and reads like Quick jump beside it. */
   .mobile-nav-trigger {
-    gap: 7px;
-    padding: 6px 10px;
-    font-size: 12px;
-    font-weight: 750;
+    background: transparent;
+    border-color: var(--we-line-strong);
   }
 
-  .mobile-nav-close {
-    width: 32px;
-    padding: 0;
-  }
-
-  .mobile-nav-trigger:hover,
   .mobile-nav-close:hover {
     border-color: var(--we-primary);
     color: var(--we-primary-text);
   }
 
-  .mobile-nav-trigger:focus-visible,
   .mobile-nav-close:focus-visible {
     outline: 2px solid var(--we-primary);
+    outline-offset: 2px;
+  }
+
+  .mobile-nav-trigger:hover { border-color: var(--we-on-navy-link); color: var(--we-on-navy); }
+  .mobile-nav-trigger:focus-visible {
+    outline: 2px solid var(--we-on-navy-link);
     outline-offset: 2px;
   }
 
@@ -128,18 +150,18 @@
     font-size: 13px;
   }
 
+  /* One row: drawer trigger, brand and crumbs, then the compact actions. */
   .top-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "brand user"
-      "status status";
-    align-items: center;
-    gap: 10px;
-    min-height: 0;
-    padding: 10px 12px 12px;
-    box-shadow: 0 10px 26px var(--we-shadow-ink-14);
+    gap: 8px;
+    min-height: 54px;
+    padding: 8px 10px;
   }
+
+  .top-bar:has(> .mobile-nav-trigger) { grid-template-columns: auto minmax(0, 1fr) auto; }
+
+  /* Parent crumbs that are not links give way entirely, so the page name and the way back stay whole. */
+  .top-bar-breadcrumb > span:not(:last-child),
+  .top-bar-breadcrumb > span:not(:last-child) + svg { display: none; }
 
   .brand-lockup {
     grid-area: brand;
@@ -163,10 +185,12 @@
     font-size: 12px;
   }
 
-  .user-menu {
-    grid-area: user;
-    margin-left: 0;
-  }
+  .top-bar-left { gap: 8px; }
+  .top-bar-right { gap: 6px; }
+  .top-bar .user-menu { margin-left: 0; }
+  .top-bar .user-menu__trigger { padding: 3px; }
+  .top-bar .user-menu__trigger-name,
+  .top-bar .user-menu__trigger-role { display: none; }
 
   .workspace-grid {
     grid-template-columns: 1fr;
@@ -244,35 +268,34 @@
     grid-template-columns: 1fr;
   }
 
-  /* Refactored top bar — reflow into 2-row grid (brand+breadcrumb on top,
-     actions stack below). The breadcrumb truncates aggressively so the brand
-     stays legible. */
-  .top-bar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "brand user"
-      "right right";
-  }
-
-  .top-bar-left { grid-area: brand; }
-  .top-bar-right {
-    grid-area: right;
-    justify-self: stretch;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .top-bar-breadcrumb b { max-width: 140px; }
   .top-bar-workflow-name { max-width: 46vw; }
-  /* Quick jump keeps its icon on phones; the label and key go. */
-  .top-bar-cmdk { padding: 0; width: 30px; justify-content: center; }
-  .top-bar-cmdk > span,
-  .top-bar-cmdk kbd { display: none; }
-  .top-bar-cmdk > svg { display: inline; }
 
-  /* The Builder's actions fit two rows: the test note and the gaps go. */
-  .builder-actions { gap: 6px; }
+  /* The Builder bar takes two rows: where you are with the menus, then the four actions. */
+  .top-bar:has(> .builder-actions) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "brand details user"
+      "actions actions actions";
+    row-gap: 8px;
+  }
+
+  .builder-actions { display: contents; }
+  .top-bar:has(> .builder-actions) .top-bar-left { grid-area: brand; }
+  .builder-details { grid-area: details; }
+  .builder-actions > .user-menu { grid-area: user; }
+
+  .builder-actions__primary {
+    display: flex;
+    gap: 6px;
+    grid-area: actions;
+  }
+
   .builder-action { padding: 0 8px; }
+  .builder-actions__primary > .builder-action {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+  }
   .builder-action__note { display: none; }
 
   /* User menu popover scales down on phones. */

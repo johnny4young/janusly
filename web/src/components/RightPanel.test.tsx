@@ -1,12 +1,16 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
+import { useWorkflowStore } from '../store'
 import { RightPanel, type RightPanelProps } from './RightPanel'
 
-vi.mock('../api', () => ({
-  api: vi.fn(),
-}))
+vi.mock('../api', async (importOriginal) => {
+  // The Settings destination reads through contractApi; route it to the same double.
+  const actual = await importOriginal<typeof import('../api')>()
+  const transport = vi.fn()
+  return { ...actual, api: transport, contractApi: (_operation: string, path: string) => transport(path) }
+})
 vi.mock('./ReportsPanel', () => ({
   ReportsPanel: ({ permissions }: { permissions?: readonly string[] }) => (
     <div data-testid="reports-gates">{permissions?.join(' ')}</div>
@@ -236,6 +240,33 @@ describe('<RightPanel /> recovery task space', () => {
     await screen.findByTestId('connections-virtual-list').catch(() => undefined)
     expect(screen.queryByTestId('settings-section-bar')).toBeNull()
     expect(screen.queryByTestId('workspace-section-nav')).toBeNull()
+  })
+
+  it('carries the attention dots onto a Settings page with its own route', async () => {
+    useWorkflowStore.setState({
+      budgetBlocked: { monthlyUsdSpent: 12, monthlyUsdLimit: 10, exceededAt: 'org', policy: 'block' },
+    })
+    try {
+      render(<RightPanel {...props({ tab: 'credentials', permissions: ['credentials.read', 'recovery.read'] })} />)
+
+      expect(await screen.findByTestId('settings-section-dot-ai')).toHaveAttribute('data-severity', 'danger')
+      expect(screen.getByTestId('settings-section-integrations')).toHaveAttribute('aria-current', 'page')
+    } finally {
+      useWorkflowStore.setState({ budgetBlocked: null })
+    }
+  })
+
+  it('renders one section bar on the Settings tab, over the open section', async () => {
+    window.history.replaceState(null, '', '/#/operations/infrastructure')
+    try {
+      render(<RightPanel {...props({ tab: 'operations', permissions: ['recovery.read'] })} />)
+
+      expect(await screen.findByTestId('settings-section-infrastructure')).toHaveAttribute('aria-current', 'page')
+      await waitFor(() => expect(document.querySelector('[data-section="infrastructure"].we-operations-page__content')).not.toBeNull())
+      expect(screen.getAllByTestId('settings-section-bar')).toHaveLength(1)
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
   })
 
   it('opens a section from the bar through its route', async () => {

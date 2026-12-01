@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The workspace fits tablets and phones. Between 761 and 1100 px the sidebar
+  folds to icons that keep their ⌘1–⌘4 shortcuts and Home's count, so the page
+  gets the width back; on a phone the menu button in the top bar opens the
+  sidebar as a drawer and the bar stays one row. "N need you" and Quick jump
+  shrink to an icon with the count, and long breadcrumbs end in an ellipsis. The
+  Settings section bar shows its attention dots on Team, Connections and Tools
+  too. A run's Approve and Deny no longer run off the card on a phone, canvas
+  problems stack instead of cutting each other off, and Working now on Home
+  keeps the last call ("3 min") whole in Spanish.
+
 - Decide from Home. The decision beside the inbox asks its question with the
   deadline and what happens when it passes. A tool approval shows the exact call
   with its digest and hidden values, what the agent did first, who can decide

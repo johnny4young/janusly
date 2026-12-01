@@ -136,3 +136,37 @@ test('200% logical zoom keeps the recovery workspace navigable in both locales',
     }
   }
 })
+
+test('tablet folds the sidebar to a rail and a phone opens it from the one-row top bar', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await page.goto('/')
+  const sidebar = page.locator('#workspace-sidebar')
+  const rail = await sidebar.boundingBox()
+  expect(rail!.width).toBeLessThanOrEqual(72)
+  await expect(sidebar.getByTestId('shell-nav-activity').locator('kbd')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Navigation' })).toBeHidden()
+
+  // Shortcuts, Quick jump and the account menu keep working at every width.
+  await page.keyboard.press('Meta+3')
+  await expect(sidebar.getByTestId('shell-nav-activity')).toHaveAttribute('aria-current', 'page')
+  await page.keyboard.press('/')
+  await expect(page.getByRole('dialog').getByRole('combobox')).toBeFocused()
+  await page.keyboard.press('Escape')
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  const bar = page.locator('.top-bar')
+  const trigger = bar.getByRole('button', { name: 'Navigation' })
+  await expect(trigger).toBeVisible()
+  expect((await bar.boundingBox())!.height).toBe(54)
+  expect(await bar.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0)
+  await bar.getByTestId('user-menu-trigger').click()
+  await expect(page.getByRole('dialog', { name: /account/i })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await trigger.click()
+  await sidebar.getByTestId('shell-nav-settings').click()
+  await expect(sidebar).toBeHidden()
+  await expect(page.getByTestId('settings-section-bar')).toBeVisible()
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(overflow).toBeLessThanOrEqual(2)
+})

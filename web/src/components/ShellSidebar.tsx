@@ -61,7 +61,7 @@ export function ShellSidebar({
                 onClick={() => { if (target) onOpenTab(target) }}
                 data-mobile-nav-close="true"
                 data-testid={`shell-nav-${destination.id}`}
-                title={t(destination.helperKey)}
+                title={`${label} — ${t(destination.helperKey)}`}
               >
                 <span className="shell-sidebar__icon" aria-hidden="true">{DESTINATION_ICONS[destination.id]}</span>
                 <span className="shell-sidebar__label">{label}</span>
@@ -79,7 +79,7 @@ export function ShellSidebar({
         })}
       </ul>
       </nav>
-      {footer}
+      {footer && <div className="shell-sidebar__footer">{footer}</div>}
     </div>
   )
 }

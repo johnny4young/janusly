@@ -48,7 +48,7 @@ export function persistOpsSection(section: OpsSection): void {
 }
 
 /** Deep-link into an Operations sub-section from anywhere. The route write is
- *  the request: the mounted OperationsPage follows it, a later mount reads it. */
+ *  the request: the mounted Settings destination follows it, a later mount reads it. */
 export function requestOperationsSection(section: OpsSection): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, section)

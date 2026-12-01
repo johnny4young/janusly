@@ -304,6 +304,16 @@ reached from Activity's Recover section. There is no status bar: the operator
 stream, open dead letters and active runs sit in the account menu's footer, and
 `/` opens Quick jump.
 
+The shell is CSS-responsive around the 760 px `MOBILE_WORKSPACE_QUERY`. From
+761 to 1100 px the sidebar folds to a 72 px rail of icons that keeps each shortcut
+and Home's count (labels stay the buttons' accessible names) and hides the Working
+now card; the top bar's "N need you" chip and Quick jump shrink to icon (and
+count). At 760 px and below the sidebar is a drawer opened by the menu button that
+`Layout` renders inside the top bar, which stays one row with ellipsized crumbs and
+an avatar-only account menu; the Builder bar takes two rows (where you are with
+its menus, then the four actions). Popovers in the chrome close through
+`useDismiss` (a press outside or Escape).
+
 The Builder (`inspector`, `ai-studio`) has no sidebar and uses the full width.
 `BuilderTopBar` shows `Workflows › name`, a chip for what the canvas holds
 (`v4`, `Draft · v4`, `+ N proposed changes` while a proposal is drawn) and the
@@ -503,7 +513,11 @@ followed by Reliability, Usage and Infrastructure; Settings opens on the first
 section the viewer may open, and Quick jump lists each one. Settings pages with
 their own route (`#/credentials`, `#/members`, `#/marketplace`) render under the
 same bar with their section filled (`SETTINGS_TAB_SECTION`: Connections, Access,
-Connections) and open from an entry card in that section. Organization owns workspace-wide data governance and audit
+Connections) and open from an entry card in that section. `SettingsDestination`
+mounts that bar once for the Settings tab and those pages, owns the open section,
+and loads the attention signals (recovery metrics, the 20-second health, worker
+and queue poll, the budget block) once per visit; the Settings tab reads them from
+its context, so a dot shows on every Settings page. Organization owns workspace-wide data governance and audit
 history; Access owns membership, roles, authentication, SSO and SCIM; Agents &
 access owns the actors that are not people. Access's permission matrix holds unsaved grants
 per role apart from server state and drops a draft once it matches that state,

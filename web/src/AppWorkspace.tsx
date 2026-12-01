@@ -6,7 +6,7 @@ import type {
   OnEdgesChange,
   OnNodesChange,
 } from '@xyflow/react'
-import { ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, Inbox, Search } from 'lucide-react'
 import { Layout } from './Layout'
 import { BrandMark } from './components/BrandMark'
 import { BudgetBlockedBanner } from './components/BudgetBlockedBanner'
@@ -336,7 +336,10 @@ function WorkspaceContent(props: AppWorkspaceProps) {
                 aria-label={t('topbar.needsYouAria', { count: needsYouCount })}
                 data-testid="top-bar-needs-you"
               >
-                {t('topbar.needsYou', { count: needsYouCount })}
+                {/* Narrow bars show the icon and count instead of the words. */}
+                <Inbox size={13} aria-hidden="true" className="top-bar-needs-you__icon" />
+                <span className="top-bar-needs-you__count" aria-hidden="true">{needsYouCount}</span>
+                <span className="top-bar-needs-you__label">{t('topbar.needsYou', { count: needsYouCount })}</span>
               </button>
             )}
             <button
@@ -344,6 +347,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
               className="top-bar-cmdk"
               onClick={props.onOpenPalette}
               aria-label={t('topbar.cmdkAria')}
+              title={t('topbar.cmdkLabel')}
             >
               <Search size={13} aria-hidden="true" />
               <span>{t('topbar.cmdkLabel')}</span>

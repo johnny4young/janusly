@@ -32,7 +32,7 @@ async function leaveBuilder(page: Page): Promise<void> {
   const crumb = page.getByTestId('builder-breadcrumb-workflows')
   if (!await crumb.isVisible().catch(() => false)) return
   await crumb.click()
-  await page.locator('#workspace-sidebar:visible, .mobile-nav-bar:visible').first().waitFor()
+  await page.locator('#workspace-sidebar:visible, .mobile-nav-trigger:visible').first().waitFor()
 }
 
 export async function openWorkspaceDestination(

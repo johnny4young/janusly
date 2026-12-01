@@ -84,7 +84,7 @@ describe('<Menu />', () => {
   it('dismisses on an outside press and on scroll, without taking focus', () => {
     const { trigger } = setup()
     fireEvent.click(trigger)
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'outside' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'outside' }))
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     fireEvent.click(trigger)
     fireEvent.scroll(window)
