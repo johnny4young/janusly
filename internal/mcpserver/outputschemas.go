@@ -20,7 +20,7 @@ var outputSchemas = map[string]*jsonschema.Schema{
 		"draftId": {kind: "string", required: true}, "workflowId": {kind: "string", required: true},
 		"digest": {kind: "string", required: true}, "document": {kind: "object", required: true},
 		"conversion": {kind: "object", required: true},
-		"agents": {kind: "array", required: true}, "mcpServers": {kind: "array", required: true},
+		"agents":     {kind: "array", required: true}, "mcpServers": {kind: "array", required: true},
 		"placeholders": {kind: "array", required: true}, "next": {kind: "string"},
 	}),
 	"drafts.get": outputObject(fields{
