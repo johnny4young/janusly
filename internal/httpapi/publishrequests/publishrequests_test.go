@@ -48,10 +48,17 @@ func TestEffectsDoesNotInventAStepForAPureNodeNamedOutputs(t *testing.T) {
 		Nodes:   []domain.Node{{ID: "/outputs", Type: "noop", Config: map[string]any{}}},
 		Outputs: map[string]string{"secretOut": "{{secret.stripe_key}}"},
 	}
+	sawOutputs := false
 	for _, entry := range effects(wf) {
 		if entry["kind"] == "step" {
 			t.Fatalf("a pure /outputs node must not be listed as a step: %+v", entry)
 		}
+		if entry["kind"] == "outputs" {
+			sawOutputs = true
+		}
+	}
+	if !sawOutputs {
+		t.Fatal("expected an outputs effect entry for {{secret.stripe_key}}")
 	}
 }
 

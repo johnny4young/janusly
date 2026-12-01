@@ -230,10 +230,10 @@ func (s *V1Server) startSso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oauthRequestID := strings.TrimSpace(r.URL.Query().Get("oauth_request"))
-	if oauthRequestID != "" && uuid.Validate(oauthRequestID) != nil {
-		oauthRequestID = ""
+	if parsed, err := uuid.Parse(oauthRequestID); err == nil {
+		oauthRequestID = parsed.String()
 	} else {
-		oauthRequestID = strings.ToLower(oauthRequestID)
+		oauthRequestID = ""
 	}
 	state, err := ssostate.Create(orgID, nonce, callbackURL, oauthRequestID)
 	if err != nil {
@@ -424,8 +424,8 @@ func (s *V1Server) callbackSso(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Set-Cookie", browsersession.SessionCookie(sessionToken.Value, decision.SessionTTLSeconds))
 	target := strings.TrimSuffix(webBaseURL, "/") + "/auth/sso/complete"
-	if state.OAuthRequestID != "" && uuid.Validate(state.OAuthRequestID) == nil {
-		target = strings.TrimSuffix(webBaseURL, "/") + "/?oauth_request=" + url.QueryEscape(strings.ToLower(state.OAuthRequestID)) + "#/operations/agents"
+	if parsed, err := uuid.Parse(state.OAuthRequestID); err == nil {
+		target = strings.TrimSuffix(webBaseURL, "/") + "/?oauth_request=" + url.QueryEscape(parsed.String()) + "#/operations/agents"
 	}
 	redirectNoStore(w, target)
 }

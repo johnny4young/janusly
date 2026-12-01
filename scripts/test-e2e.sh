@@ -193,6 +193,17 @@ project_has_resources() {
     [[ -n $("$docker_bin" network ls -q --filter "label=com.docker.compose.project=$project") ]]
 }
 
+verify_preloaded_image() {
+  local preloaded_revision
+  preloaded_revision=$("$docker_bin" image inspect \
+    -f '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "${IMAGE:-janusly:local}" 2>/dev/null) ||
+    die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
+  # A clean checkout must test the binary built from it, not a stale tag.
+  if [[ $build_commit != "$zero_commit" && $preloaded_revision != "$build_commit" ]]; then
+    die "preloaded image ${IMAGE:-janusly:local} was built from ${preloaded_revision:-an unknown revision}, not $build_commit"
+  fi
+}
+
 validate_configuration
 resolve_build_identity
 # One decision drives both the lanes below and the selftest report.
@@ -217,6 +228,11 @@ if [[ ${1:-} == selftest ]]; then
     --args '{project:$project,ports:{application:$appPort,postgres:$postgresPort,internal:$internalPort},build:{commit:$commit,tree:$tree,id:$id},specs:$ARGS.positional,experience:{specs:[$experienceSpec],profiles:$profiles,baseline:{enabled:$enabled,mode:$mode,memoryEnabled:$memoryEnabled}},selection:{shard:$shard,skipBuild:$skipBuild,runsMain:$runsMain,runsExperience:$runsExperience}}' "${specs[@]}"
   exit 0
 fi
+if [[ ${1:-} == selftest-preloaded ]]; then
+  [[ $# == 1 ]] || { usage >&2; die "unexpected arguments"; }
+  verify_preloaded_image
+  exit 0
+fi
 [[ $# == 0 ]] || { usage >&2; die "unexpected arguments"; }
 command -v "$docker_bin" >/dev/null 2>&1 || die "docker is required"
 project_has_resources && die "refusing pre-existing resources for project $project"
@@ -232,13 +248,7 @@ compose up -d --wait postgres
 compose_run_flags=()
 compose_up_flags=()
 if [[ "$skip_build" == "true" ]]; then
-  preloaded_revision=$("$docker_bin" image inspect \
-    -f '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "${IMAGE:-janusly:local}" 2>/dev/null) ||
-    die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
-  # A clean checkout must test the binary built from it, not a stale tag.
-  if [[ $build_commit != "$zero_commit" && $preloaded_revision != "$build_commit" ]]; then
-    die "preloaded image ${IMAGE:-janusly:local} was built from ${preloaded_revision:-an unknown revision}, not $build_commit"
-  fi
+  verify_preloaded_image
   compose_run_flags=(--pull=never)
   compose_up_flags=(--no-build --pull=never)
 else

@@ -618,6 +618,10 @@ func TestOAuthConsentNormalizesRequestIDAndRefusesDisallowedRedirectAtTokenExcha
 	if view := h.callWithHeaders("GET", upperPath, nil, "", editor); view.status != http.StatusOK {
 		t.Fatalf("uppercase requestId must resolve on consentView: %d %v", view.status, view.body)
 	}
+	barePath := "/oauth/requests/" + strings.ReplaceAll(requestID, "-", "")
+	if view := h.callWithHeaders("GET", barePath, nil, "", editor); view.status != http.StatusOK {
+		t.Fatalf("bare 32-hex requestId must resolve on consentView: %d %v", view.status, view.body)
+	}
 	decided := h.callWithHeaders("POST", upperPath+"/decision", map[string]any{"approve": true, "capabilities": []string{"read"}}, "", editor)
 	if decided.status != http.StatusOK {
 		t.Fatalf("uppercase requestId must resolve on decide: %d %v", decided.status, decided.body)
@@ -625,9 +629,17 @@ func TestOAuthConsentNormalizesRequestIDAndRefusesDisallowedRedirectAtTokenExcha
 	back, _ := url.Parse(decided.body["redirectTo"].(string))
 	code := back.Query().Get("code")
 
-	// Tightening the redirect host allowlist after consent must refuse the
-	// already-minted code at token exchange too.
+	// A pending request whose redirect host leaves the allowlist before consent
+	// must be refused by decide with 400 redirect_not_allowed.
+	pendingBeforeTighten := h.authorize(t, clientID, redirect, challenge, "janusly:read", "state-2")
+
+	// Tightening the redirect host allowlist after consent must refuse both the
+	// pending consent decision and the already-minted code at token exchange.
 	t.Setenv("JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS", "allowed.example.test")
+	if blocked := h.callWithHeaders("POST", "/oauth/requests/"+pendingBeforeTighten+"/decision",
+		map[string]any{"approve": true, "capabilities": []string{"read"}}, "", editor); blocked.status != http.StatusBadRequest {
+		t.Fatalf("decide must refuse a redirect outside the allowlist with 400: %d %v", blocked.status, blocked.body)
+	}
 	res := h.tokenCall(t, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code},
 		"code_verifier": {verifier}, "client_id": {clientID}, "redirect_uri": {redirect},

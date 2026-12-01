@@ -207,7 +207,10 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 	// older baseline built it non-unique, and an invalid index cannot arbitrate.
 	var draftOriginReady bool
 	if err := db.QueryRowContext(ctx, `
-		SELECT COALESCE((SELECT indisunique AND indisvalid AND indisready FROM pg_index
+		SELECT COALESCE((SELECT indisunique AND indisvalid AND indisready
+			AND indrelid = 'public.workflow_drafts'::regclass
+			AND COALESCE(pg_get_expr(indpred, indrelid), '') LIKE '%observed_session%'
+			FROM pg_index
 			WHERE indexrelid = to_regclass('public.workflow_drafts_origin_session_idx')), false)`).Scan(&draftOriginReady); err != nil {
 		return fmt.Errorf("inspect workflow draft origin index: %w", err)
 	}
