@@ -86,6 +86,8 @@ specs=(
   e2e/workflow-trash.spec.ts
   e2e/compressed-assets.spec.ts
   e2e/publish-requests.spec.ts
+  e2e/oauth-consent.spec.ts
+  e2e/agent-sessions.spec.ts
 )
 
 usage() {

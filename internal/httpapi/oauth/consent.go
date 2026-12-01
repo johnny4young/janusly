@@ -63,10 +63,15 @@ func (s *service) consentView(r *http.Request, rc httpkit.Request) httpkit.Resul
 		})
 	}
 	redirect, _ := url.Parse(request.RedirectUri)
+	orgName, orgErr := q.GetOrganizationName(r.Context(), rc.OrgID)
+	if orgErr != nil && !errors.Is(orgErr, pgx.ErrNoRows) {
+		return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
 	return httpkit.OK(map[string]any{
 		"id": request.ID, "clientName": request.ClientName, "redirectHost": redirect.Host,
 		"redirectIsLocal": loopbackHost(redirect.Hostname()), "organizationId": rc.OrgID,
-		"capabilities": capabilities, "maxExpiresInDays": agentclient.MaxExpiryDays,
+		"organizationName": orgName,
+		"capabilities":     capabilities, "maxExpiresInDays": agentclient.MaxExpiryDays,
 		"defaultExpiresInDays": agentclient.DefaultExpiryDays,
 		"expiresAt":            request.ExpiresAt.UTC().Format(time.RFC3339),
 	})

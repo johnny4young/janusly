@@ -1,12 +1,18 @@
 {
   "version": 3,
-  "artifactGzipKiB": 728.1,
+  "artifactGzipKiB": 735.0,
   "singleLocale": {
-    "assets": [
-      "catalog-en.js",
-      "catalog-es.js"
-    ],
-    "maxGzipKiB": 675.6
+    "locales": {
+      "en": [
+        "catalog-core-en.js",
+        "catalog-workspace-en.js"
+      ],
+      "es": [
+        "catalog-core-es.js",
+        "catalog-workspace-es.js"
+      ]
+    },
+    "maxGzipKiB": 681.0
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -82,7 +88,7 @@
     "ActivityWorkspace.css": 1.15,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
-    "AgentClientDialogs.js": 3.16,
+    "AgentClientDialogs.js": 3.47,
     "AgentsAccessPanel.css": 2.47,
     "AgentsAccessPanel.js": 11.03,
     "AiGuidanceSettingsPanel.js": 1.31,
@@ -104,8 +110,10 @@
     "BudgetSettingsPanel.js": 3.27,
     "CanvasWorkspace.css": 4.12,
     "CanvasWorkspace.js": 58.89,
-    "catalog-en.js": 52.5,
-    "catalog-es.js": 58.27,
+    "catalog-core-en.js": 18.21,
+    "catalog-core-es.js": 20.02,
+    "catalog-workspace-en.js": 35.5,
+    "catalog-workspace-es.js": 39.48,
     "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,

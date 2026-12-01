@@ -41,6 +41,7 @@ export function CreateAgentClientDialog({
   const [gateTools, setGateTools] = useState('')
   const [captureContent, setCaptureContent] = useState(false)
   const [workflows, setWorkflows] = useState<SavedWorkflow[] | null | 'failed'>(null)
+  const [workflowQuery, setWorkflowQuery] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useDialogFocusTrap(dialogRef, { initialFocus: nameRef, onEscape: submitting ? undefined : onClose })
@@ -71,6 +72,19 @@ export function CreateAgentClientDialog({
     else next.delete(value)
     return next
   }
+
+  const grantableNames = new Set(catalog.capabilities.filter((item) => item.grantable).map((item) => item.name))
+  const applyPreset = (wanted: readonly AgentCapability[]) => {
+    const next = new Set<AgentCapability>(['read'])
+    for (const capability of wanted) {
+      if (grantableNames.has(capability)) next.add(capability)
+    }
+    setCapabilities(next)
+  }
+  const normalizedQuery = workflowQuery.trim().toLowerCase()
+  const visibleWorkflows = Array.isArray(workflows)
+    ? workflows.filter((workflow) => !normalizedQuery || (workflow.name || workflow.id).toLowerCase().includes(normalizedQuery))
+    : []
 
   const submit = async () => {
     if (!canSubmit) return
@@ -137,6 +151,17 @@ export function CreateAgentClientDialog({
 
             <fieldset className="we-agent-dialog__group" disabled={submitting}>
               <legend>{t('agentClients.column.capabilities')}</legend>
+              <div className="we-agent-dialog__presets" role="group" aria-label={t('agentClients.presets.label')}>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset(['read', 'report'])} data-testid="agent-client-preset-observe">
+                  {t('agentClients.presets.observe')}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset(['read', 'propose', 'test', 'report'])} data-testid="agent-client-preset-draft">
+                  {t('agentClients.presets.draftAndTest')}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset(['read', 'propose', 'test', 'publish', 'operate', 'report'])} data-testid="agent-client-preset-full">
+                  {t('agentClients.presets.fullOperator')}
+                </Button>
+              </div>
               {catalog.capabilities.map(({ name: capability, grantable, missingPermissions }) => {
                 const id = `${formId}-cap-${capability}`
                 const implied = capability === 'read'
@@ -172,15 +197,43 @@ export function CreateAgentClientDialog({
                 <p className="we-agent-dialog__scope-state">{t('agentClients.scope.organization')}</p>
               )}
               <div className="we-agent-dialog__workflows" role="group" aria-label={t('workspace.destination.workflows.label')}>
-                <span className="we-agent-dialog__subhead" aria-hidden="true">{t('workspace.destination.workflows.label')}</span>
+                <span className="we-agent-dialog__subhead">
+                  <span>{t('workspace.destination.workflows.label')}</span>
+                  {workflowIds.size > 0 && (
+                    <span className="we-pill" data-tone="info" data-testid="agent-client-workflow-selected-count">
+                      {t('agentClients.scope.selectedCount', { count: workflowIds.size })}
+                    </span>
+                  )}
+                </span>
                 {workflows === null && <p className="helper-text" role="status">{t('common.loading')}</p>}
                 {workflows === 'failed' && <p className="helper-text" role="status">{t('agentClients.scope.workflowsUnavailable')}</p>}
                 {Array.isArray(workflows) && workflows.length === 0 && (
                   <p className="helper-text">{t('agentClients.scope.noWorkflows')}</p>
                 )}
-                {Array.isArray(workflows) && workflows.length > 0 && (
+                {Array.isArray(workflows) && workflows.length > 5 && (
+                  <TextInput
+                    type="search"
+                    value={workflowQuery}
+                    placeholder={t('agentClients.scope.searchPlaceholder')}
+                    aria-label={t('agentClients.scope.searchPlaceholder')}
+                    className="we-agent-dialog__workflow-search"
+                    onChange={(event) => setWorkflowQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && workflowQuery !== '') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setWorkflowQuery('')
+                      }
+                    }}
+                    data-testid="agent-client-workflow-search"
+                  />
+                )}
+                {Array.isArray(workflows) && workflows.length > 0 && visibleWorkflows.length === 0 && (
+                  <p className="helper-text">{t('agentClients.scope.noMatches')}</p>
+                )}
+                {Array.isArray(workflows) && visibleWorkflows.length > 0 && (
                   <ul className="we-agent-dialog__workflow-list">
-                    {workflows.map((workflow) => {
+                    {visibleWorkflows.map((workflow) => {
                       const id = `${formId}-wf-${workflow.id}`
                       return (
                         <li key={workflow.id}>
@@ -298,12 +351,20 @@ export function CreateAgentClientDialog({
   )
 }
 
-/** Ready-to-paste remote MCP setup for the two supported coding agents. */
+/** Ready-to-paste remote MCP setup for the supported coding agents. */
 export function mcpSnippets(token: string, url = publicApiUrl('/mcp')) {
   return {
     url,
     claudeCode: `claude mcp add --transport http janusly ${url} --header "Authorization: Bearer ${token}"`,
     codex: `[mcp_servers.janusly]\nurl = "${url}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`,
+    cursor: JSON.stringify({
+      mcpServers: {
+        janusly: {
+          url,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    }, null, 2),
   }
 }
 
@@ -401,6 +462,7 @@ export function AgentTokenDialog({
           <CopyBlock id="agent-token" label={t('agentClients.token.token')} value={token} />
           <CopyBlock id="agent-token-claude" label={t('agentClients.token.claudeCode')} value={snippets.claudeCode} multiline />
           <CopyBlock id="agent-token-codex" label={t('agentClients.token.codex')} value={snippets.codex} multiline />
+          <CopyBlock id="agent-token-cursor" label={t('agentClients.token.cursor')} value={snippets.cursor} multiline />
         </div>
         <footer className="run-input-dialog__footer">
           {closing

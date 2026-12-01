@@ -37,6 +37,16 @@
   padding: 0 4px;
 }
 
+.we-agent-dialog__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.we-agent-dialog__workflow-search {
+  margin-bottom: 6px;
+}
+
 .we-agent-dialog__option {
   align-items: flex-start;
   display: flex;
@@ -73,8 +83,10 @@
 }
 
 .we-agent-dialog__subhead {
-  display: block;
+  align-items: center;
+  display: flex;
   font-weight: 700;
+  gap: 8px;
   margin-bottom: 4px;
 }
 

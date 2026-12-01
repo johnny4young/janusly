@@ -173,12 +173,13 @@ var agentSessionMap = closedObj(map[string]any{
 
 var agentSessionDraft = closedObj(map[string]any{
 	"draftId": str(), "workflowId": str(), "digest": str(),
+	"document":   workflowDoc,
 	"conversion": agentSessionConversion,
 	"agents": arr(closedObj(map[string]any{
 		"nodeId": str(), "agentType": str(), "tools": arr(str()), "suggestedTimeoutMs": countT(),
 	}, "nodeId", "tools")),
 	"mcpServers": arr(str()), "placeholders": arr(str()), "next": str(),
-}, "draftId", "workflowId", "digest", "conversion", "agents", "mcpServers", "placeholders", "next")
+}, "draftId", "workflowId", "digest", "document", "conversion", "agents", "mcpServers", "placeholders", "next")
 
 var agentGateDecision = closedObj(map[string]any{
 	"gate": closedObj(map[string]any{"id": str(), "status": strEnum([]string{"approved", "denied"})}, "id", "status"),

@@ -13,6 +13,7 @@ import { AuthProvider } from '../auth'
 import { authCallbackFailed, clearAuthCallback } from '../auth-callback'
 import { LocaleSwitcher } from '../i18n/LocaleSwitcher'
 import { useT } from '../i18n'
+import { pendingOAuthRequestId } from '../lib/oauth-consent'
 import { BrandMark } from './BrandMark'
 import { Button } from '@/components/ui/Button'
 import { FieldLabel, TextInput } from '@/components/ui/Form'
@@ -49,8 +50,12 @@ export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
       return
     }
     // Leave the SPA — the API issues a 302 to WorkOS, and the callback
-    // returns to /auth/sso/complete after setting the HttpOnly session cookie.
-    window.location.href = `/auth/sso/start?orgId=${encodeURIComponent(trimmed)}`
+    // returns to /auth/sso/complete (or resumes a pending OAuth consent request)
+    // after setting the HttpOnly session cookie.
+    const oauthRequest = pendingOAuthRequestId()
+    const query = new URLSearchParams({ orgId: trimmed })
+    if (oauthRequest) query.set('oauth_request', oauthRequest)
+    window.location.href = `/auth/sso/start?${query.toString()}`
   }
 
   const submit = async (event: React.FormEvent) => {

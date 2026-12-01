@@ -1,6 +1,7 @@
 /* Styles for OAuthConsentPanel.tsx, shipped with its lazy chunk. */
 
 .oauth-consent {
+  border-color: var(--we-primary);
   display: grid;
   gap: 12px;
 }

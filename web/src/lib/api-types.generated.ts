@@ -2750,6 +2750,7 @@ export interface ApiResponses {
       "totalSteps": number
     }
     "digest": string
+    "document": WorkflowDoc
     "draftId": string
     "mcpServers": string[]
     "next": string

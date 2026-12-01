@@ -107,11 +107,17 @@ export default defineConfig(({ mode }) => ({
           ) {
             return 'catalog-keys'
           }
-          if (id.includes('/i18n/catalog-core-en') || id.includes('/i18n/catalog-workspace-en')) {
-            return 'catalog-en'
+          if (id.includes('/i18n/catalog-core-en')) {
+            return 'catalog-core-en'
           }
-          if (id.includes('/i18n/catalog-core-es') || id.includes('/i18n/catalog-workspace-es')) {
-            return 'catalog-es'
+          if (id.includes('/i18n/catalog-workspace-en')) {
+            return 'catalog-workspace-en'
+          }
+          if (id.includes('/i18n/catalog-core-es')) {
+            return 'catalog-core-es'
+          }
+          if (id.includes('/i18n/catalog-workspace-es')) {
+            return 'catalog-workspace-es'
           }
           if (
             id.endsWith('/src/hooks/useAliveRef.ts')

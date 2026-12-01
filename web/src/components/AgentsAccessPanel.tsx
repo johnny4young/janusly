@@ -247,20 +247,22 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
             </Button>
           )}
         >
-          {permissions.readClients && clients.kind === 'loading' && <LoadingSkeleton rows={2} label={t('common.loading')} />}
+          {permissions.readClients && clients.kind === 'loading' && <li><LoadingSkeleton rows={2} label={t('common.loading')} /></li>}
           {clients.kind === 'forbidden' && (
-            <EmptyState icon={<LockKeyhole size={18} />} kicker={t('agentClients.forbidden.kicker')} body={t('agentClients.forbidden.body')} testId="agent-clients-forbidden" />
+            <li><EmptyState icon={<LockKeyhole size={18} />} kicker={t('agentClients.forbidden.kicker')} body={t('agentClients.forbidden.body')} testId="agent-clients-forbidden" /></li>
           )}
           {clients.kind === 'error' && (
-            <div className="we-agents__error" role="alert">
-              <span>{clients.message}</span>
-              <Button size="sm" variant="secondary" onClick={retryClients}>
-                <RefreshCw size={13} aria-hidden="true" /> {t('common.retry')}
-              </Button>
-            </div>
+            <li>
+              <div className="we-agents__error" role="alert">
+                <span>{clients.message}</span>
+                <Button size="sm" variant="secondary" onClick={retryClients}>
+                  <RefreshCw size={13} aria-hidden="true" /> {t('common.retry')}
+                </Button>
+              </div>
+            </li>
           )}
           {clients.kind === 'ready' && clientRows.length === 0 && !operator && (
-            <EmptyState icon={<Bot size={18} />} kicker={t('agentClients.empty.kicker')} body={t('agentClients.empty.body')} testId="agent-clients-empty" />
+            <li><EmptyState icon={<Bot size={18} />} kicker={t('agentClients.empty.kicker')} body={t('agentClients.empty.body')} testId="agent-clients-empty" /></li>
           )}
           {clientRows.map((client) => {
             const state = agentClientState(client)
@@ -284,11 +286,11 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
             )
           })}
           {nextCursor && (
-            <div className="we-agents__more">
+            <li className="we-agents__more">
               <Button size="sm" variant="secondary" loading={loadingMore} loadingLabel={t('common.loading')} onClick={() => void loadMore()}>
                 {t('agentClients.action.more')}
               </Button>
-            </div>
+            </li>
           )}
           {operator && (
             <RosterItem
@@ -342,7 +344,7 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
 
         {permissions.readConnections && connections.kind === 'ready' && (
           <Group label={t('agentsAccess.group.outbound')}>
-            {connectionRows.length === 0 && <p className="we-agents__empty">{t('mcpConnections.list.empty')}</p>}
+            {connectionRows.length === 0 && <li><p className="we-agents__empty">{t('mcpConnections.list.empty')}</p></li>}
             {connectionRows.map((connection) => (
               <RosterItem
                 key={connection.id}

@@ -30,7 +30,8 @@ export type PublishRequestStatus = PublishRequest['status']
 type Filter = 'yours' | PublishRequestStatus
 type Load = { kind: 'loading' } | { kind: 'forbidden' } | { kind: 'error'; message: string } | { kind: 'ready'; requests: PublishRequest[] }
 
-const FILTERS: readonly Filter[] = ['yours', 'pending', 'published', 'rejected', 'expired', 'superseded']
+const ACTIVE_FILTERS: readonly Filter[] = ['yours', 'pending']
+const HISTORY_FILTERS: readonly Filter[] = ['published', 'rejected', 'expired', 'superseded']
 const LIST_TAGS = [PLATFORM_TAG, 'workflows'] as const
 const POLL_MS = 10_000
 
@@ -140,16 +141,27 @@ export function PublishRequestsPanel({
   return (
     <div className="we-publish-requests" data-testid="publish-requests-panel">
       <div className="we-publish-requests__views" role="group" aria-label={t('publishRequests.views')}>
-        {FILTERS.map((item) => (
-          <Button key={item} size="sm" variant="ghost" aria-pressed={filter === item} onClick={() => choose(item)}
-            data-testid={`publish-requests-filter-${item}`}>
-            {t(`publishRequests.filter.${item}`)}
-            {item === 'yours' && waiting !== null && waiting > 0 && (
-              <span className="we-pill" data-tone="warning" aria-label={t('publishRequests.waitingForYou', { count: waiting })}
-                data-testid="publish-requests-waiting">{waiting}</span>
-            )}
-          </Button>
-        ))}
+        <div className="we-publish-requests__group" role="group" aria-label={t('publishRequests.group.active')}>
+          {ACTIVE_FILTERS.map((item) => (
+            <Button key={item} size="sm" variant={filter === item ? 'secondary' : 'ghost'} aria-pressed={filter === item} onClick={() => choose(item)}
+              data-testid={`publish-requests-filter-${item}`}>
+              {t(`publishRequests.filter.${item}`)}
+              {item === 'yours' && waiting !== null && waiting > 0 && (
+                <span className="we-pill" data-tone="warning" aria-label={t('publishRequests.waitingForYou', { count: waiting })}
+                  data-testid="publish-requests-waiting">{waiting}</span>
+              )}
+            </Button>
+          ))}
+        </div>
+        <div className="we-publish-requests__group we-publish-requests__group--history" role="group" aria-label={t('publishRequests.group.history')}>
+          <span className="we-publish-requests__group-label" aria-hidden="true">{t('publishRequests.group.history')}</span>
+          {HISTORY_FILTERS.map((item) => (
+            <Button key={item} size="sm" variant={filter === item ? 'secondary' : 'ghost'} aria-pressed={filter === item} onClick={() => choose(item)}
+              data-testid={`publish-requests-filter-${item}`}>
+              {t(`publishRequests.filter.${item}`)}
+            </Button>
+          ))}
+        </div>
         <Button size="sm" variant="ghost" className="we-publish-requests__refresh" onClick={refresh} aria-label={t('common.refresh')}
           data-testid="publish-requests-refresh">
           <RefreshCw size={13} aria-hidden="true" />

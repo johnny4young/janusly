@@ -263,6 +263,17 @@ func (q *Queries) GetOrgRole(ctx context.Context, arg GetOrgRoleParams) (GetOrgR
 	return i, err
 }
 
+const getOrganizationName = `-- name: GetOrganizationName :one
+SELECT name FROM organizations WHERE id = $1
+`
+
+func (q *Queries) GetOrganizationName(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getOrganizationName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const getUserProfile = `-- name: GetUserProfile :one
 SELECT id, name, email FROM users WHERE id = $1
 `

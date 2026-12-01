@@ -3,6 +3,7 @@
 
 import type * as Api from "../../api-types.generated"
 import { arrayOf, isBoolean, isInteger, isShape, isString, shape } from "../../guards"
+import { isWorkflowDoc } from "../components/WorkflowDoc"
 
 /** POST /agent-sessions/{sessionId}/draft */
 export function isPostAgentSessionsSessionIdDraftResponse(value: unknown): value is Api.ApiResponses["POST /agent-sessions/{sessionId}/draft"] {
@@ -22,6 +23,7 @@ export function isPostAgentSessionsSessionIdDraftResponse(value: unknown): value
       totalSteps: isInteger,
     }),
     digest: isString,
+    document: isWorkflowDoc,
     draftId: isString,
     mcpServers: arrayOf(isString),
     next: isString,

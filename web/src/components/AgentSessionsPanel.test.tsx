@@ -126,18 +126,29 @@ describe('<AgentSessionsPanel />', () => {
       path === '/v1/agent-sessions/gates/gate-1/decide' && String((init as RequestInit).body).includes('"approve"'))).toBe(true))
   })
 
-  it('says what converts before saving, and saves a draft with its open placeholders', async () => {
+  it('says what converts before saving, saves a draft, and opens it in the Builder', async () => {
     window.history.replaceState(null, '', '/#/multiAgent/sessions/sess-1')
+    const draftDoc = {
+      id: 'wf_1',
+      name: 'Observed draft',
+      dslVersion: '1.0',
+      nodes: [{ id: 'step_1', type: 'transform', config: {} }],
+      edges: [],
+    }
     vi.mocked(api).mockImplementation(async (path: string) => path.endsWith('/draft')
-      ? { draftId: 'draft_1', workflowId: 'wf_1', digest: 'd', conversion: detail.conversion, agents: [], mcpServers: ['notion'],
+      ? { draftId: 'draft_1', workflowId: 'wf_1', digest: 'd', document: draftDoc, conversion: detail.conversion, agents: [], mcpServers: ['notion'],
         placeholders: ['/nodes/agent_1/config/goal', '/outputs/result'], next: '' }
       : detail)
-    render(<AgentSessionsPanel />)
+    const onOpenWorkflowDraft = vi.fn()
+    render(<AgentSessionsPanel onOpenWorkflowDraft={onOpenWorkflowDraft} />)
     const card = await screen.findByTestId('agent-session-convert')
     expect(within(card).getByText(/2 of 3 tool calls can become workflow steps\. Only MCP tool calls convert/)).toBeVisible()
     fireEvent.click(within(card).getByRole('button', { name: 'Save as workflow draft' }))
     expect(await screen.findByTestId('agent-session-draft')).toHaveTextContent('Draft saved with 2 values to fill in before it can qualify. draft_1')
-    expect(within(card).queryByRole('button')).toBeNull()
+    const openBtn = await screen.findByTestId('agent-session-open-draft')
+    expect(openBtn).toHaveTextContent('Open draft in Builder')
+    fireEvent.click(openBtn)
+    expect(onOpenWorkflowDraft).toHaveBeenCalledWith(draftDoc)
   })
 
   it('offers no conversion for a coding session or to someone who cannot write workflows', async () => {

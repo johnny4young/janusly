@@ -29,6 +29,7 @@ func View(saved SavedDraft, next string) map[string]any {
 	}
 	return map[string]any{
 		"draftId": saved.Draft.ID, "workflowId": saved.Draft.WorkflowID, "digest": saved.Draft.Digest,
+		"document":   saved.Draft.Document,
 		"conversion": saved.Conversion, "agents": saved.Built.Agents, "mcpServers": servers,
 		"placeholders": saved.Built.Placeholders, "next": next,
 	}

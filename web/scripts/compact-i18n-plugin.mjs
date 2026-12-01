@@ -20,15 +20,18 @@ const PACK_SEPARATOR = '\0'
 const CORE_PREFIXES = [
   'operations.brief.',
   'operations.section.',
+  'packs.toast.',
 ]
 
 const WORKSPACE_PREFIXES = [
   'activity.',
   'agentClients.',
+  'agentsAccess.',
   'agentSessions.',
   'aiStudio.',
   'aiGuidance.',
   'aiReview.',
+  'alerts.',
   'authoring.',
   'authPolicy.',
   'budget.',
@@ -42,11 +45,13 @@ const WORKSPACE_PREFIXES = [
   'externalRuntime.',
   'mcpConnections.',
   'members.',
+  'memoryGovernance.',
   'multiAgent.',
   'nodeDefaults.',
   'nodes.',
   'oauthConsent.',
   'operations.',
+  'packs.',
   'permissions.',
   'problems.',
   'publishRequests.',
@@ -70,12 +75,14 @@ const WORKSPACE_PREFIXES = [
   'snippets.',
   'templates.',
   'tools.',
+  'upstreamHealth.',
   'versionHistory.',
   'workflowCreation.',
   'workflowMetadata.',
   'workflowRollout.',
   'workflowsDashboard.',
   'workflowSlo.',
+  'writeKeys.',
 ]
 
 function parseCatalogRequest(id) {

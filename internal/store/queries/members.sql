@@ -46,6 +46,9 @@ DELETE FROM org_members WHERE org_id = $1 AND user_id = $2
 -- name: LockOrganizationOwner :one
 SELECT coalesce((SELECT owner_user_id FROM organizations WHERE id = $1 FOR UPDATE), '')::text AS owner_user_id;
 
+-- name: GetOrganizationName :one
+SELECT name FROM organizations WHERE id = $1;
+
 -- name: TransferOrganizationOwner :execrows
 UPDATE organizations SET owner_user_id = sqlc.arg(new_owner_user_id)::text
 WHERE id = sqlc.arg(org_id)::text AND owner_user_id = sqlc.arg(current_owner_user_id)::text;

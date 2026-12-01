@@ -92,3 +92,10 @@
 }
 
 .agent-sessions__convert p { margin: 0; }
+
+.agent-sessions__saved {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}

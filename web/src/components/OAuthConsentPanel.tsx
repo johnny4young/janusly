@@ -4,6 +4,7 @@
  * address the code goes to; only capabilities this person can grant are offered.
  */
 import { useEffect, useState } from 'react'
+import { isForbiddenApiError } from '../api'
 import { useAliveRef } from '../hooks/useAliveRef'
 import { useT } from '../i18n'
 import { decideOAuthConsent, getOAuthConsentRequest, pendingOAuthRequestId, type OAuthConsentRequest } from '../lib/oauth-consent'
@@ -23,7 +24,7 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
   const { t } = useT()
   const alive = useAliveRef()
   const [request, setRequest] = useState<OAuthConsentRequest | null>(null)
-  const [state, setState] = useState<'loading' | 'ready' | 'gone' | 'failed'>('loading')
+  const [state, setState] = useState<'loading' | 'ready' | 'gone' | 'forbidden' | 'failed'>('loading')
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [days, setDays] = useState(30)
   const [busy, setBusy] = useState(false)
@@ -36,7 +37,9 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
       setChosen(new Set(loaded.capabilities.filter(item => item.grantable && item.capability === 'read').map(item => item.capability)))
       setDays(loaded.defaultExpiresInDays)
       setState('ready')
-    }, () => { if (alive.current) setState('gone') })
+    }, (error: unknown) => {
+      if (alive.current) setState(isForbiddenApiError(error) ? 'forbidden' : 'gone')
+    })
   }, [alive, requestId])
 
   const decide = async (approve: boolean) => {
@@ -49,6 +52,9 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
   }
 
   if (state === 'loading') return <p className="helper-text">{t('common.loading')}</p>
+  if (state === 'forbidden') {
+    return <p className="we-card" role="alert" data-testid="oauth-consent-forbidden">{t('oauthConsent.forbidden')}</p>
+  }
   if (state === 'gone' || !request) {
     return <p className="we-card" role="alert" data-testid="oauth-consent-gone">{t('oauthConsent.gone')}</p>
   }
@@ -68,7 +74,11 @@ function Consent({ requestId, navigate = url => window.location.assign(url) }: {
             : <span className="we-pill" data-tone="warning">{t('oauthConsent.leavesComputer')}</span>}
         </dd>
         <dt>{t('oauthConsent.organization')}</dt>
-        <dd><code>{request.organizationId}</code></dd>
+        <dd data-testid="oauth-consent-org">
+          {request.organizationName?.trim()
+            ? <strong>{request.organizationName.trim()}</strong>
+            : <code>{request.organizationId}</code>}
+        </dd>
       </dl>
       <fieldset disabled={busy}>
         <legend>{t('oauthConsent.capabilities')}</legend>

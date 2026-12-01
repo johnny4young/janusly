@@ -147,3 +147,39 @@ test('evaluateBundleBudgets uses the largest locale and fails closed when one is
   assert.equal(missing.ok, false)
   assert.deepEqual(missing.singleLocale.missing, ['catalog-es.js'])
 })
+
+test('evaluateBundleBudgets sums split namespace chunks per locale', () => {
+  const splitBudgets = {
+    ...budgets,
+    singleLocale: {
+      locales: {
+        en: ['catalog-core-en.js', 'catalog-workspace-en.js'],
+        es: ['catalog-core-es.js', 'catalog-workspace-es.js'],
+      },
+      maxGzipKiB: 12,
+    },
+  }
+  const result = evaluateBundleBudgets([
+    { name: 'index-12345678.js', rawBytes: 1000, gzipBytes: 2 * 1024 },
+    { name: 'CanvasWorkspace-12345678.js', rawBytes: 1000, gzipBytes: 1024 },
+    { name: 'CanvasWorkspace-12345678.css', rawBytes: 1000, gzipBytes: 1024 },
+    { name: 'catalog-core-en-12345678.js', rawBytes: 500, gzipBytes: 512 },
+    { name: 'catalog-workspace-en-12345678.js', rawBytes: 1500, gzipBytes: 1536 },
+    { name: 'catalog-core-es-12345678.js', rawBytes: 500, gzipBytes: 512 },
+    { name: 'catalog-workspace-es-12345678.js', rawBytes: 2500, gzipBytes: 2560 },
+    { name: 'lazy-12345678.js', rawBytes: 1000, gzipBytes: 1024 },
+  ], splitBudgets)
+  assert.equal(result.ok, true)
+  // 2 + 1 + 1 + 1 + largest locale (0.5 + 2.5 = 3) = 8 KiB
+  assert.equal(result.singleLocale.actualBytes, 8 * 1024)
+  assert.deepEqual(result.singleLocale.missing, [])
+
+  const emptyLocales = evaluateBundleBudgets([
+    { name: 'index-12345678.js', rawBytes: 1000, gzipBytes: 2 * 1024 },
+    { name: 'CanvasWorkspace-12345678.js', rawBytes: 1000, gzipBytes: 1024 },
+    { name: 'CanvasWorkspace-12345678.css', rawBytes: 1000, gzipBytes: 1024 },
+    { name: 'lazy-12345678.js', rawBytes: 1000, gzipBytes: 1024 },
+  ], { ...budgets, singleLocale: { locales: {}, maxGzipKiB: 12 } })
+  assert.equal(emptyLocales.ok, false)
+  assert.equal(emptyLocales.singleLocale.ok, false)
+})

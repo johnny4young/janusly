@@ -48,3 +48,19 @@ func TestStateRejectsMissingBindings(t *testing.T) {
 		t.Fatalf("creation must reject empty binding: %v", err)
 	}
 }
+
+func TestStatePreservesOAuthRequestID(t *testing.T) {
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "sso-state-test-secret")
+	const reqID = "11111111-2222-4333-8444-555555555555"
+	token, err := Create("org-a", "001122", "https://api.example.com/auth/sso/callback", reqID)
+	if err != nil {
+		t.Fatalf("create with oauth request: %v", err)
+	}
+	envelope, err := Verify(token.Value)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if envelope.Payload.OAuthRequestID != reqID {
+		t.Fatalf("expected oauthRequestId %q, got %q", reqID, envelope.Payload.OAuthRequestID)
+	}
+}
