@@ -547,7 +547,8 @@ WITH expired AS (
   LIMIT sqlc.arg(batch_size)
   FOR UPDATE OF r SKIP LOCKED
 ),
-del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired)),
+del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired) RETURNING id),
+del_wakeups AS (DELETE FROM run_wakeups WHERE run_node_id IN (SELECT id FROM del_nodes)),
 del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
 del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
 del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = sqlc.arg(target_org)::text AND run_id IN (SELECT id FROM expired)),

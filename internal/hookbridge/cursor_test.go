@@ -99,6 +99,25 @@ func TestCursorHooksMapToWireEvents(t *testing.T) {
 	if failEvent.Type != hookwire.TypeToolCompleted || failEvent.Data.Status != "error" {
 		t.Fatalf("unexpected cursor failure event: %+v", failEvent)
 	}
+
+	// Cursor version strings longer than the wire contract's 40-rune cap must
+	// still produce an event the server accepts.
+	longVerRaw := []byte(`{
+		"conversation_id": "cur-sess-1",
+		"cursor_version": "0.50.0-insider+20261201.abcdef0123456789abcdef0123456789",
+		"hook_event_name": "sessionStart"
+	}`)
+	longVerEvent, err := Build(longVerRaw, hookwire.RuntimeCursor, goldenNow)
+	if err != nil {
+		t.Fatalf("build cursor sessionStart with long version: %v", err)
+	}
+	encoded, err := json.Marshal(longVerEvent)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	if _, err := hookwire.Parse(encoded, goldenNow); err != nil {
+		t.Fatalf("long cursor_version must still satisfy hookwire.Parse: %v (len=%d)", err, len([]rune(longVerEvent.Data.RuntimeVersion)))
+	}
 }
 
 func TestCursorConfigAndGateDecisionFailClosed(t *testing.T) {

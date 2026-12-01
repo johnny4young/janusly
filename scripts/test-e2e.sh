@@ -233,7 +233,7 @@ compose_run_flags=()
 compose_up_flags=()
 if [[ "$skip_build" == "true" ]]; then
   preloaded_revision=$("$docker_bin" image inspect \
-    -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE:-janusly:local}" 2>/dev/null) ||
+    -f '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "${IMAGE:-janusly:local}" 2>/dev/null) ||
     die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
   # A clean checkout must test the binary built from it, not a stale tag.
   if [[ $build_commit != "$zero_commit" && $preloaded_revision != "$build_commit" ]]; then

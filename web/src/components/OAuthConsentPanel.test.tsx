@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api, ApiError } from '../api'
@@ -99,6 +100,21 @@ describe('<OAuthConsentPanel />', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
     expect(api).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a stale load settling after a newer effect invocation', async () => {
+    let rejectFirst!: (reason?: unknown) => void
+    vi.mocked(api)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+      .mockResolvedValueOnce(request)
+    render(<StrictMode><OAuthConsentPanel navigate={vi.fn()} /></StrictMode>)
+    expect(await screen.findByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
+    await act(async () => {
+      rejectFirst(new ApiError('stale 500', { statusCode: 500 }))
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
+    expect(screen.queryByTestId('oauth-consent-load-failed')).toBeNull()
   })
 
   it('reads only a well-formed request id from the URL', () => {

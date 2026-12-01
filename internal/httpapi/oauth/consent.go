@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,6 +44,7 @@ func (s *service) consentView(r *http.Request, rc httpkit.Request) httpkit.Resul
 	if uuid.Validate(id) != nil {
 		return requestNotFound()
 	}
+	id = strings.ToLower(id)
 	q := store.New(s.pool)
 	request, err := q.GetPendingOAuthRequest(r.Context(), store.GetPendingOAuthRequestParams{ID: id, Now: s.now().UTC()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -102,6 +104,7 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if uuid.Validate(id) != nil {
 		return requestNotFound()
 	}
+	id = strings.ToLower(id)
 	ctx := r.Context()
 	now := s.now().UTC()
 	tx, err := s.pool.Begin(ctx)

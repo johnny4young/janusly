@@ -608,8 +608,9 @@ func TestSsoCallbackReturnsToPendingOAuthConsent(t *testing.T) {
 	server := newPublicSsoServer(t, pool, client, nil)
 	requestID := uuid.NewString()
 	for oauthRequest, want := range map[string]string{
-		requestID:    "https://app.example.com/?oauth_request=" + requestID + "#/operations/agents",
-		"not-a-uuid": "https://app.example.com/auth/sso/complete",
+		requestID:                  "https://app.example.com/?oauth_request=" + requestID + "#/operations/agents",
+		strings.ToUpper(requestID): "https://app.example.com/?oauth_request=" + requestID + "#/operations/agents",
+		"not-a-uuid":               "https://app.example.com/auth/sso/complete",
 	} {
 		state, nonce := issueCallbackState(t, pool, orgID, callbackURL, true, oauthRequest)
 		status, headers, _ := callPublicSso(t, server.URL, "/auth/sso/callback?code=c&state="+url.QueryEscape(state), nonce)

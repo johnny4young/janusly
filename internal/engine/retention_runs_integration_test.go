@@ -90,6 +90,10 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 			t.Fatalf("seed run-owned row: %v", err)
 		}
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO run_wakeups (run_node_id, wake_at, reason)
+		VALUES ($1, now() + interval '1 day', 'wait_until')`, expiredID+"-node"); err != nil {
+		t.Fatalf("seed run_wakeup: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE runs SET parent_run_id = $1 WHERE id = $2`, parentID, childID); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +136,7 @@ func TestRunRetentionPurgesExpiredTerminalRunsAndProtectsActiveOrHeld(t *testing
 		return count > 0
 	}
 	if exists("runs", "id", expiredID) || exists("runs", "id", timedOutID) ||
-		exists("run_nodes", "run_id", expiredID) ||
+		exists("run_nodes", "run_id", expiredID) || exists("run_wakeups", "run_node_id", expiredID+"-node") ||
 		exists("run_event_sequences", "run_id", expiredID) || exists("run_start_idempotency", "run_id", expiredID) ||
 		exists("run_actors", "run_id", expiredID) || exists("run_summary_memory_jobs", "run_id", expiredID) ||
 		exists("tool_approval_requests", "run_id", expiredID) || exists("workflow_rollout_outcomes", "run_id", expiredID) {

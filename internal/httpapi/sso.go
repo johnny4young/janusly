@@ -232,6 +232,8 @@ func (s *V1Server) startSso(w http.ResponseWriter, r *http.Request) {
 	oauthRequestID := strings.TrimSpace(r.URL.Query().Get("oauth_request"))
 	if oauthRequestID != "" && uuid.Validate(oauthRequestID) != nil {
 		oauthRequestID = ""
+	} else {
+		oauthRequestID = strings.ToLower(oauthRequestID)
 	}
 	state, err := ssostate.Create(orgID, nonce, callbackURL, oauthRequestID)
 	if err != nil {
@@ -423,7 +425,7 @@ func (s *V1Server) callbackSso(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Set-Cookie", browsersession.SessionCookie(sessionToken.Value, decision.SessionTTLSeconds))
 	target := strings.TrimSuffix(webBaseURL, "/") + "/auth/sso/complete"
 	if state.OAuthRequestID != "" && uuid.Validate(state.OAuthRequestID) == nil {
-		target = strings.TrimSuffix(webBaseURL, "/") + "/?oauth_request=" + url.QueryEscape(state.OAuthRequestID) + "#/operations/agents"
+		target = strings.TrimSuffix(webBaseURL, "/") + "/?oauth_request=" + url.QueryEscape(strings.ToLower(state.OAuthRequestID)) + "#/operations/agents"
 	}
 	redirectNoStore(w, target)
 }

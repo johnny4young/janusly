@@ -204,15 +204,15 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 	}
 
 	// Session-draft saves use this index as their ON CONFLICT arbiter; an
-	// older baseline built it non-unique and every save would fail.
-	var draftOriginUnique bool
+	// older baseline built it non-unique, and an invalid index cannot arbitrate.
+	var draftOriginReady bool
 	if err := db.QueryRowContext(ctx, `
-		SELECT COALESCE((SELECT indisunique FROM pg_index
-			WHERE indexrelid = to_regclass('public.workflow_drafts_origin_session_idx')), false)`).Scan(&draftOriginUnique); err != nil {
+		SELECT COALESCE((SELECT indisunique AND indisvalid AND indisready FROM pg_index
+			WHERE indexrelid = to_regclass('public.workflow_drafts_origin_session_idx')), false)`).Scan(&draftOriginReady); err != nil {
 		return fmt.Errorf("inspect workflow draft origin index: %w", err)
 	}
-	if !draftOriginUnique {
-		return fmt.Errorf("database schema is outdated: index workflow_drafts_origin_session_idx must be unique; reset the database and rerun migrate")
+	if !draftOriginReady {
+		return fmt.Errorf("database schema is outdated: index workflow_drafts_origin_session_idx must be unique and valid; reset the database and rerun migrate")
 	}
 
 	var obsoleteSchema bool

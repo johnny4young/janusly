@@ -39,7 +39,15 @@ func TestWebBaseURLAllowedSameOriginInProduction(t *testing.T) {
 	if !isAllowedRequestOrigin("http://localhost:5173") {
 		t.Fatal("development keeps the Vite dev origins by default")
 	}
+	t.Setenv("API_ALLOWED_ORIGINS", "   ")
+	if !isAllowedRequestOrigin("http://localhost:5173") {
+		t.Fatal("whitespace-only API_ALLOWED_ORIGINS in development keeps the Vite dev defaults")
+	}
 	t.Setenv("JANUSLY_ENV", "production")
+	if isAllowedRequestOrigin("http://localhost:5173") {
+		t.Fatal("whitespace-only API_ALLOWED_ORIGINS in production must still refuse dev origins")
+	}
+	t.Setenv("API_ALLOWED_ORIGINS", "")
 	// Malformed or hostless JANUSLY_WEB_BASE_URL must not panic or allow empty-host origins.
 	for _, bad := range []string{"://bad", "http://:8080", "https://user:pw@app.example"} {
 		t.Setenv("JANUSLY_WEB_BASE_URL", bad)

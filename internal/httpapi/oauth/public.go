@@ -325,6 +325,7 @@ func (s *service) exchangeCode(r *http.Request, form url.Values) (tokenReply, er
 	resource := form.Get("resource")
 	if request.CodeExpiresAt == nil || !now.Before(*request.CodeExpiresAt) ||
 		form.Get("client_id") != request.OauthClientID || form.Get("redirect_uri") != request.RedirectUri ||
+		!validRedirect(request.RedirectUri) ||
 		(resource != "" && resource != request.Resource) || !pkceMatches(form.Get("code_verifier"), request.CodeChallenge) {
 		return tokenReply{}, errInvalidGrant
 	}
