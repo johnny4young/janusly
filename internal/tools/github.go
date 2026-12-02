@@ -21,7 +21,7 @@ const (
 	githubDefaultPerPage       = 30
 	githubMaxPerPage           = 100
 	githubMaxPage              = 1000
-	githubCommentMaxRunes      = 65536
+	githubBodyMaxRunes         = 65536 // GitHub rejects longer issue and comment bodies
 	githubErrorMessageMaxRunes = 200
 )
 
@@ -327,8 +327,8 @@ func validateGitHubCreateCommentInput(input map[string]any, options InputValidat
 	}
 	if raw, present := input["body"]; present && !isDeferredWholeTemplate(raw, options) {
 		body, ok := raw.(string)
-		if !ok || strings.TrimSpace(body) == "" || utf8.RuneCountInString(body) > githubCommentMaxRunes {
-			return fmt.Errorf("body must be a non-empty string of at most %d characters", githubCommentMaxRunes)
+		if !ok || strings.TrimSpace(body) == "" || utf8.RuneCountInString(body) > githubBodyMaxRunes {
+			return fmt.Errorf("body must be a non-empty string of at most %d characters", githubBodyMaxRunes)
 		}
 	}
 	return nil

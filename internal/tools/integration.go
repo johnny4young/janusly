@@ -80,7 +80,6 @@ const (
 	slackTextMaxBytes             = 40_000
 	githubOwnerRepoMaxRunes       = 100
 	githubTitleMaxRunes           = 256
-	githubBodyMaxBytes            = 256 << 10
 	githubListEntryMaxRunes       = 100
 	webhookURLMaxBytes            = 4_096
 )
@@ -201,8 +200,8 @@ func validateGitHubIssueInput(input map[string]any, options InputValidationOptio
 		}
 	}
 	if raw, present := input["body"]; present && !isDeferredWholeTemplate(raw, options) {
-		if len(raw.(string)) > githubBodyMaxBytes {
-			return fmt.Errorf("body exceeds %d bytes", githubBodyMaxBytes)
+		if utf8.RuneCountInString(raw.(string)) > githubBodyMaxRunes {
+			return fmt.Errorf("body exceeds %d characters", githubBodyMaxRunes)
 		}
 	}
 	if err := validateGitHubStringList(input, "labels", 50, options); err != nil {
