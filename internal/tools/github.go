@@ -245,7 +245,7 @@ func validateGitHubListIssuesInput(input map[string]any, options InputValidation
 				return fmt.Errorf("labels must be a non-empty comma-separated string or array of label names")
 			}
 		default:
-			if err := validateStringList(input, "labels", 50, githubListEntryMaxRunes, options); err != nil {
+			if err := validateStringList(input, "labels", 50, options); err != nil {
 				return err
 			}
 		}
@@ -301,7 +301,7 @@ func validateGitHubAddLabelsInput(input map[string]any, options InputValidationO
 	if err := validateGitHubPositiveIntField(input, "issueNumber", githubMaxNumber, options); err != nil {
 		return err
 	}
-	if err := validateStringList(input, "labels", 50, githubListEntryMaxRunes, options); err != nil {
+	if err := validateStringList(input, "labels", 50, options); err != nil {
 		return err
 	}
 	if raw, present := input["labels"]; present && !isDeferredWholeTemplate(raw, options) {
