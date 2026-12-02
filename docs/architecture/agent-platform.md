@@ -170,12 +170,13 @@ tool calls, the writes it was allowed and the calls refused; for Janusly AI
 its requests and the proposals the server guarded, with no writes since it
 only proposes.
 
-For tool approvals, the creator counts as a requester of every call their
-agent caused (a start, a redrive, a fix), so the person accountable for an
-agent cannot approve its writes alone (see owner decision D4 for publish
-approvals). The same holds for recovery approvals: the creator of the agent
-that produced a candidate or its validation cannot approve it. Approval and
-grant decisions accept only modes that prove a person.
+For tool approvals and recovery approvals, the org config key
+`approvals.requireSecondPerson` (default `false` for solo operators and small
+teams; no env fallback) controls whether the requester or agent creator is
+excluded from deciding. When `true`, nobody who caused the call or owns the
+agent that prepared/validated a recovery fix can approve it. Regardless of the
+setting, approval decisions always require a human-authenticated session
+(`IsPersonMode`) and record `selfApproved` in the audit trail.
 
 ### Isolation tests
 

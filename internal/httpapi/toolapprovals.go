@@ -69,6 +69,7 @@ func (s *V1Server) decideToolApprovalCore(r *http.Request, rc v1Request) opResul
 			TargetType: "run", TargetID: row.RunID,
 			Metadata: map[string]any{
 				"approvalId": row.ID, "nodeId": row.NodeID, "tool": row.Tool, "paramsDigest": row.ParamsDigest,
+				"selfApproved": status[body.Decision] == engine.ToolApprovalApproved && slices.Contains(row.RequesterIds, rc.authContext.UserID),
 			},
 		})
 	}

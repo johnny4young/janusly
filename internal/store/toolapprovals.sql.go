@@ -34,15 +34,16 @@ SET status = $1, decided_by = $2::text, decided_at = now()
 WHERE id = $3 AND org_id = $4
   AND status = 'pending' AND consumed_at IS NULL AND expires_at > now()
   AND params_digest = $5
-  AND $2::text <> ALL (requester_ids)
+  AND (NOT $6::boolean OR $2::text <> ALL (requester_ids))
 `
 
 type DecideToolApprovalParams struct {
-	Status       string
-	Actor        string
-	ID           string
-	OrgID        string
-	ParamsDigest string
+	Status              string
+	Actor               string
+	ID                  string
+	OrgID               string
+	ParamsDigest        string
+	RequireSecondPerson bool
 }
 
 func (q *Queries) DecideToolApproval(ctx context.Context, arg DecideToolApprovalParams) (int64, error) {
@@ -52,6 +53,7 @@ func (q *Queries) DecideToolApproval(ctx context.Context, arg DecideToolApproval
 		arg.ID,
 		arg.OrgID,
 		arg.ParamsDigest,
+		arg.RequireSecondPerson,
 	)
 	if err != nil {
 		return 0, err

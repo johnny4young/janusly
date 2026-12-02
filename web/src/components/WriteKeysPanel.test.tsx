@@ -37,6 +37,7 @@ function keys(overrides: Partial<WriteKeys> = {}): WriteKeys {
       tools: [{ connection: 'stripe-prod', tool: 'refund' }, { connection: 'stripe-prod', tool: 'void' }],
     },
     approvalRequired: ['email.send', 'http.request'],
+    approvalsRequireSecondPerson: false,
     ...overrides,
   }
 }
@@ -285,5 +286,20 @@ describe('<WriteKeysPanel />', () => {
     routeApi({ 'GET /v1/write-keys': () => keys({ client: { ...keys().client, server: { on: true }, result: 'allowed' } }) })
     render(<Keys focus={{ kind: 'client', connection: 'linear' }} />)
     expect(within(await row('client')).getByTestId('write-keys-result-client')).toHaveTextContent('Not granted')
+  })
+
+  it('toggles approvals.requireSecondPerson from the approval dual-control row', async () => {
+    const saved: unknown[] = []
+    routeApi({
+      'GET /v1/write-keys': () => keys({ approvalsRequireSecondPerson: false }),
+      'POST /org/config': (init) => {
+        saved.push(JSON.parse(String(init?.body)))
+        return { ok: true }
+      },
+    })
+    render(<Keys />)
+    const toggle = await screen.findByTestId('write-keys-second-person-switch')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(saved).toEqual([{ key: 'approvals.requireSecondPerson', value: true }]))
   })
 })

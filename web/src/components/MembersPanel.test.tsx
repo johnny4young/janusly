@@ -600,4 +600,24 @@ describe('<MembersPanel /> dynamic role list', () => {
     expect(screen.queryByRole('radio', { name: /stale-admin/i })).not.toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /second-reviewer/i })).toBeInTheDocument()
   })
+
+  it('copies a shareable invite link for a pending invitation', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === '/members') return Promise.resolve([])
+      if (path === '/members/invitations') {
+        return Promise.resolve({
+          invitations: [{ id: 'inv-share-1', orgId: 'default', email: 'peer@example.com', role: 'editor', status: 'pending' }],
+        })
+      }
+      if (path === '/org/roles') return Promise.resolve({ roles: [] })
+      return Promise.resolve(null)
+    })
+
+    render(<MembersPanel />)
+    const copyBtn = await screen.findByTestId('members-invitation-copy-inv-share-1')
+    fireEvent.click(copyBtn)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/?invite=inv-share-1`))
+  })
 })

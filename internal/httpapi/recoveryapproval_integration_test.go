@@ -59,6 +59,14 @@ func TestRecoveryApproveRouteRefusesTheAgentsCreator(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := map[string]any{"expectedRevision": revision(validated), "candidateArtifactId": candidateID, "validationArtifactId": validationID}
+	// Default solo mode permits human self-approval and audits selfApproved=true.
+	if res := h.call("POST", path+"/approve", binding, ""); res.status != http.StatusOK {
+		t.Fatalf("solo mode should allow human creator to approve: %d %+v", res.status, res.body)
+	}
+	// Enabling approvals.requireSecondPerson enforces dual control.
+	if res := h.call("POST", "/org/config", map[string]any{"key": "approvals.requireSecondPerson", "value": true}, ""); res.status != http.StatusOK {
+		t.Fatalf("enable second-person approvals: %d %+v", res.status, res.body)
+	}
 	if res := h.call("POST", path+"/approve", binding, ""); res.status != http.StatusForbidden || !strings.Contains(fmt.Sprint(res.body), "recovery_self_approval") {
 		t.Fatalf("the agent's creator approved its fix: %d %+v", res.status, res.body)
 	}

@@ -8377,6 +8377,9 @@
             },
             "type": "array"
           },
+          "approvalsRequireSecondPerson": {
+            "type": "boolean"
+          },
           "client": {
             "additionalProperties": false,
             "properties": {
@@ -8592,7 +8595,8 @@
           "mcp",
           "agent",
           "client",
-          "approvalRequired"
+          "approvalRequired",
+          "approvalsRequireSecondPerson"
         ],
         "type": "object"
       }

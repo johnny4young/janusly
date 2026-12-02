@@ -120,9 +120,14 @@ func (s *V1Server) writeKeysCore(r *http.Request, rc v1Request) opResult {
 	if err != nil {
 		return failed
 	}
+	approvalSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.orgID)
+	if err != nil {
+		return failed
+	}
 	approvalRequired := append([]string{}, slices.Sorted(maps.Keys(policy))...)
 	return opOK(map[string]any{
-		"mcp": mcpKind, "agent": agentKind, "client": clientKind, "approvalRequired": approvalRequired,
+		"mcp": mcpKind, "agent": agentKind, "client": clientKind,
+		"approvalRequired": approvalRequired, "approvalsRequireSecondPerson": approvalSecondPerson,
 	})
 }
 

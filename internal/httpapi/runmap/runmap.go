@@ -150,10 +150,14 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 			attempts[row.NodeID] = row.Attempts
 		}
 	}
+	approvalSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
+	if err != nil {
+		approvalSecondPerson = true
+	}
 	now := s.now()
 	views := make([]map[string]any, 0, len(nodes))
 	for _, node := range nodes {
-		view := s.nodeView(node, types[node.NodeID], costByNode[node.NodeID], typical, permissions, requesters[node.NodeID], rc.UserID, now)
+		view := s.nodeView(node, types[node.NodeID], costByNode[node.NodeID], typical, permissions, requesters[node.NodeID], rc.UserID, approvalSecondPerson, now)
 		kind, _ := view["waitingKind"].(string)
 		tool, holds := writeSteps[node.NodeID]
 		view["writeLease"] = writeLease(holds, policy[tool], node.Status, kind, attempts[node.NodeID], deciders[node.NodeID])
@@ -232,7 +236,7 @@ func (s *service) typicalDurations(r *http.Request, rc httpkit.Request, runID st
 }
 
 func (s *service) nodeView(node store.ListRunMapNodesRow, nodeType string, cost store.ListRunNodeCostsRow,
-	typical map[string]float64, permissions map[string]bool, requesters []string, viewer string, now time.Time) map[string]any {
+	typical map[string]float64, permissions map[string]bool, requesters []string, viewer string, requireSecondPerson bool, now time.Time) map[string]any {
 	var state struct {
 		Waiting     map[string]any `json:"waiting"`
 		Subworkflow struct {
@@ -265,7 +269,7 @@ func (s *service) nodeView(node store.ListRunMapNodesRow, nodeType string, cost 
 	}
 	if kind, _ := state.Waiting["kind"].(string); node.Status == "waiting" && kind != "" {
 		view["waitingKind"] = kind
-		view["needsYou"] = canDecide(kind, permissions, requesters, viewer) && formResumable(kind, state.Waiting, now)
+		view["needsYou"] = canDecide(kind, permissions, requesters, viewer, requireSecondPerson) && formResumable(kind, state.Waiting, now)
 	}
 	if childRunID, _ := state.Waiting["childRunId"].(string); childRunID != "" {
 		view["childRunId"] = childRunID
@@ -286,9 +290,9 @@ func isStuck(elapsed time.Duration, medianMs float64, hasHistory bool) bool {
 }
 
 // canDecide mirrors the decision routes: person steps need runs.start, and a
-// tool approval needs a live request and refuses the people who caused the call.
-// requesters is nil when the step has no live request.
-func canDecide(kind string, permissions map[string]bool, requesters []string, viewer string) bool {
+// tool approval needs a live request (refusing requesters when second-person
+// approval is enforced). requesters is nil when the step has no live request.
+func canDecide(kind string, permissions map[string]bool, requesters []string, viewer string, requireSecondPerson bool) bool {
 	if !permissions["runs.start"] {
 		return false
 	}
@@ -296,7 +300,7 @@ func canDecide(kind string, permissions map[string]bool, requesters []string, vi
 	case "approval", "human_form":
 		return true
 	case toolApprovalKind:
-		return requesters != nil && !slices.Contains(requesters, viewer)
+		return requesters != nil && (!requireSecondPerson || !slices.Contains(requesters, viewer))
 	}
 	return false
 }

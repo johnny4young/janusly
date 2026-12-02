@@ -336,7 +336,7 @@ FROM tool_approval_requests t
 JOIN runs r ON r.id = t.run_id AND r.org_id = t.org_id
 LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
 WHERE t.org_id = $1 AND t.status = 'pending' AND t.consumed_at IS NULL AND t.expires_at > now()
-  AND $2::text <> ALL (t.requester_ids)
+  AND ($2::text IS NULL OR $2::text <> ALL (t.requester_ids))
   AND r.status = 'running' AND r.replay_mode IS NULL
   AND EXISTS (SELECT 1 FROM run_nodes rn WHERE rn.org_id = t.org_id AND rn.run_id = t.run_id AND rn.node_id = t.node_id
               AND rn.status = 'waiting' AND rn.state_json #>> '{waiting,kind}' = 'tool_approval')
@@ -345,8 +345,8 @@ LIMIT 50
 `
 
 type ListPendingToolApprovalsForOrgParams struct {
-	OrgID  string
-	Viewer string
+	OrgID         string
+	ExcludeViewer pgtype.Text
 }
 
 type ListPendingToolApprovalsForOrgRow struct {
@@ -365,7 +365,7 @@ type ListPendingToolApprovalsForOrgRow struct {
 }
 
 func (q *Queries) ListPendingToolApprovalsForOrg(ctx context.Context, arg ListPendingToolApprovalsForOrgParams) ([]ListPendingToolApprovalsForOrgRow, error) {
-	rows, err := q.db.Query(ctx, listPendingToolApprovalsForOrg, arg.OrgID, arg.Viewer)
+	rows, err := q.db.Query(ctx, listPendingToolApprovalsForOrg, arg.OrgID, arg.ExcludeViewer)
 	if err != nil {
 		return nil, err
 	}

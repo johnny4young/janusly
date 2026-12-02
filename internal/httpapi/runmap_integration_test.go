@@ -73,8 +73,20 @@ func TestRunMapShowsTimeCostStuckLanesAndNeedsYou(t *testing.T) {
 	if nodes["form"]["needsYou"] != false {
 		t.Fatalf("a form whose resume token expired was offered: %v", nodes["form"])
 	}
-	if nodes["gate"]["needsYou"] != false || nodes["sign"]["needsYou"] != true {
-		t.Fatalf("the requester was asked to approve its own call, or a person step was hidden: %v %v", nodes["gate"], nodes["sign"])
+	// Default solo mode allows the requester to approve; enabling second-person hides it.
+	if nodes["gate"]["needsYou"] != true || nodes["sign"]["needsYou"] != true {
+		t.Fatalf("solo mode should offer both tool approval and person step: %v %v", nodes["gate"], nodes["sign"])
+	}
+	exec(`INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'approvals.requireSecondPerson', 'true', 'integrations', 'test', 'boolean')`, "cfg-2p-"+suffix, h.org)
+	res2p := h.callWithHeaders("GET", "/runs/"+runID+"/map", nil, "", as(editor))
+	nodes2p := map[string]map[string]any{}
+	for _, raw := range res2p.body["nodes"].([]any) {
+		node := raw.(map[string]any)
+		nodes2p[node["nodeId"].(string)] = node
+	}
+	if nodes2p["gate"]["needsYou"] != false || nodes2p["sign"]["needsYou"] != true {
+		t.Fatalf("second-person mode must hide requester's tool approval while keeping person step: %v %v", nodes2p["gate"], nodes2p["sign"])
 	}
 	if nodes["child"]["childRunId"] != "child-ok" || nodes["broken"]["childRunId"] != "child-failed" {
 		t.Fatalf("subworkflow child links: %v %v", nodes["child"], nodes["broken"])

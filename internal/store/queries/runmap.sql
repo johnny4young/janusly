@@ -54,7 +54,7 @@ FROM tool_approval_requests t
 JOIN runs r ON r.id = t.run_id AND r.org_id = t.org_id
 LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
 WHERE t.org_id = sqlc.arg(org_id) AND t.status = 'pending' AND t.consumed_at IS NULL AND t.expires_at > now()
-  AND sqlc.arg(viewer)::text <> ALL (t.requester_ids)
+  AND (sqlc.narg(exclude_viewer)::text IS NULL OR sqlc.narg(exclude_viewer)::text <> ALL (t.requester_ids))
   AND r.status = 'running' AND r.replay_mode IS NULL
   AND EXISTS (SELECT 1 FROM run_nodes rn WHERE rn.org_id = t.org_id AND rn.run_id = t.run_id AND rn.node_id = t.node_id
               AND rn.status = 'waiting' AND rn.state_json #>> '{waiting,kind}' = 'tool_approval')

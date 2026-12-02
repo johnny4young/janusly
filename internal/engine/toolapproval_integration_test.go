@@ -124,6 +124,10 @@ func TestToolApprovalRunsOnlyTheApprovedCall(t *testing.T) {
 		})
 		return replayed, err
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'approvals.requireSecondPerson', 'true', 'integrations', 'test', 'boolean')`, "cfg-2p-"+org, org); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := decide("alice", pending.ParamsDigest, ToolApprovalApproved); !errors.Is(err, ErrToolApprovalSelf) {
 		t.Fatalf("starter approval: %v", err)
 	}

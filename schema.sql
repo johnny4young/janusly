@@ -1750,7 +1750,6 @@ CREATE TABLE public.tool_approval_requests (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT tool_approval_requests_consumed_check CHECK (((consumed_at IS NULL) OR (status <> 'pending'::text))),
     CONSTRAINT tool_approval_requests_decision_check CHECK (((status = ANY (ARRAY['approved'::text, 'denied'::text])) = ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL)))),
-    CONSTRAINT tool_approval_requests_self_check CHECK (((decided_by IS NULL) OR (decided_by <> ALL (requester_ids)))),
     CONSTRAINT tool_approval_requests_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'expired'::text])))
 );
 

@@ -47,6 +47,7 @@ import { useT } from './i18n'
 import { DOCS_URL } from './docs-link'
 import { createRunTransitionGuard } from './run-transition'
 import { currentSessionOrganization } from './identity-context'
+import { captureInviteFromLocation } from './lib/invite-link'
 import { canOpenTab, firstOpenTab } from './tab-permissions'
 
 const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([])
@@ -54,6 +55,7 @@ const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([])
 export default function App() {
   const appStore = useAppStore()
   useRouteSync()
+  const [pendingInviteId, setPendingInviteId] = useState<string | null>(() => captureInviteFromLocation())
   const {
     nodes,
     edges,
@@ -506,8 +508,17 @@ export default function App() {
     </div>
   )
   if (!userId && isSupabaseConfigured) return <Login onAuthenticated={() => undefined} />
-  if (identityContext && !identityContext.currentOrganizationId) {
-    return <WorkspaceGate context={identityContext} />
+  const hasMatchingPendingInvite = Boolean(
+    pendingInviteId && identityContext?.invitations.some(inv => inv.id === pendingInviteId),
+  )
+  if (identityContext && (!identityContext.currentOrganizationId || hasMatchingPendingInvite)) {
+    return (
+      <WorkspaceGate
+        context={identityContext}
+        focusedInviteId={pendingInviteId}
+        onCancelInvite={() => setPendingInviteId(null)}
+      />
+    )
   }
 
   const env: 'sandbox' | 'production' = (import.meta as { env?: { PROD?: boolean } }).env?.PROD ? 'production' : 'sandbox'
