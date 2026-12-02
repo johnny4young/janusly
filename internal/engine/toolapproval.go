@@ -55,7 +55,16 @@ func toolApprovalError(code, message string) *ExecError {
 func toolParamsDigest(ctx context.Context, q *store.Queries, orgID, tool string, input map[string]any) (string, map[string]tools.CredentialRevision, error) {
 	credentials := map[string]any{}
 	pinned := map[string]tools.CredentialRevision{}
-	if name, ok := input["credential"].(string); ok {
+	credentialNames := []string{}
+	if name, ok := input["credential"].(string); ok && name != "" {
+		credentialNames = append(credentialNames, name)
+	}
+	if authObj, ok := input["auth"].(map[string]any); ok {
+		if name, ok := authObj["credential"].(string); ok && name != "" && !slices.Contains(credentialNames, name) {
+			credentialNames = append(credentialNames, name)
+		}
+	}
+	for _, name := range credentialNames {
 		row, err := q.GetCredentialByOrgName(ctx, store.GetCredentialByOrgNameParams{OrgID: orgID, Name: name})
 		switch {
 		case err == nil:

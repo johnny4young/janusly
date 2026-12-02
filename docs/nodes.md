@@ -12,7 +12,7 @@ The task grammar is defined in `internal/domain`, rendered by
 | `condition` | Choose downstream paths with the bounded expression grammar. |
 | `router` | Select a candidate path with deterministic routing policy. |
 | `loop` | Map data or execute a bounded per-item tool call. |
-| `http` | Call an HTTP endpoint through the shared SSRF-safe client. |
+| `http` | Call an HTTP endpoint through the shared SSRF-safe client, with optional first-class `auth` (`bearer` or `api_key_header` referencing an `http_credential` or `template_secret` and optional `allowedHosts` pinning). |
 | `tool` | Invoke a registered integration tool. |
 | `mcp_tool` | Invoke a tenant-configured external MCP tool. |
 | `ai` | Produce bounded model output with fallback. |
