@@ -1121,6 +1121,7 @@ export type RunJSON = unknown
 export type RunMap = {
   "lanes": RunMapLane[]
   "nodes": RunMapNode[]
+  "requireSecondPerson": boolean
   "run": {
     "id": string
     "parentRunId": string | null

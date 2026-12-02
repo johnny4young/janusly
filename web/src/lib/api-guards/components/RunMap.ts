@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isFiniteNumber, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
+import { arrayOf, isBoolean, isFiniteNumber, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
 import { isDecisionActor } from "./DecisionActor"
 import { isRunMapLane } from "./RunMapLane"
 import { isRunMapNode } from "./RunMapNode"
@@ -12,6 +12,7 @@ export function isRunMap(value: unknown): value is Api.RunMap {
   return isShape(value, {
     lanes: arrayOf(isRunMapLane),
     nodes: arrayOf(isRunMapNode),
+    requireSecondPerson: isBoolean,
     run: shape({
       id: isString,
       parentRunId: nullable(isString),

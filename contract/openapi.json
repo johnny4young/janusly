@@ -4894,6 +4894,9 @@
             },
             "type": "array"
           },
+          "requireSecondPerson": {
+            "type": "boolean"
+          },
           "run": {
             "additionalProperties": false,
             "properties": {
@@ -5040,7 +5043,8 @@
           "nodes",
           "lanes",
           "totals",
-          "sessions"
+          "sessions",
+          "requireSecondPerson"
         ],
         "type": "object"
       },

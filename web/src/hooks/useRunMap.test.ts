@@ -18,7 +18,7 @@ function runMap(runId: string, status: RunMap['run']['status'] = 'running'): Run
     run: { id: runId, status, workflowVersionId: 'v1', parentRunId: null, ...RUN_ORIGIN },
     nodes: [],
     lanes: [],
-    totals: { costUsd: 0.5, tokens: 10 }, sessions: [],
+    totals: { costUsd: 0.5, tokens: 10 }, sessions: [], requireSecondPerson: false,
   }
 }
 

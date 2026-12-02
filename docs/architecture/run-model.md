@@ -147,7 +147,10 @@ deadline (`tool_approval_timeout` wake-up).
 reviewed and `approve` or `deny`. It:
 
 - needs `runs.start` and refuses service tokens;
-- refuses the requesters, also with a database check;
+- refuses the requesters when `approvals.requireSecondPerson` is `true`
+  (default `false`), checked in the decision's conditional update. The
+  baseline no longer carries a table CHECK for it, so a database created
+  from an earlier baseline must be recreated;
 - refuses a stale digest or a request past its decision deadline;
 - serializes concurrent approvers on the run lock, so the first decision wins;
   repeating your own decision is a no-op.

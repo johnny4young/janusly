@@ -50,7 +50,7 @@ function runMap(overrides: Partial<RunMap> = {}): RunMap {
       { type: 'agent.started', at: at(28), name: 'triage-agent' },
       { type: 'agent.tool.started', at: at(29), tool: 'crm.lookup' },
     ] }],
-    sessions: [],
+    sessions: [], requireSecondPerson: false,
     totals: { costUsd: 0, tokens: 0 },
     ...overrides,
   }

@@ -205,8 +205,9 @@ export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, p
   const onOpenRun = execution?.onOpenRun
   const confirm = useConfirm()
   const alive = useAliveRef()
-  const live = useRef({ overlays, runNodes })
-  live.current = { overlays, runNodes }
+  const requireSecondPerson = snapshot?.map.requireSecondPerson ?? null
+  const live = useRef({ overlays, runNodes, requireSecondPerson })
+  live.current = { overlays, runNodes, requireSecondPerson }
   const actions = useMemo<RunMapActions | null>(() => onApproveNode && onOpenRun ? {
     pendingNodeId,
     // The person decides the request the dialog showed; a request that changed meanwhile is shown again.
@@ -221,7 +222,7 @@ export function RunObservationWorkspace({ run, runNodes, panel, onRecoverNode, p
         details: request && (
           <>
             <code data-testid={`tool-approval-tool-${nodeId}`}>{request.tool}</code>
-            <Suspense fallback={null}><ToolApprovalDetails nodeId={nodeId} request={request} /></Suspense>
+            <Suspense fallback={null}><ToolApprovalDetails nodeId={nodeId} request={request} requireSecondPerson={live.current.requireSecondPerson} /></Suspense>
           </>
         ),
         confirmLabel: t(`rightPanel.runs.toolApproval.${choice}`),

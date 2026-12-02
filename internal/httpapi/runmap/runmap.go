@@ -204,6 +204,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"triggerKind": optionalString(origin.TriggerKind), "version": version,
 		},
 		"nodes": views, "lanes": lanes, "totals": totals, "sessions": sessions,
+		"requireSecondPerson": approvalSecondPerson,
 	})
 }
 
