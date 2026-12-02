@@ -63,33 +63,42 @@ func inboundWebhookNodeConfig(wf *domain.Workflow, nodeID, providerName string) 
 	return "", nil, false
 }
 
+// matchInboundWebhookTriggerNode binds the delivery to the node whose
+// credential verified it. Event filtering is separate (inboundWebhookEventFilter)
+// so it runs only against the snapshot that serves the delivery.
 func matchInboundWebhookTriggerNode(
 	wf *domain.Workflow,
 	nodeID string,
 	adapter webhookproviders.Provider,
 	verifiedCredential string,
-	eventType string,
-	accepted bool,
 	noMatch opResult,
 ) (string, opResult) {
 	verifiedCredential = strings.TrimSpace(verifiedCredential)
 	if wf == nil || verifiedCredential == "" {
 		return "", noMatch
 	}
-	configuredCredential, allowedEvents, ok := inboundWebhookNodeConfig(wf, nodeID, adapter.Name())
+	configuredCredential, _, ok := inboundWebhookNodeConfig(wf, nodeID, adapter.Name())
 	if !ok || configuredCredential != verifiedCredential {
 		return "", noMatch
 	}
-	if !accepted {
-		if len(allowedEvents) > 0 {
-			if !webhookproviders.EventMatchesAllowed(eventType, allowedEvents) {
-				return "", opOK(map[string]any{"ok": true, "ignored": true, "eventType": eventType})
-			}
-		} else if adapter.IgnoredByDefault(eventType) {
-			return "", opOK(map[string]any{"ok": true, "ignored": true, "eventType": eventType})
-		}
-	}
 	return nodeID, opResult{}
+}
+
+// inboundWebhookEventFilter answers 200 ignored when the serving snapshot's
+// allowedEvents (or the provider default) excludes eventType.
+func inboundWebhookEventFilter(wf *domain.Workflow, nodeID string, adapter webhookproviders.Provider, eventType string) opResult {
+	_, allowedEvents, ok := inboundWebhookNodeConfig(wf, nodeID, adapter.Name())
+	if !ok {
+		return opResult{}
+	}
+	ignored := adapter.IgnoredByDefault(eventType)
+	if len(allowedEvents) > 0 {
+		ignored = !webhookproviders.EventMatchesAllowed(eventType, allowedEvents)
+	}
+	if ignored {
+		return opOK(map[string]any{"ok": true, "ignored": true, "eventType": eventType})
+	}
+	return opResult{}
 }
 
 func resolveInboundWebhookSecret(
@@ -192,6 +201,10 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 	adapter, ok := webhookproviders.Get(providerName)
 	if !ok {
 		writeUnversioned(w, notFound)
+		return
+	}
+	if adapter.Precheck(r.Header) != nil {
+		writeUnversioned(w, opError(http.StatusForbidden, "inbound_webhook_invalid_signature", "invalid webhook signature", nil))
 		return
 	}
 
@@ -321,7 +334,10 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 		dedupeKey:    inboundWebhookDedupeKey(adapter.Name(), workflowID, nodeID, event.EventID),
 		noMatch:      notFound,
 		matchNode: func(candidate *domain.Workflow, noMatch opResult) (string, opResult) {
-			return matchInboundWebhookTriggerNode(candidate, nodeID, adapter, verifiedCredential, event.EventType, accepted, noMatch)
+			return matchInboundWebhookTriggerNode(candidate, nodeID, adapter, verifiedCredential, noMatch)
+		},
+		acceptEvent: func(effective *domain.Workflow, matchedNodeID string) opResult {
+			return inboundWebhookEventFilter(effective, matchedNodeID, adapter, event.EventType)
 		},
 	})
 	writeUnversioned(w, result)

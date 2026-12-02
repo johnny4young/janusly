@@ -78,8 +78,25 @@ func TestGitHubVerifyAndParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
 	}
-	if ev.EventID != "deliv-123" || ev.EventType != "pull_request.opened" {
+	if !strings.HasPrefix(ev.EventID, "sha256:") || ev.EventType != "pull_request.opened" || ev.Payload["deliveryId"] != "deliv-123" {
 		t.Fatalf("unexpected event metadata: %+v", ev)
+	}
+	// Unsigned headers cannot mint a new identity or relabel the body.
+	replay := headers.Clone()
+	replay.Set("X-GitHub-Delivery", "deliv-456")
+	if p.RoutingEventID(replay, body) != ev.EventID {
+		t.Fatal("a fresh delivery header must not change the signed event id")
+	}
+	if replayed, err := p.Parse(replay, body, now); err != nil || replayed.EventID != ev.EventID {
+		t.Fatalf("replayed body must keep its event id, got %+v %v", replayed, err)
+	}
+	relabeled := headers.Clone()
+	relabeled.Set("X-GitHub-Event", "release")
+	if _, err := p.Parse(relabeled, body, now); err == nil {
+		t.Fatal("a pull_request body relabeled as release must be rejected")
+	}
+	if p.Precheck(headers) != nil || p.Precheck(http.Header{}) == nil {
+		t.Fatal("precheck must accept a well-formed signature header and refuse a missing one")
 	}
 	pr, _ := ev.Payload["pullRequest"].(map[string]any)
 	if pr["number"] != int64(42) || pr["headRef"] != "feat/runbook" {
@@ -136,17 +153,58 @@ func TestGenericHMACVerifyAndParse(t *testing.T) {
 	if err := p.Verify(dupHeaders, body, secret, now); err == nil {
 		t.Fatal("expected duplicate X-Signature-256 header to fail")
 	}
-	// Malformed X-Event-Id must fail Parse instead of falling back to body hash.
-	badIDHeaders := http.Header{}
-	badIDHeaders.Set("X-Event-Id", "bad id with spaces")
-	if _, err := p.Parse(badIDHeaders, body, now); err == nil {
-		t.Fatal("expected malformed X-Event-Id to fail Parse")
-	}
 	ev, err := p.Parse(simpleHeaders, body, now)
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
 	}
 	if !strings.HasPrefix(ev.EventID, "sha256:") || ev.EventType != "webhook" {
 		t.Fatalf("unexpected fallback event metadata: %+v", ev)
+	}
+}
+
+func TestGenericHMACIdentityComesFromSignedMaterial(t *testing.T) {
+	p, _ := Get("generic_hmac")
+	secret := "shared-hmac-secret"
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	signed := func(body string, ts int64) http.Header {
+		headers := http.Header{}
+		headers.Set("X-Janusly-Signature", fmt.Sprintf("t=%d,v1=%s", ts, signSHA256(secret, fmt.Sprintf("%d.%s", ts, body))))
+		return headers
+	}
+
+	typed := `{"id":"evt_1","type":"order.created","total":3}`
+	headers := signed(typed, now.Unix())
+	ev, err := p.Parse(headers, []byte(typed), now)
+	if err != nil || ev.EventID != "id:evt_1" || ev.EventType != "order.created" {
+		t.Fatalf("body id/type must drive identity, got %+v %v", ev, err)
+	}
+	// A re-signed retry of the same body keeps its id.
+	retry := signed(typed, now.Unix()+30)
+	if p.RoutingEventID(retry, []byte(typed)) != ev.EventID {
+		t.Fatal("a re-signed retry must dedupe on the body id")
+	}
+	// Unsigned headers are ignored for identity and type.
+	forged := headers.Clone()
+	forged.Set("X-Event-Id", "evt-forged")
+	forged.Set("X-Event-Type", "order.refunded")
+	if again, _ := p.Parse(forged, []byte(typed), now); again.EventID != ev.EventID || again.EventType != "order.created" {
+		t.Fatalf("unsigned headers must not change identity, got %+v", again)
+	}
+
+	// Without a body id, the signed timestamp is part of the id.
+	plain := `{"total":3}`
+	first, _ := p.Parse(signed(plain, now.Unix()), []byte(plain), now)
+	replayed, _ := p.Parse(signed(plain, now.Unix()), []byte(plain), now)
+	later, _ := p.Parse(signed(plain, now.Unix()+60), []byte(plain), now)
+	if first.EventID != replayed.EventID || first.EventID == later.EventID {
+		t.Fatalf("timestamped ids must dedupe replays and keep distinct sends apart: %s %s %s", first.EventID, replayed.EventID, later.EventID)
+	}
+
+	numeric := `{"id":42}`
+	if ev, _ := p.Parse(signed(numeric, now.Unix()), []byte(numeric), now); ev.EventID != "id:42" {
+		t.Fatalf("numeric body id must be accepted, got %q", ev.EventID)
+	}
+	if p.Precheck(signed(plain, now.Unix())) != nil || p.Precheck(http.Header{"X-Janusly-Signature": {"v1=abc"}}) == nil {
+		t.Fatal("precheck must require t and v1")
 	}
 }

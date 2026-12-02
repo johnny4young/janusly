@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/johnny4young/janusly/internal/webhooksig"
 )
 
 type githubProvider struct{}
@@ -15,33 +13,34 @@ type githubProvider struct{}
 func (githubProvider) Name() string           { return "github" }
 func (githubProvider) CredentialKind() string { return "github_webhook_secret" }
 
-func (githubProvider) RoutingEventID(headers http.Header, _ []byte) string {
-	id, present, ok := singleHeader(headers, "X-GitHub-Delivery")
-	if !present || !ok || !isSafeToken(id, 300) {
+func (githubProvider) Precheck(headers http.Header) error {
+	return precheckSHA256Header(headers, "X-Hub-Signature-256")
+}
+
+// RoutingEventID hashes the signed body: GitHub signs neither
+// X-GitHub-Delivery nor X-GitHub-Event, and a redelivery resends the same body.
+func (githubProvider) RoutingEventID(_ http.Header, rawBody []byte) string {
+	if len(rawBody) == 0 {
 		return ""
 	}
-	return id
+	return signedDigestID(string(rawBody))
 }
 
 func (githubProvider) Verify(headers http.Header, rawBody []byte, secret string, _ time.Time) error {
-	if len(rawBody) == 0 || strings.TrimSpace(secret) == "" {
-		return ErrInvalidSignature
-	}
-	sigHeader, present, ok := singleHeader(headers, "X-Hub-Signature-256")
-	if !present || !ok {
-		return ErrInvalidSignature
-	}
-	candidate, ok := parseSingleSHA256Signature(sigHeader)
-	if !ok {
-		return ErrInvalidSignature
-	}
-	_, reason := webhooksig.Verify("", []string{candidate}, string(rawBody), secret, 0, webhooksig.Posture{
-		Compose: func(_, body string) string { return body },
-	})
-	if reason != "" {
-		return fmt.Errorf("%w: %s", ErrInvalidSignature, reason)
-	}
-	return nil
+	return verifySHA256Header(headers, "X-Hub-Signature-256", rawBody, secret)
+}
+
+// githubEventBodyKeys lists the object each event's body must carry, so an
+// unsigned X-GitHub-Event cannot relabel a body as another event.
+var githubEventBodyKeys = map[string]string{
+	"ping":                        "zen",
+	"push":                        "ref",
+	"pull_request":                "pull_request",
+	"pull_request_review":         "review",
+	"pull_request_review_comment": "comment",
+	"issues":                      "issue",
+	"issue_comment":               "comment",
+	"release":                     "release",
 }
 
 func (githubProvider) IgnoredByDefault(eventType string) bool {
@@ -63,6 +62,10 @@ func (githubProvider) Parse(headers http.Header, rawBody []byte, now time.Time) 
 	if err := json.Unmarshal(rawBody, &body); err != nil || body == nil {
 		return NormalizedEvent{}, fmt.Errorf("%w: body must be a JSON object", ErrInvalidPayload)
 	}
+	if key, known := githubEventBodyKeys[baseEvent]; known && body[key] == nil {
+		return NormalizedEvent{}, fmt.Errorf("%w: %s body is missing %q", ErrInvalidPayload, baseEvent, key)
+	}
+	eventID := signedDigestID(string(rawBody))
 
 	action := ""
 	if rawAction, ok := body["action"].(string); ok {
@@ -79,7 +82,7 @@ func (githubProvider) Parse(headers http.Header, rawBody []byte, now time.Time) 
 	receivedAt := now.UTC().Format(time.RFC3339Nano)
 	payload := map[string]any{
 		"provider":   "github",
-		"eventId":    deliveryID,
+		"eventId":    eventID,
 		"deliveryId": deliveryID,
 		"event":      baseEvent,
 		"eventType":  eventType,
@@ -114,7 +117,7 @@ func (githubProvider) Parse(headers http.Header, rawBody []byte, now time.Time) 
 	}
 
 	return NormalizedEvent{
-		EventID:    deliveryID,
+		EventID:    eventID,
 		EventType:  eventType,
 		OccurredAt: receivedAt,
 		Payload:    payload,

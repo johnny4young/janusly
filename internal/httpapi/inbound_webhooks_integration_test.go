@@ -177,4 +177,92 @@ func TestInboundWebhookGitHubAndGenericHMACIntegration(t *testing.T) {
 	if st != http.StatusOK || genResp["ok"] != true || genResp["runId"] == nil {
 		t.Fatalf("expected generic_hmac 200 run start, got %d %v", st, genResp)
 	}
+
+	// 7. Replays with fresh unsigned identity headers dedupe to the first run.
+	st, ghReplay := postRawWebhook(t, ghCallback, prBody, map[string]string{
+		"X-GitHub-Delivery":   "deliv-forged-" + suffix,
+		"X-GitHub-Event":      "pull_request",
+		"X-Hub-Signature-256": signInboundSHA256(ghSecret, prBody),
+	})
+	if st != http.StatusOK || ghReplay["duplicate"] != true || ghReplay["runId"] != runID {
+		t.Fatalf("github replay with a new delivery id must dedupe, got %d %v", st, ghReplay)
+	}
+	st, genReplay := postRawWebhook(t, genericCallback, genericBody, map[string]string{
+		"X-Janusly-Signature": signInboundJanusly(genericSecret, genericBody, time.Now().UTC().Unix()),
+		"X-Event-Id":          "evt-forged-" + suffix,
+		"X-Event-Type":        "invoice.refunded",
+	})
+	if st != http.StatusOK || genReplay["duplicate"] != true || genReplay["runId"] != genResp["runId"] {
+		t.Fatalf("generic replay with a new X-Event-Id must dedupe, got %d %v", st, genReplay)
+	}
+
+	// 8. A missing signature header is refused before any lookup.
+	if st, _ := postRawWebhook(t, h.server.URL+"/webhooks/inbound/github/wf-missing-"+suffix+"/on_github", prBody, map[string]string{
+		"X-GitHub-Event": "pull_request",
+	}); st != http.StatusForbidden {
+		t.Fatalf("expected 403 for a missing signature header, got %d", st)
+	}
+}
+
+// allowedEvents is evaluated on the version that serves the delivery, so a
+// canary's narrower filter cannot drop events assigned to the baseline.
+func TestInboundWebhookAllowedEventsFollowAssignedVersion(t *testing.T) {
+	h := newAPIHarness(t)
+	secretstore.ResetForTests()
+	t.Cleanup(secretstore.ResetForTests)
+	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
+		base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	secret := "rollout-hmac-secret-" + suffix
+	if res := h.call("POST", "/credentials", map[string]any{
+		"name": "rollout-hook-secret", "kind": "webhook_secret", "secretValue": secret,
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("create webhook_secret failed: %d %+v", res.status, res.body)
+	}
+	wfID := "wf-gen-roll-" + suffix
+	save := func(allowed string) string {
+		res := h.call("POST", "/workflows/save", map[string]any{
+			"id": wfID, "name": "Rollout hook", "dslVersion": "1.0",
+			"nodes": []any{map[string]any{
+				"id": "on_hook", "type": "webhook_received",
+				"config": map[string]any{
+					"provider": "generic_hmac", "webhookCredential": "rollout-hook-secret",
+					"allowedEvents": []string{allowed},
+				},
+			}},
+			"edges": []any{},
+		}, "")
+		if res.status != http.StatusOK {
+			t.Fatalf("save workflow: %d %+v", res.status, res.body)
+		}
+		return res.body["versionId"].(string)
+	}
+	baseline := save("order.created")
+	canary := save("order.refunded")
+	if res := h.call("POST", "/workflows/"+wfID+"/rollout", map[string]any{
+		"baselineVersionId": baseline, "canaryVersionId": canary,
+		"trafficPercent": 50, "minimumSampleSize": 100, "minimumSuccessRatePercent": 1,
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("rollout: %d %+v", res.status, res.body)
+	}
+
+	callback := h.server.URL + "/webhooks/inbound/generic_hmac/" + wfID + "/on_hook"
+	started, ignored := 0, 0
+	for i := range 30 {
+		body := fmt.Sprintf(`{"id":"evt-%s-%d","type":"order.created"}`, suffix, i)
+		st, resp := postRawWebhook(t, callback, body, map[string]string{
+			"X-Janusly-Signature": signInboundJanusly(secret, body, time.Now().UTC().Unix()),
+		})
+		switch {
+		case st == http.StatusOK && resp["runId"] != nil:
+			started++
+		case st == http.StatusOK && resp["ignored"] == true:
+			ignored++
+		default:
+			t.Fatalf("delivery %d: unexpected %d %v", i, st, resp)
+		}
+	}
+	if started == 0 || ignored == 0 {
+		t.Fatalf("baseline deliveries must start runs and canary ones be ignored: started=%d ignored=%d", started, ignored)
+	}
 }

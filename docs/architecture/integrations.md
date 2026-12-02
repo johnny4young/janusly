@@ -191,3 +191,22 @@ logical credential binding; optional `allowedEvents` filters match exact event
 types or base prefixes while returning `200 {"ok":true,"ignored":true}` for
 non-matching or default-ignored events (such as GitHub `ping`); and only
 bounded, non-secret projections enter `trigger_events`.
+
+Event identity and type come only from signed material, so a captured request
+replayed with fresh headers dedupes to the first delivery:
+
+- `github`: the body must carry `X-Hub-Signature-256: sha256=<hex>` (HMAC of
+  the raw body). The event id is the SHA-256 of that body; `X-GitHub-Delivery`
+  is kept as informational `deliveryId`. Known events (`push`, `pull_request`,
+  `issues`, `issue_comment`, `release`, ...) must carry their body object, so
+  an unsigned `X-GitHub-Event` cannot relabel a body.
+- `generic_hmac`: send `X-Janusly-Signature: t=<unix>,v1=<hex>` where `v1` is
+  the HMAC-SHA256 of `<t>.<raw body>` (300 s tolerance), or the untimed
+  `X-Signature-256: sha256=<hex>` over the raw body. The event id is the body's
+  top-level `id` (string or number) or, without one, a hash of `t` and the
+  body; the event type is the body's top-level `type` (default `webhook`).
+  `X-Event-Id` and `X-Event-Type` headers are ignored.
+
+A request without a well-formed signature header is refused with `403` before
+any database lookup. `allowedEvents` is evaluated on the version that serves
+the delivery, so during a rollout each variant applies its own filter.

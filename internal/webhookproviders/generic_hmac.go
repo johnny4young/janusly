@@ -1,8 +1,6 @@
 package webhookproviders
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,21 +26,24 @@ func (genericHMACProvider) Name() string                 { return "generic_hmac"
 func (genericHMACProvider) CredentialKind() string       { return "webhook_secret" }
 func (genericHMACProvider) IgnoredByDefault(string) bool { return false }
 
-func (genericHMACProvider) RoutingEventID(headers http.Header, rawBody []byte) string {
-	for _, key := range []string{"X-Event-Id", "X-Webhook-Id"} {
-		id, present, ok := singleHeader(headers, key)
-		if present {
-			if !ok || !isSafeToken(id, 300) {
-				return ""
-			}
-			return id
+func (genericHMACProvider) Precheck(headers http.Header) error {
+	if januslySig, present, ok := singleHeader(headers, "X-Janusly-Signature"); present {
+		if !ok || januslySig == "" {
+			return ErrInvalidSignature
 		}
+		if ts, candidates := webhooksig.ParseHeader(januslySig, "t", "v1"); ts == "" || len(candidates) == 0 {
+			return ErrInvalidSignature
+		}
+		return nil
 	}
-	if len(rawBody) == 0 {
-		return ""
-	}
-	sum := sha256.Sum256(rawBody)
-	return "sha256:" + hex.EncodeToString(sum[:])
+	return precheckSHA256Header(headers, "X-Signature-256")
+}
+
+// RoutingEventID mirrors Parse. Only the body and the signed timestamp
+// identify an event: X-Event-Id and X-Event-Type are not signed.
+func (genericHMACProvider) RoutingEventID(headers http.Header, rawBody []byte) string {
+	id, _ := genericSignedIdentity(headers, rawBody)
+	return id
 }
 
 func (genericHMACProvider) Verify(headers http.Header, rawBody []byte, secret string, now time.Time) error {
@@ -65,49 +66,55 @@ func (genericHMACProvider) Verify(headers http.Header, rawBody []byte, secret st
 		}
 		return nil
 	}
-	sigHeader, present, ok := singleHeader(headers, "X-Signature-256")
-	if !present || !ok {
-		return ErrInvalidSignature
+	return verifySHA256Header(headers, "X-Signature-256", rawBody, secret)
+}
+
+// genericSignedIdentity reads the event id and type from the signed body
+// ("id", "type"); without an id it hashes the signed timestamp and body, so a
+// replay inside the window dedupes and a resend outside it fails the check.
+func genericSignedIdentity(headers http.Header, rawBody []byte) (eventID, eventType string) {
+	if len(rawBody) == 0 {
+		return "", ""
 	}
-	candidate, ok := parseSingleSHA256Signature(sigHeader)
-	if !ok {
-		return ErrInvalidSignature
+	var envelope struct {
+		ID   json.RawMessage `json:"id"`
+		Type string          `json:"type"`
 	}
-	_, reason := webhooksig.Verify("", []string{candidate}, string(rawBody), secret, 0, webhooksig.Posture{
-		Compose: func(_, body string) string { return body },
-	})
-	if reason != "" {
-		return fmt.Errorf("%w: %s", ErrInvalidSignature, reason)
+	_ = json.Unmarshal(rawBody, &envelope)
+	eventType = "webhook"
+	if candidate := strings.TrimSpace(envelope.Type); isSafeToken(candidate, 120) {
+		eventType = candidate
 	}
-	return nil
+	if id := genericBodyID(envelope.ID); id != "" {
+		return "id:" + id, eventType
+	}
+	timestamp := ""
+	if januslySig, present, ok := singleHeader(headers, "X-Janusly-Signature"); present && ok {
+		timestamp, _ = webhooksig.ParseHeader(januslySig, "t", "v1")
+	}
+	return signedDigestID(timestamp, string(rawBody)), eventType
+}
+
+func genericBodyID(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		var number json.Number
+		if json.Unmarshal(raw, &number) != nil {
+			return ""
+		}
+		text = number.String()
+	}
+	text = strings.TrimSpace(text)
+	if !isSafeToken(text, 300) {
+		return ""
+	}
+	return text
 }
 
 func (genericHMACProvider) Parse(headers http.Header, rawBody []byte, now time.Time) (NormalizedEvent, error) {
-	eventID := ""
-	for _, key := range []string{"X-Event-Id", "X-Webhook-Id"} {
-		id, present, ok := singleHeader(headers, key)
-		if !present {
-			continue
-		}
-		if !ok || !isSafeToken(id, 300) {
-			return NormalizedEvent{}, fmt.Errorf("%w: invalid %s", ErrInvalidPayload, key)
-		}
-		eventID = id
-		break
-	}
+	eventID, eventType := genericSignedIdentity(headers, rawBody)
 	if eventID == "" {
-		if len(rawBody) == 0 {
-			return NormalizedEvent{}, fmt.Errorf("%w: missing event id", ErrInvalidPayload)
-		}
-		sum := sha256.Sum256(rawBody)
-		eventID = "sha256:" + hex.EncodeToString(sum[:])
-	}
-	eventType := "webhook"
-	if rawType, present, ok := singleHeader(headers, "X-Event-Type"); present {
-		if !ok || !isSafeToken(rawType, 120) {
-			return NormalizedEvent{}, fmt.Errorf("%w: invalid X-Event-Type", ErrInvalidPayload)
-		}
-		eventType = rawType
+		return NormalizedEvent{}, fmt.Errorf("%w: missing event id", ErrInvalidPayload)
 	}
 
 	var decoded map[string]any
