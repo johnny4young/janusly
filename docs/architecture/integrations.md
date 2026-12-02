@@ -50,6 +50,19 @@ Mail, object storage, Slack, GitHub, PagerDuty, webhooks, and external runtime
 projections preserve idempotency and audit boundaries. Validation replay skips
 write effects.
 
+`email.send` supports Resend, SendGrid, Cloudflare Email Service
+(`https://api.cloudflare.com/client/v4/accounts/{accountId}/email/sending/send`),
+and the explicit local simulator. Provider tokens resolve tenant-scoped from the
+credential vault (`email.credential` or step `credential` of kind
+`resend_api_key`, `sendgrid_api_key`, or `cloudflare_email_token`), falling back
+to operator environment variables only when no vault credential is named.
+
+GitHub built-in tools share the `github_token` credential kind, the `github`
+per-org rate limit, and pinned `api.github.com` egress: read-side
+`github.list_pull_requests`, `github.get_pull_request`, `github.list_issues`,
+and `github.list_commits`, plus write-side `github.create_issue`,
+`github.create_comment`, and `github.add_labels`.
+
 PagerDuty uses a signed V3 trigger and one fixed assurance ladder: read the
 authoritative incident, capture current action time, evaluate assignment plus
 service/urgency/time policy, then conditionally acknowledge and snooze, re-read

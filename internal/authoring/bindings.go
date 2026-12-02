@@ -470,7 +470,7 @@ func credentialKindForTool(name string) string {
 	switch {
 	case name == "slack.post":
 		return "slack_webhook"
-	case name == "github.create_issue":
+	case strings.HasPrefix(name, "github."):
 		return "github_token"
 	case name == "webhook.send":
 		return "webhook_secret"

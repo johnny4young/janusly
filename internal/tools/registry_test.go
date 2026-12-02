@@ -148,7 +148,7 @@ func TestRegistryValidationAndCatalog(t *testing.T) {
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog) != 27 {
+	if len(catalog) != 33 {
 		t.Fatalf("catalog size: %d", len(catalog))
 	}
 	first := catalog[0]

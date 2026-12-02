@@ -107,7 +107,7 @@ func validateTrimmedIdentifier(input map[string]any, field string, maxRunes int,
 	return nil
 }
 
-func validateStringList(input map[string]any, field string, maximum, maxRunes int, options InputValidationOptions) error {
+func validateStringList(input map[string]any, field string, maximum int, options InputValidationOptions) error {
 	raw, present := input[field]
 	if !present || isDeferredWholeTemplate(raw, options) {
 		return nil
@@ -119,8 +119,8 @@ func validateStringList(input map[string]any, field string, maximum, maxRunes in
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
 		value, ok := item.(string)
-		if !ok || value == "" || value != strings.TrimSpace(value) || utf8.RuneCountInString(value) > maxRunes {
-			return fmt.Errorf("%s entries must be trimmed 1..%d character strings", field, maxRunes)
+		if !ok || value == "" || value != strings.TrimSpace(value) || utf8.RuneCountInString(value) > githubListEntryMaxRunes {
+			return fmt.Errorf("%s entries must be trimmed 1..%d character strings", field, githubListEntryMaxRunes)
 		}
 		canonical := strings.ToLower(value)
 		if seen[canonical] {
@@ -213,10 +213,10 @@ func validateGitHubIssueInput(input map[string]any, options InputValidationOptio
 			return fmt.Errorf("body exceeds %d bytes", githubBodyMaxBytes)
 		}
 	}
-	if err := validateStringList(input, "labels", 50, githubListEntryMaxRunes, options); err != nil {
+	if err := validateStringList(input, "labels", 50, options); err != nil {
 		return err
 	}
-	return validateStringList(input, "assignees", 10, githubListEntryMaxRunes, options)
+	return validateStringList(input, "assignees", 10, options)
 }
 
 func validateWebhookInput(input map[string]any, options InputValidationOptions) error {
@@ -286,6 +286,12 @@ func SignWebhookPayload(secret, body string, unixSeconds int64) string {
 var integrationToolNames = map[string]bool{
 	"webhook.send":                   true,
 	"github.create_issue":            true,
+	"github.list_pull_requests":      true,
+	"github.get_pull_request":        true,
+	"github.list_issues":             true,
+	"github.list_commits":            true,
+	"github.create_comment":          true,
+	"github.add_labels":              true,
 	"slack.post":                     true,
 	"email.send":                     true,
 	"pdf.generate":                   true,
@@ -309,7 +315,7 @@ func integrationTools() []Definition {
 		// unit tests) — the envelope contract still holds: never throw.
 		return map[string]any{"ok": false, "error": "integration tools require run context", "latencyMs": 0}, nil
 	}
-	return []Definition{
+	return append([]Definition{
 		{
 			Name:        "slack.post",
 			Description: "Send a message to a Slack channel via a stored Incoming Webhook URL.",
@@ -368,7 +374,7 @@ func integrationTools() []Definition {
 			WriteSide: true,
 			Execute:   unavailable,
 		},
-	}
+	}, githubExtraTools(unavailable)...)
 }
 
 func envelopeError(message string, latencyMs int) map[string]any {
@@ -428,6 +434,9 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		return executeDbTool(ctx, name, input, deps)
 	case "github.create_issue":
 		return executeGitHubCreateIssue(ctx, input, deps, latency, record)
+	case "github.list_pull_requests", "github.get_pull_request", "github.list_issues",
+		"github.list_commits", "github.create_comment", "github.add_labels":
+		return executeGitHubTool(ctx, name, input, deps)
 	case "slack.post":
 		return executeSlackPost(ctx, input, deps, latency, record)
 	case "webhook.send":
