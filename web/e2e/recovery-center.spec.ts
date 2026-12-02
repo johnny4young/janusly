@@ -116,6 +116,11 @@ async function prepareToolApproval(page: Page, request: APIRequestContext): Prom
   const as = (user: string) => ({ 'Content-Type': 'application/json', 'x-org-id': orgId, 'x-user-id': user })
   const policy = await request.post(`${API_URL}/org/tool-approval-policy`, { headers: as('dev-user'), data: { tool: 'slack.post', required: true } })
   expect(policy.ok(), await policy.text()).toBe(true)
+  const dualControl = await request.post(`${API_URL}/org/config`, {
+    headers: as('dev-user'),
+    data: { key: 'approvals.requireSecondPerson', value: true },
+  })
+  expect(dualControl.ok(), await dualControl.text()).toBe(true)
   const workflow = {
     id: `home-refund-${orgId}`, name: 'Customer refunds',
     nodes: [{ id: 'refund', type: 'tool', label: 'Refund $49.00', config: { tool: 'slack.post', input: { credential: 'missing', text: 'Refund 49.00' } } }],
