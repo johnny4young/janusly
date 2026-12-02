@@ -218,6 +218,20 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("database schema is outdated: index workflow_drafts_origin_session_idx must be unique and valid; reset the database and rerun migrate")
 	}
 
+	// The approval policy is enforced in the decision query; an older baseline's
+	// CHECK would still refuse every self-approval the policy allows.
+	var selfApprovalBlocked bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'public.tool_approval_requests'::regclass AND conname = 'tool_approval_requests_self_check'
+		)`).Scan(&selfApprovalBlocked); err != nil {
+		return fmt.Errorf("inspect tool approval constraints: %w", err)
+	}
+	if selfApprovalBlocked {
+		return fmt.Errorf("database schema is outdated: constraint tool_approval_requests_self_check must not exist; reset the database and rerun migrate")
+	}
+
 	var obsoleteSchema bool
 	if err := db.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'drizzle')`).Scan(&obsoleteSchema); err != nil {

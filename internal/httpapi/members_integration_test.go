@@ -11,8 +11,31 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// A mailer that cannot deliver never fails the invitation; the link stays shareable.
+func TestInviteEmailFailureKeepsInvitation(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	t.Setenv("RESEND_API_KEY", "")
+	t.Setenv("JANUSLY_WEB_BASE_URL", "https://app.example.com")
+
+	noMailer := h.call("POST", "/members/invite", map[string]any{"email": "noop@x.com", "role": "viewer"}, "")
+	if noMailer.status != 200 || noMailer.body["emailSent"] != false {
+		t.Fatalf("no mailer: %d %+v", noMailer.status, noMailer.body)
+	}
+
+	if _, err := pool.Exec(t.Context(), `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'email.provider', '"resend"', 'email', 'test', 'string')`, uuid.NewString(), h.org); err != nil {
+		t.Fatal(err)
+	}
+	undeliverable := h.call("POST", "/members/invite", map[string]any{"email": "fail@x.com", "role": "viewer"}, "")
+	if undeliverable.status != 200 || undeliverable.body["status"] != "pending" || undeliverable.body["emailSent"] != false {
+		t.Fatalf("undeliverable mailer must keep the invite: %d %+v", undeliverable.status, undeliverable.body)
+	}
+}
 
 // The member lifecycle with its guards: invite ladder, role change with
 // the self-modification block, and the no-cascade removal.

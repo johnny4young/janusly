@@ -147,6 +147,20 @@ func TestRunMapWriteLease(t *testing.T) {
 			t.Fatalf("%s write lease: %s, want %s", id, lease(got, id), want)
 		}
 	}
+	// With member rows the count is live: a member added and a policy
+	// switched after the request change who may decide.
+	for _, user := range []string{"someone", "other-" + suffix} {
+		exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'editor')`, "m-"+user+"-"+suffix, h.org, user)
+	}
+	deciders := func() any { return nodes()["refund"]["writeLease"].(map[string]any)["deciders"] }
+	if got := deciders(); got != float64(2) {
+		t.Fatalf("live deciders: %v, want 2", got)
+	}
+	exec(`INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1 || '-2p', $1, 'approvals.requireSecondPerson', 'true', 'integrations', 'test', 'boolean')`, h.org)
+	if got := deciders(); got != float64(1) {
+		t.Fatalf("live deciders under second-person approvals: %v, want 1", got)
+	}
 	exec(`INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, actor) VALUES
 		($1 || '-e6', $1, $2, 'triage', 'agent.write.attempted', '{}', 'agent-step:triage')`, runID, h.org)
 	if got := lease(nodes(), "triage"); got != `{"asksPerson":false,"attemptsAllowed":1,"attemptsLeft":0,"attemptsUsed":1,"deciders":null,"waitingForPerson":false}` {

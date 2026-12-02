@@ -40,7 +40,7 @@ const map: RunMap = {
     mapNode('refund', 'tool', waitingLease(3)),
   ],
   lanes: [{ nodeId: 'triage', kind: 'agent', truncated: false, steps: [{ type: 'agent.started', at: at(2), name: 'triage-agent' }] }],
-  sessions: [],
+  sessions: [], requireSecondPerson: false,
   totals: { costUsd: 0, tokens: 0 },
 }
 

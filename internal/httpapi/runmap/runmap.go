@@ -17,6 +17,7 @@ import (
 	"github.com/johnny4young/janusly/internal/actornames"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/orgconfig"
@@ -130,11 +131,28 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if err != nil {
 		return internalError()
 	}
+	approvalSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
+	if err != nil {
+		approvalSecondPerson = true
+	}
 	requesters := map[string][]string{}
 	deciders := map[string]pgtype.Int4{}
+	var members []store.ListOrgMembersRow
+	membersKnown := false
+	if len(pending) > 0 {
+		if members, membersKnown, err = engine.ToolApprovalDeciders(ctx, q, rc.OrgID); err != nil {
+			membersKnown = false
+		}
+	}
 	for _, row := range pending {
 		requesters[row.NodeID] = append([]string{}, row.RequesterIds...)
+		// Count against today's members and policy; the stored count is the
+		// request-time snapshot, kept only when the live read is unavailable.
 		deciders[row.NodeID] = row.EligibleApprovers
+		if membersKnown {
+			eligible := engine.ExcludeRequesters(members, row.RequesterIds, approvalSecondPerson)
+			deciders[row.NodeID] = pgtype.Int4{Int32: int32(len(eligible)), Valid: true}
+		}
 	}
 	attempts := map[string]int32{}
 	var policy map[string]bool
@@ -149,10 +167,6 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 		for _, row := range spent {
 			attempts[row.NodeID] = row.Attempts
 		}
-	}
-	approvalSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
-	if err != nil {
-		approvalSecondPerson = true
 	}
 	now := s.now()
 	views := make([]map[string]any, 0, len(nodes))
@@ -204,6 +218,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"triggerKind": optionalString(origin.TriggerKind), "version": version,
 		},
 		"nodes": views, "lanes": lanes, "totals": totals, "sessions": sessions,
+		"requireSecondPerson": approvalSecondPerson,
 	})
 }
 

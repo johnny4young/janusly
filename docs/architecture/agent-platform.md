@@ -176,7 +176,10 @@ teams; no env fallback) controls whether the requester or agent creator is
 excluded from deciding. When `true`, nobody who caused the call or owns the
 agent that prepared/validated a recovery fix can approve it. Regardless of the
 setting, approval decisions always require a human-authenticated session
-(`IsPersonMode`) and record `selfApproved` in the audit trail.
+(`IsPersonMode`) and record `selfApproved` in the audit trail. The policy is
+read when a decision is made: turning it on does not revoke approvals already
+granted, and a pending request keeps the approver count it was created with
+until its detail is read again.
 
 ### Isolation tests
 

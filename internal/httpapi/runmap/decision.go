@@ -49,9 +49,10 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	if status == "pending" && !s.now().Before(row.ExpiresAt) {
 		status = "expired"
 	}
+	// An unreadable policy fails closed, as the run map and the inbox do.
 	requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
 	if err != nil {
-		return internalError()
+		requireSecondPerson = true
 	}
 	permissions, decider := s.grant(r, rc)
 	live := status == "pending" && row.ConsumedAt == nil && row.Waiting && row.RunStatus == "running" && !row.Replay

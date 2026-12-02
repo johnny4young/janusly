@@ -33,6 +33,9 @@ type providerCall struct {
 	receipt func(statusCode int, body string, startedAt time.Time) (result map[string]any, message string)
 	// failure names a transport error or non-2xx status for the operator.
 	failure func(statusCode int, transportError string) string
+	// rejected optionally names a non-2xx answer from its body; an empty
+	// message falls back to failure.
+	rejected func(statusCode int, body string) string
 }
 
 func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[string]any {
@@ -77,6 +80,11 @@ func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[st
 		return fail(0, message)
 	}
 	statusCode, responseBody, transportError := deps.Fetch(ctx, method, target, headers, body, c.responseMaxBytes)
+	if transportError == "" && (statusCode < 200 || statusCode >= 300) && c.rejected != nil {
+		if message := c.rejected(statusCode, responseBody); message != "" {
+			return fail(statusCode, message)
+		}
+	}
 	if transportError != "" || statusCode < 200 || statusCode >= 300 {
 		return fail(statusCode, c.failure(statusCode, transportError))
 	}

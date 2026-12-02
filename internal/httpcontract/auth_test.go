@@ -1,6 +1,9 @@
 package httpcontract
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestResolveNodeConfigAuthAndHostAllowlist(t *testing.T) {
 	cfg, err := ResolveNodeConfig(map[string]any{
@@ -55,5 +58,35 @@ func TestResolveNodeConfigAuthAndHostAllowlist(t *testing.T) {
 	}, false)
 	if err != nil || apiKeyCfg.Auth.HeaderName != "X-API-Key" {
 		t.Fatalf("valid api_key_header failed: %v %+v", err, apiKeyCfg.Auth)
+	}
+}
+
+func TestResolveNodeConfigAuthRejectsUnsafeBindings(t *testing.T) {
+	auth := func(credential string, hosts ...any) map[string]any {
+		return map[string]any{"url": "https://api.example.com", "auth": map[string]any{
+			"type": "bearer", "credential": credential, "allowedHosts": hosts,
+		}}
+	}
+	for name, cfg := range map[string]map[string]any{
+		"templated credential":   auth("{{input.credential}}"),
+		"public suffix wildcard": auth("cred", "*.co.uk"),
+		"private suffix":         auth("cred", "*.github.io"),
+		"numeric wildcard":       auth("cred", "*.2.3.4"),
+		"name over vault limit":  auth(strings.Repeat("c", MaxCredentialNameBytes+1)),
+	} {
+		for _, allowTemplates := range []bool{false, true} {
+			if _, err := ResolveNodeConfig(cfg, allowTemplates); err == nil {
+				t.Errorf("%s (templates=%v) must be rejected", name, allowTemplates)
+			}
+		}
+	}
+	for name, cfg := range map[string]map[string]any{
+		"registrable wildcard":  auth("cred", "*.example.co.uk"),
+		"name at vault limit":   auth(strings.Repeat("c", MaxCredentialNameBytes)),
+		"github pages own site": auth("cred", "*.acme.github.io"),
+	} {
+		if _, err := ResolveNodeConfig(cfg, false); err != nil {
+			t.Errorf("%s must be accepted: %v", name, err)
+		}
 	}
 }

@@ -69,6 +69,10 @@ type triggerIngestRequest struct {
 	// deployment state never redirects an event to a version that cannot
 	// serve it.
 	matchNode func(wf *domain.Workflow, noMatch opResult) (string, opResult)
+	// acceptEvent, when set, filters a first delivery against the snapshot
+	// that will serve it (the rollout-assigned one when a rollout is live);
+	// a non-zero result answers the delivery without persisting it.
+	acceptEvent func(effective *domain.Workflow, nodeID string) opResult
 }
 
 func (s *V1Server) ingestWebhook(w http.ResponseWriter, r *http.Request, rc v1Request) {
@@ -330,6 +334,11 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 			rolloutVariant = pgtype.Text{String: assignment.Variant, Valid: true}
 		} else if assignmentErr != nil {
 			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+		if in.acceptEvent != nil {
+			if filtered := in.acceptEvent(wf, nodeID); filtered.status != 0 {
+				return filtered
+			}
 		}
 
 		payloadJSON, marshalErr := json.Marshal(map[string]any{"event": eventPayload})

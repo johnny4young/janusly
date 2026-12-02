@@ -13,8 +13,16 @@ import (
 
 const (
 	githubResponseMaxBytes = 1 << 20
-	githubTextPreviewRunes = 4096
-	githubMaxNumber        = 1_000_000_000
+	// A 100-item pull request page embeds two repository objects per item
+	// and runs past 2 MiB on large repositories.
+	githubListResponseMaxBytes = 8 << 20
+	githubTextPreviewRunes     = 4096
+	githubMaxNumber            = 1_000_000_000
+	githubDefaultPerPage       = 30
+	githubMaxPerPage           = 100
+	githubMaxPage              = 1000
+	githubBodyMaxRunes         = 65536 // GitHub rejects longer issue and comment bodies
+	githubErrorMessageMaxRunes = 200
 )
 
 var githubAllowedStates = map[string]bool{"open": true, "closed": true, "all": true}
@@ -141,18 +149,59 @@ func validateGitHubRepoTarget(input map[string]any, options InputValidationOptio
 	if err := validateTrimmedIdentifier(input, "credential", 120, options); err != nil {
 		return err
 	}
+	return validateGitHubOwnerRepo(input, options)
+}
+
+func validateGitHubOwnerRepo(input map[string]any, options InputValidationOptions) error {
 	for _, field := range []string{"owner", "repo"} {
 		if err := validateTrimmedIdentifier(input, field, githubOwnerRepoMaxRunes, options); err != nil {
 			return err
 		}
 		if raw, present := input[field]; present && !isDeferredWholeTemplate(raw, options) {
 			value, _ := raw.(string)
-			if !githubPathSegment.MatchString(value) || value == "." || value == ".." {
-				return fmt.Errorf("%s must be a safe GitHub repository path segment", field)
+			if !githubSafeSegment(value) {
+				return fmt.Errorf("%s must be a URL-safe GitHub path segment", field)
 			}
 		}
 	}
 	return nil
+}
+
+func githubSafeSegment(value string) bool {
+	return githubPathSegment.MatchString(value) && value != "." && value != ".."
+}
+
+func validateGitHubPaging(input map[string]any, options InputValidationOptions) error {
+	if err := validateGitHubPositiveIntField(input, "perPage", githubMaxPerPage, options); err != nil {
+		return err
+	}
+	return validateGitHubPositiveIntField(input, "page", githubMaxPage, options)
+}
+
+// githubPaging resolves the requested page window; inputs are validated
+// before execution, so out-of-range values only fall back to defaults.
+func githubPaging(input map[string]any) (perPage, page int64) {
+	perPage, page = githubDefaultPerPage, 1
+	if n, ok := boundedWholeNumber(input["perPage"], 1, githubMaxPerPage); ok {
+		perPage = n
+	}
+	if n, ok := boundedWholeNumber(input["page"], 1, githubMaxPage); ok {
+		page = n
+	}
+	return perPage, page
+}
+
+func githubPagingQuery(perPage, page int64) url.Values {
+	query := url.Values{}
+	query.Set("per_page", strconv.FormatInt(perPage, 10))
+	query.Set("page", strconv.FormatInt(page, 10))
+	return query
+}
+
+func setGitHubQueryString(query url.Values, input map[string]any, field string) {
+	if value, ok := input[field].(string); ok && value != "" {
+		query.Set(field, value)
+	}
 }
 
 func validateGitHubPositiveIntField(input map[string]any, field string, maxVal int64, options InputValidationOptions) error {
@@ -218,10 +267,7 @@ func validateGitHubListPRsInput(input map[string]any, options InputValidationOpt
 	if err := validateGitHubRefField(input, "head", options); err != nil {
 		return err
 	}
-	if err := validateGitHubPositiveIntField(input, "perPage", 100, options); err != nil {
-		return err
-	}
-	return validateGitHubPositiveIntField(input, "page", 1000, options)
+	return validateGitHubPaging(input, options)
 }
 
 func validateGitHubGetPRInput(input map[string]any, options InputValidationOptions) error {
@@ -245,7 +291,7 @@ func validateGitHubListIssuesInput(input map[string]any, options InputValidation
 				return fmt.Errorf("labels must be a non-empty comma-separated string or array of label names")
 			}
 		default:
-			if err := validateStringList(input, "labels", 50, options); err != nil {
+			if err := validateGitHubStringList(input, "labels", 50, options); err != nil {
 				return err
 			}
 		}
@@ -253,10 +299,7 @@ func validateGitHubListIssuesInput(input map[string]any, options InputValidation
 	if err := validateGitHubRFC3339Field(input, "since", options); err != nil {
 		return err
 	}
-	if err := validateGitHubPositiveIntField(input, "perPage", 100, options); err != nil {
-		return err
-	}
-	return validateGitHubPositiveIntField(input, "page", 1000, options)
+	return validateGitHubPaging(input, options)
 }
 
 func validateGitHubListCommitsInput(input map[string]any, options InputValidationOptions) error {
@@ -272,10 +315,7 @@ func validateGitHubListCommitsInput(input map[string]any, options InputValidatio
 	if err := validateGitHubRFC3339Field(input, "until", options); err != nil {
 		return err
 	}
-	if err := validateGitHubPositiveIntField(input, "perPage", 100, options); err != nil {
-		return err
-	}
-	return validateGitHubPositiveIntField(input, "page", 1000, options)
+	return validateGitHubPaging(input, options)
 }
 
 func validateGitHubCreateCommentInput(input map[string]any, options InputValidationOptions) error {
@@ -287,8 +327,8 @@ func validateGitHubCreateCommentInput(input map[string]any, options InputValidat
 	}
 	if raw, present := input["body"]; present && !isDeferredWholeTemplate(raw, options) {
 		body, ok := raw.(string)
-		if !ok || strings.TrimSpace(body) == "" || len(body) > githubBodyMaxBytes {
-			return fmt.Errorf("body must be a non-empty string of at most %d bytes", githubBodyMaxBytes)
+		if !ok || strings.TrimSpace(body) == "" || utf8.RuneCountInString(body) > githubBodyMaxRunes {
+			return fmt.Errorf("body must be a non-empty string of at most %d characters", githubBodyMaxRunes)
 		}
 	}
 	return nil
@@ -301,7 +341,7 @@ func validateGitHubAddLabelsInput(input map[string]any, options InputValidationO
 	if err := validateGitHubPositiveIntField(input, "issueNumber", githubMaxNumber, options); err != nil {
 		return err
 	}
-	if err := validateStringList(input, "labels", 50, options); err != nil {
+	if err := validateGitHubStringList(input, "labels", 50, options); err != nil {
 		return err
 	}
 	if raw, present := input["labels"]; present && !isDeferredWholeTemplate(raw, options) {
@@ -328,11 +368,31 @@ func githubHeaders(secret string, hasBody bool) map[string]string {
 	return headers
 }
 
-func githubFailureMessage(statusCode int, transportError string) string {
-	if transportError != "" {
-		return "network error calling github"
+// githubFailure names a transport error or a bare non-2xx status. An
+// oversized body is reported as such so a valid request is not blamed on
+// the network.
+func githubFailure(maxBytes int) func(int, string) string {
+	return func(statusCode int, transportError string) string {
+		switch {
+		case strings.Contains(transportError, "exceeds maxResponseBytes"):
+			return fmt.Sprintf("github response exceeded %d bytes", maxBytes)
+		case transportError != "":
+			return "network error calling github"
+		}
+		return fmt.Sprintf("github responded %d", statusCode)
 	}
-	return fmt.Sprintf("github responded %d", statusCode)
+}
+
+// githubRejection surfaces GitHub's own error message, which never echoes
+// the request's token.
+func githubRejection(statusCode int, body string) string {
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(body), &parsed) != nil || strings.TrimSpace(parsed.Message) == "" {
+		return ""
+	}
+	return fmt.Sprintf("github responded %d: %s", statusCode, truncateRunes(strings.TrimSpace(parsed.Message), githubErrorMessageMaxRunes))
 }
 
 func truncateRunes(text string, limit int) string {
@@ -376,8 +436,7 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 	credential, _ := input["credential"].(string)
 	owner, _ := input["owner"].(string)
 	repo, _ := input["repo"].(string)
-	if strings.TrimSpace(credential) == "" || !githubPathSegment.MatchString(owner) || owner == "." || owner == ".." ||
-		!githubPathSegment.MatchString(repo) || repo == "." || repo == ".." {
+	if strings.TrimSpace(credential) == "" || !githubSafeSegment(owner) || !githubSafeSegment(repo) {
 		return envelopeError(name+" requires valid credential, owner, and repo", 0)
 	}
 	call := providerCall{
@@ -387,116 +446,66 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 		rateLimitFamily:  "github",
 		rateLimitDefault: 60,
 		responseMaxBytes: githubResponseMaxBytes,
-		failure:          githubFailureMessage,
+		rejected:         githubRejection,
 	}
+	get := func(suffix string) func(string) (string, string, map[string]string, []byte, string) {
+		return func(secret string) (string, string, map[string]string, []byte, string) {
+			return "GET", githubRepoURL(owner, repo, suffix), githubHeaders(secret, false), nil, ""
+		}
+	}
+	post := func(suffix string, payload map[string]any) func(string) (string, string, map[string]string, []byte, string) {
+		return func(secret string) (string, string, map[string]string, []byte, string) {
+			body, err := json.Marshal(payload)
+			if err != nil {
+				return "", "", nil, nil, "failed to encode " + name + " payload"
+			}
+			return "POST", githubRepoURL(owner, repo, suffix), githubHeaders(secret, true), body, ""
+		}
+	}
+	perPage, page := githubPaging(input)
+	query := githubPagingQuery(perPage, page)
 
 	switch name {
 	case "github.list_pull_requests":
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			query := url.Values{}
-			state := "open"
-			if raw, ok := input["state"].(string); ok && raw != "" {
-				state = raw
-			}
-			query.Set("state", state)
-			perPage := int64(30)
-			if raw, ok := input["perPage"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 100); valid {
-					perPage = n
-				}
-			}
-			query.Set("per_page", strconv.FormatInt(perPage, 10))
-			if raw, ok := input["page"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 1000); valid {
-					query.Set("page", strconv.FormatInt(n, 10))
-				}
-			}
-			if base, ok := input["base"].(string); ok && base != "" {
-				query.Set("base", base)
-			}
-			if head, ok := input["head"].(string); ok && head != "" {
-				query.Set("head", head)
-			}
-			return "GET", githubRepoURL(owner, repo, "/pulls?"+query.Encode()), githubHeaders(secret, false), nil, ""
-		}
-		call.receipt = parseGitHubPRListReceipt
+		query.Set("state", githubState(input))
+		setGitHubQueryString(query, input, "base")
+		setGitHubQueryString(query, input, "head")
+		call.request = get("/pulls?" + query.Encode())
+		call.receipt = githubListReceipt(perPage, page, "pull request", parseGitHubPRItems)
+		call.responseMaxBytes = githubListResponseMaxBytes
 
 	case "github.get_pull_request":
 		pullNumber, ok := boundedWholeNumber(input["pullNumber"], 1, githubMaxNumber)
 		if !ok {
 			return envelopeError("github.get_pull_request requires a valid positive pullNumber", 0)
 		}
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			return "GET", githubRepoURL(owner, repo, "/pulls/"+strconv.FormatInt(pullNumber, 10)), githubHeaders(secret, false), nil, ""
-		}
+		call.request = get("/pulls/" + strconv.FormatInt(pullNumber, 10))
 		call.receipt = parseGitHubPRDetailReceipt
 
 	case "github.list_issues":
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			query := url.Values{}
-			state := "open"
-			if raw, ok := input["state"].(string); ok && raw != "" {
-				state = raw
+		query.Set("state", githubState(input))
+		switch labels := input["labels"].(type) {
+		case string:
+			if trimmed := strings.TrimSpace(labels); trimmed != "" {
+				query.Set("labels", trimmed)
 			}
-			query.Set("state", state)
-			perPage := int64(30)
-			if raw, ok := input["perPage"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 100); valid {
-					perPage = n
-				}
+		default:
+			if items := stringListFromAny(labels); len(items) > 0 {
+				query.Set("labels", strings.Join(items, ","))
 			}
-			query.Set("per_page", strconv.FormatInt(perPage, 10))
-			if raw, ok := input["page"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 1000); valid {
-					query.Set("page", strconv.FormatInt(n, 10))
-				}
-			}
-			if rawLabels, ok := input["labels"]; ok {
-				switch v := rawLabels.(type) {
-				case string:
-					if strings.TrimSpace(v) != "" {
-						query.Set("labels", strings.TrimSpace(v))
-					}
-				default:
-					if items := stringListFromAny(v); len(items) > 0 {
-						query.Set("labels", strings.Join(items, ","))
-					}
-				}
-			}
-			if since, ok := input["since"].(string); ok && since != "" {
-				query.Set("since", since)
-			}
-			return "GET", githubRepoURL(owner, repo, "/issues?"+query.Encode()), githubHeaders(secret, false), nil, ""
 		}
-		call.receipt = parseGitHubIssueListReceipt
+		setGitHubQueryString(query, input, "since")
+		call.request = get("/issues?" + query.Encode())
+		call.receipt = githubListReceipt(perPage, page, "issue", parseGitHubIssueItems)
+		call.responseMaxBytes = githubListResponseMaxBytes
 
 	case "github.list_commits":
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			query := url.Values{}
-			perPage := int64(30)
-			if raw, ok := input["perPage"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 100); valid {
-					perPage = n
-				}
-			}
-			query.Set("per_page", strconv.FormatInt(perPage, 10))
-			if raw, ok := input["page"]; ok {
-				if n, valid := boundedWholeNumber(raw, 1, 1000); valid {
-					query.Set("page", strconv.FormatInt(n, 10))
-				}
-			}
-			if sha, ok := input["sha"].(string); ok && sha != "" {
-				query.Set("sha", sha)
-			}
-			if since, ok := input["since"].(string); ok && since != "" {
-				query.Set("since", since)
-			}
-			if until, ok := input["until"].(string); ok && until != "" {
-				query.Set("until", until)
-			}
-			return "GET", githubRepoURL(owner, repo, "/commits?"+query.Encode()), githubHeaders(secret, false), nil, ""
-		}
-		call.receipt = parseGitHubCommitListReceipt
+		setGitHubQueryString(query, input, "sha")
+		setGitHubQueryString(query, input, "since")
+		setGitHubQueryString(query, input, "until")
+		call.request = get("/commits?" + query.Encode())
+		call.receipt = githubListReceipt(perPage, page, "commit", parseGitHubCommitItems)
+		call.responseMaxBytes = githubListResponseMaxBytes
 
 	case "github.create_comment":
 		issueNumber, ok := boundedWholeNumber(input["issueNumber"], 1, githubMaxNumber)
@@ -504,13 +513,7 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 		if !ok || !bodyOK || strings.TrimSpace(bodyText) == "" {
 			return envelopeError("github.create_comment requires a valid issueNumber and non-empty body", 0)
 		}
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			payload, err := json.Marshal(map[string]any{"body": bodyText})
-			if err != nil {
-				return "", "", nil, nil, "failed to encode comment payload"
-			}
-			return "POST", githubRepoURL(owner, repo, "/issues/"+strconv.FormatInt(issueNumber, 10)+"/comments"), githubHeaders(secret, true), payload, ""
-		}
+		call.request = post("/issues/"+strconv.FormatInt(issueNumber, 10)+"/comments", map[string]any{"body": bodyText})
 		call.receipt = parseGitHubCommentReceipt
 
 	case "github.add_labels":
@@ -519,20 +522,37 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 		if !ok || len(labels) == 0 {
 			return envelopeError("github.add_labels requires a valid issueNumber and at least one label", 0)
 		}
-		call.request = func(secret string) (string, string, map[string]string, []byte, string) {
-			payload, err := json.Marshal(map[string]any{"labels": labels})
-			if err != nil {
-				return "", "", nil, nil, "failed to encode labels payload"
-			}
-			return "POST", githubRepoURL(owner, repo, "/issues/"+strconv.FormatInt(issueNumber, 10)+"/labels"), githubHeaders(secret, true), payload, ""
-		}
+		call.request = post("/issues/"+strconv.FormatInt(issueNumber, 10)+"/labels", map[string]any{"labels": labels})
 		call.receipt = parseGitHubLabelsReceipt
 
 	default:
 		return envelopeError("unsupported github tool: "+name, 0)
 	}
-
+	call.failure = githubFailure(call.responseMaxBytes)
 	return call.execute(ctx, deps)
+}
+
+func githubState(input map[string]any) string {
+	if state, ok := input["state"].(string); ok && state != "" {
+		return state
+	}
+	return "open"
+}
+
+// githubListReceipt reports the page window with each list. scanned counts
+// the raw items GitHub returned, so a page whose items were all filtered out
+// still signals hasMore.
+func githubListReceipt(perPage, page int64, noun string, project func(string) ([]map[string]any, int, bool)) func(int, string, time.Time) (map[string]any, string) {
+	return func(_ int, body string, _ time.Time) (map[string]any, string) {
+		items, scanned, ok := project(body)
+		if !ok {
+			return nil, "github returned invalid " + noun + " list JSON"
+		}
+		return map[string]any{"result": map[string]any{
+			"count": len(items), "items": items, "page": page, "perPage": perPage,
+			"scanned": scanned, "hasMore": int64(scanned) == perPage,
+		}}, ""
+	}
 }
 
 type githubUserRef struct {
@@ -553,7 +573,7 @@ func extractLabelNames(labels []githubLabelRef) []string {
 	return out
 }
 
-func parseGitHubPRListReceipt(_ int, body string, _ time.Time) (map[string]any, string) {
+func parseGitHubPRItems(body string) ([]map[string]any, int, bool) {
 	var raw []struct {
 		Number    int              `json:"number"`
 		Title     string           `json:"title"`
@@ -572,7 +592,7 @@ func parseGitHubPRListReceipt(_ int, body string, _ time.Time) (map[string]any, 
 		} `json:"base"`
 	}
 	if err := json.Unmarshal([]byte(body), &raw); err != nil || raw == nil {
-		return nil, "github returned invalid pull request list JSON"
+		return nil, 0, false
 	}
 	items := make([]map[string]any, 0, len(raw))
 	for _, pr := range raw {
@@ -582,7 +602,7 @@ func parseGitHubPRListReceipt(_ int, body string, _ time.Time) (map[string]any, 
 			"head": pr.Head.Ref, "base": pr.Base.Ref, "createdAt": pr.CreatedAt, "updatedAt": pr.UpdatedAt,
 		})
 	}
-	return map[string]any{"result": map[string]any{"count": len(items), "items": items}}, ""
+	return items, len(raw), true
 }
 
 func parseGitHubPRDetailReceipt(_ int, body string, _ time.Time) (map[string]any, string) {
@@ -627,7 +647,7 @@ func parseGitHubPRDetailReceipt(_ int, body string, _ time.Time) (map[string]any
 	return map[string]any{"result": result}, ""
 }
 
-func parseGitHubIssueListReceipt(_ int, body string, _ time.Time) (map[string]any, string) {
+func parseGitHubIssueItems(body string) ([]map[string]any, int, bool) {
 	var raw []struct {
 		Number      int              `json:"number"`
 		Title       string           `json:"title"`
@@ -642,7 +662,7 @@ func parseGitHubIssueListReceipt(_ int, body string, _ time.Time) (map[string]an
 		PullRequest any              `json:"pull_request"`
 	}
 	if err := json.Unmarshal([]byte(body), &raw); err != nil || raw == nil {
-		return nil, "github returned invalid issue list JSON"
+		return nil, 0, false
 	}
 	items := make([]map[string]any, 0, len(raw))
 	for _, issue := range raw {
@@ -658,10 +678,10 @@ func parseGitHubIssueListReceipt(_ int, body string, _ time.Time) (map[string]an
 			"createdAt": issue.CreatedAt, "updatedAt": issue.UpdatedAt,
 		})
 	}
-	return map[string]any{"result": map[string]any{"count": len(items), "items": items}}, ""
+	return items, len(raw), true
 }
 
-func parseGitHubCommitListReceipt(_ int, body string, _ time.Time) (map[string]any, string) {
+func parseGitHubCommitItems(body string) ([]map[string]any, int, bool) {
 	var raw []struct {
 		SHA     string        `json:"sha"`
 		HTMLURL string        `json:"html_url"`
@@ -675,7 +695,7 @@ func parseGitHubCommitListReceipt(_ int, body string, _ time.Time) (map[string]a
 		} `json:"commit"`
 	}
 	if err := json.Unmarshal([]byte(body), &raw); err != nil || raw == nil {
-		return nil, "github returned invalid commit list JSON"
+		return nil, 0, false
 	}
 	items := make([]map[string]any, 0, len(raw))
 	for _, c := range raw {
@@ -690,7 +710,7 @@ func parseGitHubCommitListReceipt(_ int, body string, _ time.Time) (map[string]a
 			"date": c.Commit.Author.Date, "url": c.HTMLURL,
 		})
 	}
-	return map[string]any{"result": map[string]any{"count": len(items), "items": items}}, ""
+	return items, len(raw), true
 }
 
 func parseGitHubCommentReceipt(_ int, body string, _ time.Time) (map[string]any, string) {

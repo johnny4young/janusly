@@ -106,8 +106,10 @@ impact attribution, and feedback.
   `detected -> contained` receipt and may accept a replacement output that
   resumes the same paused generation.
 - Approval is a human-authenticated UI/API action, never an MCP capability.
-  The person who created the agent client that produced the candidate or its
-  validation cannot approve it (`recovery_self_approval`); another member must.
+  With `approvals.requireSecondPerson` set to `true`, the person who created
+  the agent client that produced the candidate or its validation cannot
+  approve it (`recovery_self_approval`); another member must. With the default
+  `false` they can, and the audit records `selfApproved`.
   A fix the stdio operator prepared names no agent client, so no person is
   excluded. Its grant is bound to the organization, case, candidate, validation, and exact
   case revision for exactly 30 minutes; it is consumed once or revoked by the

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -233,4 +234,64 @@ func waitTemplateSecretRun(t *testing.T, pool *pgxpool.Pool, runID string) (stri
 	}
 	t.Fatalf("run %s never finished", runID)
 	return "", ""
+}
+
+// HTTP auth reports each resolution where credential health reads usage.
+func TestHTTPAuthRecordsCredentialUsage(t *testing.T) {
+	ctx, pool, eng, org := newTemplateSecretHarness(t)
+	insertTemplateCredentials(t, ctx, pool, org,
+		templateCredential{name: "api_token", kind: "http_credential", value: "usage-value-1234"},
+		templateCredential{name: "old_token", kind: "http_credential", value: "expired-value-1234", expired: true})
+	var seen atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen.Store(r.Header.Get("Authorization"))
+	}))
+	defer target.Close()
+
+	run := func(credential string) string {
+		wf := &domain.Workflow{
+			ID: "wf-http-auth-usage-" + credential, Name: "HTTP auth usage", DSLVersion: "1.0",
+			Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET", "auth": map[string]any{"type": "bearer", "credential": credential},
+			}}},
+			Edges: []domain.Edge{},
+		}
+		runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: wf})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		return runID
+	}
+	okRun, expiredRun := run("api_token"), run("old_token")
+	if status, failure := waitTemplateSecretRun(t, pool, okRun); status != "succeeded" {
+		t.Fatalf("authorized run: %s %s", status, failure)
+	}
+	if status, _ := waitTemplateSecretRun(t, pool, expiredRun); status != "failed" {
+		t.Fatalf("expired credential run: %s", status)
+	}
+	if got, _ := seen.Load().(string); got != "Bearer usage-value-1234" {
+		t.Fatalf("target saw %q", got)
+	}
+
+	rows, err := store.New(pool).ListCredentialUsageRows(ctx, store.ListCredentialUsageRowsParams{OrgID: org, CreatedAt: &time.Time{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, row := range rows {
+		name, _ := row.CredentialName.(string)
+		ok, _ := row.Ok.(bool)
+		message, _ := row.ErrorMessage.(string)
+		got[name] = fmt.Sprintf("%v %s", ok, message)
+	}
+	if got["api_token"] != "true " || got["old_token"] != "false credential expired: old_token" {
+		t.Fatalf("credential usage: %v", got)
+	}
+	var payloads string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(metadata::text, ' ') FROM usage_events WHERE org_id = $1 AND metric = 'http.auth'`, org).Scan(&payloads); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payloads, "usage-value-1234") || strings.Contains(payloads, "expired-value-1234") {
+		t.Fatalf("usage leaked a secret: %s", payloads)
+	}
 }

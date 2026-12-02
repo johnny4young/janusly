@@ -6,7 +6,8 @@
  * - A tool approval is decided on the parameters shown: the decision carries
  *   the digest of the read that rendered them.
  * - Who may decide comes from the server's read; until it answers, the run
- *   row's requesters keep the viewer from deciding their own request.
+ *   map's policy-aware "needs you" decides, and before that the run row's
+ *   requesters keep the viewer from deciding their own request.
  */
 
 import { memo, useId, type ReactNode } from 'react'
@@ -73,15 +74,19 @@ export const RunDecisionPanel = memo(function RunDecisionPanel({ runId, nodes, s
       data-testid="waiting-steps"
     >
       <h2 id={headingId} className="we-sr-only">{t('runDecision.title')}</h2>
-      {nodes.map(node => (
-        <DecisionBlock
-          key={node.nodeId}
-          node={node}
-          lease={snapshot?.map.nodes.find(entry => entry.nodeId === node.nodeId)?.writeLease ?? null}
-          shortcuts={shortcuts && nodes.length === 1}
-          {...rest}
-        />
-      ))}
+      {nodes.map(node => {
+        const mapNode = snapshot?.map.nodes.find(entry => entry.nodeId === node.nodeId)
+        return (
+          <DecisionBlock
+            key={node.nodeId}
+            node={node}
+            lease={mapNode?.writeLease ?? null}
+            needsYou={mapNode ? mapNode.needsYou : null}
+            shortcuts={shortcuts && nodes.length === 1}
+            {...rest}
+          />
+        )
+      })}
       <div className="we-run-decision__footer">
         {watchers.length > 0 && (
           <p className="we-run-decision__watchers" data-testid="run-decision-watchers">
@@ -108,13 +113,17 @@ export const RunDecisionPanel = memo(function RunDecisionPanel({ runId, nodes, s
 type BlockProps = Omit<RunDecisionPanelProps, 'runId' | 'nodes'> & {
   node: RunNode
   lease: WriteLease | null
+  /** The run map's policy-aware "needs you"; null until the map is read. */
+  needsYou: boolean | null
 }
 
-function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpenForm, shortcuts, stepTitle = String }: BlockProps) {
+function DecisionBlock({ node, lease, needsYou, userId, canStartRuns, onApproveNode, onOpenForm, shortcuts, stepTitle = String }: BlockProps) {
   const { t } = useT()
   const titleId = useId()
   const waiting = getRunWaitingInfo(node)
-  const request = getToolApprovalRequest(node)
+  const snapshot = getToolApprovalRequest(node)
+  // The run map counts deciders live; the wait metadata is the request-time count.
+  const request = snapshot && lease?.deciders != null ? { ...snapshot, eligibleApprovers: lease.deciders } : snapshot
   // Read again only when the request or who may decide it changes.
   const { read: detail } = useToolApprovalRead(request?.approvalId ?? null, `${request?.paramsDigest}:${request?.eligibleApprovers}`)
   const call = detail?.approval ?? request
@@ -149,6 +158,7 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
         waiting={waiting}
         request={request}
         detail={detail}
+        needsYou={needsYou}
         userId={userId}
         canStartRuns={canStartRuns}
         onApproveNode={onApproveNode}
@@ -169,14 +179,14 @@ function DecisionBlock({ node, lease, userId, canStartRuns, onApproveNode, onOpe
   )
 }
 
-type ActionsProps = Pick<BlockProps, 'node' | 'userId' | 'canStartRuns' | 'onApproveNode' | 'onOpenForm' | 'shortcuts'> & {
+type ActionsProps = Pick<BlockProps, 'node' | 'needsYou' | 'userId' | 'canStartRuns' | 'onApproveNode' | 'onOpenForm' | 'shortcuts'> & {
   waiting: RunWaitingInfo
   request: ToolApprovalRequest | null
   detail: ToolApprovalRead | null
   step: string
 }
 
-function Actions({ node, waiting, request, detail, userId, canStartRuns, onApproveNode, onOpenForm, step, shortcuts }: ActionsProps) {
+function Actions({ node, waiting, request, detail, needsYou, userId, canStartRuns, onApproveNode, onOpenForm, step, shortcuts }: ActionsProps) {
   const { t } = useT()
   const nodeId = node.nodeId
   if (request) {
@@ -185,7 +195,7 @@ function Actions({ node, waiting, request, detail, userId, canStartRuns, onAppro
       return <p className="we-run-decision__note" data-testid={`tool-approval-no-eligible-${nodeId}`}>{t('rightPanel.runs.toolApproval.noEligible')}</p>
     }
     const requested = Boolean(userId && request.requesterIds.includes(userId))
-    const canDecide = canStartRuns && (detail ? detail.canDecide : !requested)
+    const canDecide = canStartRuns && (detail ? detail.canDecide : needsYou ?? !requested)
     if (!canDecide) {
       const self = detail?.excluded.find(entry => entry.actor.id !== null && entry.actor.id === userId)
       if (!self && !requested) return null

@@ -132,3 +132,116 @@ func TestEmailSendCloudflareProvider(t *testing.T) {
 		t.Fatalf("empty credential input must fail closed: %+v", emptyCred)
 	}
 }
+
+func TestEmailSendSendGridUsesVaultCredential(t *testing.T) {
+	t.Setenv("SENDGRID_API_KEY", "env-fallback-must-not-be-used")
+	var gotURL, gotAuth, gatedKind string
+	var gotPayload map[string]any
+	deps := &IntegrationDeps{
+		Email: func() EmailSettings {
+			return EmailSettings{Provider: "sendgrid", From: "ops@example.com", Credential: "org-sendgrid"}
+		},
+		Gate: func(_ context.Context, _ string, kind, _ string, _ int) (string, string) {
+			gatedKind = kind
+			return "vault-sendgrid-secret", ""
+		},
+		Post: func(_ context.Context, target string, headers map[string]string, body []byte) (int, string, string) {
+			gotURL, gotAuth = target, headers["Authorization"]
+			_ = json.Unmarshal(body, &gotPayload)
+			return 202, "", ""
+		},
+	}
+	res := ExecuteIntegrationTool(context.Background(), "email.send", map[string]any{
+		"to": "alice@example.com", "subject": "Hello", "text": "Body",
+	}, deps)
+	if res["ok"] != true || res["provider"] != "sendgrid" {
+		t.Fatalf("vault sendgrid failed: %+v", res)
+	}
+	if gatedKind != "sendgrid_api_key" || gotURL != "https://api.sendgrid.com/v3/mail/send" || gotAuth != "Bearer vault-sendgrid-secret" {
+		t.Fatalf("unexpected sendgrid egress kind=%q url=%q auth=%q", gatedKind, gotURL, gotAuth)
+	}
+	if from, _ := gotPayload["from"].(map[string]any); from["email"] != "ops@example.com" {
+		t.Fatalf("unexpected sendgrid payload: %+v", gotPayload)
+	}
+}
+
+func TestEmailSendCloudflareAccountIDFollowsTokenOwner(t *testing.T) {
+	const operatorAccount = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	t.Setenv("JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN", "operator-cf-token")
+	var gotURL, gotAuth string
+	gated := false
+	deps := &IntegrationDeps{
+		Email: func() EmailSettings {
+			return EmailSettings{Provider: "cloudflare", From: "alerts@janusly.app", CloudflareAccountID: operatorAccount, CloudflareAccountIDFromEnv: true}
+		},
+		Gate: func(context.Context, string, string, string, int) (string, string) {
+			gated = true
+			return "tenant-cf-token", ""
+		},
+		Post: func(_ context.Context, target string, headers map[string]string, _ []byte) (int, string, string) {
+			gotURL, gotAuth = target, headers["Authorization"]
+			return 200, `{"success":true,"result":{"delivered":["bob@example.com"]}}`, ""
+		},
+	}
+
+	// The operator env token pairs with the operator account id.
+	res := ExecuteIntegrationTool(context.Background(), "email.send", map[string]any{
+		"to": "bob@example.com", "subject": "Hi", "text": "Body",
+	}, deps)
+	if res["ok"] != true || gated || gotAuth != "Bearer operator-cf-token" ||
+		gotURL != "https://api.cloudflare.com/client/v4/accounts/"+operatorAccount+"/email/sending/send" {
+		t.Fatalf("operator path: gated=%v url=%q auth=%q res=%+v", gated, gotURL, gotAuth, res)
+	}
+
+	// A tenant vault token never reaches the operator account.
+	gotURL = ""
+	vault := ExecuteIntegrationTool(context.Background(), "email.send", map[string]any{
+		"to": "bob@example.com", "subject": "Hi", "text": "Body", "credential": "tenant-cf",
+	}, deps)
+	if vault["ok"] != false || gated || gotURL != "" || !strings.Contains(vault["error"].(string), "email.cloudflareAccountId") {
+		t.Fatalf("vault token with operator account: gated=%v url=%q res=%+v", gated, gotURL, vault)
+	}
+}
+
+func TestEmailSendCloudflareReportsAPIErrors(t *testing.T) {
+	deps := &IntegrationDeps{
+		Email: func() EmailSettings {
+			return EmailSettings{Provider: "cloudflare", From: "alerts@janusly.app", Credential: "cf", CloudflareAccountID: "0123456789abcdef0123456789abcdef"}
+		},
+		Gate: func(context.Context, string, string, string, int) (string, string) { return "cf-token", "" },
+		Post: func(context.Context, string, map[string]string, []byte) (int, string, string) {
+			return 200, `{"success":false,"errors":[{"code":10000,"message":"sender domain not verified"}],"result":null}`, ""
+		},
+	}
+	res := ExecuteIntegrationTool(context.Background(), "email.send", map[string]any{
+		"to": "bob@example.com", "subject": "Hi", "text": "Body",
+	}, deps)
+	if res["ok"] != false || res["error"] != "Cloudflare Email Service error: sender domain not verified" {
+		t.Fatalf("expected cloudflare API error, got %+v", res)
+	}
+}
+
+func TestEmailSendRequiresVerifiedFromOutsideResend(t *testing.T) {
+	t.Setenv("JANUSLY_MAILER_FROM", "")
+	for _, provider := range []string{"sendgrid", "cloudflare"} {
+		t.Run(provider, func(t *testing.T) {
+			egressed := false
+			deps := &IntegrationDeps{
+				Email: func() EmailSettings {
+					return EmailSettings{Provider: provider, Credential: "c", CloudflareAccountID: "0123456789abcdef0123456789abcdef"}
+				},
+				Gate: func(context.Context, string, string, string, int) (string, string) { return "token", "" },
+				Post: func(context.Context, string, map[string]string, []byte) (int, string, string) {
+					egressed = true
+					return 200, "", ""
+				},
+			}
+			res := ExecuteIntegrationTool(context.Background(), "email.send", map[string]any{
+				"to": "bob@example.com", "subject": "Hi", "text": "Body",
+			}, deps)
+			if res["ok"] != false || egressed || !strings.Contains(res["error"].(string), "email.from is required") {
+				t.Fatalf("expected missing from refusal: egressed=%v res=%+v", egressed, res)
+			}
+		})
+	}
+}

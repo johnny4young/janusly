@@ -1777,6 +1777,7 @@ SELECT coalesce(run_id, '')::text AS run_id,
          FILTER (WHERE jsonb_typeof(metadata->'costUsd') = 'number'), 0)::double precision AS cost_usd
 FROM usage_events
 WHERE org_id = $1
+  AND metric = 'llm.completion'
   AND run_id = ANY($2::text[])
   AND metadata->>'nodeId' IS NOT NULL
 GROUP BY run_id, metadata->>'nodeId'
@@ -1799,6 +1800,7 @@ type ListRunComparisonUsageRow struct {
 // Aggregate comparison telemetry in Postgres so the read stays exact without
 // materializing an unbounded usage-event slice in the API process. Malformed
 // or unknown costs remain null; token quantities still aggregate independently.
+// Only model calls count: tool and auth events carry a nodeId but no tokens.
 func (q *Queries) ListRunComparisonUsage(ctx context.Context, arg ListRunComparisonUsageParams) ([]ListRunComparisonUsageRow, error) {
 	rows, err := q.db.Query(ctx, listRunComparisonUsage, arg.OrgID, arg.RunIds)
 	if err != nil {

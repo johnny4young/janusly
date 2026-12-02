@@ -181,27 +181,56 @@ func (s *V1Server) trySendInvitationEmail(ctx context.Context, orgID, inviteID, 
 	if s.engine == nil {
 		return false
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("JANUSLY_WEB_BASE_URL")), "/")
-	if baseURL == "" {
-		return false
-	}
 	provider, _ := orgconfig.LoadValue(ctx, s.pool, orgID, "email.provider").(string)
-	if strings.TrimSpace(provider) == "" || strings.EqualFold(strings.TrimSpace(provider), "noop") {
+	orgName, _ := store.New(s.pool).GetOrganizationName(ctx, orgID)
+	input, ok := invitationEmailInput(os.Getenv("JANUSLY_WEB_BASE_URL"), provider, orgName, inviteID, recipientEmail, roleName)
+	if !ok {
 		return false
 	}
-	inviteLink := baseURL + "/?invite=" + url.QueryEscape(inviteID)
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	envelope := s.engine.ExecuteIntegrationTool(sendCtx, orgID, "", "email.send", map[string]any{
+	envelope := s.engine.ExecuteIntegrationTool(sendCtx, orgID, "", "email.send", input)
+	sent, _ := envelope["ok"].(bool)
+	return sent
+}
+
+const invitationOrgNameMaxRunes = 120
+
+// invitationEmailInput builds the plain-text email.send input, or reports
+// false when the mailer is off or the web base URL is not an absolute URL.
+func invitationEmailInput(rawBaseURL, provider, orgName, inviteID, recipientEmail, roleName string) (map[string]any, bool) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" || strings.EqualFold(provider, "noop") {
+		return nil, false
+	}
+	base, err := url.Parse(strings.TrimSpace(rawBaseURL))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
+		return nil, false
+	}
+	link := *base
+	link.Path = strings.TrimRight(base.Path, "/") + "/"
+	link.RawPath, link.Fragment = "", ""
+	link.RawQuery = url.Values{"invite": {inviteID}}.Encode()
+
+	// Collapse whitespace so a stored name cannot break the single-line subject.
+	orgName = strings.Join(strings.Fields(orgName), " ")
+	if runes := []rune(orgName); len(runes) > invitationOrgNameMaxRunes {
+		orgName = string(runes[:invitationOrgNameMaxRunes])
+	}
+	subject := "You're invited to Janusly"
+	target := "an organization"
+	if orgName != "" {
+		subject = "You're invited to " + orgName + " on Janusly"
+		target = "the " + orgName + " organization"
+	}
+	return map[string]any{
 		"to":      recipientEmail,
-		"subject": "You're invited to Janusly",
+		"subject": subject,
 		"text": fmt.Sprintf(
-			"You have been invited to join an organization in Janusly with the %s role.\n\nAccept your invitation: %s\n",
-			roleName, inviteLink,
+			"You have been invited to join %s in Janusly with the %s role.\n\nAccept your invitation: %s\n",
+			target, roleName, link.String(),
 		),
-	})
-	ok, _ := envelope["ok"].(bool)
-	return ok
+	}, true
 }
 
 func (s *V1Server) revokeInvitationCore(r *http.Request, rc v1Request, id string) opResult {

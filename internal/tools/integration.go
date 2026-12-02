@@ -80,7 +80,6 @@ const (
 	slackTextMaxBytes             = 40_000
 	githubOwnerRepoMaxRunes       = 100
 	githubTitleMaxRunes           = 256
-	githubBodyMaxBytes            = 256 << 10
 	githubListEntryMaxRunes       = 100
 	webhookURLMaxBytes            = 4_096
 )
@@ -107,7 +106,7 @@ func validateTrimmedIdentifier(input map[string]any, field string, maxRunes int,
 	return nil
 }
 
-func validateStringList(input map[string]any, field string, maximum int, options InputValidationOptions) error {
+func validateGitHubStringList(input map[string]any, field string, maximum int, options InputValidationOptions) error {
 	raw, present := input[field]
 	if !present || isDeferredWholeTemplate(raw, options) {
 		return nil
@@ -189,16 +188,8 @@ func validateGitHubIssueInput(input map[string]any, options InputValidationOptio
 	if err := validateTrimmedIdentifier(input, "credential", integrationCredentialMaxRunes, options); err != nil {
 		return err
 	}
-	for _, field := range []string{"owner", "repo"} {
-		if err := validateTrimmedIdentifier(input, field, githubOwnerRepoMaxRunes, options); err != nil {
-			return err
-		}
-		if raw, present := input[field]; present && !isDeferredWholeTemplate(raw, options) {
-			value, _ := raw.(string)
-			if !githubPathSegment.MatchString(value) || value == "." || value == ".." {
-				return fmt.Errorf("%s must be a URL-safe GitHub path segment", field)
-			}
-		}
+	if err := validateGitHubOwnerRepo(input, options); err != nil {
+		return err
 	}
 	if err := validateTrimmedIdentifier(input, "title", githubTitleMaxRunes, options); err != nil {
 		return err
@@ -209,14 +200,14 @@ func validateGitHubIssueInput(input map[string]any, options InputValidationOptio
 		}
 	}
 	if raw, present := input["body"]; present && !isDeferredWholeTemplate(raw, options) {
-		if len(raw.(string)) > githubBodyMaxBytes {
-			return fmt.Errorf("body exceeds %d bytes", githubBodyMaxBytes)
+		if utf8.RuneCountInString(raw.(string)) > githubBodyMaxRunes {
+			return fmt.Errorf("body exceeds %d characters", githubBodyMaxRunes)
 		}
 	}
-	if err := validateStringList(input, "labels", 50, options); err != nil {
+	if err := validateGitHubStringList(input, "labels", 50, options); err != nil {
 		return err
 	}
-	return validateStringList(input, "assignees", 10, options)
+	return validateGitHubStringList(input, "assignees", 10, options)
 }
 
 func validateWebhookInput(input map[string]any, options InputValidationOptions) error {
@@ -697,14 +688,7 @@ func executeGitHubCreateIssue(
 		record(credential, false, 0, "payload serialization failed")
 		return envelopeError("payload serialization failed", latency())
 	}
-	target := githubAPIBase() + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/issues"
-	statusCode, responseBody, postError := deps.Post(ctx, target, map[string]string{
-		"content-type":         "application/json",
-		"accept":               "application/vnd.github+json",
-		"authorization":        "Bearer " + secret,
-		"user-agent":           "janusly-mcp-integration",
-		"x-github-api-version": "2022-11-28",
-	}, serialized)
+	statusCode, responseBody, postError := deps.Post(ctx, githubRepoURL(owner, repo, "/issues"), githubHeaders(secret, true), serialized)
 	if postError != "" {
 		record(credential, false, statusCode, postError)
 		return envelopeError(postError, latency())

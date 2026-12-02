@@ -53,8 +53,8 @@ function decision(patch: Record<string, unknown> = {}) {
 
 const runMap: RunMap = {
   run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
-  nodes: [mapNode('refund', 'tool', waitingLease(3), { status: 'waiting' })],
-  lanes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+  nodes: [mapNode('refund', 'tool', waitingLease(3), { status: 'waiting', needsYou: true })],
+  lanes: [], sessions: [], requireSecondPerson: false, totals: { costUsd: 0, tokens: 0 },
 }
 
 const activity = {
@@ -148,9 +148,17 @@ describe('<RunDecisionPanel />', () => {
     expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('not you')
   })
 
+  it('lets a requester decide from the run map when the org allows self-approval and the read fails', async () => {
+    serve(new Error('offline'))
+    const onApproveNode = renderPanel({ userId: 'marco' })
+    fireEvent.click(await screen.findByTestId('tool-approval-approve-refund'))
+    expect(onApproveNode).toHaveBeenCalledWith('refund', { approvalId: 'a1', paramsDigest: 'row-digest', decision: 'approve' })
+  })
+
   it('keeps a requester from deciding before the read answers', () => {
     vi.mocked(api).mockImplementation(() => new Promise(() => undefined))
-    renderPanel({ userId: 'marco' })
+    // A run whose map no earlier test cached, so neither read has answered.
+    renderPanel({ userId: 'marco', runId: 'run-unread' })
     expect(screen.getByTestId('tool-approval-not-yours-refund')).toHaveTextContent('You can\'t decide this one.')
   })
 
@@ -173,10 +181,26 @@ describe('<RunDecisionPanel />', () => {
   })
 
   it('says a person can decide without a count when the request has none', async () => {
-    serve(decision({ approvers: null }))
+    const unknownMap = { ...runMap, nodes: [mapNode('refund', 'tool', { ...waitingLease(0), deciders: null }, { status: 'waiting', needsYou: true })] }
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.endsWith('/activity')) return activity
+      if (path.endsWith('/map')) return unknownMap
+      return decision({ approvers: null })
+    })
     const waiting = node.stateJson?.waiting as Record<string, unknown>
-    renderPanel({ nodes: [{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: undefined } } }] })
+    renderPanel({ runId: 'run-unknown-count', nodes: [{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: undefined } } }] })
     expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Waiting for a person who can decide')
+  })
+
+  it('counts deciders from the run map, not the request-time snapshot', async () => {
+    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(1), { status: 'waiting', needsYou: true })] }
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.endsWith('/activity')) return activity
+      if (path.endsWith('/map')) return liveMap
+      return decision({ approvers: null })
+    })
+    renderPanel({ runId: 'run-live-count' })
+    expect(await screen.findByText('Waiting for the one person who can decide')).toBeInTheDocument()
   })
 
   it('drops a stale decision read when the next read fails', async () => {
@@ -187,7 +211,7 @@ describe('<RunDecisionPanel />', () => {
 
     serve(new Error('offline'))
     const waiting = node.stateJson?.waiting as Record<string, unknown>
-    rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: 2 } } }]} />)
+    rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, paramsDigest: 'next-digest' } } }]} />)
     await waitFor(() => expect(screen.queryByText('How it got here')).not.toBeInTheDocument())
   })
 

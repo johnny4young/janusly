@@ -14,7 +14,7 @@ vi.mock('../api', async () => {
 
 const map: RunMap = {
   run: { id: 'run-1', status: 'running', workflowVersionId: 'v', parentRunId: null, ...RUN_ORIGIN },
-  nodes: [], lanes: [], sessions: [], totals: { costUsd: 0, tokens: 0 },
+  nodes: [], lanes: [], sessions: [], requireSecondPerson: false, totals: { costUsd: 0, tokens: 0 },
 }
 
 beforeEach(() => {

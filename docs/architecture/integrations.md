@@ -20,7 +20,9 @@ Credential health and workflow readiness are conservative authority surfaces:
 they share the MCP environment-reference parser with discovery and execution,
 and fail rather than present an empty healthy projection when their
 tenant-scoped persistence reads are unavailable. A malformed MCP reference row
-is unhealthy and cannot authorize an execution.
+is unhealthy and cannot authorize an execution. Last use and last error come
+from integration tool calls and from HTTP node `auth` resolutions (`http.auth`
+usage events); HTTP auth is not charged against a credential rate limit.
 
 All outbound HTTP uses the shared policy: scheme and target validation, DNS
 pinning, redirect revalidation, timeout, and response byte limits. Streamed
@@ -61,7 +63,13 @@ GitHub built-in tools share the `github_token` credential kind, the `github`
 per-org rate limit, and pinned `api.github.com` egress: read-side
 `github.list_pull_requests`, `github.get_pull_request`, `github.list_issues`,
 and `github.list_commits`, plus write-side `github.create_issue`,
-`github.create_comment`, and `github.add_labels`.
+`github.create_comment`, and `github.add_labels`. List reads accept
+`perPage` (1–100, default 30) and `page` (1–1000), read up to 8 MiB per page,
+and return `page`, `perPage`, `scanned` (items GitHub returned) and `hasMore`
+(`scanned == perPage`) next to `count` and `items`. `github.list_issues` drops
+pull requests from the page, so its `count` can be below `perPage`; page on
+`hasMore`, not on `count`. Comment bodies follow GitHub's 65,536-character
+limit, and a rejected call reports GitHub's own `message`.
 
 PagerDuty uses a signed V3 trigger and one fixed assurance ladder: read the
 authoritative incident, capture current action time, evaluate assignment plus
@@ -191,3 +199,22 @@ logical credential binding; optional `allowedEvents` filters match exact event
 types or base prefixes while returning `200 {"ok":true,"ignored":true}` for
 non-matching or default-ignored events (such as GitHub `ping`); and only
 bounded, non-secret projections enter `trigger_events`.
+
+Event identity and type come only from signed material, so a captured request
+replayed with fresh headers dedupes to the first delivery:
+
+- `github`: the body must carry `X-Hub-Signature-256: sha256=<hex>` (HMAC of
+  the raw body). The event id is the SHA-256 of that body; `X-GitHub-Delivery`
+  is kept as informational `deliveryId`. Known events (`push`, `pull_request`,
+  `issues`, `issue_comment`, `release`, ...) must carry their body object, so
+  an unsigned `X-GitHub-Event` cannot relabel a body.
+- `generic_hmac`: send `X-Janusly-Signature: t=<unix>,v1=<hex>` where `v1` is
+  the HMAC-SHA256 of `<t>.<raw body>` (300 s tolerance), or the untimed
+  `X-Signature-256: sha256=<hex>` over the raw body. The event id is the body's
+  top-level `id` (string or number) or, without one, a hash of `t` and the
+  body; the event type is the body's top-level `type` (default `webhook`).
+  `X-Event-Id` and `X-Event-Type` headers are ignored.
+
+A request without a well-formed signature header is refused with `403` before
+any database lookup. `allowedEvents` is evaluated on the version that serves
+the delivery, so during a rollout each variant applies its own filter.

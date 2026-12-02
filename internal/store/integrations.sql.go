@@ -1006,7 +1006,7 @@ SELECT metadata ->> 'credentialName' AS credential_name, created_at,
        coalesce((metadata ->> 'ok')::bool, true) AS ok, metadata ->> 'error' AS error_message
 FROM usage_events
 WHERE org_id = $1 AND created_at >= $2
-  AND metric LIKE 'tool.%' AND metadata ? 'credentialName'
+  AND (metric LIKE 'tool.%' OR metric = 'http.auth') AND metadata ? 'credentialName'
 ORDER BY created_at DESC
 LIMIT 10000
 `

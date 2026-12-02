@@ -12,16 +12,21 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johnny4young/janusly/internal/orgconfig"
 )
 
 // EmailSettings are the tenant-resolved posture knobs (org config
 // email.provider / email.from / email.credential / email.cloudflareAccountId
 // with env fallbacks — resolved by the engine deps builder).
+// CloudflareAccountIDFromEnv marks an operator account id, which a tenant
+// vault token never uses.
 type EmailSettings struct {
-	Provider            string
-	From                string
-	Credential          string
-	CloudflareAccountID string
+	Provider                   string
+	From                       string
+	Credential                 string
+	CloudflareAccountID        string
+	CloudflareAccountIDFromEnv bool
 }
 
 const (
@@ -33,20 +38,7 @@ const (
 	emailCredentialMax = 120
 )
 
-var (
-	emailMetadataKey             = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	cloudflareAccountIDRegex     = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
-	emailProviderCredentialKinds = map[string]string{
-		"resend":     "resend_api_key",
-		"sendgrid":   "sendgrid_api_key",
-		"cloudflare": "cloudflare_email_token",
-	}
-	emailProviderEnvKeys = map[string]string{
-		"resend":     "RESEND_API_KEY",
-		"sendgrid":   "SENDGRID_API_KEY",
-		"cloudflare": "JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN",
-	}
-)
+var emailMetadataKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func validEmailMailbox(value string) bool {
 	if value == "" || value != strings.TrimSpace(value) || len(value) > emailAddressMax || crlfPattern.MatchString(value) {
@@ -281,97 +273,130 @@ func bearerTokenHeaders(token string) map[string]string {
 	}
 }
 
-func buildEmailProviderRequest(provider string, msg emailMessage, secret, cloudflareAccountID string) (emailRequest, string) {
-	switch provider {
-	case "resend":
-		payload := map[string]any{"from": msg.from, "to": []string{msg.to}, "subject": msg.subject}
-		if msg.text != "" {
-			payload["text"] = msg.text
+// emailProvider describes one mailer: the vault credential kind and env key
+// its API token comes from (none for the simulator), and its wire request.
+type emailProvider struct {
+	credentialKind string
+	envKey         string
+	build          func(msg emailMessage, secret, accountID string) (emailRequest, string)
+}
+
+var emailProviders = map[string]emailProvider{
+	"resend":     {credentialKind: "resend_api_key", envKey: "RESEND_API_KEY", build: buildResendRequest},
+	"sendgrid":   {credentialKind: "sendgrid_api_key", envKey: "SENDGRID_API_KEY", build: buildSendGridRequest},
+	"cloudflare": {credentialKind: "cloudflare_email_token", envKey: "JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN", build: buildCloudflareRequest},
+	"simulator":  {build: buildSimulatorRequest},
+}
+
+// emailDefaultFrom is Resend's shared test sender; other providers only send
+// from a verified domain, so they need an explicit email.from.
+const emailDefaultFrom = "onboarding@resend.dev"
+
+const mailerNotConfigured = "Mailer not configured. Set email.provider (resend|sendgrid|cloudflare) and configure a vault credential (email.credential) or matching API key."
+
+const cloudflareAccountIDRequired = "Cloudflare Email Service requires a valid 32-character hexadecimal account id (email.cloudflareAccountId)"
+
+func buildResendRequest(msg emailMessage, secret, _ string) (emailRequest, string) {
+	payload := map[string]any{"from": msg.from, "to": []string{msg.to}, "subject": msg.subject}
+	addEmailBodies(payload, msg)
+	if len(msg.metadata) > 0 {
+		tags := make([]map[string]string, 0, len(msg.metadata))
+		for name, value := range msg.metadata {
+			tags = append(tags, map[string]string{"name": name, "value": value})
 		}
-		if msg.html != "" {
-			payload["html"] = msg.html
-		}
-		if len(msg.metadata) > 0 {
-			tags := make([]map[string]string, 0, len(msg.metadata))
-			for name, value := range msg.metadata {
-				tags = append(tags, map[string]string{"name": name, "value": value})
-			}
-			payload["tags"] = tags
-		}
-		return emailRequest{
-			label:   "Resend",
-			url:     "https://api.resend.com/emails",
-			headers: bearerTokenHeaders(secret),
-			payload: payload,
-			parse:   jsonMessageIDParser("Resend"),
-		}, ""
-	case "sendgrid":
-		content := []map[string]string{}
-		if msg.text != "" {
-			content = append(content, map[string]string{"type": "text/plain", "value": msg.text})
-		}
-		if msg.html != "" {
-			content = append(content, map[string]string{"type": "text/html", "value": msg.html})
-		}
-		payload := map[string]any{
-			"personalizations": []map[string]any{{"to": []map[string]string{{"email": msg.to}}}},
-			"from":             map[string]string{"email": msg.from},
-			"subject":          msg.subject,
-			"content":          content,
-		}
-		if len(msg.metadata) > 0 {
-			payload["custom_args"] = msg.metadata
-		}
-		return emailRequest{
-			label:   "SendGrid",
-			url:     "https://api.sendgrid.com/v3/mail/send",
-			headers: bearerTokenHeaders(secret),
-			payload: payload,
-		}, ""
-	case "cloudflare":
-		accountID := strings.TrimSpace(cloudflareAccountID)
-		if accountID == "" {
-			accountID = strings.TrimSpace(os.Getenv("JANUSLY_CLOUDFLARE_ACCOUNT_ID"))
-		}
-		if !cloudflareAccountIDRegex.MatchString(accountID) {
-			return emailRequest{}, "Cloudflare Email Service requires a valid 32-character hexadecimal account id (email.cloudflareAccountId)"
-		}
-		payload := map[string]any{"to": msg.to, "from": msg.from, "subject": msg.subject}
-		if msg.text != "" {
-			payload["text"] = msg.text
-		}
-		if msg.html != "" {
-			payload["html"] = msg.html
-		}
-		return emailRequest{
-			label:   "Cloudflare Email Service",
-			url:     "https://api.cloudflare.com/client/v4/accounts/" + accountID + "/email/sending/send",
-			headers: bearerTokenHeaders(secret),
-			payload: payload,
-			parse:   parseCloudflareEmailResponse,
-		}, ""
-	case "simulator":
-		endpoint := simulatorEndpoint("/email/send")
-		if endpoint == "" {
-			return emailRequest{}, ""
-		}
-		payload := map[string]any{"to": msg.to, "from": msg.from, "subject": msg.subject}
-		if msg.text != "" {
-			payload["text"] = msg.text
-		}
-		if msg.html != "" {
-			payload["html"] = msg.html
-		}
-		return emailRequest{
-			label:   "Simulator",
-			url:     endpoint,
-			headers: map[string]string{"content-type": "application/json"},
-			payload: payload,
-			parse:   jsonMessageIDParser("Simulator"),
-		}, ""
-	default:
-		return emailRequest{}, ""
+		payload["tags"] = tags
 	}
+	return emailRequest{
+		label:   "Resend",
+		url:     "https://api.resend.com/emails",
+		headers: bearerTokenHeaders(secret),
+		payload: payload,
+		parse:   jsonMessageIDParser("Resend"),
+	}, ""
+}
+
+func buildSendGridRequest(msg emailMessage, secret, _ string) (emailRequest, string) {
+	content := []map[string]string{}
+	if msg.text != "" {
+		content = append(content, map[string]string{"type": "text/plain", "value": msg.text})
+	}
+	if msg.html != "" {
+		content = append(content, map[string]string{"type": "text/html", "value": msg.html})
+	}
+	payload := map[string]any{
+		"personalizations": []map[string]any{{"to": []map[string]string{{"email": msg.to}}}},
+		"from":             map[string]string{"email": msg.from},
+		"subject":          msg.subject,
+		"content":          content,
+	}
+	if len(msg.metadata) > 0 {
+		payload["custom_args"] = msg.metadata
+	}
+	return emailRequest{
+		label:   "SendGrid",
+		url:     "https://api.sendgrid.com/v3/mail/send",
+		headers: bearerTokenHeaders(secret),
+		payload: payload,
+	}, ""
+}
+
+func buildCloudflareRequest(msg emailMessage, secret, accountID string) (emailRequest, string) {
+	if !orgconfig.ValidCloudflareAccountID(accountID) {
+		return emailRequest{}, cloudflareAccountIDRequired
+	}
+	return emailRequest{
+		label:   "Cloudflare Email Service",
+		url:     "https://api.cloudflare.com/client/v4/accounts/" + accountID + "/email/sending/send",
+		headers: bearerTokenHeaders(secret),
+		payload: plainEmailPayload(msg),
+		parse:   parseCloudflareEmailResponse,
+	}, ""
+}
+
+func buildSimulatorRequest(msg emailMessage, _, _ string) (emailRequest, string) {
+	return emailRequest{
+		label:   "Simulator",
+		url:     simulatorEndpoint("/email/send"),
+		headers: map[string]string{"content-type": "application/json"},
+		payload: plainEmailPayload(msg),
+		parse:   jsonMessageIDParser("Simulator"),
+	}, ""
+}
+
+func plainEmailPayload(msg emailMessage) map[string]any {
+	payload := map[string]any{"to": msg.to, "from": msg.from, "subject": msg.subject}
+	addEmailBodies(payload, msg)
+	return payload
+}
+
+func addEmailBodies(payload map[string]any, msg emailMessage) {
+	if msg.text != "" {
+		payload["text"] = msg.text
+	}
+	if msg.html != "" {
+		payload["html"] = msg.html
+	}
+}
+
+// resolveEmailProvider maps the requested provider to a registered one; an
+// unknown name, or the simulator without its local-stack gate, is noop.
+func resolveEmailProvider(requested string) string {
+	if _, ok := emailProviders[requested]; !ok {
+		return "noop"
+	}
+	if requested == "simulator" && simulatorEndpoint("/email/send") == "" {
+		return "noop"
+	}
+	return requested
+}
+
+// cloudflareAccountID pairs a tenant vault token only with the tenant's own
+// account id; the operator's env account id serves the operator's env token.
+func cloudflareAccountID(settings EmailSettings, vaultCredential bool) string {
+	if vaultCredential && settings.CloudflareAccountIDFromEnv {
+		return ""
+	}
+	return strings.TrimSpace(settings.CloudflareAccountID)
 }
 
 // executeEmailSend runs the email.send tool through the chokepoint deps.
@@ -387,6 +412,7 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 	if deps != nil && deps.Email != nil {
 		settings = deps.Email()
 	}
+	provider := resolveEmailProvider(requestedMailerProvider(settings.Provider))
 	if msg.from == "" {
 		msg.from = settings.From
 	}
@@ -394,153 +420,111 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 		msg.from = os.Getenv("JANUSLY_MAILER_FROM")
 	}
 	if msg.from == "" {
-		msg.from = "onboarding@resend.dev"
+		if provider == "sendgrid" || provider == "cloudflare" {
+			return emailEnvelope(false, provider, "", "email.from is required for "+provider+" and must use a verified sender domain")
+		}
+		msg.from = emailDefaultFrom
 	}
 	if !validEmailMailbox(msg.from) {
 		return emailEnvelope(false, "noop", "", "configured mailer from address is invalid")
 	}
 	latency := func() int { return int(time.Since(start).Milliseconds()) }
-	record := func(provider string, ok bool, errMessage string) {
+	fail := func(provider, errMessage string) map[string]any {
 		if deps != nil && deps.Record != nil {
-			deps.Record("email.send", provider, ok, 0, errMessage, latency())
+			deps.Record("email.send", provider, false, 0, errMessage, latency())
 		}
-	}
-
-	rateLimit := 100
-	if deps != nil && deps.RateLimitPerMin != nil {
-		rateLimit = deps.RateLimitPerMin("email", 100)
+		return emailEnvelope(false, provider, "", errMessage)
 	}
 
 	if deps == nil || deps.Post == nil {
 		return emailEnvelope(false, "noop", "", "integration tools require run context")
 	}
 
-	requested := requestedMailerProvider(settings.Provider)
+	spec, ok := emailProviders[provider]
+	if !ok {
+		return fail("noop", mailerNotConfigured)
+	}
 	credentialName := msg.credential
 	if credentialName == "" {
 		credentialName = strings.TrimSpace(settings.Credential)
 	}
+	useVault := spec.credentialKind != "" && credentialName != ""
 
-	var provider, secret string
-	switch requested {
-	case "", "noop":
-		provider = "noop"
-	case "simulator":
-		if simulatorEndpoint("/email/send") != "" {
-			provider = "simulator"
-		} else {
-			provider = "noop"
+	// Provider prerequisites are checked before charging rate-limit or gate quota.
+	accountID := ""
+	if provider == "cloudflare" {
+		accountID = cloudflareAccountID(settings, useVault)
+		if !orgconfig.ValidCloudflareAccountID(accountID) {
+			return fail(provider, cloudflareAccountIDRequired)
 		}
-	case "resend", "sendgrid", "cloudflare":
-		provider = requested
-	default:
-		provider = "noop"
 	}
-
-	if kind, usesSecret := emailProviderCredentialKinds[provider]; usesSecret {
-		// Validate provider prerequisites before charging rate-limit or gate quota.
-		if provider == "cloudflare" {
-			accountID := strings.TrimSpace(settings.CloudflareAccountID)
-			if accountID == "" && credentialName == "" {
-				accountID = strings.TrimSpace(os.Getenv("JANUSLY_CLOUDFLARE_ACCOUNT_ID"))
-			}
-			if !cloudflareAccountIDRegex.MatchString(accountID) {
-				msg := "Cloudflare Email Service requires a valid 32-character hexadecimal account id (email.cloudflareAccountId)"
-				record(provider, false, msg)
-				return emailEnvelope(false, provider, "", msg)
-			}
-			settings.CloudflareAccountID = accountID
+	var secret string
+	switch {
+	case useVault:
+		if deps.Gate == nil {
+			return emailEnvelope(false, provider, "", "integration tools require run context")
 		}
-		if credentialName != "" {
-			if deps.Gate == nil {
-				return emailEnvelope(false, provider, "", "integration tools require run context")
-			}
-			// Enforce both the org-wide email.send limit and the per-credential gate.
-			if deps.RateLimit != nil {
-				if errMessage := deps.RateLimit(ctx, "email.send", rateLimit); errMessage != "" {
-					record(provider, false, errMessage)
-					return emailEnvelope(false, provider, "", errMessage)
-				}
-			}
-			resolved, gateErr := deps.Gate(ctx, "email.send", kind, credentialName, rateLimit)
-			if gateErr != "" {
-				record(provider, false, gateErr)
-				return emailEnvelope(false, provider, "", gateErr)
-			}
-			secret = strings.TrimSpace(resolved)
-			if secret == "" || crlfPattern.MatchString(secret) {
-				errMsg := "configured mailer credential value is invalid"
-				record(provider, false, errMsg)
-				return emailEnvelope(false, provider, "", errMsg)
-			}
-		} else {
-			rawEnv := strings.TrimSpace(os.Getenv(emailProviderEnvKeys[provider]))
-			if rawEnv == "" {
-				provider = "noop"
-			} else if crlfPattern.MatchString(rawEnv) {
-				errMsg := "configured mailer API key is invalid"
-				record(provider, false, errMsg)
-				return emailEnvelope(false, provider, "", errMsg)
-			} else {
-				if deps.RateLimit != nil {
-					if errMessage := deps.RateLimit(ctx, "email.send", rateLimit); errMessage != "" {
-						record(provider, false, errMessage)
-						return emailEnvelope(false, provider, "", errMessage)
-					}
-				}
-				secret = rawEnv
-			}
+	case spec.envKey != "":
+		secret = strings.TrimSpace(os.Getenv(spec.envKey))
+		if secret == "" {
+			return fail("noop", mailerNotConfigured)
 		}
-	} else if provider == "simulator" {
-		if deps.RateLimit != nil {
-			if errMessage := deps.RateLimit(ctx, "email.send", rateLimit); errMessage != "" {
-				record(provider, false, errMessage)
-				return emailEnvelope(false, provider, "", errMessage)
-			}
+		if crlfPattern.MatchString(secret) {
+			return fail(provider, "configured mailer API key is invalid")
 		}
 	}
 
-	if provider == "noop" {
-		message := "Mailer not configured. Set email.provider (resend|sendgrid|cloudflare) and configure a vault credential (email.credential) or matching API key."
-		record("noop", false, message)
-		return emailEnvelope(false, "noop", "", message)
+	rateLimit := 100
+	if deps.RateLimitPerMin != nil {
+		rateLimit = deps.RateLimitPerMin("email", 100)
+	}
+	// The org-wide email.send bucket applies on every path; the Gate adds the
+	// per-credential one.
+	if deps.RateLimit != nil {
+		if errMessage := deps.RateLimit(ctx, "email.send", rateLimit); errMessage != "" {
+			return fail(provider, errMessage)
+		}
+	}
+	if useVault {
+		resolved, gateErr := deps.Gate(ctx, "email.send", spec.credentialKind, credentialName, rateLimit)
+		if gateErr != "" {
+			return fail(provider, gateErr)
+		}
+		secret = strings.TrimSpace(resolved)
+		if secret == "" || crlfPattern.MatchString(secret) {
+			return fail(provider, "configured mailer credential value is invalid")
+		}
 	}
 
-	request, reqErr := buildEmailProviderRequest(provider, msg, secret, settings.CloudflareAccountID)
+	request, reqErr := spec.build(msg, secret, accountID)
 	if reqErr != "" {
-		record(provider, false, reqErr)
-		return emailEnvelope(false, provider, "", reqErr)
+		return fail(provider, reqErr)
 	}
 	if request.url == "" {
-		message := "Mailer not configured. Set email.provider (resend|sendgrid|cloudflare) and configure a vault credential (email.credential) or matching API key."
-		record("noop", false, message)
-		return emailEnvelope(false, "noop", "", message)
+		return fail("noop", mailerNotConfigured)
 	}
 
 	serialized, err := json.Marshal(request.payload)
 	if err != nil {
-		record(provider, false, "payload serialization failed")
-		return emailEnvelope(false, provider, "", "payload serialization failed")
+		return fail(provider, "payload serialization failed")
 	}
 	statusCode, body, errMessage := deps.Post(ctx, request.url, request.headers, serialized)
 	if errMessage != "" {
-		record(provider, false, errMessage)
-		return emailEnvelope(false, provider, "", errMessage)
+		return fail(provider, errMessage)
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		message := fmt.Sprintf("%s returned HTTP %d: %s", request.label, statusCode, truncateBody(body))
-		record(provider, false, message)
-		return emailEnvelope(false, provider, "", message)
+		return fail(provider, fmt.Sprintf("%s returned HTTP %d: %s", request.label, statusCode, truncateBody(body)))
 	}
 	messageID := fmt.Sprintf("%s-%d", provider, time.Now().UnixMilli())
 	if request.parse != nil {
 		parsedID, parseErr := request.parse(body)
 		if parseErr != "" {
-			record(provider, false, parseErr)
-			return emailEnvelope(false, provider, "", parseErr)
+			return fail(provider, parseErr)
 		}
 		messageID = parsedID
 	}
-	record(provider, true, "")
+	if deps.Record != nil {
+		deps.Record("email.send", provider, true, 0, "", latency())
+	}
 	return emailEnvelope(true, provider, messageID, "")
 }

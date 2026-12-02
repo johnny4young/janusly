@@ -119,7 +119,8 @@ var runMap = closedObj(map[string]any{
 	"sessions": arr(closedObj(map[string]any{
 		"id": str(), "agentClientName": str(), "runtime": str(),
 	}, "id", "agentClientName", "runtime")),
-}, "run", "nodes", "lanes", "totals", "sessions")
+	"requireSecondPerson": boolT(),
+}, "run", "nodes", "lanes", "totals", "sessions", "requireSecondPerson")
 
 var agentSession = closedObj(map[string]any{
 	"id": str(), "agentClientId": str(), "agentClientName": str(), "runtime": str(),

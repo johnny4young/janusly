@@ -3,12 +3,17 @@
 package webhookproviders
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/johnny4young/janusly/internal/webhooksig"
 )
 
 var (
@@ -33,9 +38,12 @@ type Provider interface {
 	Name() string
 	// CredentialKind is the vault credential kind required to verify signatures.
 	CredentialKind() string
-	// RoutingEventID extracts only a bounded delivery identifier before signature
-	// verification. Untrusted: may only select a scoped dedupe row for captured
-	// credential binding on retries.
+	// Precheck rejects a request whose signature headers are missing or
+	// malformed before any database work.
+	Precheck(headers http.Header) error
+	// RoutingEventID derives, before verification, the same event id Parse
+	// returns. It must come from signed material only, so a replayed body
+	// with a fresh unsigned header still dedupes.
 	RoutingEventID(headers http.Header, rawBody []byte) string
 	// Verify checks the cryptographic signature over rawBody using secret.
 	Verify(headers http.Header, rawBody []byte, secret string, now time.Time) error
@@ -140,4 +148,49 @@ func parseSingleSHA256Signature(header string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(hexSig), true
+}
+
+// verifySHA256Header checks a single "sha256=<hex>" HMAC of the raw body.
+func verifySHA256Header(headers http.Header, name string, rawBody []byte, secret string) error {
+	if len(rawBody) == 0 || strings.TrimSpace(secret) == "" {
+		return ErrInvalidSignature
+	}
+	sigHeader, present, ok := singleHeader(headers, name)
+	if !present || !ok {
+		return ErrInvalidSignature
+	}
+	candidate, ok := parseSingleSHA256Signature(sigHeader)
+	if !ok {
+		return ErrInvalidSignature
+	}
+	_, reason := webhooksig.Verify("", []string{candidate}, string(rawBody), secret, 0, webhooksig.Posture{
+		Compose: func(_, body string) string { return body },
+	})
+	if reason != "" {
+		return fmt.Errorf("%w: %s", ErrInvalidSignature, reason)
+	}
+	return nil
+}
+
+func precheckSHA256Header(headers http.Header, name string) error {
+	sigHeader, present, ok := singleHeader(headers, name)
+	if !present || !ok {
+		return ErrInvalidSignature
+	}
+	if _, ok := parseSingleSHA256Signature(sigHeader); !ok {
+		return ErrInvalidSignature
+	}
+	return nil
+}
+
+// signedDigestID hashes signed material into a stable event id.
+func signedDigestID(parts ...string) string {
+	digest := sha256.New()
+	for i, part := range parts {
+		if i > 0 {
+			digest.Write([]byte{0})
+		}
+		digest.Write([]byte(part))
+	}
+	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }

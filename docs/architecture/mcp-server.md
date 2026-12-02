@@ -136,9 +136,10 @@ Every call writes one `mcp.tool.invoked` row as `agent:<clientId>` with the
 client, the creator (`onBehalfOf`) and the transport; rows written by the work
 it causes carry the same actor with mode `agent`. Wherever an agent caused a
 call (a start, a redrive, a fix), its creator counts as a requester of the
-call's tool approval, so the person accountable for an agent cannot approve its
-writes alone. Likewise the creator cannot approve a recovery fix whose
-candidate or validation the agent produced. Approval and grant decisions accept only person modes. `agent.info` describes the client, its tools, its effective and
+call's tool approval. With `approvals.requireSecondPerson` set to `true`, the
+person accountable for an agent cannot approve its writes alone, nor a
+recovery fix whose candidate or validation the agent produced; with the
+default `false` they can, and the audit row records `selfApproved`. Approval and grant decisions accept only person modes. `agent.info` describes the client, its tools, its effective and
 missing permissions, scope, expiry and limit, and needs no business permission.
 It is the only tool that may name no permission; for any other tool an empty
 permission list denies. A rejected token writes `mcp.auth.rejected` (see

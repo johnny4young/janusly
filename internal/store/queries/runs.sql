@@ -118,6 +118,7 @@ ORDER BY id;
 -- Aggregate comparison telemetry in Postgres so the read stays exact without
 -- materializing an unbounded usage-event slice in the API process. Malformed
 -- or unknown costs remain null; token quantities still aggregate independently.
+-- Only model calls count: tool and auth events carry a nodeId but no tokens.
 -- name: ListRunComparisonUsage :many
 SELECT coalesce(run_id, '')::text AS run_id,
        coalesce(metadata->>'nodeId', '')::text AS node_id,
@@ -127,6 +128,7 @@ SELECT coalesce(run_id, '')::text AS run_id,
          FILTER (WHERE jsonb_typeof(metadata->'costUsd') = 'number'), 0)::double precision AS cost_usd
 FROM usage_events
 WHERE org_id = sqlc.arg(org_id)
+  AND metric = 'llm.completion'
   AND run_id = ANY(sqlc.arg(run_ids)::text[])
   AND metadata->>'nodeId' IS NOT NULL
 GROUP BY run_id, metadata->>'nodeId'
