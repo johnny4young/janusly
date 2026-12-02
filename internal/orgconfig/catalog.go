@@ -391,6 +391,12 @@ func validateToolApprovalPolicy(value any) error {
 
 var cloudflareAccountIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
 
+// ValidCloudflareAccountID reports whether id is a 32-character hex Cloudflare
+// account id, the only shape allowed into the Email Sending API path.
+func ValidCloudflareAccountID(id string) bool {
+	return cloudflareAccountIDPattern.MatchString(id)
+}
+
 func validateCloudflareAccountID(value any) error {
 	text, ok := value.(string)
 	if !ok {
@@ -399,7 +405,7 @@ func validateCloudflareAccountID(value any) error {
 	if text == "" {
 		return nil
 	}
-	if !cloudflareAccountIDPattern.MatchString(text) {
+	if !ValidCloudflareAccountID(text) {
 		return fmt.Errorf("email.cloudflareAccountId must be a 32-character hexadecimal Cloudflare account id")
 	}
 	return nil
