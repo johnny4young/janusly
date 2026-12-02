@@ -229,3 +229,25 @@ func TestBootGateRefusesNonUniqueDraftOriginIndex(t *testing.T) {
 		t.Fatalf("a non-unique draft origin index must fail the boot gate: %v", err)
 	}
 }
+
+func TestBootGateRefusesSelfApprovalCheck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := createMigrationTestDatabase(t)
+	if err := Up(ctx, dsn); err != nil {
+		t.Fatalf("migrate fresh database: %v", err)
+	}
+	db, err := open(dsn)
+	if err != nil {
+		t.Fatalf("open migrated database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, `
+		ALTER TABLE tool_approval_requests ADD CONSTRAINT tool_approval_requests_self_check
+			CHECK (decided_by IS NULL OR decided_by <> ALL (requester_ids))`); err != nil {
+		t.Fatalf("add the older self-approval check: %v", err)
+	}
+	if err := AssertMigrated(ctx, dsn); err == nil || !strings.Contains(err.Error(), "tool_approval_requests_self_check") {
+		t.Fatalf("the older self-approval check must fail the boot gate: %v", err)
+	}
+}
