@@ -68,6 +68,30 @@ func TestRedirectPolicyIsOneSharedPosture(t *testing.T) {
 		}
 	})
 
+	t.Run("credentials stay stripped after the chain leaves the starting origin", func(t *testing.T) {
+		policy := executor.redirectPolicy(pins, 5, false, "X-Api-Key")
+		first := hop("https://evil.example/a")
+		second := hop("https://evil.example/b")
+		for _, req := range []*http.Request{first, second} {
+			req.Header.Set("Authorization", "Bearer top-secret")
+			req.Header.Set("X-Api-Key", "top-secret")
+		}
+		if err := policy(second, []*http.Request{origin, first}); err != nil {
+			t.Fatal(err)
+		}
+		if second.Header.Get("Authorization") != "" || second.Header.Get("X-Api-Key") != "" {
+			t.Fatal("a same-origin hop away from the starting origin must not restore credentials")
+		}
+		downgrade := hop("http://origin.example/b")
+		downgrade.Header.Set("Authorization", "Bearer top-secret")
+		if err := policy(downgrade, []*http.Request{origin, hop("http://origin.example/a")}); err != nil {
+			t.Fatal(err)
+		}
+		if downgrade.Header.Get("Authorization") != "" {
+			t.Fatal("a second cleartext hop must not restore Authorization")
+		}
+	})
+
 	t.Run("disabled redirects hand the first response back", func(t *testing.T) {
 		policy := executor.redirectPolicy(pins, 5, true)
 		if err := policy(hop("https://origin.example/land"), []*http.Request{origin}); !errors.Is(err, http.ErrUseLastResponse) {

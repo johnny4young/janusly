@@ -9,11 +9,13 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/johnny4young/janusly/internal/grammar"
 	"golang.org/x/net/http/httpguts"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -32,9 +34,11 @@ const (
 	MaxURLBytes          = 4_096
 	MaxHeaderCount       = 64
 	MaxHeaderNameBytes   = 128
-	MaxHeaderValueBytes  = 8 << 10
-	MaxHeaderBytes       = 32 << 10
-	MaxRequestBodyBytes  = 2 << 20
+	// MaxCredentialNameBytes matches the vault's credential name limit.
+	MaxCredentialNameBytes = 200
+	MaxHeaderValueBytes    = 8 << 10
+	MaxHeaderBytes         = 32 << 10
+	MaxRequestBodyBytes    = 2 << 20
 )
 
 // Bounds are the tenant-effective outbound HTTP defaults.
@@ -222,7 +226,7 @@ func ResolveNodeConfig(config map[string]any, allowWholeTemplates bool) (NodeCon
 	}
 
 	if raw, present := config["auth"]; present && raw != nil {
-		authCfg, err := validateAuthConfig(raw, resolved.Headers, allowWholeTemplates)
+		authCfg, err := validateAuthConfig(raw, resolved.Headers)
 		if err != nil {
 			return NodeConfig{}, err
 		}
@@ -233,7 +237,7 @@ func ResolveNodeConfig(config map[string]any, allowWholeTemplates bool) (NodeCon
 
 var hostPattern = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
-func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates bool) (*AuthConfig, error) {
+func validateAuthConfig(raw any, headers map[string]string) (*AuthConfig, error) {
 	obj, ok := raw.(map[string]any)
 	if !ok || obj == nil {
 		return nil, invalidNodeConfig("http.auth must be an object")
@@ -246,11 +250,10 @@ func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates 
 	if !ok {
 		return nil, invalidNodeConfig("http.auth.credential must be a string")
 	}
+	// A fixed name only: a template would let run data pick any org secret.
 	cred := strings.TrimSpace(credRaw)
-	if cred == "" || cred != credRaw || utf8.RuneCountInString(cred) > 120 || strings.ContainsAny(cred, "\r\n") {
-		if !allowWholeTemplates || !isWholeTemplate(credRaw) {
-			return nil, invalidNodeConfig("http.auth.credential must be a trimmed non-empty credential name")
-		}
+	if cred == "" || cred != credRaw || len(cred) > MaxCredentialNameBytes || strings.ContainsAny(cred, "\r\n") || strings.Contains(cred, "{{") {
+		return nil, invalidNodeConfig("http.auth.credential must be a fixed, trimmed, non-empty credential name")
 	}
 
 	headerName := "Authorization"
@@ -298,8 +301,8 @@ func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates 
 			if host == "" || len(host) > 253 || !hostPattern.MatchString(host) {
 				return nil, invalidNodeConfig(fmt.Sprintf("http.auth.allowedHosts entry %q is not a valid host pattern", rawHost))
 			}
-			if suffix, wildcard := strings.CutPrefix(host, "*."); wildcard && !strings.Contains(suffix, ".") {
-				return nil, invalidNodeConfig(fmt.Sprintf("http.auth.allowedHosts wildcard %q must include a domain label", rawHost))
+			if suffix, wildcard := strings.CutPrefix(host, "*."); wildcard && !registrableWildcardSuffix(suffix) {
+				return nil, invalidNodeConfig(fmt.Sprintf("http.auth.allowedHosts wildcard %q must be under a registrable domain", rawHost))
 			}
 			allowedHosts = append(allowedHosts, host)
 		}
@@ -311,6 +314,20 @@ func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates 
 		HeaderName:   headerName,
 		AllowedHosts: allowedHosts,
 	}, nil
+}
+
+// registrableWildcardSuffix refuses wildcards over a public suffix (com,
+// co.uk, github.io) or an IP-like numeric tail.
+func registrableWildcardSuffix(suffix string) bool {
+	if !strings.Contains(suffix, ".") {
+		return false
+	}
+	labels := strings.Split(suffix, ".")
+	if _, err := strconv.Atoi(labels[len(labels)-1]); err == nil {
+		return false
+	}
+	publicSuffix, _ := publicsuffix.PublicSuffix(suffix)
+	return publicSuffix != suffix
 }
 
 // HostAllowed reports whether hostname matches the allowlist (empty allows any).

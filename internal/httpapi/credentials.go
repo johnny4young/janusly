@@ -21,13 +21,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/httpcontract"
 	"github.com/johnny4young/janusly/internal/mcpclient"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
 const (
-	credentialNameMax   = 200
+	credentialNameMax   = httpcontract.MaxCredentialNameBytes
 	credentialKindMax   = 100
 	envVarNameMax       = 256
 	secretValueMaxBytes = 64 * 1024

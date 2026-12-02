@@ -113,16 +113,8 @@ func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.Integr
 		if err != nil {
 			return "", "credential not found: " + credentialName
 		}
-		// An approved call may only use the credential revision it was bound to;
-		// one it did not name, or named while absent, changes the call.
-		if deps.PinnedCredentials != nil {
-			pinned, ok := deps.PinnedCredentials[credentialName]
-			if !ok || credential.ID != pinned.ID || !credential.UpdatedAt.Equal(pinned.UpdatedAt) {
-				return "", "credential changed after approval: " + credentialName
-			}
-		}
-		if credential.ExpiresAt != nil && !credential.ExpiresAt.After(e.now().UTC()) {
-			return "", "credential expired: " + credentialName
+		if problem := credentialBindingProblem(credentialName, credential.ID, credential.UpdatedAt, credential.ExpiresAt, deps.PinnedCredentials, e.now().UTC()); problem != "" {
+			return "", problem
 		}
 		secret := secretstore.ResolveCredentialSecretRef(ctx, q, orgID, credential.SecretRef)
 		if secret == "" {

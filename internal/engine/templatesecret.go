@@ -88,14 +88,8 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 	if row.Kind != httpCredentialKind && row.Kind != templateSecretKind {
 		return "", fmt.Errorf("credential %q has kind %q; HTTP auth requires kind %q or %q", name, row.Kind, httpCredentialKind, templateSecretKind)
 	}
-	if pinned != nil {
-		expected, ok := pinned[name]
-		if !ok || row.ID != expected.ID || !row.UpdatedAt.Equal(expected.UpdatedAt) {
-			return "", fmt.Errorf("credential changed after approval: %s", name)
-		}
-	}
-	if row.ExpiresAt != nil && !row.ExpiresAt.After(e.now().UTC()) {
-		return "", fmt.Errorf("credential expired: %s", name)
+	if problem := credentialBindingProblem(name, row.ID, row.UpdatedAt, row.ExpiresAt, pinned, e.now().UTC()); problem != "" {
+		return "", errors.New(problem)
 	}
 	value, err := secretstore.ResolveCredentialSecretRefWithError(ctx, q, orgID, row.SecretRef)
 	if err != nil {
@@ -109,4 +103,20 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 		return "", fmt.Errorf("credential secret missing or too short for %s", name)
 	}
 	return value, nil
+}
+
+// credentialBindingProblem applies the approval pin and expiry checks every
+// credential consumer shares. An approved call may only use the revision it
+// was bound to; one it did not name, or named while absent, changes the call.
+func credentialBindingProblem(name, id string, updatedAt time.Time, expiresAt *time.Time, pinned map[string]tools.CredentialRevision, now time.Time) string {
+	if pinned != nil {
+		expected, ok := pinned[name]
+		if !ok || id != expected.ID || !updatedAt.Equal(expected.UpdatedAt) {
+			return "credential changed after approval: " + name
+		}
+	}
+	if expiresAt != nil && !expiresAt.After(now) {
+		return "credential expired: " + name
+	}
+	return ""
 }

@@ -383,7 +383,6 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 		if secret == "" || strings.ContainsAny(secret, "\r\n") {
 			return nil, fmt.Errorf("HTTP auth credential %q has an invalid secret value", resolvedConfig.Auth.Credential)
 		}
-		in.RedactedValues = append(in.RedactedValues, secret)
 		authHeaderName = resolvedConfig.Auth.HeaderName
 		if resolvedConfig.Auth.Type == "bearer" {
 			authHeaderValue = "Bearer " + secret
@@ -607,7 +606,9 @@ func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disa
 		if _, err := e.validate(req.Context(), req.URL.String(), pins); err != nil {
 			return err
 		}
-		if !sameOrigin(via[len(via)-1].URL, req.URL) {
+		// Go re-copies the first request's headers onto every hop, so compare
+		// with the starting origin: a later same-origin hop would restore them.
+		if !sameOrigin(via[0].URL, req.URL) {
 			for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie"} {
 				req.Header.Del(name)
 			}
