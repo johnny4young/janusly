@@ -61,7 +61,13 @@ GitHub built-in tools share the `github_token` credential kind, the `github`
 per-org rate limit, and pinned `api.github.com` egress: read-side
 `github.list_pull_requests`, `github.get_pull_request`, `github.list_issues`,
 and `github.list_commits`, plus write-side `github.create_issue`,
-`github.create_comment`, and `github.add_labels`.
+`github.create_comment`, and `github.add_labels`. List reads accept
+`perPage` (1–100, default 30) and `page` (1–1000), read up to 8 MiB per page,
+and return `page`, `perPage`, `scanned` (items GitHub returned) and `hasMore`
+(`scanned == perPage`) next to `count` and `items`. `github.list_issues` drops
+pull requests from the page, so its `count` can be below `perPage`; page on
+`hasMore`, not on `count`. Comment bodies follow GitHub's 65,536-character
+limit, and a rejected call reports GitHub's own `message`.
 
 PagerDuty uses a signed V3 trigger and one fixed assurance ladder: read the
 authoritative incident, capture current action time, evaluate assignment plus
