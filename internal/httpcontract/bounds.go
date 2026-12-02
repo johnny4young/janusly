@@ -248,7 +248,7 @@ func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates 
 	}
 	cred := strings.TrimSpace(credRaw)
 	if cred == "" || cred != credRaw || utf8.RuneCountInString(cred) > 120 || strings.ContainsAny(cred, "\r\n") {
-		if !(allowWholeTemplates && isWholeTemplate(credRaw)) {
+		if !allowWholeTemplates || !isWholeTemplate(credRaw) {
 			return nil, invalidNodeConfig("http.auth.credential must be a trimmed non-empty credential name")
 		}
 	}
