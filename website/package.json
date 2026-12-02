@@ -32,6 +32,7 @@
   },
   "overrides": {
     "sharp": "0.35.5",
+    "ws": "8.23.1",
     "miniflare": {
       "undici": "7.30.1"
     }

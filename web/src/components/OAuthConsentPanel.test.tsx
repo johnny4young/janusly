@@ -1,15 +1,13 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { initI18n } from '../i18n'
 import { pendingOAuthRequestId } from '../lib/oauth-consent'
 import OAuthConsentPanel from './OAuthConsentPanel'
 
-vi.mock('../api', () => ({
-  api: vi.fn(),
-  isForbiddenApiError: (error: unknown) => (error as { status?: number } | null)?.status === 403,
-}))
+vi.mock('../api', async importOriginal => ({ ...await importOriginal<typeof import('../api')>(), api: vi.fn() }))
 
 const request = {
   id: '3f6c1a2e-7d1b-4c9e-9a51-0c8a6a7f2b10', clientName: 'Claude Code', redirectHost: '127.0.0.1:53211', redirectIsLocal: true,
@@ -76,7 +74,7 @@ describe('<OAuthConsentPanel />', () => {
   })
 
   it('says when the request is gone and never navigates on a malformed answer', async () => {
-    vi.mocked(api).mockRejectedValueOnce(new Error('404'))
+    vi.mocked(api).mockRejectedValueOnce(new ApiError('not found', { statusCode: 404 }))
     const { unmount } = render(<OAuthConsentPanel navigate={vi.fn()} />)
     expect(await screen.findByTestId('oauth-consent-gone')).toBeVisible()
     unmount()
@@ -89,14 +87,39 @@ describe('<OAuthConsentPanel />', () => {
   })
 
   it('shows a forbidden state when the viewer lacks permission instead of saying expired', async () => {
-    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }))
+    vi.mocked(api).mockRejectedValueOnce(new ApiError('forbidden', { statusCode: 403 }))
     render(<OAuthConsentPanel navigate={vi.fn()} />)
     expect(await screen.findByTestId('oauth-consent-forbidden')).toBeVisible()
   })
 
+  it('offers a retry instead of calling a transient load failure expired', async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError('boom', { statusCode: 500 })).mockResolvedValueOnce(request)
+    render(<OAuthConsentPanel navigate={vi.fn()} />)
+    expect(await screen.findByTestId('oauth-consent-load-failed')).toBeVisible()
+    expect(screen.queryByTestId('oauth-consent-gone')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
+    expect(api).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a stale load settling after a newer effect invocation', async () => {
+    let rejectFirst!: (reason?: unknown) => void
+    vi.mocked(api)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+      .mockResolvedValueOnce(request)
+    render(<StrictMode><OAuthConsentPanel navigate={vi.fn()} /></StrictMode>)
+    expect(await screen.findByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
+    await act(async () => {
+      rejectFirst(new ApiError('stale 500', { statusCode: 500 }))
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('heading', { name: 'Connect an agent?' })).toBeVisible()
+    expect(screen.queryByTestId('oauth-consent-load-failed')).toBeNull()
+  })
+
   it('reads only a well-formed request id from the URL', () => {
     window.history.replaceState(null, '', `/?oauth_request=${request.id.toUpperCase()}#/operations/agents`)
-    expect(pendingOAuthRequestId()).toBe(request.id.toUpperCase())
+    expect(pendingOAuthRequestId()).toBe(request.id)
     window.history.replaceState(null, '', '/?oauth_request=------------------------------------#/operations/agents')
     expect(pendingOAuthRequestId()).toBeNull()
     window.history.replaceState(null, '', '/?oauth_request=../../x#/operations/agents')

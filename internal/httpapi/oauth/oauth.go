@@ -249,6 +249,12 @@ func validRedirect(raw string) bool {
 	return false
 }
 
+// redirectUsable is checked whenever a code is sent: a redirect registered
+// before the host allowlist changed must not keep receiving codes.
+func redirectUsable(registered []string, presented string) bool {
+	return redirectMatches(registered, presented) && validRedirect(presented)
+}
+
 // redirectMatches is exact, except that a loopback redirect may use any port.
 func redirectMatches(registered []string, presented string) bool {
 	if slices.Contains(registered, presented) {

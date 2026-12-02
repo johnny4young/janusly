@@ -141,7 +141,7 @@ func (s *service) authorize(w http.ResponseWriter, r *http.Request) {
 	q := store.New(s.pool)
 	client, err := q.GetOAuthClient(r.Context(), query.Get("client_id"))
 	redirect := query.Get("redirect_uri")
-	if err != nil || !redirectMatches(client.RedirectUris, redirect) {
+	if err != nil || !redirectUsable(client.RedirectUris, redirect) {
 		http.Error(w, "This authorization link is not valid: unknown client or redirect address.", http.StatusBadRequest)
 		return
 	}
@@ -325,6 +325,7 @@ func (s *service) exchangeCode(r *http.Request, form url.Values) (tokenReply, er
 	resource := form.Get("resource")
 	if request.CodeExpiresAt == nil || !now.Before(*request.CodeExpiresAt) ||
 		form.Get("client_id") != request.OauthClientID || form.Get("redirect_uri") != request.RedirectUri ||
+		!validRedirect(request.RedirectUri) ||
 		(resource != "" && resource != request.Resource) || !pkceMatches(form.Get("code_verifier"), request.CodeChallenge) {
 		return tokenReply{}, errInvalidGrant
 	}

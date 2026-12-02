@@ -315,7 +315,7 @@ func Build(raw []byte, runtime string, now time.Time) (hookwire.Event, error) {
 		if project := bounded(lastSegment(p.Cwd), 120); project != "." && project != ".." {
 			data.Project = project
 		}
-		data.RuntimeVersion = bounded(p.CursorVersion, 120)
+		data.RuntimeVersion = bounded(p.CursorVersion, 40)
 		data.Model = bounded(modelName(p.Model), 120)
 	case hookwire.TypeToolRequested, hookwire.TypeToolCompleted:
 		toolName := p.ToolName

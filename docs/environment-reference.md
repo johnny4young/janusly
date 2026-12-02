@@ -18,10 +18,13 @@ from source, **never values collected from a running process**.
   remain unchanged. Deployment environment changes still require restart.
 - **Secret**: authority-bearing material or its control/path; never log values,
   put them in `org_configs`, or forward them to browser builds. Inline master key
-  wins over file, and the successful key is cached until restart. Zero-downtime
-  key rotation sets the new primary in `JANUSLY_CREDENTIAL_MASTER_KEY*` and keeps
-  retired keys in `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS*` until all managed
-  credentials are re-wrapped.
+  wins over file, and the successful key is cached until restart. Rotation is
+  decrypt-side: the primary in `JANUSLY_CREDENTIAL_MASTER_KEY*` encrypts every
+  new write, and keys in `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS*` still decrypt
+  older rows. Nothing re-wraps existing rows, so keep a retired key until every
+  credential it protected has been saved again. To avoid a window where an
+  older replica cannot read a new write, first add the new key as a previous key
+  on every replica, then promote it to primary.
 - **Platform**, **Build**, **CLI**, **Harness** and **Unsupported** are separate
   owners, not extra business settings. Build inputs require a rebuild; CLI/harness
   inputs apply on the next invocation. Platform SDK configuration follows its SDK.
@@ -61,7 +64,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_MAINTENANCE_QUEUE_LAG_WARN_SECONDS` | Process | integer seconds; `300`; 1–86400; invalid → default | `httpapi/health.go` |
 | `JANUSLY_MEMORY_PURGE_DELAY_HOURS` | Process | integer hours; `168`; 0–720; invalid → default; controls revocation grace, not per-kind retention | `engine/memorypurge.go` |
 | `JANUSLY_SESSION_COOKIE_SECURE` | Process | boolean strings true/false; unset/other → HTTPS scheme of WEB_BASE_URL | `browsersession/browsersession.go` |
-| `API_ALLOWED_ORIGINS` | Process | comma-separated exact origins; localhost and 127.0.0.1 ports 5173/5174; wildcard accepted only outside production | `httpapi/cors.go` |
+| `API_ALLOWED_ORIGINS` | Process | comma-separated exact origins; unset → localhost and 127.0.0.1 ports 5173/5174 outside production, none in production; the `JANUSLY_WEB_BASE_URL` origin is always allowed; wildcard accepted only outside production | `httpapi/cors.go` |
 | `JANUSLY_BROWSER_CONNECT_ORIGINS` | Process | comma-separated origins; empty; only explicit loopback HTTP origins extend browser CSP; others ignored | `httpapi/cors.go` |
 | `JANUSLY_TRUSTED_PROXY` | Process | exact `true` keys per-IP limits on the last X-Forwarded-For hop (validated as an IP, else the socket peer); default false; only behind exactly one proxy | `httpkit/clientaddress.go` |
 | `ALLOW_PRIVATE_HTTP_TARGETS` | Process | exact `true` permits private outbound targets; default false; does not disable other SSRF/redirect/DNS/byte guards | `executors/http.go` |
@@ -80,7 +83,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_MCP_PERMISSIONS` | Process | comma/whitespace-separated permission names; omitted → built-in read-only set; unknown entries reject MCP startup before database access/workers, without echoing input | `mcpserver/guard.go` |
 | `JANUSLY_MCP_HTTP_ENABLED` | Process | exact `true`/`false`; default false; serves remote MCP at `/mcp` for agent tokens only; production also needs an `https` `JANUSLY_WEB_BASE_URL` | `config/mcphttp.go` |
 | `JANUSLY_MCP_ALLOWED_HOSTS` | Process | comma/whitespace-separated bare host names; empty; `Host` values `/mcp` answers besides loopback and the host of `JANUSLY_WEB_BASE_URL` | `config/mcphttp.go` |
-| `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` | Process | comma-separated lowercase host names; empty (allows any `https` redirect host); when set, non-loopback `https` OAuth redirect URIs must match one of these hosts | `httpapi/oauth/oauth.go` |
+| `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` | Process | comma-separated lowercase host names; empty (allows any `https` redirect host); when set, non-loopback `https` OAuth redirect URIs must match one of these hosts at registration, authorization and consent, so a client registered before the list changed stops receiving codes | `httpapi/oauth/oauth.go` |
 | `JANUSLY_ORG` | Process | string; `default`; organization bound to the stdio MCP server | `cmd/mcp/main.go` |
 | `JANUSLY_AGENT_TOKEN` | Secret | `jly_agent_` token; unset; makes the stdio MCP server act as that agent client and its organization, re-checked on every call, instead of `JANUSLY_ORG` and `JANUSLY_MCP_PERMISSIONS` | `cmd/mcp/main.go` |
 | `JANUSLY_SSO_CALLBACK_URL` | Process | URL string; empty; required by WorkOS SSO flows; must match provider registration | `httpapi/sso.go` |

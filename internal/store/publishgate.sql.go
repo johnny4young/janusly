@@ -255,8 +255,8 @@ func (q *Queries) GetWorkflowDraftByDigest(ctx context.Context, arg GetWorkflowD
 const getWorkflowDraftByOrigin = `-- name: GetWorkflowDraftByOrigin :one
 SELECT id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, created_at, origin FROM workflow_drafts
 WHERE org_id = $1 AND created_by = $2
+  AND origin->>'kind' = 'observed_session'
   AND origin->>'sessionId' = $3::text
-ORDER BY created_at
 LIMIT 1
 `
 

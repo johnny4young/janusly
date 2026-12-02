@@ -39,10 +39,11 @@ func (s *service) consentView(r *http.Request, rc httpkit.Request) httpkit.Resul
 	if refused := personOnly(rc); refused != nil {
 		return *refused
 	}
-	id := r.PathValue("requestId")
-	if uuid.Validate(id) != nil {
+	parsedID, err := uuid.Parse(r.PathValue("requestId"))
+	if err != nil {
 		return requestNotFound()
 	}
+	id := parsedID.String()
 	q := store.New(s.pool)
 	request, err := q.GetPendingOAuthRequest(r.Context(), store.GetPendingOAuthRequestParams{ID: id, Now: s.now().UTC()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -98,10 +99,11 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if err := httpkit.DecodeBodyBounded(r, &body, maxFormBytes); err != nil {
 		return httpkit.Error(http.StatusBadRequest, "invalid_body", "request body is not a valid decision", nil)
 	}
-	id := r.PathValue("requestId")
-	if uuid.Validate(id) != nil {
+	parsedID, err := uuid.Parse(r.PathValue("requestId"))
+	if err != nil {
 		return requestNotFound()
 	}
+	id := parsedID.String()
 	ctx := r.Context()
 	now := s.now().UTC()
 	tx, err := s.pool.Begin(ctx)
@@ -116,6 +118,10 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	if err != nil {
 		return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	if !validRedirect(request.RedirectUri) {
+		return httpkit.Error(http.StatusBadRequest, "redirect_not_allowed",
+			"the client's redirect address is no longer allowed", nil)
 	}
 	if !body.Approve {
 		if _, err := q.DenyOAuthRequest(ctx, store.DenyOAuthRequestParams{ID: id, DecidedBy: text(rc.UserID), Now: now}); err != nil {

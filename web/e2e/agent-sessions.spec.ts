@@ -57,5 +57,7 @@ test.describe('observed agent sessions', () => {
     await openDraft.click()
 
     await expect(page.getByTestId('workflow-canvas')).toBeVisible({ timeout: 15_000 })
+    // The canvas alone would also show an empty or unrelated document.
+    await expect(page.getByTestId('top-bar-workflow-name')).toHaveValue('Observed session in refund-triage')
   })
 })

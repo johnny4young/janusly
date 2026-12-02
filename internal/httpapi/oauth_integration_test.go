@@ -606,6 +606,49 @@ func TestOAuthRegistrationIsBounded(t *testing.T) {
 	}
 }
 
+func TestOAuthConsentNormalizesRequestIDAndRefusesDisallowedRedirectAtTokenExchange(t *testing.T) {
+	h := newOAuthHarness(t)
+	editor := seedOAuthPerson(t, h.apiHarness, h.org, "oauth-case-"+uuid.NewString()[:6], "editor")
+	redirect := "https://client.example.test/cb"
+	clientID := h.register(t, "Client", redirect)
+	verifier, challenge := pkce()
+	requestID := h.authorize(t, clientID, redirect, challenge, "janusly:read", "state-1")
+
+	upperPath := "/oauth/requests/" + strings.ToUpper(requestID)
+	if view := h.callWithHeaders("GET", upperPath, nil, "", editor); view.status != http.StatusOK {
+		t.Fatalf("uppercase requestId must resolve on consentView: %d %v", view.status, view.body)
+	}
+	barePath := "/oauth/requests/" + strings.ReplaceAll(requestID, "-", "")
+	if view := h.callWithHeaders("GET", barePath, nil, "", editor); view.status != http.StatusOK {
+		t.Fatalf("bare 32-hex requestId must resolve on consentView: %d %v", view.status, view.body)
+	}
+	decided := h.callWithHeaders("POST", upperPath+"/decision", map[string]any{"approve": true, "capabilities": []string{"read"}}, "", editor)
+	if decided.status != http.StatusOK {
+		t.Fatalf("uppercase requestId must resolve on decide: %d %v", decided.status, decided.body)
+	}
+	back, _ := url.Parse(decided.body["redirectTo"].(string))
+	code := back.Query().Get("code")
+
+	// A pending request whose redirect host leaves the allowlist before consent
+	// must be refused by decide with 400 redirect_not_allowed.
+	pendingBeforeTighten := h.authorize(t, clientID, redirect, challenge, "janusly:read", "state-2")
+
+	// Tightening the redirect host allowlist after consent must refuse both the
+	// pending consent decision and the already-minted code at token exchange.
+	t.Setenv("JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS", "allowed.example.test")
+	if blocked := h.callWithHeaders("POST", "/oauth/requests/"+pendingBeforeTighten+"/decision",
+		map[string]any{"approve": true, "capabilities": []string{"read"}}, "", editor); blocked.status != http.StatusBadRequest {
+		t.Fatalf("decide must refuse a redirect outside the allowlist with 400: %d %v", blocked.status, blocked.body)
+	}
+	res := h.tokenCall(t, url.Values{
+		"grant_type": {"authorization_code"}, "code": {code},
+		"code_verifier": {verifier}, "client_id": {clientID}, "redirect_uri": {redirect},
+	})
+	if res.status != http.StatusBadRequest || res.body["error"] != "invalid_grant" {
+		t.Fatalf("code for disallowed redirect host must be refused at token exchange: %d %s", res.status, res.text)
+	}
+}
+
 // register2 stores a registration marked as used, bypassing the address limit.
 func (h oauthHarness) register2(t *testing.T, pool interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)

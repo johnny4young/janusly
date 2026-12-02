@@ -397,7 +397,9 @@ token.
 - **Redirects.** Exact match; `http` only on a loopback address, where the
   port may differ (RFC 8252); `https` otherwise; no private schemes, wildcards,
   fragments or credentials. Hosts are lowercase ASCII, so an internationalized
-  name has to arrive as visible punycode. An unknown client or redirect is answered on the
+  name has to arrive as visible punycode. When
+  `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` is set, a non-loopback `https` host
+  outside it is refused at registration, authorization and consent. An unknown client or redirect is answered on the
   page, never redirected.
 - **Audience.** `resource` must be this server's `/mcp`; nothing else is
   issued for, and Janusly accepts no third-party tokens.

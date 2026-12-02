@@ -72,4 +72,26 @@ func TestDeadLetterRetentionPurgesSettledRowsOnly(t *testing.T) {
 			t.Fatalf("%s: kept=%v want kept=%v (remaining %v)", id, remaining[org+"-"+id], want, remaining)
 		}
 	}
+
+	// An org whose only retainable data is a settled dead letter must still be
+	// discovered by the sweep without relying on aged run_events or runs.
+	dlqOnlyOrg := fmt.Sprintf("org-dlq-only-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'retention.deadLettersDays', '30', 'retention', 'test', 'number')`, dlqOnlyOrg+"-dlq-days", dlqOnlyOrg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO dead_letters (id, org_id, run_id, node_id, workflow_json, node_json, error_json, status, created_at)
+		VALUES ($1, $2, $3, 'step', '{}', '{}', '{"message":"x"}', 'resolved', $4)`, dlqOnlyOrg+"-old", dlqOnlyOrg, "run-"+dlqOnlyOrg, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.ProcessDataRetentionSweep(ctx, 100, 10); err != nil {
+		t.Fatalf("sweep dlq-only org: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM dead_letters WHERE org_id = $1`, dlqOnlyOrg).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("expected settled dead letter in dlq-only org to be purged, got %d remaining", count)
+	}
 }

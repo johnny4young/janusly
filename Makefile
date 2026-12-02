@@ -97,8 +97,12 @@ test:
 	go test -race ./...
 	cd web && $(PNPM) test && $(PNPM) test:scripts && $(PNPM) test:browser && $(PNPM) test:auth-e2e
 
+# The same harness regressions the CI changes job runs.
 test-ci:
 	bash scripts/ci-contract.test.sh
+	bash scripts/verify-isolated.test.sh
+	bash scripts/test-e2e.test.sh
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/agent-cycle
 
 test-route-parity:
 	go test -race -count=1 -timeout 5m ./internal/httpapi -run '^(TestEveryContractClientOperationMatchesAllSources|TestEveryWebPathResolvesToARegisteredRoute|TestEveryWebPathTraversesViteDevProxy|TestRouteParityAllowlistStaysHonest)$$' -v

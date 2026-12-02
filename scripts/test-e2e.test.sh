@@ -96,8 +96,23 @@ if JANUSLY_E2E_PROJECT=other-project bash "$script" selftest >/dev/null 2>&1; th
   echo "unowned project prefix was accepted" >&2
   exit 1
 fi
-JANUSLY_E2E_PROJECT=janusly-e2e-selftest-5 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_SKIP_BUILD=true bash "$script" selftest >/dev/null
-JANUSLY_E2E_PROJECT=janusly-e2e-selftest-6 JANUSLY_E2E_ONLY_EXPERIENCE=true bash "$script" selftest >/dev/null
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-5 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_SKIP_BUILD=true \
+  bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"1/3","skipBuild":true,"runsMain":true,"runsExperience":false}' ]] ||
+  { echo "a shard must run only its main slice: $selection" >&2; exit 1; }
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-6 JANUSLY_E2E_ONLY_EXPERIENCE=true \
+  bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"","skipBuild":false,"runsMain":false,"runsExperience":true}' ]] ||
+  { echo "experience-only must skip the main lane: $selection" >&2; exit 1; }
+selection=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-9 bash "$script" selftest | jq -c '.selection')
+[[ $selection == '{"shard":"","skipBuild":false,"runsMain":true,"runsExperience":true}' ]] ||
+  { echo "the default run must cover both lanes: $selection" >&2; exit 1; }
+for invalid in JANUSLY_E2E_SKIP_BUILD=yes JANUSLY_E2E_ONLY_EXPERIENCE=1; do
+  if env JANUSLY_E2E_PROJECT=janusly-e2e-selftest-10 "$invalid" bash "$script" selftest >/dev/null 2>&1; then
+    echo "$invalid was accepted" >&2
+    exit 1
+  fi
+done
 if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-7 JANUSLY_E2E_SHARD=4/3 bash "$script" selftest >/dev/null 2>&1; then
   echo "out-of-range shard was accepted" >&2
   exit 1
@@ -105,6 +120,41 @@ fi
 if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-8 JANUSLY_E2E_SHARD=1/3 JANUSLY_E2E_ONLY_EXPERIENCE=true bash "$script" selftest >/dev/null 2>&1; then
   echo "conflicting shard and experience-only options were accepted" >&2
   exit 1
+fi
+
+stub_dir=$(mktemp -d "${TMPDIR:-/tmp}/test-e2e-stub.XXXXXX")
+trap 'rm -rf "$stub_dir"' EXIT
+stub_docker="$stub_dir/docker"
+cat >"$stub_docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == image && ${2:-} == inspect ]]; then
+  if [[ ${STUB_INSPECT_EXIT:-0} != 0 ]]; then
+    exit "$STUB_INSPECT_EXIT"
+  fi
+  printf '%s\n' "${STUB_REVISION:-}"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$stub_docker"
+
+if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-11 JANUSLY_E2E_DOCKER_BIN="$stub_docker" \
+  STUB_INSPECT_EXIT=1 bash "$script" selftest-preloaded >/dev/null 2>&1; then
+  echo "missing preloaded image was accepted" >&2
+  exit 1
+fi
+JANUSLY_E2E_PROJECT=janusly-e2e-selftest-12 JANUSLY_E2E_DOCKER_BIN="$stub_docker" \
+  STUB_REVISION="$expected_commit" bash "$script" selftest-preloaded
+if [[ $expected_commit != "$zero_commit" ]]; then
+  if JANUSLY_E2E_PROJECT=janusly-e2e-selftest-13 JANUSLY_E2E_DOCKER_BIN="$stub_docker" \
+    STUB_REVISION=deadbeef bash "$script" selftest-preloaded >/dev/null 2>&1; then
+    echo "mismatched preloaded image revision was accepted on a clean checkout" >&2
+    exit 1
+  fi
+  err_out=$(JANUSLY_E2E_PROJECT=janusly-e2e-selftest-14 JANUSLY_E2E_DOCKER_BIN="$stub_docker" \
+    STUB_REVISION="" bash "$script" selftest-preloaded 2>&1 || true)
+  [[ $err_out == *"an unknown revision"* ]] || { echo "empty revision did not report unknown revision: $err_out" >&2; exit 1; }
 fi
 
 echo "test-e2e harness self-test passed"

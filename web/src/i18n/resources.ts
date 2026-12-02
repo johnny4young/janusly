@@ -50,8 +50,8 @@ type CatalogModule = { default: string }
 
 /**
  * Explicit per-locale modules keep runtime namespaces independently
- * registerable. Production may coalesce both namespaces for one language into
- * a single compression boundary; do not replace these with eager JSON imports
+ * registerable. Production emits one chunk per locale and namespace
+ * (`catalog-<namespace>-<lng>`); do not replace these with eager JSON imports
  * or a broad glob.
  */
 const CATALOG_LOADERS: Record<SupportedLanguage, Record<CatalogNamespace, () => Promise<CatalogModule>>> = {

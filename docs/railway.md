@@ -101,7 +101,7 @@ Optional production operational variables include:
 | Variable | Rule |
 |---|---|
 | `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | Comma-separated retired master keys for zero-downtime decryption during key rotation |
-| `JANUSLY_RETENTION_RUNS_DAYS` | Terminal run history retention window in days (`30`–`730`, default `180`; protects active runs, legal holds, and open recovery/DLQ cases) |
+| `JANUSLY_RETENTION_RUNS_DAYS` | Terminal run history retention window in days (`30`–`730`, default `180`; protects active runs, legal holds, open recovery/DLQ cases, and runs whose events are still inside the run-events window) |
 | `JANUSLY_MCP_HTTP_ENABLED` | Set `true` to expose Remote MCP (`/mcp`) and the Hooks Bridge (`/agent-sessions/events`) |
 | `JANUSLY_MCP_WRITES_ENABLED` | Set `true` only when allowing write-capable MCP tools (still gated by tenant and agent consent) |
 | `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` | Comma-separated allowlist of non-loopback OAuth redirect hosts |

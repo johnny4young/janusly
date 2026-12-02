@@ -945,6 +945,16 @@ WITH RECURSIVE run_orgs AS (
       AND te.org_id > trigger_orgs.org_id
   )
   FROM trigger_orgs WHERE trigger_orgs.org_id IS NOT NULL
+), dead_letter_orgs AS (
+  SELECT min(org_id) AS org_id FROM dead_letters
+  WHERE status IN ('replayed', 'resolved')
+  UNION ALL
+  SELECT (
+    SELECT min(dl.org_id) FROM dead_letters dl
+    WHERE dl.status IN ('replayed', 'resolved')
+      AND dl.org_id > dead_letter_orgs.org_id
+  )
+  FROM dead_letter_orgs WHERE dead_letter_orgs.org_id IS NOT NULL
 )
 SELECT org_id::text AS org_id FROM run_orgs
 WHERE org_id IS NOT NULL
@@ -970,6 +980,15 @@ WHERE org_id IS NOT NULL
       AND te.run_id IS NULL
       AND te.status NOT IN ('buffered', 'backfilling')
       AND te.created_at < now() - interval '30 days'
+  )
+UNION
+SELECT org_id::text FROM dead_letter_orgs
+WHERE org_id IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM dead_letters dl
+    WHERE dl.org_id = dead_letter_orgs.org_id
+      AND dl.status IN ('replayed', 'resolved')
+      AND dl.created_at < now() - interval '30 days'
   )
 UNION
 SELECT org_id::text FROM audit_orgs

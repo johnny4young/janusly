@@ -43,6 +43,10 @@ describe('i18n.t', () => {
     changeAppLanguage('en')
     expect(t('snippets.menu.nodeCount', { count: 1 })).toBe('1 node')
     expect(t('snippets.menu.nodeCount', { count: 3 })).toBe('3 nodes')
+    changeAppLanguage('es')
+    expect(t('agentClients.scope.selectedCount', { count: 1 })).toBe('1 seleccionado')
+    expect(t('agentClients.scope.selectedCount', { count: 2 })).toBe('2 seleccionados')
+    changeAppLanguage('en')
   })
 
   it('uses an explicit default for dynamic catalog keys', () => {

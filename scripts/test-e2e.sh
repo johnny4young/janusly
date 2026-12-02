@@ -193,8 +193,28 @@ project_has_resources() {
     [[ -n $("$docker_bin" network ls -q --filter "label=com.docker.compose.project=$project") ]]
 }
 
+verify_preloaded_image() {
+  local preloaded_revision
+  preloaded_revision=$("$docker_bin" image inspect \
+    -f '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "${IMAGE:-janusly:local}" 2>/dev/null) ||
+    die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
+  # A clean checkout must test the binary built from it, not a stale tag.
+  if [[ $build_commit != "$zero_commit" && $preloaded_revision != "$build_commit" ]]; then
+    die "preloaded image ${IMAGE:-janusly:local} was built from ${preloaded_revision:-an unknown revision}, not $build_commit"
+  fi
+}
+
 validate_configuration
 resolve_build_identity
+# One decision drives both the lanes below and the selftest report.
+runs_main=true
+if [[ "$only_experience" == "true" ]]; then
+  runs_main=false
+fi
+runs_experience=true
+if [[ -n "$e2e_shard" ]]; then
+  runs_experience=false
+fi
 if [[ ${1:-} == selftest ]]; then
   [[ $# == 1 ]] || { usage >&2; die "unexpected arguments"; }
   jq -n --arg project "$project" --argjson appPort "$app_port" --argjson postgresPort "$postgres_port" \
@@ -203,7 +223,14 @@ if [[ ${1:-} == selftest ]]; then
     --arg experienceSpec "$experience_spec" \
     --argjson profiles "$(jq -n --args '$ARGS.positional' "${experience_profiles[@]}")" \
     --argjson enabled "$experience_enabled" --arg mode "$experience_mode" --argjson memoryEnabled "$memory_enabled" \
-    --args '{project:$project,ports:{application:$appPort,postgres:$postgresPort,internal:$internalPort},build:{commit:$commit,tree:$tree,id:$id},specs:$ARGS.positional,experience:{specs:[$experienceSpec],profiles:$profiles,baseline:{enabled:$enabled,mode:$mode,memoryEnabled:$memoryEnabled}}}' "${specs[@]}"
+    --arg shard "$e2e_shard" --argjson skipBuild "$skip_build" \
+    --argjson runsMain "$runs_main" --argjson runsExperience "$runs_experience" \
+    --args '{project:$project,ports:{application:$appPort,postgres:$postgresPort,internal:$internalPort},build:{commit:$commit,tree:$tree,id:$id},specs:$ARGS.positional,experience:{specs:[$experienceSpec],profiles:$profiles,baseline:{enabled:$enabled,mode:$mode,memoryEnabled:$memoryEnabled}},selection:{shard:$shard,skipBuild:$skipBuild,runsMain:$runsMain,runsExperience:$runsExperience}}' "${specs[@]}"
+  exit 0
+fi
+if [[ ${1:-} == selftest-preloaded ]]; then
+  [[ $# == 1 ]] || { usage >&2; die "unexpected arguments"; }
+  verify_preloaded_image
   exit 0
 fi
 [[ $# == 0 ]] || { usage >&2; die "unexpected arguments"; }
@@ -221,8 +248,7 @@ compose up -d --wait postgres
 compose_run_flags=()
 compose_up_flags=()
 if [[ "$skip_build" == "true" ]]; then
-  "$docker_bin" image inspect "${IMAGE:-janusly:local}" >/dev/null 2>&1 ||
-    die "JANUSLY_E2E_SKIP_BUILD=true requires preloaded image ${IMAGE:-janusly:local}"
+  verify_preloaded_image
   compose_run_flags=(--pull=never)
   compose_up_flags=(--no-build --pull=never)
 else
@@ -257,7 +283,7 @@ if [[ ! -x ${playwright[0]} ]]; then
   # documented nested-worktree command when node_modules is not materialized.
   read -r -a playwright <<<"$pnpm_command exec playwright"
 fi
-if [[ "$only_experience" != "true" ]]; then
+if [[ $runs_main == true ]]; then
   shard_args=()
   if [[ -n "$e2e_shard" ]]; then
     shard_args=(--shard="$e2e_shard")
@@ -277,7 +303,7 @@ fi
 # Keep the default-off smoke lane separate from the opted-in history journeys.
 # Each profile replaces only this harness's executable; PostgreSQL and all
 # source registrations stay inside its uniquely owned Compose project.
-if [[ -z "$e2e_shard" ]]; then
+if [[ $runs_experience == true ]]; then
   for profile in "${experience_profiles[@]}"; do
     compose stop janusly
     experience_enabled=true

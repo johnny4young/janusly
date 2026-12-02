@@ -128,6 +128,21 @@ func TestWorkflowRolloutAssignment(t *testing.T) {
 		}
 		variants[variant]++
 	}
+	// The Builder's Run button sends the version it holds with the document;
+	// that claim is not a pin, so the start still takes the assignment.
+	res = h.call("POST", "/v1/start", map[string]any{
+		"workflow": rolloutWorkflowDoc(wfID, "request"), "workflowVersionId": v3,
+	}, "")
+	var builderRollout, builderVariant, builderVersion string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(workflow_rollout_id, ''),
+		COALESCE(workflow_rollout_variant, ''), workflow_version_id FROM runs WHERE id = $1`,
+		extractRunID(t, res)).Scan(&builderRollout, &builderVariant, &builderVersion); err != nil || builderRollout != rolloutID {
+		t.Fatalf("a Builder start with its version must take the rollout: %q %v", builderRollout, err)
+	}
+	wantBuilderVersion := map[string]string{"baseline": v1, "canary": v3}[builderVariant]
+	if wantBuilderVersion == "" || builderVersion != wantBuilderVersion {
+		t.Fatalf("Builder rollout variant %q must run its assigned version %q, got %q", builderVariant, wantBuilderVersion, builderVersion)
+	}
 	if variants["baseline"] == 0 || variants["canary"] == 0 {
 		t.Fatalf("50%% traffic must split (p≈1e-6 to fail): %+v", variants)
 	}

@@ -56,8 +56,10 @@ func webBaseOrigin() string {
 }
 
 func allowedOrigins() []string {
-	configured := os.Getenv("API_ALLOWED_ORIGINS")
-	if configured == "" {
+	configured := strings.TrimSpace(os.Getenv("API_ALLOWED_ORIGINS"))
+	// The Vite dev origins are a development default only: in production a
+	// local page must not ride a signed-in session past CORS and CSRF.
+	if configured == "" && !config.IsProduction(nil) {
 		configured = defaultAllowedOrigins
 	}
 	parts := strings.Split(configured, ",")
