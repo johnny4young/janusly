@@ -374,6 +374,7 @@ func (s *V1Server) slackCallbackHandler(w http.ResponseWriter, r *http.Request) 
 func (s *V1Server) mountSlackInteractionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /webhooks/slack/interactions/{id}", s.slackCallbackHandler)
 	mux.HandleFunc("POST /webhooks/pagerduty/{workflowId}/{nodeId}", s.pagerDutyCallbackHandler)
+	mux.HandleFunc("POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}", s.inboundWebhookCallbackHandler)
 	s.route(mux, "GET /integrations/slack/interactions", routeGate{auth.RoleAdmin, "credentials.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
 		rows, err := store.New(s.pool).ListSlackInteractionConnections(r.Context(), rc.orgID)
 		if err != nil {

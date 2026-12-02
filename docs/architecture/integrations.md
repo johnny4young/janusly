@@ -176,3 +176,18 @@ shape is fail-closed and string cells that could execute as spreadsheet
 formulas are emitted as literal text. The local object-store provider streams
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
+
+## Extensible signed inbound webhooks
+
+`POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}` is the public
+signature-authorized trigger route for `webhook_received` nodes configured with
+a signed `provider` (`github` or `generic_hmac`) and a tenant-scoped
+`webhookCredential`. Adapters live in `internal/webhookproviders` and share the
+same security invariants as PagerDuty callbacks: raw request bodies are bounded
+and cryptographically verified against the tenant's live non-expired vault
+credential (`github_webhook_secret` for `github`, `webhook_secret` for
+`generic_hmac`) before JSON parsing; retries preserve the accepted delivery's
+logical credential binding; optional `allowedEvents` filters match exact event
+types or base prefixes while returning `200 {"ok":true,"ignored":true}` for
+non-matching or default-ignored events (such as GitHub `ping`); and only
+bounded, non-secret projections enter `trigger_events`.

@@ -110,11 +110,18 @@ func (s *V1Server) resolveCredentialReferences(ctx context.Context, orgID, name 
 	return affected
 }
 
-// credentialNameFromConfig mirrors the contract's two shapes:
-// config.credential and config.input.credential.
+// credentialNameFromConfig inspects direct, webhook, HTTP auth, and nested
+// tool input credential bindings so health and rotation blast-radius include them.
 func credentialNameFromConfig(config map[string]any) string {
-	if direct, ok := config["credential"].(string); ok && direct != "" {
-		return direct
+	for _, key := range []string{"credential", "webhookCredential"} {
+		if direct, ok := config[key].(string); ok && direct != "" {
+			return direct
+		}
+	}
+	if authCfg, ok := config["auth"].(map[string]any); ok {
+		if cred, ok := authCfg["credential"].(string); ok && cred != "" {
+			return cred
+		}
 	}
 	if input, ok := config["input"].(map[string]any); ok {
 		if nested, ok := input["credential"].(string); ok {

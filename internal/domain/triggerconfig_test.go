@@ -72,3 +72,33 @@ func TestTriggerValidationAcceptsIntegerRateLimitFromInternalCallers(t *testing.
 		}
 	}
 }
+
+func TestWebhookReceivedSignedProviderValidation(t *testing.T) {
+	valid := []map[string]any{
+		{"provider": "github", "webhookCredential": "gh-secret"},
+		{"provider": "github", "webhookCredential": "gh-secret", "endpointKey": nil},
+		{"provider": "github", "webhookCredential": "gh-secret", "allowedEvents": []any{"pull_request.opened", "issues"}},
+		{"provider": "generic_hmac", "webhookCredential": "hmac-secret", "rateLimitPerMin": 120},
+		{"endpointKey": "orders", "allowedEvents": []string{}},
+	}
+	for _, cfg := range valid {
+		if err := ValidateWebhookReceivedConfig(cfg); err != nil {
+			t.Fatalf("expected valid signed webhook config %+v, got %v", cfg, err)
+		}
+	}
+	invalid := []map[string]any{
+		{"provider": "unknown", "webhookCredential": "s"},
+		{"provider": "   ", "endpointKey": "orders"},
+		{"provider": "github"},
+		{"provider": "github", "webhookCredential": "gh-secret", "endpointKey": "orders"},
+		{"provider": "github", "webhookCredential": " spaced "},
+		{"provider": "github", "webhookCredential": "s", "allowedEvents": []any{"pull_request", "PULL_REQUEST"}},
+		{"endpointKey": "orders", "webhookCredential": "s"},
+		{"endpointKey": "orders", "allowedEvents": []any{"pull_request"}},
+	}
+	for _, cfg := range invalid {
+		if err := ValidateWebhookReceivedConfig(cfg); err == nil {
+			t.Fatalf("expected invalid webhook config %+v to fail", cfg)
+		}
+	}
+}

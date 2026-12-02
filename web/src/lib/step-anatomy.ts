@@ -61,7 +61,11 @@ function callOf(type: string, config: JsonObject): string | null {
       return assignee ? `assignee: ${assignee}` : null
     }
     case 'schedule': return text(config.cronExpression)
-    case 'webhook_received': return text(config.endpointKey)
+    case 'webhook_received': {
+      const provider = text(config.provider)
+      if (provider) return [provider, text(config.webhookCredential)].filter(Boolean).join(' · ')
+      return text(config.endpointKey)
+    }
     case 'email_received': return text(config.aliasKey)
     case 'file_dropped': {
       const bucket = text(config.bucket)
