@@ -218,6 +218,12 @@ func EligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requ
 	if err != nil {
 		return nil, false, err
 	}
+	return EligibleApproversForPolicy(ctx, q, orgID, requesters, requireSecondPerson)
+}
+
+// EligibleApproversForPolicy is EligibleApprovers using an already-loaded
+// second-person policy flag so callers avoid duplicate reads.
+func EligibleApproversForPolicy(ctx context.Context, q *store.Queries, orgID string, requesters []string, requireSecondPerson bool) ([]store.ListOrgMembersRow, bool, error) {
 	members, err := q.ListOrgMembers(ctx, orgID)
 	if err != nil {
 		return nil, false, fmt.Errorf("list members for tool approval: %w", err)

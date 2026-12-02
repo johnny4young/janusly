@@ -149,4 +149,24 @@ describe('<WorkspaceGate />', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }))
     expect(onCancelInvite).toHaveBeenCalledOnce()
   })
+
+  it('clears the focused invite when selecting an existing organization', async () => {
+    const onCancelInvite = vi.fn()
+    render(
+      <WorkspaceGate
+        context={{
+          ...multiOrganizationContext,
+          currentOrganizationId: 'org-a',
+          invitations: [
+            { id: 'invite-2', organizationId: 'org-2', organizationName: 'Link Org', role: 'editor' },
+          ],
+        }}
+        focusedInviteId="invite-2"
+        onCancelInvite={onCancelInvite}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Beta Support/ }))
+    await waitFor(() => expect(onCancelInvite).toHaveBeenCalledOnce())
+  })
 })

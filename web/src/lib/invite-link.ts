@@ -12,6 +12,15 @@ export function buildInviteUrl(invitationId: string, origin?: string): string {
   return `${normalizedBase}/?invite=${encodeURIComponent(invitationId)}`
 }
 
+/** Pure read of `?invite=<id>` from the current URL or sessionStorage without mutating state. */
+export function readInviteFromLocationOrStorage(): string | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  const raw = params.get('invite')?.trim() ?? ''
+  if (isValidInviteId(raw)) return raw
+  return readPendingInvite()
+}
+
 /** Capture `?invite=<id>` from the current URL into sessionStorage and strip it from the address bar. */
 export function captureInviteFromLocation(): string | null {
   if (typeof window === 'undefined') return null

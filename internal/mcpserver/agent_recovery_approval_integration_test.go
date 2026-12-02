@@ -110,6 +110,10 @@ func TestAgentCreatorCannotApproveTheAgentsRecovery(t *testing.T) {
 		return err
 	}
 
+	if _, err := pool.Exec(t.Context(), `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'approvals.requireSecondPerson', 'true', 'integrations', 'test', 'boolean')`, "cfg-2p-"+tenant.org, tenant.org); err != nil {
+		t.Fatal(err)
+	}
 	stdioAgent := agentSession(t, pool, eng, issued.Token)
 	for label, session := range map[string]*mcp.ClientSession{"stdio agent": stdioAgent, "remote agent": remoteAgent} {
 		p := prepare(session)

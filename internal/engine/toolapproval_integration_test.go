@@ -558,10 +558,20 @@ func TestToolApprovalRequesterScope(t *testing.T) {
 	}
 }
 
+func requireSecondPersonFor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'approvals.requireSecondPerson', 'true', 'integrations', 'test', 'boolean')
+		ON CONFLICT (org_id, key) DO UPDATE SET value_json = EXCLUDED.value_json`, "cfg-2p-"+org, org); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Rotating redrivers does not open self-approval: each one stays excluded.
 func TestRedriverRotationCannotSelfApprove(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	requireApprovalFor(t, ctx, pool, org, "text.uppercase")
+	requireSecondPersonFor(t, ctx, pool, org)
 	runID := startToolApprovalRun(t, ctx, eng, org, "alice", []domain.Node{approvalTool(map[string]any{"value": "a"})}, nil)
 	fail := func() {
 		if _, err := pool.Exec(ctx, `UPDATE run_nodes SET status = 'failed' WHERE run_id = $1`, runID); err != nil {
@@ -630,6 +640,7 @@ func TestVersionAuthorIsBarredOnlyFromUnattendedRuns(t *testing.T) {
 func TestFormSubmitterCannotApproveTheCallDownstream(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	requireApprovalFor(t, ctx, pool, org, "text.uppercase")
+	requireSecondPersonFor(t, ctx, pool, org)
 	runToolApprovalWorkers(t, eng)
 	form := domain.Node{ID: "form", Type: "human_form", Config: map[string]any{"schema": map[string]any{
 		"type": "object", "properties": map[string]any{"value": map[string]any{"type": "string"}}}}}
@@ -657,6 +668,7 @@ func TestFormSubmitterCannotApproveTheCallDownstream(t *testing.T) {
 func TestTwoMemberOrgCanApprove(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	requireApprovalFor(t, ctx, pool, org, "text.uppercase")
+	requireSecondPersonFor(t, ctx, pool, org)
 	for _, member := range [][2]string{{"alice", "admin"}, {"bob", "editor"}} {
 		if _, err := pool.Exec(ctx, `INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)`, org+member[0], org, member[0], member[1]); err != nil {
 			t.Fatal(err)

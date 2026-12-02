@@ -59,6 +59,8 @@ export function WorkspaceGate({ context, focusedInviteId, onCancelInvite }: Work
         selectionRequired: false,
         needsOrganization: false,
       })
+      clearPendingInvite()
+      onCancelInvite?.()
     } catch (cause) {
       setError(tApiError(cause) || t('auth.workspace.selectFailed'))
     } finally {
@@ -76,6 +78,8 @@ export function WorkspaceGate({ context, focusedInviteId, onCancelInvite }: Work
         body: JSON.stringify({ name: organizationName, profileName: profileName || null }),
       }) as SessionContext
       await commitContext(next)
+      clearPendingInvite()
+      onCancelInvite?.()
     } catch (cause) {
       setError(tApiError(cause) || t('auth.workspace.createFailed'))
     } finally {

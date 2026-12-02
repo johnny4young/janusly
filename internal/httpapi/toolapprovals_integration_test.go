@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -193,5 +194,14 @@ func TestToolApprovalSoloOperatorSelfApprovalAudited(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT coalesce((metadata->>'selfApproved')::bool, false) FROM audit_logs
 		WHERE org_id = $1 AND action = 'tool_approval.approved' AND target_id = $2`, h.org, runID).Scan(&selfApproved); err != nil || !selfApproved {
 		t.Fatalf("audit row must record selfApproved=true: %v %v", selfApproved, err)
+	}
+	// Null or non-boolean policy rows fail closed to requiring a second person.
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'approvals.requireSecondPerson', 'null', 'integrations', 'test', 'boolean')
+		ON CONFLICT (org_id, key) DO UPDATE SET value_json = EXCLUDED.value_json`, h.org+"-null-2p", h.org); err != nil {
+		t.Fatal(err)
+	}
+	if required, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, pool, h.org); !required || err == nil {
+		t.Fatalf("null policy must fail closed: required=%v err=%v", required, err)
 	}
 }

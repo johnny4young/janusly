@@ -47,7 +47,7 @@ import { useT } from './i18n'
 import { DOCS_URL } from './docs-link'
 import { createRunTransitionGuard } from './run-transition'
 import { currentSessionOrganization } from './identity-context'
-import { captureInviteFromLocation } from './lib/invite-link'
+import { captureInviteFromLocation, clearPendingInvite, readInviteFromLocationOrStorage } from './lib/invite-link'
 import { canOpenTab, firstOpenTab } from './tab-permissions'
 
 const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([])
@@ -55,7 +55,11 @@ const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([])
 export default function App() {
   const appStore = useAppStore()
   useRouteSync()
-  const [pendingInviteId, setPendingInviteId] = useState<string | null>(() => captureInviteFromLocation())
+  const [pendingInviteId, setPendingInviteId] = useState<string | null>(() => readInviteFromLocationOrStorage())
+  useEffect(() => {
+    const captured = captureInviteFromLocation()
+    if (captured) setPendingInviteId(captured)
+  }, [])
   const {
     nodes,
     edges,
@@ -499,6 +503,15 @@ export default function App() {
     [deadLetters],
   )
 
+  const hasMatchingPendingInvite = Boolean(
+    pendingInviteId && identityContext?.invitations.some(inv => inv.id === pendingInviteId),
+  )
+  useEffect(() => {
+    if (pendingInviteId && identityReady && identityContext && !hasMatchingPendingInvite) {
+      clearPendingInvite()
+      setPendingInviteId(null)
+    }
+  }, [pendingInviteId, identityReady, identityContext, hasMatchingPendingInvite])
   if (!authReady || (userId !== null && !identityReady)) return (
     <div className="boot-screen" role="status" aria-live="polite">
       <div className="boot-screen__inner">
@@ -508,9 +521,6 @@ export default function App() {
     </div>
   )
   if (!userId && isSupabaseConfigured) return <Login onAuthenticated={() => undefined} />
-  const hasMatchingPendingInvite = Boolean(
-    pendingInviteId && identityContext?.invitations.some(inv => inv.id === pendingInviteId),
-  )
   if (identityContext && (!identityContext.currentOrganizationId || hasMatchingPendingInvite)) {
     return (
       <WorkspaceGate

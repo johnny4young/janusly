@@ -51,13 +51,13 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	}
 	requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
 	if err != nil {
-		requireSecondPerson = true
+		return internalError()
 	}
 	permissions, decider := s.grant(r, rc)
 	live := status == "pending" && row.ConsumedAt == nil && row.Waiting && row.RunStatus == "running" && !row.Replay
 	canDecideNow := live && decider && canDecide("tool_approval", permissions, row.RequesterIds, rc.UserID, requireSecondPerson)
 
-	approvers, known, err := engine.EligibleApprovers(ctx, q, rc.OrgID, row.RequesterIds)
+	approvers, known, err := engine.EligibleApproversForPolicy(ctx, q, rc.OrgID, row.RequesterIds, requireSecondPerson)
 	if err != nil {
 		return internalError()
 	}

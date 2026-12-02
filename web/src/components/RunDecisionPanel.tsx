@@ -180,7 +180,8 @@ function Actions({ node, waiting, request, detail, userId, canStartRuns, onAppro
   const { t } = useT()
   const nodeId = node.nodeId
   if (request) {
-    if (request.eligibleApprovers === 0) {
+    const noEligible = !detail?.canDecide && (detail ? (detail.approvers?.length ?? 1) === 0 : request.eligibleApprovers === 0)
+    if (noEligible) {
       return <p className="we-run-decision__note" data-testid={`tool-approval-no-eligible-${nodeId}`}>{t('rightPanel.runs.toolApproval.noEligible')}</p>
     }
     const requested = Boolean(userId && request.requesterIds.includes(userId))

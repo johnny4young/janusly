@@ -63,6 +63,11 @@ func TestRecoveryApproveRouteRefusesTheAgentsCreator(t *testing.T) {
 	if res := h.call("POST", path+"/approve", binding, ""); res.status != http.StatusOK {
 		t.Fatalf("solo mode should allow human creator to approve: %d %+v", res.status, res.body)
 	}
+	var selfApproved bool
+	if err := pool.QueryRow(t.Context(), `SELECT coalesce((metadata->>'selfApproved')::bool, false) FROM audit_logs
+		WHERE org_id = $1 AND action = 'recovery.case.approved' AND target_id = $2 ORDER BY created_at DESC LIMIT 1`, h.org, caseID).Scan(&selfApproved); err != nil || !selfApproved {
+		t.Fatalf("recovery approval audit must record selfApproved=true: %v %v", selfApproved, err)
+	}
 	// Enabling approvals.requireSecondPerson enforces dual control.
 	if res := h.call("POST", "/org/config", map[string]any{"key": "approvals.requireSecondPerson", "value": true}, ""); res.status != http.StatusOK {
 		t.Fatalf("enable second-person approvals: %d %+v", res.status, res.body)
