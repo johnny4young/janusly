@@ -247,6 +247,17 @@ func EligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requ
 // EligibleApproversForPolicy is EligibleApprovers using an already-loaded
 // second-person policy flag so callers avoid duplicate reads.
 func EligibleApproversForPolicy(ctx context.Context, q *store.Queries, orgID string, requesters []string, requireSecondPerson bool) ([]store.ListOrgMembersRow, bool, error) {
+	deciders, known, err := ToolApprovalDeciders(ctx, q, orgID)
+	if err != nil || !known {
+		return nil, known, err
+	}
+	return ExcludeRequesters(deciders, requesters, requireSecondPerson), true, nil
+}
+
+// ToolApprovalDeciders lists the members whose role may decide a tool
+// approval: editor rank with runs.start. known is false for an org without
+// member rows.
+func ToolApprovalDeciders(ctx context.Context, q *store.Queries, orgID string) ([]store.ListOrgMembersRow, bool, error) {
 	members, err := q.ListOrgMembers(ctx, orgID)
 	if err != nil {
 		return nil, false, fmt.Errorf("list members for tool approval: %w", err)
@@ -255,11 +266,8 @@ func EligibleApproversForPolicy(ctx context.Context, q *store.Queries, orgID str
 		return nil, false, nil
 	}
 	canDecide := map[string]bool{}
-	eligible := []store.ListOrgMembersRow{}
+	deciders := []store.ListOrgMembersRow{}
 	for _, member := range members {
-		if requireSecondPerson && slices.Contains(requesters, member.UserID) {
-			continue
-		}
 		allowed, seen := canDecide[member.Role]
 		if !seen {
 			role, err := auth.ResolveRoleFromMembership(ctx, q, orgID, member.Role, auth.ModeSupabase)
@@ -276,10 +284,25 @@ func EligibleApproversForPolicy(ctx context.Context, q *store.Queries, orgID str
 			canDecide[member.Role] = allowed
 		}
 		if allowed {
+			deciders = append(deciders, member)
+		}
+	}
+	return deciders, true, nil
+}
+
+// ExcludeRequesters drops the requesters from deciders when the org enforces
+// second-person approvals.
+func ExcludeRequesters(deciders []store.ListOrgMembersRow, requesters []string, requireSecondPerson bool) []store.ListOrgMembersRow {
+	if !requireSecondPerson {
+		return deciders
+	}
+	eligible := make([]store.ListOrgMembersRow, 0, len(deciders))
+	for _, member := range deciders {
+		if !slices.Contains(requesters, member.UserID) {
 			eligible = append(eligible, member)
 		}
 	}
-	return eligible, true, nil
+	return eligible
 }
 
 // ToolApprovalDecision is one approver's answer to one request.

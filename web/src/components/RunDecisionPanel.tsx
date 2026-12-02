@@ -121,7 +121,9 @@ function DecisionBlock({ node, lease, needsYou, userId, canStartRuns, onApproveN
   const { t } = useT()
   const titleId = useId()
   const waiting = getRunWaitingInfo(node)
-  const request = getToolApprovalRequest(node)
+  const snapshot = getToolApprovalRequest(node)
+  // The run map counts deciders live; the wait metadata is the request-time count.
+  const request = snapshot && lease?.deciders != null ? { ...snapshot, eligibleApprovers: lease.deciders } : snapshot
   // Read again only when the request or who may decide it changes.
   const { read: detail } = useToolApprovalRead(request?.approvalId ?? null, `${request?.paramsDigest}:${request?.eligibleApprovers}`)
   const call = detail?.approval ?? request

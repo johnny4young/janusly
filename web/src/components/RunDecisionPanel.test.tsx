@@ -181,10 +181,26 @@ describe('<RunDecisionPanel />', () => {
   })
 
   it('says a person can decide without a count when the request has none', async () => {
-    serve(decision({ approvers: null }))
+    const unknownMap = { ...runMap, nodes: [mapNode('refund', 'tool', { ...waitingLease(0), deciders: null }, { status: 'waiting', needsYou: true })] }
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.endsWith('/activity')) return activity
+      if (path.endsWith('/map')) return unknownMap
+      return decision({ approvers: null })
+    })
     const waiting = node.stateJson?.waiting as Record<string, unknown>
-    renderPanel({ nodes: [{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: undefined } } }] })
+    renderPanel({ runId: 'run-unknown-count', nodes: [{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: undefined } } }] })
     expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Waiting for a person who can decide')
+  })
+
+  it('counts deciders from the run map, not the request-time snapshot', async () => {
+    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(1), { status: 'waiting', needsYou: true })] }
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.endsWith('/activity')) return activity
+      if (path.endsWith('/map')) return liveMap
+      return decision({ approvers: null })
+    })
+    renderPanel({ runId: 'run-live-count' })
+    expect(await screen.findByText('Waiting for the one person who can decide')).toBeInTheDocument()
   })
 
   it('drops a stale decision read when the next read fails', async () => {
@@ -195,7 +211,7 @@ describe('<RunDecisionPanel />', () => {
 
     serve(new Error('offline'))
     const waiting = node.stateJson?.waiting as Record<string, unknown>
-    rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, eligibleApprovers: 2 } } }]} />)
+    rerender(<RunDecisionPanel {...props} nodes={[{ ...node, stateJson: { waiting: { ...waiting, paramsDigest: 'next-digest' } } }]} />)
     await waitFor(() => expect(screen.queryByText('How it got here')).not.toBeInTheDocument())
   })
 
