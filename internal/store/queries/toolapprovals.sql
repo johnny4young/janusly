@@ -97,7 +97,7 @@ SET status = sqlc.arg(status), decided_by = sqlc.arg(actor)::text, decided_at = 
 WHERE id = sqlc.arg(id) AND org_id = sqlc.arg(org_id)
   AND status = 'pending' AND consumed_at IS NULL AND expires_at > now()
   AND params_digest = sqlc.arg(params_digest)
-  AND sqlc.arg(actor)::text <> ALL (requester_ids);
+  AND (NOT sqlc.arg(require_second_person)::boolean OR sqlc.arg(actor)::text <> ALL (requester_ids));
 
 -- name: ExpireToolApproval :execrows
 UPDATE tool_approval_requests SET status = 'expired'

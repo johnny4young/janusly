@@ -140,3 +140,27 @@ func LoadToolApprovalPolicy(ctx context.Context, db Querier, orgID string) (map[
 	}
 	return ParseToolApprovalPolicy(text)
 }
+
+// LoadApprovalsRequireSecondPerson reads whether tool approvals and semantic
+// recovery fixes require someone other than the requester/agent creator.
+// Absent defaults to false; unreadable or non-boolean rows fail closed (true).
+func LoadApprovalsRequireSecondPerson(ctx context.Context, db Querier, orgID string) (bool, error) {
+	return LoadApprovalsRequireSecondPersonFromQueries(ctx, store.New(db), orgID)
+}
+
+// LoadApprovalsRequireSecondPersonFromQueries is LoadApprovalsRequireSecondPerson
+// over an existing transaction or query handle.
+func LoadApprovalsRequireSecondPersonFromQueries(ctx context.Context, q *store.Queries, orgID string) (bool, error) {
+	raw, err := q.GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: ApprovalsRequireSecondPersonKey})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("read approvals second-person policy: %w", err)
+	}
+	var required *bool
+	if err := json.Unmarshal(raw, &required); err != nil || required == nil {
+		return true, fmt.Errorf("approvals second-person policy is not a boolean")
+	}
+	return *required, nil
+}

@@ -43,5 +43,6 @@ var writeKeys = closedObj(map[string]any{
 	"client": writeKindSchema(writegate.Client, map[string]any{
 		"tools": arr(closedObj(map[string]any{"connection": str(), "tool": str()}, "connection", "tool")),
 	}, "tools"),
-	"approvalRequired": arr(str()),
-}, "mcp", "agent", "client", "approvalRequired")
+	"approvalRequired":             arr(str()),
+	"approvalsRequireSecondPerson": boolT(),
+}, "mcp", "agent", "client", "approvalRequired", "approvalsRequireSecondPerson")

@@ -18,6 +18,7 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -336,7 +337,12 @@ func (e *Engine) ApproveRecoveryCandidate(ctx context.Context, input ApproveReco
 	if err != nil {
 		return store.RecoveryApprovalGrant{}, fmt.Errorf("read recovery requesters: %w", err)
 	}
-	if slices.ContainsFunc(creators, func(row store.ListAgentClientCreatorsRow) bool { return row.CreatedBy == input.Auth.UserID }) {
+	requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPersonFromQueries(ctx, q, input.Auth.OrgID)
+	if err != nil {
+		return store.RecoveryApprovalGrant{}, fmt.Errorf("read recovery approval policy: %w", err)
+	}
+	selfApproved := slices.ContainsFunc(creators, func(row store.ListAgentClientCreatorsRow) bool { return row.CreatedBy == input.Auth.UserID })
+	if requireSecondPerson && selfApproved {
 		return store.RecoveryApprovalGrant{}, ErrRecoverySelfApproval
 	}
 	// A fresh human approval supersedes any unconsumed grant for this case.
@@ -365,6 +371,7 @@ func (e *Engine) ApproveRecoveryCandidate(ctx context.Context, input ApproveReco
 			"validationArtifactId": validation.ID,
 			"caseRevision":         caseRow.Revision,
 			"expiresAt":            expiresAt,
+			"selfApproved":         selfApproved,
 		},
 	}); err != nil {
 		return store.RecoveryApprovalGrant{}, fmt.Errorf("audit recovery approval: %w", err)

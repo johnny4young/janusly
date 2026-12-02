@@ -211,9 +211,19 @@ func eligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requ
 }
 
 // EligibleApprovers lists the members who may decide a tool approval: editor
-// rank with runs.start, and not among the requesters. known is false for an
-// org without member rows.
+// rank with runs.start, and not among the requesters when the org enforces
+// second-person approvals. known is false for an org without member rows.
 func EligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requesters []string) ([]store.ListOrgMembersRow, bool, error) {
+	requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPersonFromQueries(ctx, q, orgID)
+	if err != nil {
+		return nil, false, err
+	}
+	return EligibleApproversForPolicy(ctx, q, orgID, requesters, requireSecondPerson)
+}
+
+// EligibleApproversForPolicy is EligibleApprovers using an already-loaded
+// second-person policy flag so callers avoid duplicate reads.
+func EligibleApproversForPolicy(ctx context.Context, q *store.Queries, orgID string, requesters []string, requireSecondPerson bool) ([]store.ListOrgMembersRow, bool, error) {
 	members, err := q.ListOrgMembers(ctx, orgID)
 	if err != nil {
 		return nil, false, fmt.Errorf("list members for tool approval: %w", err)
@@ -224,7 +234,7 @@ func EligibleApprovers(ctx context.Context, q *store.Queries, orgID string, requ
 	canDecide := map[string]bool{}
 	eligible := []store.ListOrgMembersRow{}
 	for _, member := range members {
-		if slices.Contains(requesters, member.UserID) {
+		if requireSecondPerson && slices.Contains(requesters, member.UserID) {
 			continue
 		}
 		allowed, seen := canDecide[member.Role]
@@ -274,7 +284,11 @@ func (e *Engine) DecideToolApproval(ctx context.Context, in ToolApprovalDecision
 			return fmt.Errorf("lock tool approval: %w", err)
 		}
 		row = current
-		if slices.Contains(row.RequesterIds, in.Actor) {
+		requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPersonFromQueries(ctx, q, in.OrgID)
+		if err != nil {
+			return err
+		}
+		if requireSecondPerson && slices.Contains(row.RequesterIds, in.Actor) {
 			return ErrToolApprovalSelf
 		}
 		if row.Status == in.Status && row.DecidedBy.String == in.Actor {
@@ -286,6 +300,7 @@ func (e *Engine) DecideToolApproval(ctx context.Context, in ToolApprovalDecision
 		}
 		decided, err := q.DecideToolApproval(ctx, store.DecideToolApprovalParams{
 			Status: in.Status, Actor: in.Actor, ID: row.ID, OrgID: in.OrgID, ParamsDigest: in.ParamsDigest,
+			RequireSecondPerson: requireSecondPerson,
 		})
 		if err != nil {
 			return fmt.Errorf("decide tool approval: %w", err)

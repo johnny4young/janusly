@@ -125,4 +125,48 @@ describe('<WorkspaceGate />', () => {
       body: JSON.stringify({ invitationId: 'invite-1' }),
     }))
   })
+
+  it('surfaces a link-focused invitation first and allows returning to the current workspace', () => {
+    const onCancelInvite = vi.fn()
+    render(
+      <WorkspaceGate
+        context={{
+          ...multiOrganizationContext,
+          currentOrganizationId: 'org-a',
+          invitations: [
+            { id: 'invite-1', organizationId: 'org-1', organizationName: 'First Org', role: 'viewer' },
+            { id: 'invite-2', organizationId: 'org-2', organizationName: 'Link Org', role: 'editor' },
+          ],
+        }}
+        focusedInviteId="invite-2"
+        onCancelInvite={onCancelInvite}
+      />,
+    )
+
+    const inviteButtons = screen.getAllByRole('button', { name: /Accept/ })
+    expect(inviteButtons[0]).toHaveTextContent('Link Org')
+    expect(inviteButtons[0]).toHaveAttribute('data-focused', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }))
+    expect(onCancelInvite).toHaveBeenCalledOnce()
+  })
+
+  it('clears the focused invite when selecting an existing organization', async () => {
+    const onCancelInvite = vi.fn()
+    render(
+      <WorkspaceGate
+        context={{
+          ...multiOrganizationContext,
+          currentOrganizationId: 'org-a',
+          invitations: [
+            { id: 'invite-2', organizationId: 'org-2', organizationName: 'Link Org', role: 'editor' },
+          ],
+        }}
+        focusedInviteId="invite-2"
+        onCancelInvite={onCancelInvite}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Beta Support/ }))
+    await waitFor(() => expect(onCancelInvite).toHaveBeenCalledOnce())
+  })
 })

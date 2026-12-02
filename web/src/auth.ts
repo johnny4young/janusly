@@ -46,6 +46,7 @@ import {
   takeAuthCallbackSession,
 } from './auth-callback'
 import { t } from './i18n/runtime'
+import { clearPendingInvite } from './lib/invite-link'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
@@ -374,6 +375,7 @@ export const AuthProvider = {
     // sent with a missing or departing identity.
     suspendApiRequestLifecycle()
     clearAuthCallback()
+    clearPendingInvite()
     if (browserSessionIdentity) {
       try {
         await fetch(`${apiUrl}/auth/session/logout`, {

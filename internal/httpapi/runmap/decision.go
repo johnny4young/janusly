@@ -14,6 +14,7 @@ import (
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -48,11 +49,15 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	if status == "pending" && !s.now().Before(row.ExpiresAt) {
 		status = "expired"
 	}
+	requireSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
+	if err != nil {
+		return internalError()
+	}
 	permissions, decider := s.grant(r, rc)
 	live := status == "pending" && row.ConsumedAt == nil && row.Waiting && row.RunStatus == "running" && !row.Replay
-	canDecideNow := live && decider && canDecide("tool_approval", permissions, row.RequesterIds, rc.UserID)
+	canDecideNow := live && decider && canDecide("tool_approval", permissions, row.RequesterIds, rc.UserID, requireSecondPerson)
 
-	approvers, known, err := engine.EligibleApprovers(ctx, q, rc.OrgID, row.RequesterIds)
+	approvers, known, err := engine.EligibleApproversForPolicy(ctx, q, rc.OrgID, row.RequesterIds, requireSecondPerson)
 	if err != nil {
 		return internalError()
 	}
@@ -109,7 +114,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 		},
 		"canDecide":        canDecideNow,
 		"approvers":        approverViews,
-		"excluded":         excluded(row, names, creators),
+		"excluded":         excludedForPolicy(row, names, creators, requireSecondPerson),
 		"ifDenied":         ifDenied,
 		"priorSteps":       map[string]any{"steps": steps, "total": total},
 		"earlierDecisions": earlierDecisions(recent, names),
@@ -131,6 +136,15 @@ func earlierDecisions(rows []store.ListEarlierToolDecisionsRow, names actornames
 		})
 	}
 	return map[string]any{"approved": approved, "denied": denied, "recent": recent}
+}
+
+// excludedForPolicy returns excluded requesters only when second-person
+// approval is active for the org.
+func excludedForPolicy(row store.GetToolApprovalDecisionRow, names actornames.Names, creators map[string]string, requireSecondPerson bool) []map[string]any {
+	if !requireSecondPerson {
+		return []map[string]any{}
+	}
+	return excluded(row, names, creators)
 }
 
 // excluded names the people the request refuses and why, most specific

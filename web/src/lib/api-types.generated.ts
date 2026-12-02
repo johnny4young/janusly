@@ -1860,6 +1860,7 @@ export type WriteKeys = {
     })[]
   }
   "approvalRequired": string[]
+  "approvalsRequireSecondPerson": boolean
   "client": {
     "consent": {
       "key": "mcp.clientWriteConsent"

@@ -18,6 +18,7 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/publishgate"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -78,14 +79,15 @@ func (e inboxEntry) render(names actornames.Names) map[string]any {
 
 // inboxScope is what every collector needs about the viewer.
 type inboxScope struct {
-	permissions  map[string]bool
-	secondPerson bool
+	permissions          map[string]bool
+	secondPerson         bool
+	approvalSecondPerson bool
 }
 
-// needsYou lists the decisions waiting on the viewer: tool approvals they did
-// not cause, approval and form steps (runs.start and runs.read, since each
-// names a run), agent publish requests and gates, and recovery patches a
-// person must approve. Each is one the viewer may decide.
+// needsYou lists the decisions waiting on the viewer: tool approvals (excluding
+// requesters when second-person approval is enabled), approval and form steps
+// (runs.start and runs.read, since each names a run), agent publish requests and
+// gates, and recovery patches a person must approve. Each is one the viewer may decide.
 func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	since, ok := s.dayStart(r)
 	if !ok {
@@ -98,6 +100,10 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if scope.permissions["workflows.write"] || scope.permissions["agents.write"] {
 		required, err := s.secondPersonRequired(r, rc)
 		scope.secondPerson = required || err != nil
+	}
+	if scope.permissions["runs.start"] || scope.permissions["recovery.write"] {
+		required, err := orgconfig.LoadApprovalsRequireSecondPerson(r.Context(), s.pool, rc.OrgID)
+		scope.approvalSecondPerson = required || err != nil
 	}
 	entries := []inboxEntry{}
 	for _, collect := range []func(*http.Request, httpkit.Request, inboxScope) ([]inboxEntry, error){
@@ -183,7 +189,9 @@ func (s *service) runDecisions(r *http.Request, rc httpkit.Request, scope inboxS
 	}
 	ctx := r.Context()
 	q := store.New(s.pool)
-	approvals, err := q.ListPendingToolApprovalsForOrg(ctx, store.ListPendingToolApprovalsForOrgParams{OrgID: rc.OrgID, Viewer: rc.UserID})
+	approvals, err := q.ListPendingToolApprovalsForOrg(ctx, store.ListPendingToolApprovalsForOrgParams{
+		OrgID: rc.OrgID, ExcludeViewer: pgtype.Text{String: rc.UserID, Valid: scope.approvalSecondPerson},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +340,7 @@ func (s *service) recoveryDecisions(r *http.Request, rc httpkit.Request, scope i
 	}
 	entries := []inboxEntry{}
 	for _, row := range cases {
-		if creators[row.CandidateActorID] == rc.UserID || creators[row.ValidationActorID] == rc.UserID {
+		if scope.approvalSecondPerson && (creators[row.CandidateActorID] == rc.UserID || creators[row.ValidationActorID] == rc.UserID) {
 			continue
 		}
 		requester := row.CandidateActorID

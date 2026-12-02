@@ -55,7 +55,10 @@ advisory key before taking row locks, so concurrent requests have one winner.
 An accepted or revoked row may be reactivated with a fresh opaque invitation id
 after membership checks pass; an already-pending row remains a bounded `409`.
 The current-row record is replaced on reactivation while immutable audit events
-preserve the lifecycle history.
+preserve the lifecycle history. Invitations can be shared as `/?invite=<id>`
+links; the client captures the parameter into `sessionStorage`, strips it from
+the address bar, and surfaces the matching invitation in `WorkspaceGate` after
+sign-in.
 
 Agent client tokens (`jly_agent_…`) authenticate only the MCP surface. The
 general resolver refuses them before any provider, so an agent token sent to

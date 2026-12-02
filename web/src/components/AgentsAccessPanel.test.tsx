@@ -79,6 +79,7 @@ function writeKeys(overrides: Record<string, unknown> = {}) {
       result: 'blocked_by_server', tools: [{ connection: 'stripe-prod', tool: 'refunds.create' }],
     },
     approvalRequired: ['stripe.refund'],
+    approvalsRequireSecondPerson: false,
     ...overrides,
   }
 }

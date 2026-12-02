@@ -3620,7 +3620,6 @@ CREATE TABLE public.tool_approval_requests (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT tool_approval_requests_status_check CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
     CONSTRAINT tool_approval_requests_decision_check CHECK ((status IN ('approved', 'denied')) = (decided_by IS NOT NULL AND decided_at IS NOT NULL)),
-    CONSTRAINT tool_approval_requests_self_check CHECK (decided_by IS NULL OR decided_by <> ALL (requester_ids)),
     CONSTRAINT tool_approval_requests_consumed_check CHECK (consumed_at IS NULL OR status <> 'pending')
 );
 CREATE UNIQUE INDEX tool_approval_requests_live_idx ON public.tool_approval_requests (run_id, node_id) WHERE consumed_at IS NULL;

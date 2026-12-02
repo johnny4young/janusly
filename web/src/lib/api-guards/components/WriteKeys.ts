@@ -27,6 +27,7 @@ export function isWriteKeys(value: unknown): value is Api.WriteKeys {
       })),
     }),
     approvalRequired: arrayOf(isString),
+    approvalsRequireSecondPerson: isBoolean,
     client: shape({
       consent: shape({
         key: literal("mcp.clientWriteConsent"),

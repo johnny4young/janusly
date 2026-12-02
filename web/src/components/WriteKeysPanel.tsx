@@ -282,6 +282,32 @@ export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?:
               busy={busy}
               onChange={setApprovalRequired}
             />
+            <tr className="we-write-keys__approval" data-testid="write-keys-row-second-person">
+              <th scope="row">
+                <span className="we-write-keys__kind">{t('writeKeys.secondPerson.label')}</span>
+              </th>
+              <td colSpan={3}>
+                {canEdit
+                  ? (
+                    <SwitchField
+                      inline
+                      checked={load.data.approvalsRequireSecondPerson}
+                      disabled={busy}
+                      label={t(load.data.approvalsRequireSecondPerson ? 'writeKeys.secondPerson.on' : 'writeKeys.secondPerson.off')}
+                      data-testid="write-keys-second-person-switch"
+                      onChange={event => void setConsent('approvals.requireSecondPerson', event.target.checked)}
+                    />
+                  )
+                  : (
+                    <Key
+                      on={load.data.approvalsRequireSecondPerson}
+                      label={t(load.data.approvalsRequireSecondPerson ? 'writeKeys.secondPerson.on' : 'writeKeys.secondPerson.off')}
+                      testId="write-keys-second-person-state"
+                    />
+                  )}
+              </td>
+              <td className="we-write-keys__applies">{t('writeKeys.secondPerson.hint')}</td>
+            </tr>
           </tbody>
         </table>
       )}

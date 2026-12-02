@@ -171,7 +171,26 @@ func TestDecisionInboxReadModel(t *testing.T) {
 		t.Fatalf("a day start outside 48 hours: %d", res.status)
 	}
 
-	// The owner's agent prepared the patch and caused the call: neither is offered.
+	// Default solo mode offers the owner their own agent's tool approval and recovery patch.
+	soloOwnerInbox := h.callWithHeaders("GET", "/v1/needs-you", nil, "", as(owner)).body["data"].(map[string]any)
+	seenSoloTool, seenSoloRecovery := false, false
+	for _, raw := range soloOwnerInbox["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["id"] == approvalID {
+			seenSoloTool = true
+		}
+		if item["kind"] == "recovery_patch" {
+			seenSoloRecovery = true
+		}
+	}
+	if !seenSoloTool || !seenSoloRecovery {
+		t.Fatalf("solo mode should offer owner's tool approval and recovery patch: tool=%v recovery=%v", seenSoloTool, seenSoloRecovery)
+	}
+
+	// Enabling approvals.requireSecondPerson excludes the agent's owner from both.
+	if res := h.call("POST", "/org/config", map[string]any{"key": "approvals.requireSecondPerson", "value": true}, ""); res.status != 200 {
+		t.Fatalf("enable second-person approvals: %d %+v", res.status, res.body)
+	}
 	ownerInbox := h.callWithHeaders("GET", "/v1/needs-you", nil, "", as(owner)).body["data"].(map[string]any)
 	for _, raw := range ownerInbox["items"].([]any) {
 		if item := raw.(map[string]any); item["kind"] == "recovery_patch" || item["id"] == approvalID {

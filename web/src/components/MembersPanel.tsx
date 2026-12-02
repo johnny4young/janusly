@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, CircleCheck, Crown, Info, Mail, RefreshCw, Trash2, UserPlus } from 'lucide-react'
+import { AlertCircle, Check, CircleCheck, Copy, Crown, Info, Mail, RefreshCw, Trash2, UserPlus } from 'lucide-react'
 import { api } from '../api'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
@@ -28,6 +28,7 @@ import { StatusSummary } from './ui/StatusSummary'
 import './MembersPanel.css'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { useAliveRef } from '../hooks/useAliveRef'
+import { buildInviteUrl } from '../lib/invite-link'
 import { monogramOf } from '../lib/monogram'
 
 const MEMBER_MUTATION_TAGS = ['members', 'roles'] as const
@@ -108,6 +109,8 @@ function MembersPanelForOrganization() {
   const [invitationsLoading, setInvitationsLoading] = useState(false)
   const [invitationsLoadFailed, setInvitationsLoadFailed] = useState(false)
   const [revokingInvitationId, setRevokingInvitationId] = useState<string | null>(null)
+  const [copiedInvitationId, setCopiedInvitationId] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
   const membersRequest = useRef(0)
   const invitationsRequest = useRef(0)
   const [orgRoles, setOrgRoles] = useState<OrgRoleEntry[]>(BUILTIN_ROLE_ENTRIES)
@@ -224,6 +227,26 @@ function MembersPanelForOrganization() {
       addToast(tApiError(error) || (t('members.inviteFailed')), 'error')
     } finally {
       if (aliveRef.current) setPending(false)
+    }
+  }
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
+
+  const copyInvitationLink = async (invitation: OrgInvitation) => {
+    try {
+      await navigator.clipboard.writeText(buildInviteUrl(invitation.id))
+      if (!aliveRef.current) return
+      setCopiedInvitationId(invitation.id)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        if (aliveRef.current) setCopiedInvitationId(current => (current === invitation.id ? null : current))
+      }, 2500)
+      addToast(t('members.invitations.copiedLink'), 'success')
+    } catch {
+      if (!aliveRef.current) return
+      addToast(t('members.invitations.copyLinkFailed'), 'error')
     }
   }
 
@@ -611,6 +634,16 @@ function MembersPanelForOrganization() {
                         <span className="we-list-row__pill we-list-row__pill--warning">
                           {t('members.invitations.pending')}
                         </span>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leadingIcon={copiedInvitationId === invitation.id ? <Check size={14} /> : <Copy size={14} />}
+                          onClick={() => void copyInvitationLink(invitation)}
+                          aria-label={t('members.invitations.copyLinkAria', { email: invitation.email })}
+                          data-testid={`members-invitation-copy-${invitation.id}`}
+                        >
+                          {t(copiedInvitationId === invitation.id ? 'members.invitations.copiedLink' : 'members.invitations.copyLink')}
+                        </Button>
                         <Button
                           variant="danger"
                           size="sm"

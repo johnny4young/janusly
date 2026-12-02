@@ -37,22 +37,24 @@ func TestIsStuck(t *testing.T) {
 func TestCanDecide(t *testing.T) {
 	starter := map[string]bool{"runs.start": true}
 	cases := []struct {
-		name        string
-		kind        string
-		permissions map[string]bool
-		requesters  []string
-		want        bool
+		name         string
+		kind         string
+		permissions  map[string]bool
+		requesters   []string
+		secondPerson bool
+		want         bool
 	}{
-		{"person step", "approval", starter, nil, true},
-		{"form step", "human_form", starter, nil, true},
-		{"without runs.start", "approval", map[string]bool{}, nil, false},
-		{"tool approval by another person", "tool_approval", starter, []string{"someone"}, true},
-		{"tool approval the viewer caused", "tool_approval", starter, []string{"viewer"}, false},
-		{"tool approval without a live request", "tool_approval", starter, nil, false},
-		{"unknown wait", "timer", starter, nil, false},
+		{"person step", "approval", starter, nil, true, true},
+		{"form step", "human_form", starter, nil, true, true},
+		{"without runs.start", "approval", map[string]bool{}, nil, true, false},
+		{"tool approval by another person", "tool_approval", starter, []string{"someone"}, true, true},
+		{"tool approval the viewer caused with second person", "tool_approval", starter, []string{"viewer"}, true, false},
+		{"tool approval the viewer caused solo mode", "tool_approval", starter, []string{"viewer"}, false, true},
+		{"tool approval without a live request", "tool_approval", starter, nil, false, false},
+		{"unknown wait", "timer", starter, nil, true, false},
 	}
 	for _, tc := range cases {
-		if got := canDecide(tc.kind, tc.permissions, tc.requesters, "viewer"); got != tc.want {
+		if got := canDecide(tc.kind, tc.permissions, tc.requesters, "viewer", tc.secondPerson); got != tc.want {
 			t.Errorf("%s: canDecide = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -88,7 +90,7 @@ func TestNodeViewIgnoresAPreviousAttemptsFinish(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	started, finished := now.Add(-40*time.Minute), now.Add(-time.Hour)
 	view := (&service{}).nodeView(store.ListRunMapNodesRow{NodeID: "n", Status: "running", StartedAt: &started, FinishedAt: &finished},
-		"http", store.ListRunNodeCostsRow{}, nil, nil, nil, "viewer", now)
+		"http", store.ListRunNodeCostsRow{}, nil, nil, nil, "viewer", false, now)
 	if view["finishedAt"] != nil || view["elapsedMs"] != (40*time.Minute).Milliseconds() || view["stuck"] != true {
 		t.Fatalf("redriven running step: %v", view)
 	}

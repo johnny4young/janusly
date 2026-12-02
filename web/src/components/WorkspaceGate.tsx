@@ -16,6 +16,7 @@ import { api } from '../api'
 import { AuthProvider } from '../auth'
 import type { SessionContext } from '../identity-context'
 import { tApiError, useT } from '../i18n'
+import { clearPendingInvite } from '../lib/invite-link'
 import { useWorkflowStore } from '../store'
 import { BrandMark } from './BrandMark'
 import { Button } from './ui/Button'
@@ -24,10 +25,12 @@ import { StatusSummary } from './ui/StatusSummary'
 
 type WorkspaceGateProps = {
   context: SessionContext
+  focusedInviteId?: string | null
+  onCancelInvite?: () => void
 }
 
 /** Choose, create, or join a legitimate organization before tenant bootstrap. */
-export function WorkspaceGate({ context }: WorkspaceGateProps) {
+export function WorkspaceGate({ context, focusedInviteId, onCancelInvite }: WorkspaceGateProps) {
   const { t } = useT()
   const setAuth = useWorkflowStore((state) => state.setAuth)
   const setIdentityContext = useWorkflowStore((state) => state.setIdentityContext)
@@ -56,6 +59,8 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
         selectionRequired: false,
         needsOrganization: false,
       })
+      clearPendingInvite()
+      onCancelInvite?.()
     } catch (cause) {
       setError(tApiError(cause) || t('auth.workspace.selectFailed'))
     } finally {
@@ -73,6 +78,8 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
         body: JSON.stringify({ name: organizationName, profileName: profileName || null }),
       }) as SessionContext
       await commitContext(next)
+      clearPendingInvite()
+      onCancelInvite?.()
     } catch (cause) {
       setError(tApiError(cause) || t('auth.workspace.createFailed'))
     } finally {
@@ -89,6 +96,8 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
         body: JSON.stringify({ invitationId }),
       }) as SessionContext
       await commitContext(next)
+      clearPendingInvite()
+      onCancelInvite?.()
     } catch (cause) {
       setError(tApiError(cause) || t('auth.workspace.acceptFailed'))
     } finally {
@@ -100,6 +109,8 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
     setPendingKey('signout')
     try {
       await AuthProvider.signOut()
+      clearPendingInvite()
+      onCancelInvite?.()
       clearAuth()
     } catch (cause) {
       setError(tApiError(cause) || t('toasts.signOutFailed'))
@@ -108,6 +119,9 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
   }
 
   const canCreate = context.identity.mode === 'supabase' || context.identity.mode === 'dev-headers'
+  const orderedInvitations = focusedInviteId
+    ? [...context.invitations].sort((a, b) => (a.id === focusedInviteId ? -1 : b.id === focusedInviteId ? 1 : 0))
+    : context.invitations
 
   return (
     <main className="auth-screen workspace-gate">
@@ -174,27 +188,48 @@ export function WorkspaceGate({ context }: WorkspaceGateProps) {
           </section>
         )}
 
-        {context.invitations.length > 0 && (
+        {orderedInvitations.length > 0 && (
           <section className="workspace-gate__section" aria-labelledby="workspace-invites-title">
             <h2 id="workspace-invites-title">{t('auth.workspace.invitations')}</h2>
             <div className="workspace-gate__list">
-              {context.invitations.map((invitation) => (
-                <button
-                  type="button"
-                  className="workspace-gate__option workspace-gate__option--invite"
-                  key={invitation.id}
-                  onClick={() => acceptInvitation(invitation.id)}
-                  disabled={pendingKey !== null}
-                >
-                  <span className="workspace-gate__icon"><Building2 size={16} aria-hidden="true" /></span>
-                  <span className="workspace-gate__option-body">
-                    <strong>{invitation.organizationName}</strong>
-                    <small>{t('auth.workspace.invitedAs', { role: invitation.role })}</small>
-                  </span>
-                  <span>{pendingKey === `invitation:${invitation.id}` ? t('common.working') : t('auth.workspace.accept')}</span>
-                </button>
-              ))}
+              {orderedInvitations.map((invitation) => {
+                const isFocused = focusedInviteId === invitation.id
+                return (
+                  <button
+                    type="button"
+                    className="workspace-gate__option workspace-gate__option--invite"
+                    key={invitation.id}
+                    data-focused={isFocused || undefined}
+                    onClick={() => acceptInvitation(invitation.id)}
+                    disabled={pendingKey !== null}
+                  >
+                    <span className="workspace-gate__icon"><Building2 size={16} aria-hidden="true" /></span>
+                    <span className="workspace-gate__option-body">
+                      <strong>{invitation.organizationName}</strong>
+                      <small>
+                        {t('auth.workspace.invitedAs', { role: invitation.role })}
+                        {isFocused ? ` · ${t('auth.workspace.acceptFromLink')}` : ''}
+                      </small>
+                    </span>
+                    <span>{pendingKey === `invitation:${invitation.id}` ? t('common.working') : t('auth.workspace.accept')}</span>
+                  </button>
+                )
+              })}
             </div>
+            {context.currentOrganizationId && onCancelInvite && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  clearPendingInvite()
+                  onCancelInvite()
+                }}
+                disabled={pendingKey !== null}
+              >
+                {t('auth.workspace.backToWorkspace')}
+              </Button>
+            )}
           </section>
         )}
 
