@@ -960,3 +960,42 @@ func TestSystemDeliveryNamesTheCause(t *testing.T) {
 		t.Fatalf("unreadable policy: %v", got)
 	}
 }
+
+// email.send falls back to the org's email.credential; the approval must pin
+// that default like a named credential, or the approved call cannot run.
+func TestToolApprovalPinsTheOrgDefaultEmailCredential(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'email.credential', '"mailer"', 'integrations', 'test', 'string')`, org+"-mailer", org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO credentials (id, org_id, name, kind, secret_ref) VALUES ($1, $2, 'mailer', 'resend_api_key', 'env:A')`, org+"-mail", org); err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"to": "ops@example.com", "subject": "hi", "text": "body"}
+	implicit := eng.implicitToolCredential(ctx, org, "email.send")
+	if implicit != "mailer" {
+		t.Fatalf("implicit credential = %q", implicit)
+	}
+	q := store.New(pool)
+	before, pinned, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pinned["mailer"]; !ok {
+		t.Fatalf("the org default credential must be pinned: %+v", pinned)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE credentials SET secret_ref = 'env:B', updated_at = now() WHERE id = $1`, org+"-mail"); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("rotating the default credential must change the approval digest")
+	}
+	if eng.implicitToolCredential(ctx, org, "text.uppercase") != "" {
+		t.Fatal("only email.send has an implicit credential")
+	}
+}
