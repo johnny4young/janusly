@@ -142,19 +142,7 @@ func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.Integr
 			if errMessage != "" {
 				metadata["error"] = errMessage
 			}
-			metadataJSON, err := json.Marshal(metadata)
-			if err != nil {
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			// Telemetry never breaks the tool: errors drop silently.
-			_ = store.New(e.pool).InsertUsageEvent(ctx, store.InsertUsageEventParams{
-				ID: e.newID(), OrgID: orgID,
-				RunID:    pgtype.Text{String: runID, Valid: runID != ""},
-				Metric:   "tool." + tool,
-				Quantity: 1, Metadata: metadataJSON,
-			})
+			e.recordUsage(orgID, runID, "tool."+tool, metadata)
 		},
 		Post: func(ctx context.Context, url string, headers map[string]string, body []byte) (int, string, string) {
 			// Integration writes never follow redirects: a 307/308 would
@@ -243,4 +231,21 @@ func (e *Engine) ExecuteIntegrationTool(
 			"error": fmt.Sprintf("%s needs a person's approval and cannot be sent from here", name)}
 	}
 	return tools.ExecuteIntegrationTool(ctx, name, input, e.buildIntegrationDeps(orgID, runID, ""))
+}
+
+// recordUsage writes one usage event. Telemetry never breaks the caller, so
+// errors drop silently.
+func (e *Engine) recordUsage(orgID, runID, metric string, metadata map[string]any) {
+	metadataJSON, err := json.Marshal(metadata)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = store.New(e.pool).InsertUsageEvent(ctx, store.InsertUsageEventParams{
+		ID: e.newID(), OrgID: orgID,
+		RunID:    pgtype.Text{String: runID, Valid: runID != ""},
+		Metric:   metric,
+		Quantity: 1, Metadata: metadataJSON,
+	})
 }

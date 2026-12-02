@@ -19,6 +19,8 @@ import (
 const (
 	templateSecretKind = "template_secret"
 	httpCredentialKind = "http_credential"
+	// httpAuthUsageMetric is read by the credential health query.
+	httpAuthUsageMetric = "http.auth"
 )
 
 // errTemplateSecretUnavailable keeps a store or key outage distinct from a
@@ -103,6 +105,16 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 		return "", fmt.Errorf("credential secret missing or too short for %s", name)
 	}
 	return value, nil
+}
+
+// recordHTTPAuthUsage logs one HTTP auth resolution so credential health
+// shows when the credential was last used and why it last failed.
+func (e *Engine) recordHTTPAuthUsage(orgID, runID, nodeID, name string, resolveErr error) {
+	metadata := map[string]any{"credentialName": name, "ok": resolveErr == nil, "nodeId": nodeID}
+	if resolveErr != nil {
+		metadata["error"] = resolveErr.Error()
+	}
+	e.recordUsage(orgID, runID, httpAuthUsageMetric, metadata)
 }
 
 // credentialBindingProblem applies the approval pin and expiry checks every

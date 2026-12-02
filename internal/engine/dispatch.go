@@ -356,6 +356,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	if node.Type == "http" {
 		resolveHTTPCredential = func(execCtx context.Context, name string) (string, error) {
 			secret, credErr := d.engine.resolveHTTPCredential(execCtx, claim.OrgID, name, approvedPinned)
+			d.engine.recordHTTPAuthUsage(claim.OrgID, claim.RunID, claim.NodeID, name, credErr)
 			if credErr != nil {
 				return "", credErr
 			}

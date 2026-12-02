@@ -20,7 +20,9 @@ Credential health and workflow readiness are conservative authority surfaces:
 they share the MCP environment-reference parser with discovery and execution,
 and fail rather than present an empty healthy projection when their
 tenant-scoped persistence reads are unavailable. A malformed MCP reference row
-is unhealthy and cannot authorize an execution.
+is unhealthy and cannot authorize an execution. Last use and last error come
+from integration tool calls and from HTTP node `auth` resolutions (`http.auth`
+usage events); HTTP auth is not charged against a credential rate limit.
 
 All outbound HTTP uses the shared policy: scheme and target validation, DNS
 pinning, redirect revalidation, timeout, and response byte limits. Streamed

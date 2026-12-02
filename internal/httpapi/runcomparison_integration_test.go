@@ -51,6 +51,11 @@ func TestRunComparisonProjectsTenantScopedNodeDiff(t *testing.T) {
 	seedUsage(baseID+"-u3", h.org, baseID, 3, `{"nodeId":"beta","costUsd":null}`)
 	seedUsage(replayID+"-u1", h.org, replayID, 7, `{"nodeId":"beta","costUsd":0.2}`)
 	seedUsage(replayID+"-unattributed", h.org, replayID, 999, `{"costUsd":10}`)
+	// A tool or auth event names its node but carries no tokens.
+	if _, err := pool.Exec(ctx, `INSERT INTO usage_events (id, org_id, run_id, metric, quantity, metadata)
+		VALUES ($1, $2, $3, 'http.auth', 1, '{"nodeId":"alpha","credentialName":"api"}')`, baseID+"-auth", h.org, baseID); err != nil {
+		t.Fatalf("seed auth usage: %v", err)
+	}
 	// Same run id but another tenant must never contaminate the aggregate.
 	seedUsage(baseID+"-foreign", otherOrg, baseID, 999, `{"nodeId":"alpha","costUsd":999}`)
 
