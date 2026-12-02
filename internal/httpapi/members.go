@@ -11,18 +11,24 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -164,7 +170,38 @@ func (s *V1Server) inviteMemberCore(r *http.Request, rc v1Request) opResult {
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	return opOK(map[string]any{"id": inviteID, "status": "pending"})
+	emailSent := s.trySendInvitationEmail(ctx, rc.orgID, inviteID, email, roleName)
+	return opOK(map[string]any{"id": inviteID, "status": "pending", "emailSent": emailSent})
+}
+
+// trySendInvitationEmail delivers an invite link via the org's configured
+// mailer when JANUSLY_WEB_BASE_URL is set and the mailer is active. Failures
+// never fail the invitation itself because the link can still be shared.
+func (s *V1Server) trySendInvitationEmail(ctx context.Context, orgID, inviteID, recipientEmail, roleName string) bool {
+	if s.engine == nil {
+		return false
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("JANUSLY_WEB_BASE_URL")), "/")
+	if baseURL == "" {
+		return false
+	}
+	provider, _ := orgconfig.LoadValue(ctx, s.pool, orgID, "email.provider").(string)
+	if strings.TrimSpace(provider) == "" || strings.EqualFold(strings.TrimSpace(provider), "noop") {
+		return false
+	}
+	inviteLink := baseURL + "/?invite=" + url.QueryEscape(inviteID)
+	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	envelope := s.engine.ExecuteIntegrationTool(sendCtx, orgID, "", "email.send", map[string]any{
+		"to":      recipientEmail,
+		"subject": "You're invited to Janusly",
+		"text": fmt.Sprintf(
+			"You have been invited to join an organization in Janusly with the %s role.\n\nAccept your invitation: %s\n",
+			roleName, inviteLink,
+		),
+	})
+	ok, _ := envelope["ok"].(bool)
+	return ok
 }
 
 func (s *V1Server) revokeInvitationCore(r *http.Request, rc v1Request, id string) opResult {

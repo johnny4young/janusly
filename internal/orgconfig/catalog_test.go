@@ -63,7 +63,9 @@ func TestNormalizeCatalogValues(t *testing.T) {
 		{name: "recovery SLA unknown severity", key: "recovery.slaPolicies", input: `{"p0":30}`, wantErr: `key "p0" is not one of`},
 		{name: "recovery SLA integer", key: "recovery.slaPolicies", input: `{"p1":1.5}`, wantErr: "must be an integer"},
 		{name: "recovery SLA bounds", key: "recovery.slaPolicies", input: `{"p1":43201}`, wantErr: "must be between 1 and 43200"},
-		{name: "closed enum", key: "email.provider", input: "other", wantErr: "must be one of: resend, sendgrid, simulator, noop"},
+		{name: "closed enum", key: "email.provider", input: "other", wantErr: "must be one of: resend, sendgrid, cloudflare, simulator, noop"},
+		{name: "cloudflare account id valid", key: "email.cloudflareAccountId", input: "0123456789abcdef0123456789abcdef", want: "0123456789abcdef0123456789abcdef"},
+		{name: "cloudflare account id invalid", key: "email.cloudflareAccountId", input: "../bad", wantErr: "32-character hexadecimal"},
 	}
 
 	for _, test := range tests {

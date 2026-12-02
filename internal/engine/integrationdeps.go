@@ -200,9 +200,14 @@ func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.Integr
 		Email: func() tools.EmailSettings {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			provider, _ := orgconfig.LoadValue(ctx, e.pool, orgID, "email.provider").(string)
-			from, _ := orgconfig.LoadValue(ctx, e.pool, orgID, "email.from").(string)
-			return tools.EmailSettings{Provider: provider, From: from}
+			values := orgconfig.LoadValues(ctx, e.pool, orgID, "email.provider", "email.from", "email.credential", "email.cloudflareAccountId")
+			provider, _ := values["email.provider"].(string)
+			from, _ := values["email.from"].(string)
+			credential, _ := values["email.credential"].(string)
+			accountID, _ := values["email.cloudflareAccountId"].(string)
+			return tools.EmailSettings{
+				Provider: provider, From: from, Credential: credential, CloudflareAccountID: accountID,
+			}
 		},
 		PdfKey: func(filename string) string {
 			return "orgs/" + orgID + "/pdf/" + e.newID() + "/" + filename

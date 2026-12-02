@@ -116,8 +116,9 @@ key to the host `.env` does not automatically forward it into a container.
 | `WORKOS_API_KEY` | Secret | server API key; empty; WorkOS client requires its companion client ID | `internal/workos/client.go` |
 | `WORKOS_WEBHOOK_SECRET` | Secret | signature secret; empty causes signed-directory events to fail verification | `internal/httpapi/scim/webhook.go` |
 | `ANTHROPIC_API_KEY` | Secret | provider key; empty → deterministic AI fallback; local simulator never receives this value | `internal/aiconfig/aiconfig.go` |
-| `RESEND_API_KEY` | Secret | provider key; empty leaves requested Resend provider unavailable/noop | `internal/tools/email.go` |
-| `SENDGRID_API_KEY` | Secret | provider key; empty leaves requested SendGrid provider unavailable/noop | `internal/tools/email.go` |
+| `RESEND_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested Resend provider unavailable/noop | `internal/tools/email.go` |
+| `SENDGRID_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested SendGrid provider unavailable/noop | `internal/tools/email.go` |
+| `JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN` | Secret | Cloudflare Email Sending API token env fallback when `email.credential` / step `credential` is unset; prefer org-scoped vault credential (`cloudflare_email_token`) | `internal/tools/email.go` |
 | `AWS_ACCESS_KEY_ID` | Secret | S3 signing identifier; empty fails S3 credential check; treat as credential metadata | `internal/objectstore/sigv4.go` |
 | `AWS_SECRET_ACCESS_KEY` | Secret | S3 signing key; empty fails S3 credential check | `internal/objectstore/sigv4.go` |
 | `SUPABASE_URL` | Platform | URL string; empty; server identity-provider endpoint | `internal/auth/auth.go` |
@@ -180,8 +181,9 @@ silently promoted to valid tenant writes. Boolean fallbacks accept exact
 | `JANUSLY_HTTP_MAX_RESPONSE_BYTES` | Tenant | `http.maxResponseBytes` | number | `1000000` | 1..67108864 |
 | `JANUSLY_HTTP_MAX_REDIRECTS` | Tenant | `http.maxRedirects` | number | `5` | 0..20 |
 | `JANUSLY_HTTP_STREAM_PREVIEW_BYTES` | Tenant | `http.streamPreviewBytes` | number | `65536` | 1024..1048576 |
-| `JANUSLY_MAILER_PROVIDER` | Tenant | `email.provider` | string | `"noop"` | resend, sendgrid, simulator, noop |
+| `JANUSLY_MAILER_PROVIDER` | Tenant | `email.provider` | string | `"noop"` | resend, sendgrid, cloudflare, simulator, noop |
 | `JANUSLY_MAILER_FROM` | Tenant | `email.from` | string | `"onboarding@resend.dev"` | catalog validator |
+| `JANUSLY_CLOUDFLARE_ACCOUNT_ID` | Tenant | `email.cloudflareAccountId` | string | `""` | catalog validator |
 | `JANUSLY_EMAIL_RATE_LIMIT_PER_MIN` | Tenant | `email.rateLimitPerMin` | number | `100` | 1..unbounded |
 | `JANUSLY_REQUIRE_SAVED_WORKFLOW` | Tenant | `runs.requireSavedWorkflow` | boolean | `false` | catalog validator |
 | `JANUSLY_MAX_SUBWORKFLOW_DEPTH` | Tenant | `subworkflow.maxDepth` | number | `5` | 1..unbounded |
