@@ -266,8 +266,8 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
   JSONL to the object store before the retention sweep deletes them; rows
   are only deleted once their export is stored, so an unavailable store
   halts the drain instead of losing history
-- `JANUSLY_MAILER_PROVIDER` and `JANUSLY_MAILER_FROM`
-- `RESEND_API_KEY` or `SENDGRID_API_KEY`
+- `JANUSLY_MAILER_PROVIDER` (`resend`, `sendgrid`, `cloudflare`, `simulator`, `noop`) and `JANUSLY_MAILER_FROM`
+- Org-scoped vault credentials (`email.credential` or per-step `credential` of kind `resend_api_key`, `sendgrid_api_key`, or `cloudflare_email_token`), with optional env fallbacks `RESEND_API_KEY`, `SENDGRID_API_KEY`, or `JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN` (+ `email.cloudflareAccountId` / `JANUSLY_CLOUDFLARE_ACCOUNT_ID` for Cloudflare Email Service)
 - `JANUSLY_OBJECT_STORE_PROVIDER`
 - `JANUSLY_OBJECT_STORE_BUCKET`, region, endpoint, and public base URL
 - standard AWS credential variables for S3-compatible storage

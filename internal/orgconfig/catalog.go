@@ -73,8 +73,10 @@ var Definitions = []Definition{
 	{Key: "http.maxResponseBytes", Category: "http", RejectFractional: true, Description: "Default maximum decoded body size for HTTP nodes and http.request.", ValueType: "number", Default: float64(httpcontract.DefaultMaxResponseBytes), EnvKeys: []string{"JANUSLY_HTTP_MAX_RESPONSE_BYTES"}, Min: new(float64(1)), Max: new(float64(httpcontract.MaxResponseBytes))},
 	{Key: "http.maxRedirects", Category: "http", RejectFractional: true, Description: "Default maximum redirect hops for outbound HTTP.", ValueType: "number", Default: float64(httpcontract.DefaultMaxRedirects), EnvKeys: []string{"JANUSLY_HTTP_MAX_REDIRECTS"}, Min: new(float64(0)), Max: new(float64(httpcontract.MaxRedirects))},
 	{Key: "http.streamPreviewBytes", Category: "http", RejectFractional: true, Description: "How many bytes of a streamed HTTP response body get captured into the persisted node output for audit when `bodyMode: \"stream\"` is set on an `http` node or `http.request` tool. The full response still flows through the byte cap (`http.maxResponseBytes`); only the preview is what survives into `run_nodes.state_json`. Range 1024..1048576 (1 KB..1 MB), default 65536 (64 KB).", ValueType: "number", Default: float64(httpcontract.DefaultStreamPreview), EnvKeys: []string{"JANUSLY_HTTP_STREAM_PREVIEW_BYTES"}, Min: new(float64(httpcontract.MinStreamPreview)), Max: new(float64(httpcontract.MaxStreamPreview))},
-	{Key: "email.provider", Category: "email", Description: "Default mailer provider for this tenant. Provider API keys still come from env or secret management.", ValueType: "string", Default: "noop", EnvKeys: []string{"JANUSLY_MAILER_PROVIDER"}, AllowedValues: []string{"resend", "sendgrid", "simulator", "noop"}},
+	{Key: "email.provider", Category: "email", Description: "Default mailer provider for this tenant. Credentials are stored per-org in the encrypted credential vault (email.credential or step credential), with optional operator env fallback.", ValueType: "string", Default: "noop", EnvKeys: []string{"JANUSLY_MAILER_PROVIDER"}, AllowedValues: []string{"resend", "sendgrid", "cloudflare", "simulator", "noop"}},
 	{Key: "email.from", Category: "email", Description: "Default sender address for email.send when the workflow input omits from.", ValueType: "string", Default: "onboarding@resend.dev", EnvKeys: []string{"JANUSLY_MAILER_FROM"}},
+	{Key: "email.credential", Category: "email", Description: "Default vault credential name for email.send (kind resend_api_key, sendgrid_api_key, or cloudflare_email_token) when the workflow step omits credential.", ValueType: "string", Default: "", AllowEmpty: true},
+	{Key: "email.cloudflareAccountId", Category: "email", Description: "32-character hexadecimal Cloudflare account ID for Cloudflare Email Sending when email.provider is cloudflare.", ValueType: "string", Default: "", EnvKeys: []string{"JANUSLY_CLOUDFLARE_ACCOUNT_ID"}, AllowEmpty: true, Validate: validateCloudflareAccountID},
 	{Key: "email.rateLimitPerMin", Category: "email", Description: "Per-org email.send limit per minute.", ValueType: "number", Default: float64(100), EnvKeys: []string{"JANUSLY_EMAIL_RATE_LIMIT_PER_MIN"}, Min: new(float64(1))},
 	{Key: "digest.weeklyEnabled", Category: "email", Description: "Send a weekly operations digest (run totals and open failures over the last 7 days) to this organization's admins through the configured mailer. Off by default; with the noop mailer nothing is sent.", ValueType: "boolean", Default: false},
 	{Key: "runs.requireSavedWorkflow", Category: "runs", Description: "Require runs to start from a saved workflow instead of an ad-hoc payload.", ValueType: "boolean", Default: false, EnvKeys: []string{"JANUSLY_REQUIRE_SAVED_WORKFLOW"}},
@@ -385,4 +387,20 @@ func validateToolApprovalPolicy(value any) error {
 	}
 	_, err := ParseToolApprovalPolicy(text)
 	return err
+}
+
+var cloudflareAccountIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
+
+func validateCloudflareAccountID(value any) error {
+	text, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("email.cloudflareAccountId must be a string")
+	}
+	if text == "" {
+		return nil
+	}
+	if !cloudflareAccountIDPattern.MatchString(text) {
+		return fmt.Errorf("email.cloudflareAccountId must be a 32-character hexadecimal Cloudflare account id")
+	}
+	return nil
 }
