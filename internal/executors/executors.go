@@ -52,6 +52,10 @@ type Input struct {
 	// Integrations carries the engine-built chokepoint seams (credential
 	// gate + usage recorder + guarded egress) for integration tools.
 	Integrations *tools.IntegrationDeps
+	// ResolveHTTPCredential resolves an org-scoped vault credential (`http_credential`
+	// or `template_secret`) for an HTTP node's first-class auth block and records
+	// its value in the node's redaction set.
+	ResolveHTTPCredential func(ctx context.Context, name string) (string, error)
 	// AgentWritesAuthorized is the dispatcher's four-part grant for an
 	// agent or multi_agent node: explicit workflow capability, process
 	// enablement, tenant consent, and a dominating human approval. The

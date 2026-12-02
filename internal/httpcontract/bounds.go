@@ -61,12 +61,22 @@ type NodeConfigError struct {
 
 func (e *NodeConfigError) Error() string { return e.Message }
 
+// AuthConfig binds an HTTP node to a vault credential (`http_credential` or
+// `template_secret`) with an optional host allowlist to block secret exfiltration.
+type AuthConfig struct {
+	Type         string
+	Credential   string
+	HeaderName   string
+	AllowedHosts []string
+}
+
 // NodeConfig is the concrete HTTP subset consumed by the executor. Optional
 // pointer bounds distinguish an omitted node override from an explicit zero.
 type NodeConfig struct {
 	URL                string
 	Method             string
 	Headers            map[string]string
+	Auth               *AuthConfig
 	TimeoutMS          *int
 	MaxResponseBytes   *int
 	MaxRedirects       *int
@@ -210,7 +220,120 @@ func ResolveNodeConfig(config map[string]any, allowWholeTemplates bool) (NodeCon
 			resolved.BodyMode = mode
 		}
 	}
+
+	if raw, present := config["auth"]; present && raw != nil {
+		authCfg, err := validateAuthConfig(raw, resolved.Headers, allowWholeTemplates)
+		if err != nil {
+			return NodeConfig{}, err
+		}
+		resolved.Auth = authCfg
+	}
 	return resolved, nil
+}
+
+var hostPattern = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+func validateAuthConfig(raw any, headers map[string]string, allowWholeTemplates bool) (*AuthConfig, error) {
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return nil, invalidNodeConfig("http.auth must be an object")
+	}
+	authType, ok := obj["type"].(string)
+	if !ok || (authType != "bearer" && authType != "api_key_header") {
+		return nil, invalidNodeConfig("http.auth.type must be bearer or api_key_header")
+	}
+	credRaw, ok := obj["credential"].(string)
+	if !ok {
+		return nil, invalidNodeConfig("http.auth.credential must be a string")
+	}
+	cred := strings.TrimSpace(credRaw)
+	if cred == "" || cred != credRaw || utf8.RuneCountInString(cred) > 120 || strings.ContainsAny(cred, "\r\n") {
+		if !allowWholeTemplates || !isWholeTemplate(credRaw) {
+			return nil, invalidNodeConfig("http.auth.credential must be a trimmed non-empty credential name")
+		}
+	}
+
+	headerName := "Authorization"
+	if authType == "api_key_header" {
+		rawHeader, ok := obj["headerName"].(string)
+		if !ok || strings.TrimSpace(rawHeader) == "" {
+			return nil, invalidNodeConfig("http.auth.headerName is required for api_key_header")
+		}
+		headerName = strings.TrimSpace(rawHeader)
+		if len(headerName) > MaxHeaderNameBytes || !httpguts.ValidHeaderFieldName(headerName) {
+			return nil, invalidNodeConfig("http.auth.headerName must be a valid HTTP header name")
+		}
+		if forbiddenRequestHeaders[strings.ToLower(headerName)] {
+			return nil, invalidNodeConfig(fmt.Sprintf("http.auth.headerName %q is controlled by the transport", headerName))
+		}
+	}
+	for existing := range headers {
+		if strings.EqualFold(existing, headerName) {
+			return nil, invalidNodeConfig(fmt.Sprintf("http.headers must not also set %q when http.auth is configured", existing))
+		}
+	}
+
+	var allowedHosts []string
+	if rawHosts, present := obj["allowedHosts"]; present && rawHosts != nil {
+		var items []string
+		switch list := rawHosts.(type) {
+		case []any:
+			for _, item := range list {
+				text, ok := item.(string)
+				if !ok {
+					return nil, invalidNodeConfig("http.auth.allowedHosts entries must be strings")
+				}
+				items = append(items, text)
+			}
+		case []string:
+			items = append(items, list...)
+		default:
+			return nil, invalidNodeConfig("http.auth.allowedHosts must be an array of host patterns")
+		}
+		if len(items) > 20 {
+			return nil, invalidNodeConfig("http.auth.allowedHosts supports at most 20 hosts")
+		}
+		for _, rawHost := range items {
+			host := strings.ToLower(strings.TrimSpace(rawHost))
+			if host == "" || len(host) > 253 || !hostPattern.MatchString(host) {
+				return nil, invalidNodeConfig(fmt.Sprintf("http.auth.allowedHosts entry %q is not a valid host pattern", rawHost))
+			}
+			if suffix, wildcard := strings.CutPrefix(host, "*."); wildcard && !strings.Contains(suffix, ".") {
+				return nil, invalidNodeConfig(fmt.Sprintf("http.auth.allowedHosts wildcard %q must include a domain label", rawHost))
+			}
+			allowedHosts = append(allowedHosts, host)
+		}
+	}
+
+	return &AuthConfig{
+		Type:         authType,
+		Credential:   cred,
+		HeaderName:   headerName,
+		AllowedHosts: allowedHosts,
+	}, nil
+}
+
+// HostAllowed reports whether hostname matches the allowlist (empty allows any).
+func HostAllowed(hostname string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	if normalized == "" {
+		return false
+	}
+	for _, pattern := range allowed {
+		if suffix, wildcard := strings.CutPrefix(pattern, "*."); wildcard {
+			if strings.HasSuffix(normalized, "."+suffix) && len(normalized) > len(suffix)+1 {
+				return true
+			}
+			continue
+		}
+		if normalized == pattern {
+			return true
+		}
+	}
+	return false
 }
 
 func invalidNodeConfig(message string) *NodeConfigError {

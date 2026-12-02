@@ -306,6 +306,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	// or document edit can move a listed call out of the gate.
 	var approvalRequired func(string) bool
 	approvedTool := ""
+	var approvedPinned map[string]tools.CredentialRevision
 	if node.Type == "tool" || node.Type == "http" || node.Type == "loop" || node.Type == "agent" || node.Type == "multi_agent" {
 		policy, err := d.engine.ToolApprovalPolicy(ctx, claim.OrgID)
 		if err != nil {
@@ -342,6 +343,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 				return waiting, nil
 			}
 			approvedTool = name
+			approvedPinned = pinned
 			if integrationDeps != nil {
 				integrationDeps.PinnedCredentials = pinned
 			}
@@ -349,11 +351,24 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	}
 	stepActor := stepEventActor(node)
 	d.recordWriteAttempt(ctx, q, claim, node, renderedConfig, dryRun)
+	redactedValues := append([]string{}, rendered.RedactedValues...)
+	var resolveHTTPCredential func(context.Context, string) (string, error)
+	if node.Type == "http" {
+		resolveHTTPCredential = func(execCtx context.Context, name string) (string, error) {
+			secret, credErr := d.engine.resolveHTTPCredential(execCtx, claim.OrgID, name, approvedPinned)
+			if credErr != nil {
+				return "", credErr
+			}
+			redactedValues = append(redactedValues, secret)
+			return secret, nil
+		}
+	}
 	output, execErr := execute(ctx, executors.Input{
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
-		RedactedValues: rendered.RedactedValues,
+		RedactedValues: redactedValues,
 		AI:             aiDeps, Memory: memoryDeps, Mcp: mcpDeps, Integrations: integrationDeps,
+		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,
 		AgentAllowedHTTPRequests:        agentAllowedHTTPRequests,
@@ -364,7 +379,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		Emit: func(eventType string, payload map[string]any) string {
 			eventAt := d.engine.eventNow()
 			raw := d.engine.persistence.Payload(payload, grammar.PersistOptions{
-				RedactedValues: rendered.RedactedValues,
+				RedactedValues: redactedValues,
 			})
 			eventID := newEventID()
 			if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
@@ -383,13 +398,13 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		},
 	})
 	if execErr != nil {
-		return nil, redactExecError(execErr, rendered.RedactedValues)
+		return nil, redactExecError(execErr, redactedValues)
 	}
 	if waiting, ok := output.(executors.Waiting); ok {
-		waiting.Metadata, _ = grammar.RedactValues(waiting.Metadata, rendered.RedactedValues).(map[string]any)
+		waiting.Metadata, _ = grammar.RedactValues(waiting.Metadata, redactedValues).(map[string]any)
 		return waiting, nil
 	}
-	return grammar.RedactValues(output, rendered.RedactedValues), nil
+	return grammar.RedactValues(output, redactedValues), nil
 }
 
 // redactExecError scrubs resolved secret/env values from the message while

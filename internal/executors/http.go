@@ -363,11 +363,40 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 		return nil, err
 	}
 
+	var authHeaderName, authHeaderValue string
+	if resolvedConfig.Auth != nil {
+		if !httpcontract.HostAllowed(target.Hostname(), resolvedConfig.Auth.AllowedHosts) {
+			return nil, &ExecErrorShape{
+				Name:    "HTTPAuthHostError",
+				Code:    "HTTP_AUTH_HOST_BLOCKED",
+				Message: fmt.Sprintf("HTTP auth credential %q is not allowed for host %q", resolvedConfig.Auth.Credential, target.Hostname()),
+			}
+		}
+		if in.ResolveHTTPCredential == nil {
+			return nil, fmt.Errorf("HTTP auth credential resolution unavailable")
+		}
+		secret, credErr := in.ResolveHTTPCredential(ctx, resolvedConfig.Auth.Credential)
+		if credErr != nil {
+			return nil, credErr
+		}
+		secret = strings.TrimSpace(secret)
+		if secret == "" || strings.ContainsAny(secret, "\r\n") {
+			return nil, fmt.Errorf("HTTP auth credential %q has an invalid secret value", resolvedConfig.Auth.Credential)
+		}
+		in.RedactedValues = append(in.RedactedValues, secret)
+		authHeaderName = resolvedConfig.Auth.HeaderName
+		if resolvedConfig.Auth.Type == "bearer" {
+			authHeaderValue = "Bearer " + secret
+		} else {
+			authHeaderValue = secret
+		}
+	}
+
 	ctx = withPins(ctx, pins)
 	client := &http.Client{
 		Transport:     e.transport(),
 		Timeout:       time.Duration(timeoutMs) * time.Millisecond,
-		CheckRedirect: e.redirectPolicy(pins, maxRedirects, false),
+		CheckRedirect: e.redirectPolicy(pins, maxRedirects, false, authHeaderName),
 	}
 
 	var bodyReader io.Reader
@@ -384,6 +413,9 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 	}
 	for name, value := range resolvedConfig.Headers {
 		req.Header.Set(name, value)
+	}
+	if authHeaderName != "" {
+		req.Header.Set(authHeaderName, authHeaderValue)
 	}
 
 	requestDispatched := true
@@ -564,7 +596,7 @@ func NewPinnedHTTPClient(ctx context.Context, rawURL string, opts HTTPOptions) (
 //
 // disableRedirects hands the first response back untouched, for
 // credential-bearing fixed-endpoint calls that must never follow a hop.
-func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disableRedirects bool) func(*http.Request, []*http.Request) error {
+func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disableRedirects bool, extraSensitiveHeaders ...string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if disableRedirects {
 			return http.ErrUseLastResponse
@@ -578,6 +610,11 @@ func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disa
 		if !sameOrigin(via[len(via)-1].URL, req.URL) {
 			for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie"} {
 				req.Header.Del(name)
+			}
+			for _, name := range extraSensitiveHeaders {
+				if name != "" {
+					req.Header.Del(name)
+				}
 			}
 		}
 		return nil
