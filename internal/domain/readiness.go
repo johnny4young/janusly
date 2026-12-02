@@ -50,6 +50,7 @@ type ReadinessOptions struct {
 var (
 	sensitiveToolNames = map[string]bool{
 		"email.send": true, "slack.post": true, "github.create_issue": true,
+		"github.create_comment": true, "github.add_labels": true,
 		"linear.create_issue": true, "db.query.write": true, "db.query.transaction": true,
 		"pagerduty.incident.acknowledge": true, "pagerduty.incident.snooze": true,
 	}

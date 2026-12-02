@@ -286,6 +286,12 @@ func SignWebhookPayload(secret, body string, unixSeconds int64) string {
 var integrationToolNames = map[string]bool{
 	"webhook.send":                   true,
 	"github.create_issue":            true,
+	"github.list_pull_requests":      true,
+	"github.get_pull_request":        true,
+	"github.list_issues":             true,
+	"github.list_commits":            true,
+	"github.create_comment":          true,
+	"github.add_labels":              true,
 	"slack.post":                     true,
 	"email.send":                     true,
 	"pdf.generate":                   true,
@@ -309,7 +315,7 @@ func integrationTools() []Definition {
 		// unit tests) — the envelope contract still holds: never throw.
 		return map[string]any{"ok": false, "error": "integration tools require run context", "latencyMs": 0}, nil
 	}
-	return []Definition{
+	return append([]Definition{
 		{
 			Name:        "slack.post",
 			Description: "Send a message to a Slack channel via a stored Incoming Webhook URL.",
@@ -368,7 +374,7 @@ func integrationTools() []Definition {
 			WriteSide: true,
 			Execute:   unavailable,
 		},
-	}
+	}, githubExtraTools(unavailable)...)
 }
 
 func envelopeError(message string, latencyMs int) map[string]any {
@@ -428,6 +434,9 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		return executeDbTool(ctx, name, input, deps)
 	case "github.create_issue":
 		return executeGitHubCreateIssue(ctx, input, deps, latency, record)
+	case "github.list_pull_requests", "github.get_pull_request", "github.list_issues",
+		"github.list_commits", "github.create_comment", "github.add_labels":
+		return executeGitHubTool(ctx, name, input, deps)
 	case "slack.post":
 		return executeSlackPost(ctx, input, deps, latency, record)
 	case "webhook.send":
