@@ -21,7 +21,7 @@ The task grammar is defined in `internal/domain`, rendered by
 | `approval` | Pause until an authorized operator resumes the run. |
 | `human_form` | Pause for schema-validated structured input. |
 | `schedule` | Register a workflow schedule. |
-| `trigger` | Define event-driven entry behavior. |
+| `trigger` | Define event-driven entry behavior (`webhook_received` supports both authenticated API `endpointKey` ingestion and signed inbound providers `github` / `generic_hmac` via `POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}` with vault-backed `webhookCredential` and optional `allowedEvents`). |
 | `subworkflow` | Start a bounded child workflow. |
 
 ## Tool results

@@ -8,7 +8,7 @@
  * - `InspectorPanel.tsx` (rendered inside the per-node card).
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { publicApiUrl } from '../api'
 import type { JsonObject, SavedWorkflow, ToolSchema, WorkflowGraphEdge, WorkflowGraphNode, WorkflowInputSchemaShape } from '../types'
 import { Trans, useT } from '../i18n'
@@ -139,6 +139,122 @@ function SubworkflowVersionField({ nodeId, value, onChange }: {
         )}
       </FormField>
     </div>
+  )
+}
+
+const KNOWN_WEBHOOK_PROVIDERS = new Set(['github', 'generic_hmac'])
+
+function WebhookReceivedConfigEditor({
+  nodeId,
+  config,
+  currentWorkflowId,
+  patch,
+  replaceKeys,
+}: {
+  nodeId: string
+  config: JsonObject
+  currentWorkflowId?: string
+  patch: (next: JsonObject) => void
+  replaceKeys: (keys: string[], next: Record<string, unknown>) => void
+}) {
+  const { t } = useT()
+  const provider = readConfigString(config, 'provider')
+  const allowedEventsText = Array.isArray(config.allowedEvents)
+    ? config.allowedEvents.filter((entry): entry is string => typeof entry === 'string').join(', ')
+    : ''
+  const [eventsDraft, setEventsDraft] = useState(allowedEventsText)
+  const prevNodeIdRef = useRef(nodeId)
+
+  useEffect(() => {
+    const nodeChanged = prevNodeIdRef.current !== nodeId
+    prevNodeIdRef.current = nodeId
+    setEventsDraft(prev => {
+      if (nodeChanged) return allowedEventsText
+      const normalizedPrev = prev.split(',').map(item => item.trim()).filter(Boolean).join(', ')
+      return normalizedPrev === allowedEventsText ? prev : allowedEventsText
+    })
+  }, [nodeId, allowedEventsText])
+
+  const knownProvider = KNOWN_WEBHOOK_PROVIDERS.has(provider)
+  const callbackUrl = knownProvider && currentWorkflowId
+    ? publicApiUrl(`/webhooks/inbound/${encodeURIComponent(provider)}/${encodeURIComponent(currentWorkflowId)}/${encodeURIComponent(nodeId)}`)
+    : ''
+
+  return (
+    <section className="quick-config">
+      <div className="section-kicker">{t('rightPanel.quickConfig.kicker')}</div>
+      <FormField id={fieldId(nodeId, 'Webhook provider')} label={t('rightPanel.quickConfig.webhookProvider')}>
+        {controlProps => (
+          <select
+            {...controlProps}
+            value={provider}
+            onChange={event => {
+              const next = event.target.value
+              if (next) {
+                replaceKeys(['endpointKey'], { provider: next })
+              } else {
+                replaceKeys(['provider', 'webhookCredential', 'allowedEvents'], {})
+              }
+            }}
+          >
+            <option value="">{t('rightPanel.quickConfig.webhookProviderApi')}</option>
+            <option value="github">GitHub (HMAC-SHA256)</option>
+            <option value="generic_hmac">{t('rightPanel.quickConfig.webhookProviderGenericHmac')}</option>
+            {provider && !knownProvider ? <option value={provider}>{provider}</option> : null}
+          </select>
+        )}
+      </FormField>
+      {!provider ? (
+        <>
+          <TextConfigField
+            scope={nodeId}
+            label={t('rightPanel.quickConfig.webhookEndpointKey')}
+            value={readConfigString(config, 'endpointKey')}
+            onChange={value => patch({ endpointKey: value })}
+          />
+          <p className="helper-text">{t('rightPanel.quickConfig.webhookReceivedHelper')}</p>
+        </>
+      ) : (
+        <>
+          <TextConfigField
+            scope={nodeId}
+            label={t('rightPanel.quickConfig.pagerdutyWebhookCredential')}
+            value={readConfigString(config, 'webhookCredential')}
+            onChange={value => patch({ webhookCredential: value })}
+          />
+          <FormField id={fieldId(nodeId, 'Allowed events')} label={t('rightPanel.quickConfig.webhookAllowedEvents')}>
+            {controlProps => (
+              <input
+                {...controlProps}
+                value={eventsDraft}
+                placeholder="pull_request.opened, issues.opened"
+                onChange={event => {
+                  const value = event.target.value
+                  setEventsDraft(value)
+                  const parsed = value.split(',').map(item => item.trim()).filter(Boolean)
+                  if (parsed.length > 0) {
+                    patch({ allowedEvents: parsed })
+                  } else {
+                    replaceKeys(['allowedEvents'], {})
+                  }
+                }}
+              />
+            )}
+          </FormField>
+          <FormField id={fieldId(nodeId, 'Webhook callback')} label={t('rightPanel.quickConfig.webhookCallbackUrl')}>
+            {controlProps => (
+              <input
+                {...controlProps}
+                className="mono"
+                readOnly
+                value={callbackUrl}
+                placeholder={t('rightPanel.quickConfig.pagerdutyCallbackUnavailable')}
+              />
+            )}
+          </FormField>
+        </>
+      )}
+    </section>
   )
 }
 
@@ -504,16 +620,13 @@ export function QuickConfigEditor({
 
   if (type === 'webhook_received') {
     return (
-      <section className="quick-config">
-        <div className="section-kicker">{t('rightPanel.quickConfig.kicker')}</div>
-        <TextConfigField
-          scope={nodeId}
-          label={t('rightPanel.quickConfig.webhookEndpointKey')}
-          value={readConfigString(config, 'endpointKey')}
-          onChange={value => patch({ endpointKey: value })}
-        />
-        <p className="helper-text">{t('rightPanel.quickConfig.webhookReceivedHelper')}</p>
-      </section>
+      <WebhookReceivedConfigEditor
+        nodeId={nodeId}
+        config={config}
+        currentWorkflowId={currentWorkflowId}
+        patch={patch}
+        replaceKeys={replaceKeys}
+      />
     )
   }
 

@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/johnny4young/janusly/internal/webhookproviders"
 )
 
 var (
 	webhookEndpointKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	webhookEventTypePattern   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	emailAliasKeyPattern      = regexp.MustCompile(`^[a-zA-Z0-9._+-]+$`)
 )
 
@@ -36,21 +39,134 @@ func ValidateTriggerConfig(nodeType string, config map[string]any) error {
 }
 
 func ValidateWebhookReceivedConfig(config map[string]any) error {
+	provider, err := ResolveWebhookProvider(config)
+	if err != nil {
+		return err
+	}
 	key, err := ResolveWebhookEndpointKey(config)
 	if err != nil {
 		return err
 	}
-	if key == "" {
-		return fmt.Errorf("webhook_received.endpointKey is required")
+	if provider == "" {
+		if key == "" {
+			return fmt.Errorf("webhook_received.endpointKey is required")
+		}
+		if raw, present := config["webhookCredential"]; present && raw != nil {
+			if s, ok := raw.(string); !ok || strings.TrimSpace(s) != "" {
+				return fmt.Errorf("webhook_received.webhookCredential requires a signed provider")
+			}
+		}
+		if raw, present := config["allowedEvents"]; present && raw != nil {
+			switch list := raw.(type) {
+			case []any:
+				if len(list) > 0 {
+					return fmt.Errorf("webhook_received.allowedEvents requires a signed provider")
+				}
+			case []string:
+				if len(list) > 0 {
+					return fmt.Errorf("webhook_received.allowedEvents requires a signed provider")
+				}
+			default:
+				return fmt.Errorf("webhook_received.allowedEvents requires a signed provider")
+			}
+		}
+		return validateTriggerRateLimit("webhook_received", config)
+	}
+	if key != "" {
+		return fmt.Errorf("webhook_received.endpointKey cannot be combined with a signed provider")
+	}
+	rawCred, _ := config["webhookCredential"].(string)
+	cred := strings.TrimSpace(rawCred)
+	if cred == "" || len(cred) > 200 {
+		return fmt.Errorf("webhook_received.webhookCredential is required for provider %q", provider)
+	}
+	if cred != rawCred {
+		return fmt.Errorf("webhook_received.webhookCredential must not have leading or trailing whitespace")
+	}
+	if _, err := ResolveWebhookAllowedEvents(config); err != nil {
+		return err
 	}
 	return validateTriggerRateLimit("webhook_received", config)
+}
+
+// ResolveWebhookProvider returns the optional signed inbound provider name
+// (empty string for the default authenticated API mode).
+func ResolveWebhookProvider(config map[string]any) (string, error) {
+	value, present := config["provider"]
+	if !present || value == nil {
+		return "", nil
+	}
+	raw, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("webhook_received.provider must be a string")
+	}
+	if raw == "" {
+		return "", nil
+	}
+	provider := strings.TrimSpace(raw)
+	if provider != raw {
+		return "", fmt.Errorf("webhook_received.provider must not have leading or trailing whitespace")
+	}
+	if !webhookproviders.Supported(provider) {
+		return "", fmt.Errorf("webhook_received.provider %q is not supported", provider)
+	}
+	return provider, nil
+}
+
+// ResolveWebhookAllowedEvents validates and returns the optional allowlist of
+// inbound event types for a signed webhook_received trigger.
+func ResolveWebhookAllowedEvents(config map[string]any) ([]string, error) {
+	raw, present := config["allowedEvents"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	var items []string
+	switch list := raw.(type) {
+	case []string:
+		items = list
+	case []any:
+		items = make([]string, 0, len(list))
+		for _, entry := range list {
+			s, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("webhook_received.allowedEvents entries must be non-empty strings")
+			}
+			items = append(items, s)
+		}
+	default:
+		return nil, fmt.Errorf("webhook_received.allowedEvents must be an array of strings")
+	}
+	if len(items) > 50 {
+		return nil, fmt.Errorf("webhook_received.allowedEvents must list at most 50 entries")
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, entry := range items {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || len(entry) > 128 {
+			return nil, fmt.Errorf("webhook_received.allowedEvents entries must be non-empty strings")
+		}
+		if entry != trimmed {
+			return nil, fmt.Errorf("webhook_received.allowedEvents entries must not have leading or trailing whitespace")
+		}
+		if !webhookEventTypePattern.MatchString(entry) {
+			return nil, fmt.Errorf("webhook_received.allowedEvents entries must use letters, numbers, dot, dash, or underscore")
+		}
+		key := strings.ToLower(entry)
+		if seen[key] {
+			return nil, fmt.Errorf("webhook_received.allowedEvents entries must be unique")
+		}
+		seen[key] = true
+		out = append(out, entry)
+	}
+	return out, nil
 }
 
 // ResolveWebhookEndpointKey extracts the canonical endpoint key. An absent
 // key is left to the caller to classify as required versus optional.
 func ResolveWebhookEndpointKey(config map[string]any) (string, error) {
 	value, present := config["endpointKey"]
-	if !present {
+	if !present || value == nil {
 		return "", nil
 	}
 	raw, ok := value.(string)

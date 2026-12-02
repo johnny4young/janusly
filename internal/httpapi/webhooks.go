@@ -94,6 +94,9 @@ func (s *V1Server) webhookSelectorIngestCore(r *http.Request, rc v1Request) opRe
 			if domain.ValidateWebhookReceivedConfig(config) != nil {
 				return false
 			}
+			if provider, _ := domain.ResolveWebhookProvider(config); provider != "" {
+				return false
+			}
 			configured, configErr := domain.ResolveWebhookEndpointKey(config)
 			return configErr == nil && strings.EqualFold(configured, endpointKey)
 		},
@@ -492,6 +495,9 @@ func matchWebhookNode(wf *domain.Workflow, endpointKey string, noMatch opResult)
 	var matched []string
 	for _, node := range wf.Nodes {
 		if node.Type != "webhook_received" {
+			continue
+		}
+		if provider, provErr := domain.ResolveWebhookProvider(node.Config); provErr != nil || provider != "" {
 			continue
 		}
 		key, err := domain.ResolveWebhookEndpointKey(node.Config)

@@ -10,6 +10,7 @@ import (
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/mcpclient"
 	"github.com/johnny4young/janusly/internal/tools"
+	"github.com/johnny4young/janusly/internal/webhookproviders"
 )
 
 type Binding struct {
@@ -236,7 +237,21 @@ func (b *workflowBinder) bindNode(node domain.Node) {
 			b.addMissing(Binding{Kind: "configuration", NodeID: node.ID, Field: "config.candidates", Reason: "router_configuration_incomplete"})
 		}
 	case "webhook_received":
-		requireConfig(&b.report, node, "endpointKey")
+		rawProvider, hasProvider := node.Config["provider"]
+		if hasProvider && rawProvider != nil {
+			if _, ok := rawProvider.(string); !ok {
+				b.addMissing(Binding{Kind: "configuration", NodeID: node.ID, Field: "config.provider", Alternatives: webhookproviders.Names(), Reason: "unsupported_webhook_provider"})
+				break
+			}
+		}
+		providerName := trimmedString(rawProvider)
+		if providerName == "" {
+			requireConfig(&b.report, node, "endpointKey")
+		} else if adapter, ok := webhookproviders.Get(providerName); ok {
+			b.resolveWebhookCredential(node, adapter.CredentialKind())
+		} else {
+			b.addMissing(Binding{Kind: "configuration", NodeID: node.ID, Field: "config.provider", Requested: providerName, Alternatives: webhookproviders.Names(), Reason: "unsupported_webhook_provider"})
+		}
 	case "email_received":
 		requireConfig(&b.report, node, "aliasKey")
 	case "file_dropped":
@@ -245,26 +260,30 @@ func (b *workflowBinder) bindNode(node domain.Node) {
 		requireConfig(&b.report, node, "connectionAlias")
 		requireConfig(&b.report, node, "resourceUri")
 	case "pagerduty_incident":
-		credential := trimmedString(node.Config["webhookCredential"])
-		entry, exists := b.credentials[credential]
-		reason := ""
-		switch {
-		case credential == "":
-			reason = "credential_binding_required"
-		case !exists:
-			reason = "exact_credential_not_found"
-		case entry.Kind != "pagerduty_webhook_secret":
-			reason = "credential_kind_mismatch"
-		case !entry.Configured:
-			reason = "credential_not_configured"
-		case entry.Expired:
-			reason = "credential_expired"
-		}
-		if reason == "" {
-			b.addResolved(Binding{Kind: "credential", NodeID: node.ID, Field: "config.webhookCredential", Requested: credential, ResolvedID: entry.ID, Alternatives: []string{}})
-		} else {
-			b.addMissing(Binding{Kind: "credential", NodeID: node.ID, Field: "config.webhookCredential", Requested: credential, Alternatives: availableCredentialNames(b.catalog, "pagerduty_webhook_secret"), Reason: reason})
-		}
+		b.resolveWebhookCredential(node, "pagerduty_webhook_secret")
+	}
+}
+
+func (b *workflowBinder) resolveWebhookCredential(node domain.Node, expectedKind string) {
+	credential := trimmedString(node.Config["webhookCredential"])
+	entry, exists := b.credentials[credential]
+	reason := ""
+	switch {
+	case credential == "":
+		reason = "credential_binding_required"
+	case !exists:
+		reason = "exact_credential_not_found"
+	case entry.Kind != expectedKind:
+		reason = "credential_kind_mismatch"
+	case !entry.Configured:
+		reason = "credential_not_configured"
+	case entry.Expired:
+		reason = "credential_expired"
+	}
+	if reason == "" {
+		b.addResolved(Binding{Kind: "credential", NodeID: node.ID, Field: "config.webhookCredential", Requested: credential, ResolvedID: entry.ID, Alternatives: []string{}})
+	} else {
+		b.addMissing(Binding{Kind: "credential", NodeID: node.ID, Field: "config.webhookCredential", Requested: credential, Alternatives: availableCredentialNames(b.catalog, expectedKind), Reason: reason})
 	}
 }
 
@@ -339,7 +358,8 @@ func HasUnboundCapabilityIdentity(report BindingReport) bool {
 			"exact_credential_not_found",
 			"exact_subworkflow_not_eligible",
 			"subworkflow_version_not_found",
-			"node_type_not_executable":
+			"node_type_not_executable",
+			"unsupported_webhook_provider":
 			return true
 		}
 	}

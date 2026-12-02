@@ -828,6 +828,37 @@ describe('<QuickConfigEditor /> inbound webhook trigger', () => {
 
     expect(onUpdate).toHaveBeenLastCalledWith({ endpointKey: 'model-rollout' })
   })
+
+  it('configures signed inbound webhook providers with vault credential, allowed events, and callback URL', () => {
+    const onUpdate = vi.fn()
+    render(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="on_github"
+        type="webhook_received"
+        config={{ provider: 'github', webhookCredential: 'gh-secret', allowedEvents: ['pull_request.opened'] }}
+        tools={[]}
+        currentWorkflowId="wf-pr-triage"
+        onUpdate={onUpdate}
+      />,
+    )
+
+    expect(screen.getByLabelText('Source')).toHaveValue('github')
+    expect(screen.getByLabelText('Webhook signing credential')).toHaveValue('gh-secret')
+    expect(screen.getByLabelText('Allowed events (optional)')).toHaveValue('pull_request.opened')
+    expect(screen.getByLabelText('Webhook URL')).toHaveValue(
+      'http://localhost:7311/webhooks/inbound/github/wf-pr-triage/on_github',
+    )
+
+    fireEvent.change(screen.getByLabelText('Allowed events (optional)'), {
+      target: { value: 'pull_request.opened, issues.opened' },
+    })
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      provider: 'github',
+      webhookCredential: 'gh-secret',
+      allowedEvents: ['pull_request.opened', 'issues.opened'],
+    })
+  })
 })
 
 describe('<QuickConfigEditor /> PagerDuty workflow trigger', () => {

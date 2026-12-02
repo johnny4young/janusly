@@ -13,6 +13,7 @@ const CREDENTIAL_KINDS = [
   'http_credential',
   'template_secret',
   'github_token',
+  'github_webhook_secret',
   'slack_webhook',
   'slack_signing_secret',
   'webhook_secret',

@@ -229,6 +229,11 @@ export function getNodeConfigSummary(type: string, config: JsonObject): string {
     return t('nodeSummary.mcp_tool.empty')
   }
   if (type === 'webhook_received') {
+    const provider = readString(config.provider)
+    if (provider) {
+      const cred = readString(config.webhookCredential)
+      return cred ? `${provider} · ${cred}` : provider
+    }
     const endpointKey = readString(config.endpointKey)
     return endpointKey
       ? t('nodeSummary.webhook_received.set', { endpointKey })
