@@ -92,6 +92,8 @@ Read the relevant document before changing a feature:
 
 - Development (run, test lanes, schema changes, qualification, gotchas):
   `docs/development.md`
+- Release (what ships today, gates, first-release steps, open decisions):
+  `docs/RELEASING.md`
 - Change log of the 2026-09 program: `docs/changes/2026-09-improvement-program.md`
 
 - Auth: `docs/architecture/auth-and-identity.md`
