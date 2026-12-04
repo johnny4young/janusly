@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -343,9 +344,7 @@ func DecideGateByActor(
 		"decision": decided.Status, "tool": decided.Tool, "sessionId": decided.SessionID,
 		"agentClientId": decided.AgentClientID, "contentCaptured": len(gate.Content) > 0,
 	}
-	for k, v := range extraAudit {
-		meta[k] = v
-	}
+	maps.Copy(meta, extraAudit)
 	auditWriter.Write(ctx, pool, actorAuth, gateDecidedAction, audit.Options{
 		TargetType: "agent_gate", TargetID: decided.ID,
 		Metadata: meta,

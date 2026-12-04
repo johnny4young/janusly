@@ -294,4 +294,81 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 	if pubStatus != "rejected" || pubDecider != "editor-approver" {
 		t.Fatalf("publish request after slack reject: status=%s decider=%s", pubStatus, pubDecider)
 	}
+
+	// 6) Publish request approved & published via Slack (with real workflow version creation).
+	pubApproveWFID := "wf-pub-approve-" + suffix
+	draftApproveID := "drf_" + uuid.NewString()
+	qualApproveID := "qal_" + uuid.NewString()
+	pubApproveReqID := "pub_" + uuid.NewString()
+	approveDoc := fmt.Sprintf(`{"id":%q,"name":"PubApprove","dslVersion":"1.0","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}`, pubApproveWFID)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO workflow_drafts (id, org_id, workflow_id, base_version_id, document, digest, created_by)
+		VALUES ($1, $2, $3, NULL, $4::jsonb, $5, 'other-creator')`,
+		draftApproveID, h.org, pubApproveWFID, approveDoc, digest64); err != nil {
+		t.Fatalf("workflow_draft approve: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO draft_qualifications (id, org_id, draft_id, digest, status, checks, fixture_runs, created_by, completed_at)
+		VALUES ($1, $2, $3, $4, 'passed', '[]'::jsonb, '[]'::jsonb, 'other-creator', now())`,
+		qualApproveID, h.org, draftApproveID, digest64); err != nil {
+		t.Fatalf("draft_qualification approve: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO publish_requests (id, org_id, workflow_id, draft_id, qualification_id, reasons, requested_by, on_behalf_of, drafted_by, status, expires_at)
+		VALUES ($1, $2, $3, $4, $5, ARRAY['first_publish'], 'agent:cli', 'other-creator', 'other-creator', 'pending', now() + interval '1 hour')`,
+		pubApproveReqID, h.org, pubApproveWFID, draftApproveID, qualApproveID); err != nil {
+		t.Fatalf("publish_request approve: %v", err)
+	}
+	if st, body := postSlack(engine.SlackActionPublishApprove, pubApproveReqID, "UED", now+6); st != 200 || body["ok"] != true {
+		t.Fatalf("slack publish approve: %d %+v", st, body)
+	}
+	var pubAppStatus, pubAppVersionID string
+	_ = pool.QueryRow(ctx, `SELECT status, COALESCE(published_version_id, '') FROM publish_requests WHERE id = $1`, pubApproveReqID).Scan(&pubAppStatus, &pubAppVersionID)
+	if pubAppStatus != "published" || pubAppVersionID == "" {
+		t.Fatalf("publish request after slack approve: status=%s versionId=%s", pubAppStatus, pubAppVersionID)
+	}
+
+	// 7) Workflow approval node rejected via Slack cancels the run.
+	rejectWF := map[string]any{
+		"id": "wf-reject-" + suffix, "name": "RejectApproval", "dslVersion": "1.0",
+		"nodes": []any{map[string]any{
+			"id": "gate", "type": "approval",
+			"config": map[string]any{"message": "Approve or cancel?"},
+		}},
+		"edges": []any{},
+	}
+	rejectRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": rejectWF}, ""))
+	waitFor("reject approval waiting", func() bool {
+		var status string
+		_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'gate'`, rejectRunID).Scan(&status)
+		return status == "waiting"
+	})
+	if st, body := postSlack(engine.SlackActionNodeApprovalReject, rejectRunID+":gate", "UED", now+7); st != 200 || body["ok"] != true {
+		t.Fatalf("slack approval reject: %d %+v", st, body)
+	}
+	h.waitRun(rejectRunID, "cancelled")
+
+	// 8) Approval node exhausts maxNudges and falls through to approval_timeout.
+	timeoutWF := map[string]any{
+		"id": "wf-nudge-timeout-" + suffix, "name": "NudgeTimeout", "dslVersion": "1.0",
+		"nodes": []any{map[string]any{
+			"id": "gate", "type": "approval",
+			"config": map[string]any{
+				"message":           "Short deadline after nudges",
+				"nudgeEveryMs":      60,
+				"maxNudges":         2,
+				"decisionTimeoutMs": 450,
+				"onTimeout":         "fail",
+			},
+		}},
+		"edges": []any{},
+	}
+	timeoutRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": timeoutWF}, ""))
+	h.waitRun(timeoutRunID, "failed")
+	var nudgeEvents, timeoutEvents int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'approval.nudged'`, timeoutRunID).Scan(&nudgeEvents)
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'approval.timed_out'`, timeoutRunID).Scan(&timeoutEvents)
+	if nudgeEvents < 1 || nudgeEvents > 2 || timeoutEvents != 1 {
+		t.Fatalf("expected 1..2 approval.nudged and 1 approval.timed_out, got nudges=%d timeouts=%d", nudgeEvents, timeoutEvents)
+	}
 }
