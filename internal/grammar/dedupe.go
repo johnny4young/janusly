@@ -2,6 +2,7 @@ package grammar
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"strings"
 )
@@ -21,9 +22,7 @@ func EvaluateTriggerDedupeKey(expr string, eventPayload map[string]any, maxKeyBy
 	}
 
 	scope := make(map[string]any, len(normalized)+2)
-	for k, v := range normalized {
-		scope[k] = v
-	}
+	maps.Copy(scope, normalized)
 	scope["trigger"] = normalized
 	if _, exists := scope["event"]; !exists {
 		scope["event"] = normalized

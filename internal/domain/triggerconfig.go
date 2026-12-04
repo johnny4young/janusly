@@ -410,11 +410,10 @@ func validateDedupeKeyExpr(nodeType, expr string) error {
 			break
 		}
 		afterOpen := rest[openIdx+2:]
-		endIdx := strings.Index(afterOpen, "}}")
-		if endIdx < 0 {
+		inner, afterClose, found := strings.Cut(afterOpen, "}}")
+		if !found {
 			return fmt.Errorf("%s.dedupeKeyExpr has unbalanced template braces", nodeType)
 		}
-		inner := afterOpen[:endIdx]
 		if strings.Contains(inner, "{{") {
 			return fmt.Errorf("%s.dedupeKeyExpr has unbalanced template braces", nodeType)
 		}
@@ -422,7 +421,7 @@ func validateDedupeKeyExpr(nodeType, expr string) error {
 			return err
 		}
 		refCount++
-		rest = afterOpen[endIdx+2:]
+		rest = afterClose
 	}
 	if refCount == 0 {
 		return fmt.Errorf("%s.dedupeKeyExpr must contain a valid template or dotted path", nodeType)
