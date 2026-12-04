@@ -3937,5 +3937,19 @@ CREATE INDEX handoffs_org_answered_idx ON public.handoffs (org_id, answered_at) 
 CREATE INDEX run_start_idempotency_org_run_idx ON public.run_start_idempotency USING btree (org_id, run_id);
 CREATE INDEX trigger_events_org_run_idx ON public.trigger_events USING btree (org_id, run_id) WHERE (run_id IS NOT NULL);
 CREATE INDEX trigger_events_org_orphan_created_idx ON public.trigger_events USING btree (org_id, created_at, id) WHERE ((run_id IS NULL) AND (status <> ALL (ARRAY['buffered'::text, 'backfilling'::text])));
+CREATE INDEX trigger_events_org_workflow_created_idx ON public.trigger_events USING btree (org_id, workflow_id, created_at DESC, id DESC) WHERE (workflow_id IS NOT NULL);
+
+CREATE TABLE public.trigger_resource_dedupes (
+    org_id text NOT NULL,
+    workflow_id text NOT NULL,
+    node_id text NOT NULL,
+    resource_key_hash text NOT NULL,
+    trigger_event_id text NOT NULL,
+    run_id text,
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT trigger_resource_dedupes_pkey PRIMARY KEY (org_id, workflow_id, node_id, resource_key_hash)
+);
+CREATE INDEX trigger_resource_dedupes_expires_idx ON public.trigger_resource_dedupes USING btree (expires_at);
 
 -- +goose StatementEnd

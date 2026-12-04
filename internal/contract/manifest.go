@@ -103,8 +103,9 @@ var workflowVersionSnapshot = closedObj(map[string]any{
 	"dagJson": workflowDoc,
 }, "id", "workflowId", "version", "dagJson")
 
-// A 2xx ingest is a started run, a deduplicated delivery, or an event buffered
-// while the workflow is paused (202). Each branch has its own closed key set.
+// A 2xx ingest is a started run, a deduplicated delivery, a resource-scoped
+// deduplicated delivery, or an event buffered while the workflow is paused
+// (202). Each branch has its own closed key set.
 var triggerIngestResponse = map[string]any{"oneOf": []any{
 	closedObj(map[string]any{
 		"ok": map[string]any{"const": true}, "triggerEventId": str(), "runId": str(),
@@ -114,10 +115,38 @@ var triggerIngestResponse = map[string]any{"oneOf": []any{
 		"triggerEventId": str(), "runId": nullableString(),
 	}, "ok", "duplicate", "triggerEventId", "runId"),
 	closedObj(map[string]any{
+		"ok": map[string]any{"const": true}, "deduplicated": map[string]any{"const": true},
+		"triggerEventId": str(), "existingRunId": nullableString(),
+	}, "ok", "deduplicated", "triggerEventId", "existingRunId"),
+	closedObj(map[string]any{
 		"ok": map[string]any{"const": true}, "buffered": map[string]any{"const": true},
 		"reason": str(), "triggerEventId": str(),
 	}, "ok", "buffered", "reason", "triggerEventId"),
 }}
+
+var triggerEventListItem = closedObj(map[string]any{
+	"id":             str(),
+	"nodeId":         str(),
+	"triggerType":    str(),
+	"provider":       nullableString(),
+	"eventType":      nullableString(),
+	"status":         str(),
+	"runId":          nullableString(),
+	"skippedReason":  nullableString(),
+	"payloadPreview": str(),
+	"createdAt":      nullableString(),
+}, "id", "nodeId", "triggerType", "provider", "eventType", "status", "runId", "skippedReason", "payloadPreview", "createdAt")
+
+var triggerEventListResponse = closedObj(map[string]any{
+	"workflowId": str(),
+	"events":     map[string]any{"type": "array", "items": triggerEventListItem, "maxItems": 100},
+}, "workflowId", "events")
+
+var replayTriggerEventResponse = closedObj(map[string]any{
+	"runId":                str(),
+	"replayMode":           map[string]any{"const": "validation"},
+	"sourceTriggerEventId": str(),
+}, "runId", "replayMode", "sourceTriggerEventId")
 
 // Relay payloads are the upstream system's own event body; form input is
 // validated against the waiting node's own schema at resume time.
@@ -159,6 +188,14 @@ var Routes = []Route{
 			"ok": map[string]any{"const": true}, "workflowId": str(),
 			"status": strEnum([]string{"paused_manual", "paused_circuit_breaker"}), "changed": boolT(),
 		}, "ok", "workflowId", "status", "changed")},
+	{Method: "GET", Path: "/v1/workflows/{id}/trigger-events", Summary: "List bounded recent trigger events for a workflow",
+		Response: triggerEventListResponse},
+	{Method: "POST", Path: "/v1/workflows/{id}/replay-event", Summary: "Replay a historical trigger event in draft validation mode",
+		Request: closedObj(map[string]any{
+			"triggerEventId": str(),
+			"workflow":       nullable(workflowDoc),
+		}, "triggerEventId"),
+		Response: replayTriggerEventResponse},
 	{Method: "GET", Path: "/v1/workflows", Summary: "Keyset-paginated workflow list",
 		Response: boundedPage(workflowListItem)},
 	{Method: "GET", Path: "/v1/workflows/latest", Summary: "Latest version of one workflow (nullable)",

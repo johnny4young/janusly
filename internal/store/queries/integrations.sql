@@ -51,6 +51,50 @@ SET status = 'skipped', skipped_reason = 'rate_limited'
 WHERE org_id = $1 AND id = $2
   AND status = 'received' AND rate_admitted_at IS NULL;
 
+-- name: ClaimTriggerResourceDedupe :one
+INSERT INTO trigger_resource_dedupes (
+  org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, claimed_at, expires_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (org_id, workflow_id, node_id, resource_key_hash) DO UPDATE
+SET trigger_event_id = EXCLUDED.trigger_event_id,
+    run_id = NULL,
+    claimed_at = EXCLUDED.claimed_at,
+    expires_at = EXCLUDED.expires_at
+WHERE trigger_resource_dedupes.expires_at <= EXCLUDED.claimed_at
+   OR trigger_resource_dedupes.trigger_event_id = EXCLUDED.trigger_event_id
+RETURNING trigger_event_id;
+
+-- name: GetTriggerResourceDedupe :one
+SELECT org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, run_id, claimed_at, expires_at
+FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3 AND resource_key_hash = $4;
+
+-- name: SetTriggerResourceDedupeRunID :exec
+UPDATE trigger_resource_dedupes
+SET run_id = $5
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $6;
+
+-- name: ReleaseTriggerResourceDedupe :exec
+DELETE FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $5 AND run_id IS NULL;
+
+-- name: ListWorkflowTriggerEvents :many
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT $3;
+
+-- name: GetWorkflowTriggerEvent :one
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2 AND id = $3;
+
 -- name: GetMcpConnectionByAlias :one
 SELECT * FROM mcp_connections WHERE org_id = $1 AND alias = $2;
 
