@@ -141,6 +141,10 @@ func executeApproval(_ context.Context, in Input) (any, error) {
 	if resolved.EscalateTo != "" {
 		metadata["escalateTo"] = resolved.EscalateTo
 	}
+	if resolved.NudgeEveryMS != nil {
+		metadata["nudgeEveryMs"] = *resolved.NudgeEveryMS
+		metadata["maxNudges"] = resolved.MaxNudges
+	}
 	return Waiting{Reason: "Waiting for human approval", Metadata: metadata, WakeAt: wakeAt}, nil
 }
 

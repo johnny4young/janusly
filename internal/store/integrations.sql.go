@@ -636,6 +636,26 @@ func (q *Queries) GetUpstreamHealthSource(ctx context.Context, arg GetUpstreamHe
 	return i, err
 }
 
+const hasSlackInteractionReceipt = `-- name: HasSlackInteractionReceipt :one
+SELECT EXISTS (
+  SELECT 1 FROM slack_interaction_receipts
+  WHERE id = $1 AND org_id = $2 AND connection_id = $3
+)
+`
+
+type HasSlackInteractionReceiptParams struct {
+	ID           string
+	OrgID        string
+	ConnectionID string
+}
+
+func (q *Queries) HasSlackInteractionReceipt(ctx context.Context, arg HasSlackInteractionReceiptParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSlackInteractionReceipt, arg.ID, arg.OrgID, arg.ConnectionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertCredential = `-- name: InsertCredential :exec
 INSERT INTO credentials (id, org_id, name, kind, secret_ref, created_by)
 VALUES ($1, $2, $3, $4, $5, $6)

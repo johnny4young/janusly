@@ -254,6 +254,12 @@ INSERT INTO slack_interaction_receipts (id, org_id, connection_id)
 VALUES ($1, $2, $3)
 ON CONFLICT (id) DO NOTHING;
 
+-- name: HasSlackInteractionReceipt :one
+SELECT EXISTS (
+  SELECT 1 FROM slack_interaction_receipts
+  WHERE id = $1 AND org_id = $2 AND connection_id = $3
+);
+
 -- name: InsertUpstreamHealthSource :one
 INSERT INTO upstream_health_sources (id, org_id, name, kind, url,
                                      expected_components, check_interval_seconds,

@@ -66,12 +66,24 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 		wakeAt = waiting.WakeAt
 		wakeReason = "wait_until"
 	case "approval":
+		var deadlineAt *time.Time
 		if rawDeadline, ok := metadata["deadlineAt"].(string); ok {
-			wakeAt = domain.ParseAbsoluteInstant(rawDeadline)
-			if wakeAt == nil {
+			deadlineAt = domain.ParseAbsoluteInstant(rawDeadline)
+			if deadlineAt == nil {
 				return fmt.Errorf("approval waiting checkpoint has invalid deadlineAt %q", rawDeadline)
 			}
+			wakeAt = deadlineAt
 			wakeReason = "approval_timeout"
+		}
+		if rawNudge, ok := metadata["nextNudgeAt"].(string); ok {
+			nudgeAt := domain.ParseAbsoluteInstant(rawNudge)
+			if nudgeAt == nil {
+				return fmt.Errorf("approval waiting checkpoint has invalid nextNudgeAt %q", rawNudge)
+			}
+			if wakeAt == nil || nudgeAt.Before(*wakeAt) {
+				wakeAt = nudgeAt
+				wakeReason = "approval_nudge"
+			}
 		}
 	case "tool_approval":
 		wakeAt = waiting.WakeAt
@@ -278,6 +290,166 @@ func waitingString(value any) string {
 	return text
 }
 
+// processApprovalNudge sends one bounded reminder while an approval node stays
+// waiting, re-arms the next nudge or deadline wakeup atomically, and dispatches
+// an approval.stalled alert strictly after the state transition commits.
+func (e *Engine) processApprovalNudge(
+	ctx context.Context,
+	runID, nodeID string,
+	expectedWakeAt time.Time,
+) (bool, error) {
+	applied := false
+	var alertOrgID string
+	var alertPayload map[string]any
+	err := e.inCompletionTx(ctx, runID, func(q *store.Queries, events *runEventBuffer) error {
+		run, err := q.GetRunExecution(ctx, runID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errSkipCommit
+			}
+			return fmt.Errorf("read approval nudge run: %w", err)
+		}
+		if run.Status != "running" {
+			return errSkipCommit
+		}
+		node, err := q.GetRunNode(ctx, store.GetRunNodeParams{RunID: runID, NodeID: nodeID})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errSkipCommit
+			}
+			return fmt.Errorf("read waiting approval for nudge: %w", err)
+		}
+		if node.Status != "waiting" {
+			return errSkipCommit
+		}
+		var state map[string]any
+		if err := json.Unmarshal(node.StateJson, &state); err != nil {
+			return fmt.Errorf("decode waiting approval state: %w", err)
+		}
+		waiting, _ := state["waiting"].(map[string]any)
+		if waiting["kind"] != "approval" || waiting["timeoutState"] != nil {
+			if err := q.DeleteWakeup(ctx, node.ID); err != nil {
+				return fmt.Errorf("clear mismatched nudge wakeup: %w", err)
+			}
+			return nil
+		}
+		nextNudgeAtStr := waitingString(waiting["nextNudgeAt"])
+		persistedNudge := domain.ParseAbsoluteInstant(nextNudgeAtStr)
+		deadlineStr := waitingString(waiting["deadlineAt"])
+		deadline := domain.ParseAbsoluteInstant(deadlineStr)
+		if persistedNudge == nil {
+			if deadline != nil {
+				return q.UpsertWakeup(ctx, store.UpsertWakeupParams{
+					RunNodeID: node.ID, WakeAt: deadline.UTC(), Reason: "approval_timeout",
+				})
+			}
+			return q.DeleteWakeup(ctx, node.ID)
+		}
+		if !persistedNudge.Equal(expectedWakeAt) {
+			if deadline != nil && !persistedNudge.Before(*deadline) {
+				return q.UpsertWakeup(ctx, store.UpsertWakeupParams{
+					RunNodeID: node.ID, WakeAt: deadline.UTC(), Reason: "approval_timeout",
+				})
+			}
+			return q.UpsertWakeup(ctx, store.UpsertWakeupParams{
+				RunNodeID: node.ID, WakeAt: persistedNudge.UTC(), Reason: "approval_nudge",
+			})
+		}
+
+		nudgedAt := e.eventNow().UTC()
+		nudgeCount := payloadInt(waiting, "nudgeCount") + 1
+		maxNudges := payloadInt(waiting, "maxNudges")
+		if maxNudges <= 0 {
+			maxNudges = domain.DefaultApprovalMaxNudges
+		}
+		nudgeEveryMS := int64(payloadInt(waiting, "nudgeEveryMs"))
+
+		nextWaiting := make(map[string]any, len(waiting)+3)
+		maps.Copy(nextWaiting, waiting)
+		nextWaiting["nudgeCount"] = nudgeCount
+		nextWaiting["lastNudgedAt"] = domain.FormatWaitingInstant(nudgedAt)
+		delete(nextWaiting, "nextNudgeAt")
+
+		var nextWakeAt *time.Time
+		var nextWakeReason string
+		if nudgeCount < maxNudges && nudgeEveryMS > 0 {
+			candidate := nudgedAt.Add(time.Duration(nudgeEveryMS) * time.Millisecond).UTC()
+			if deadline == nil || candidate.Before(*deadline) {
+				nextWaiting["nextNudgeAt"] = domain.FormatWaitingInstant(candidate)
+				nextWakeAt = &candidate
+				nextWakeReason = "approval_nudge"
+			}
+		}
+		if nextWakeAt == nil && deadline != nil {
+			nextWakeAt = deadline
+			nextWakeReason = "approval_timeout"
+		}
+
+		nextState := make(map[string]any, len(state))
+		maps.Copy(nextState, state)
+		nextState["waiting"] = nextWaiting
+		updated, err := q.UpdateWaitingApprovalNudge(ctx, store.UpdateWaitingApprovalNudgeParams{
+			RunID: runID, NodeID: nodeID, ExpectedNudgeAt: nextNudgeAtStr,
+			StateJson: safePersist(nextState, stateJSONMaxBytes),
+		})
+		if err != nil {
+			return fmt.Errorf("update waiting approval nudge: %w", err)
+		}
+		if updated == 0 {
+			return errSkipCommit
+		}
+		if nextWakeAt != nil {
+			if err := q.UpsertWakeup(ctx, store.UpsertWakeupParams{
+				RunNodeID: node.ID, WakeAt: nextWakeAt.UTC(), Reason: nextWakeReason,
+			}); err != nil {
+				return fmt.Errorf("schedule next approval wakeup: %w", err)
+			}
+		} else {
+			if err := q.DeleteWakeup(ctx, node.ID); err != nil {
+				return fmt.Errorf("clear finished approval nudge wakeup: %w", err)
+			}
+		}
+
+		eventPayload := map[string]any{
+			"nudgeCount": nudgeCount,
+			"maxNudges":  maxNudges,
+			"nudgedAt":   nextWaiting["lastNudgedAt"],
+		}
+		if next, ok := nextWaiting["nextNudgeAt"]; ok {
+			eventPayload["nextNudgeAt"] = next
+		}
+		if assignee := waitingString(nextWaiting["assignee"]); assignee != "" {
+			eventPayload["assignee"] = assignee
+		}
+		events.scope(run.OrgID)
+		events.add(newEventID(), runID, nodeID, "approval.nudged",
+			safePersist(eventPayload, e.persistence.MaxBytes()), nudgedAt)
+
+		workflowID := ""
+		if wf, _, wfErr := workflowFromRunInput(run.InputJson); wfErr == nil && wf != nil {
+			workflowID = wf.ID
+		}
+		alertOrgID = run.OrgID
+		alertPayload = map[string]any{
+			"dedupeKey":  fmt.Sprintf("approval_nudge:%s:%s:%d", runID, nodeID, nudgeCount),
+			"runId":      runID,
+			"nodeId":     nodeID,
+			"workflowId": workflowID,
+			"nudgeCount": nudgeCount,
+			"maxNudges":  maxNudges,
+			"title":      waitingString(nextWaiting["title"]),
+			"assignee":   waitingString(nextWaiting["assignee"]),
+			"deadlineAt": deadlineStr,
+		}
+		applied = true
+		return nil
+	})
+	if applied && err == nil && alertOrgID != "" {
+		e.DispatchAlert(ctx, alertOrgID, "approval.stalled", alertPayload)
+	}
+	return applied, err
+}
+
 // ResumeRun completes one still-waiting node and queues its downstream
 // work, all in one transaction. Approval and wait_until keep the
 // contract's historical empty output — the decision lives in the run
@@ -412,6 +584,14 @@ func (e *Engine) processDueWaitingWakeups(ctx context.Context, q *store.Queries)
 				return processed
 			}
 			switch wakeup.Reason {
+			case "approval_nudge":
+				applied, err := e.processApprovalNudge(ctx, wakeup.RunID, wakeup.NodeID, wakeup.WakeAt)
+				if err == nil {
+					progressed++
+					if applied {
+						processed++
+					}
+				}
 			case "approval_timeout":
 				applied, err := e.processApprovalTimeout(ctx, wakeup.RunID, wakeup.NodeID, wakeup.WakeAt)
 				if err == nil {

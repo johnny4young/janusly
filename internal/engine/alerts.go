@@ -13,11 +13,14 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -29,6 +32,9 @@ var AlertTriggers = map[string]bool{
 	"limiter.degraded":                 true,
 	"workflow.slo_breach":              true,
 	"approval.stalled":                 true,
+	"tool_approval.requested":          true,
+	"agent_gate.opened":                true,
+	"publish_request.created":          true,
 	"recovery_item.created":            true,
 	"recovery_item.sla_breached":       true,
 	"workflow.schedule_anomaly":        true,
@@ -135,8 +141,8 @@ func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, paylo
 			switch channelType {
 			case "webhook":
 				channelParams, _ := channel["params"].(map[string]any)
-				url, _ := channelParams["url"].(string)
-				err := alertHTTPDeliver(ctx, url, map[string]any{
+				hookURL, _ := channelParams["url"].(string)
+				err := alertHTTPDeliver(ctx, hookURL, map[string]any{
 					"trigger": trigger, "policy": policy.Name, "payload": payload,
 				})
 				if err != nil {
@@ -147,8 +153,33 @@ func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, paylo
 				}
 				delivered++
 				results = append(results, map[string]any{"type": channelType, "status": "delivered"})
+			case "slack":
+				channelParams, _ := channel["params"].(map[string]any)
+				credName := strings.TrimSpace(payloadText(channelParams, "credential"))
+				if credName == "" {
+					results = append(results, map[string]any{
+						"type": channelType, "status": "failed", "error": "dispatcher_unavailable",
+					})
+					continue
+				}
+				hookURL, errCode := resolveSlackAlertWebhook(ctx, q, orgID, credName)
+				if errCode != "" {
+					results = append(results, map[string]any{
+						"type": channelType, "status": "failed", "error": errCode,
+					})
+					continue
+				}
+				card := BuildSlackAlertPayload(trigger, policy.Name, payload)
+				if err := alertHTTPDeliver(ctx, hookURL, card); err != nil {
+					results = append(results, map[string]any{
+						"type": channelType, "status": "failed", "error": err.Error(),
+					})
+					continue
+				}
+				delivered++
+				results = append(results, map[string]any{"type": channelType, "status": "delivered"})
 			default:
-				// Slack/email/github delivery needs the integrations wave —
+				// Email/github delivery needs the integrations wave —
 				// the durable record stays honest (same posture as the
 				// recovery-item handoff).
 				results = append(results, map[string]any{
@@ -203,4 +234,33 @@ func (e *Engine) claimAlertDispatch(
 		return false
 	}
 	return true
+}
+
+func resolveSlackAlertWebhook(ctx context.Context, q *store.Queries, orgID, credName string) (string, string) {
+	cred, err := q.GetCredentialByName(ctx, store.GetCredentialByNameParams{
+		OrgID: orgID, Kind: "slack_webhook", Name: credName,
+	})
+	if err != nil {
+		return "", "credential_not_found"
+	}
+	if cred.ExpiresAt != nil && !cred.ExpiresAt.After(time.Now().UTC()) {
+		return "", "credential_expired"
+	}
+	hookURL := strings.TrimSpace(secretstore.ResolveCredentialSecretRef(ctx, q, orgID, cred.SecretRef))
+	if hookURL == "" {
+		return "", "credential_unresolvable"
+	}
+	parsed, err := url.Parse(hookURL)
+	if err != nil || parsed.Host == "" {
+		return "", "invalid_slack_webhook_url"
+	}
+	host := strings.ToLower(parsed.Hostname())
+	allowPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_PRIVATE_HTTP_TARGETS")), "true")
+	if parsed.Scheme == "https" && host == "hooks.slack.com" {
+		return hookURL, ""
+	}
+	if allowPrivate && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+		return hookURL, ""
+	}
+	return "", "slack_webhook_host_refused"
 }

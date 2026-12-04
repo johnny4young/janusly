@@ -26,6 +26,9 @@ const (
 	// MaxInt64 before the cast, preventing an enormous duration from wrapping
 	// into a past wake-up.
 	maxWaitUntilDurationMillis = float64(math.MaxInt64 / int64(time.Millisecond))
+	// Approval nudge bounds: periodic reminders while an approval stays waiting.
+	DefaultApprovalMaxNudges = 3
+	MaxApprovalMaxNudges     = 20
 )
 
 var approvalInstantPattern = regexp.MustCompile(
@@ -131,6 +134,8 @@ type ApprovalWaitingConfig struct {
 	DelayMS           int64
 	OnTimeout         string
 	EscalateTo        string
+	NudgeEveryMS      *int64
+	MaxNudges         int
 }
 
 // ResolveApprovalWaitingConfig ports the Node baseline's exact optional
@@ -157,6 +162,11 @@ func ResolveApprovalWaitingConfig(config map[string]any, now time.Time) (Approva
 		}
 	}
 
+	nudgeEvery, maxNudges, nudgeErr := resolveApprovalNudgeConfig(config, now)
+	if nudgeErr != nil {
+		return ApprovalWaitingConfig{}, nudgeErr
+	}
+
 	if !hasTimeout && !hasUntil {
 		if hasPolicy {
 			return ApprovalWaitingConfig{}, &WaitingConfigError{
@@ -170,10 +180,18 @@ func ResolveApprovalWaitingConfig(config map[string]any, now time.Time) (Approva
 				Message: "Approval node config.escalateTo requires onTimeout: escalate and a deadline",
 			}
 		}
-		return ApprovalWaitingConfig{Assignee: assignee}, nil
+		return ApprovalWaitingConfig{
+			Assignee:     assignee,
+			NudgeEveryMS: nudgeEvery,
+			MaxNudges:    maxNudges,
+		}, nil
 	}
 
-	resolved := ApprovalWaitingConfig{Assignee: assignee}
+	resolved := ApprovalWaitingConfig{
+		Assignee:     assignee,
+		NudgeEveryMS: nudgeEvery,
+		MaxNudges:    maxNudges,
+	}
 	if hasTimeout {
 		timeout, ok := safePositiveInteger(config["decisionTimeoutMs"])
 		if !ok {
@@ -232,20 +250,73 @@ func MaterializeApprovalWaitingMetadata(metadata map[string]any, checkpoint time
 	if result["kind"] != "approval" {
 		return result
 	}
-	if _, present := result["deadlineAt"]; present {
-		return result
+	if _, present := result["deadlineAt"]; !present {
+		if timeout, ok := safePositiveInteger(result["decisionTimeoutMs"]); ok {
+			deadlineMillis := checkpoint.UnixMilli() + timeout
+			if deadlineMillis >= -maxJSTimestampMillis && deadlineMillis <= maxJSTimestampMillis {
+				result["deadlineAt"] = FormatWaitingInstant(time.UnixMilli(deadlineMillis))
+				result["delayMs"] = timeout
+			}
+		}
 	}
-	timeout, ok := safePositiveInteger(result["decisionTimeoutMs"])
-	if !ok {
-		return result
+	if _, present := result["nextNudgeAt"]; !present {
+		if nudgeEvery, ok := safePositiveInteger(result["nudgeEveryMs"]); ok {
+			maxNudges := DefaultApprovalMaxNudges
+			if parsedMax, ok := safePositiveInteger(result["maxNudges"]); ok && parsedMax <= MaxApprovalMaxNudges {
+				maxNudges = int(parsedMax)
+			}
+			result["maxNudges"] = maxNudges
+			result["nudgeCount"] = 0
+			nudgeMillis := checkpoint.UnixMilli() + nudgeEvery
+			if nudgeMillis >= -maxJSTimestampMillis && nudgeMillis <= maxJSTimestampMillis {
+				nudgeTime := time.UnixMilli(nudgeMillis).UTC()
+				deadline := ParseAbsoluteInstant(optionalWaitingLabel(result["deadlineAt"]))
+				if deadline == nil || nudgeTime.Before(*deadline) {
+					result["nextNudgeAt"] = FormatWaitingInstant(nudgeTime)
+				}
+			}
+		}
 	}
-	deadlineMillis := checkpoint.UnixMilli() + timeout
-	if deadlineMillis < -maxJSTimestampMillis || deadlineMillis > maxJSTimestampMillis {
-		return result
-	}
-	result["deadlineAt"] = FormatWaitingInstant(time.UnixMilli(deadlineMillis))
-	result["delayMs"] = timeout
 	return result
+}
+
+func resolveApprovalNudgeConfig(config map[string]any, now time.Time) (*int64, int, error) {
+	rawEvery, hasEvery := config["nudgeEveryMs"]
+	rawMax, hasMax := config["maxNudges"]
+	if !hasEvery {
+		if hasMax {
+			return nil, 0, &WaitingConfigError{
+				Code:    "approval_max_nudges_without_interval",
+				Message: "Approval node config.maxNudges requires config.nudgeEveryMs",
+			}
+		}
+		return nil, 0, nil
+	}
+	every, ok := safePositiveInteger(rawEvery)
+	if !ok {
+		return nil, 0, &WaitingConfigError{
+			Code:    "approval_invalid_nudge_interval",
+			Message: "Approval node config.nudgeEveryMs must be a positive safe integer",
+		}
+	}
+	if nextMillis := now.UnixMilli() + every; nextMillis < -maxJSTimestampMillis || nextMillis > maxJSTimestampMillis {
+		return nil, 0, &WaitingConfigError{
+			Code:    "approval_invalid_nudge_interval",
+			Message: "Approval node config.nudgeEveryMs must resolve to a supported date-time",
+		}
+	}
+	maxNudges := DefaultApprovalMaxNudges
+	if hasMax {
+		parsed, ok := safePositiveInteger(rawMax)
+		if !ok || parsed > MaxApprovalMaxNudges {
+			return nil, 0, &WaitingConfigError{
+				Code:    "approval_invalid_max_nudges",
+				Message: fmt.Sprintf("Approval node config.maxNudges must be an integer between 1 and %d", MaxApprovalMaxNudges),
+			}
+		}
+		maxNudges = int(parsed)
+	}
+	return &every, maxNudges, nil
 }
 
 // ParseAbsoluteInstant accepts only unambiguous ISO-8601 instants with an

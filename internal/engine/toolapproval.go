@@ -139,6 +139,8 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 	}
 	var waiting executors.Waiting
 	paused := false
+	inserted := false
+	var createdApproval store.ToolApprovalRequest
 	var outcome error
 	var pinned map[string]tools.CredentialRevision
 	implicitCredential := e.implicitToolCredential(ctx, claim.OrgID, tool)
@@ -168,6 +170,8 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 			if err != nil {
 				return fmt.Errorf("insert tool approval: %w", err)
 			}
+			inserted = true
+			createdApproval = live
 		} else if err != nil {
 			return fmt.Errorf("read tool approval: %w", err)
 		}
@@ -200,6 +204,17 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 	})
 	if err != nil {
 		return executors.Waiting{}, false, nil, err
+	}
+	if inserted && paused {
+		e.DispatchAlert(ctx, claim.OrgID, "tool_approval.requested", map[string]any{
+			"dedupeKey":    "tool_approval:" + createdApproval.ID,
+			"approvalId":   createdApproval.ID,
+			"paramsDigest": createdApproval.ParamsDigest,
+			"runId":        claim.RunID,
+			"nodeId":       claim.NodeID,
+			"tool":         createdApproval.Tool,
+			"expiresAt":    createdApproval.ExpiresAt.UTC().Format(time.RFC3339),
+		})
 	}
 	return waiting, paused, pinned, outcome
 }

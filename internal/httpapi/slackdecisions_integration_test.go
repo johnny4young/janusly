@@ -1,0 +1,297 @@
+//go:build integration
+
+package httpapi
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/johnny4young/janusly/internal/engine"
+	"github.com/johnny4young/janusly/internal/secretstore"
+)
+
+// Exercises Slack interactive decisions across workflow approvals, tool
+// approvals, agent session gates, publish requests, and approval nudges
+// delivering real Block Kit cards through a vault slack_webhook credential.
+func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	ctx := t.Context()
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	secretstore.ResetForTests()
+	t.Cleanup(secretstore.ResetForTests)
+	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
+		base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	signingSecret := "slack-sign-" + suffix
+
+	// Capture outbound Slack Block Kit alert cards.
+	var mu sync.Mutex
+	var receivedCards []map[string]any
+	slackHook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		receivedCards = append(receivedCards, body)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer slackHook.Close()
+
+	if res := h.call("POST", "/credentials", map[string]any{
+		"name": "slack-signing", "kind": "slack_signing_secret", "secretValue": signingSecret,
+	}, ""); res.status != 200 {
+		t.Fatalf("signing cred: %d %+v", res.status, res.body)
+	}
+	if res := h.call("POST", "/credentials", map[string]any{
+		"name": "ops-slack-hook", "kind": "slack_webhook", "secretValue": slackHook.URL,
+	}, ""); res.status != 200 {
+		t.Fatalf("webhook cred: %d %+v", res.status, res.body)
+	}
+
+	// Two members: editor-approver (editor) and viewer-only (viewer).
+	for _, m := range []struct{ user, role string }{
+		{"editor-approver", "editor"},
+		{"viewer-only", "viewer"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, $3)`,
+			h.org, m.user, m.role); err != nil {
+			t.Fatalf("member %s: %v", m.user, err)
+		}
+	}
+
+	res := h.call("POST", "/integrations/slack/interactions", map[string]any{
+		"name": "decisions", "teamId": "TDEC", "signingCredentialName": "slack-signing",
+		"userMappings": []any{
+			map[string]any{"slackUserId": "UED", "userId": "editor-approver"},
+			map[string]any{"slackUserId": "UVIEW", "userId": "viewer-only"},
+		},
+	}, "")
+	if res.status != 200 {
+		t.Fatalf("create slack connection: %d %+v", res.status, res.body)
+	}
+	connectionID := res.body["connection"].(map[string]any)["id"].(string)
+
+	// Enable an alert policy for approval.stalled delivering to the vault slack_webhook.
+	if res := h.call("POST", "/alerts/policies", map[string]any{
+		"name": "nudge-to-slack", "trigger": "approval.stalled",
+		"channels":        []any{map[string]any{"type": "slack", "params": map[string]any{"credential": "ops-slack-hook"}}},
+		"cooldownSeconds": 60,
+	}, ""); res.status != 200 {
+		t.Fatalf("create alert policy: %d %+v", res.status, res.body)
+	}
+
+	postSlack := func(actionID, value, slackUser string, ts int64) (int, map[string]any) {
+		body := slackBody(actionID, value, "TDEC", slackUser)
+		req, _ := http.NewRequest("POST", h.server.URL+"/webhooks/slack/interactions/"+connectionID,
+			bytes.NewReader([]byte(body)))
+		req.Header.Set("content-type", "application/x-www-form-urlencoded")
+		req.Header.Set("x-slack-request-timestamp", fmt.Sprint(ts))
+		req.Header.Set("x-slack-signature", slackSign(signingSecret, body, ts))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("slack callback: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var parsed map[string]any
+		_ = json.Unmarshal(raw, &parsed)
+		return resp.StatusCode, parsed
+	}
+	waitFor := func(what string, check func() bool) {
+		deadline := time.Now().Add(10 * time.Second)
+		for !check() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	// 1) Workflow approval node with smart nudges → Slack card → approve via Slack.
+	approvalWF := map[string]any{
+		"id": "wf-nudge-" + suffix, "name": "NudgeApproval", "dslVersion": "1.0",
+		"nodes": []any{
+			map[string]any{
+				"id": "gate", "type": "approval",
+				"config": map[string]any{
+					"message":           "Approve production change",
+					"assignee":          "editor-approver",
+					"nudgeEveryMs":      100,
+					"maxNudges":         2,
+					"decisionTimeoutMs": 30_000,
+					"onTimeout":         "fail",
+				},
+			},
+			map[string]any{"id": "done", "type": "noop", "config": map[string]any{}},
+		},
+		"edges": []any{map[string]any{"from": "gate", "to": "done"}},
+	}
+	startRes := h.call("POST", "/v1/start", map[string]any{"workflow": approvalWF}, "")
+	runID := extractRunID(t, startRes)
+
+	waitFor("approval nudge delivered to Slack", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(receivedCards) >= 1
+	})
+	mu.Lock()
+	firstCard := receivedCards[0]
+	mu.Unlock()
+	blocks, _ := firstCard["blocks"].([]any)
+	if len(blocks) != 3 {
+		t.Fatalf("expected 3 Block Kit blocks with interactive buttons, got %+v", firstCard)
+	}
+	actionsBlock := blocks[2].(map[string]any)
+	firstBtn := actionsBlock["elements"].([]any)[0].(map[string]any)
+	if firstBtn["action_id"] != engine.SlackActionNodeApprovalApprove || firstBtn["value"] != runID+":gate" {
+		t.Fatalf("unexpected button payload: %+v", firstBtn)
+	}
+
+	// Viewer cannot approve via Slack.
+	now := time.Now().Unix()
+	if st, _ := postSlack(engine.SlackActionNodeApprovalApprove, runID+":gate", "UVIEW", now); st != 403 {
+		t.Fatalf("viewer approval must 403: %d", st)
+	}
+	// Editor approves via Slack → run completes, redelivery dedupes.
+	if st, body := postSlack(engine.SlackActionNodeApprovalApprove, runID+":gate", "UED", now); st != 200 || body["ok"] != true {
+		t.Fatalf("editor slack approval: %d %+v", st, body)
+	}
+	if st, body := postSlack(engine.SlackActionNodeApprovalApprove, runID+":gate", "UED", now); st != 200 || body["duplicate"] != true {
+		t.Fatalf("exact redelivery must dedupe: %d %+v", st, body)
+	}
+	h.waitRun(runID, "succeeded")
+
+	// 2) Human form must fail closed against Slack node approval buttons.
+	formWF := map[string]any{
+		"id": "wf-form-" + suffix, "name": "Form", "dslVersion": "1.0",
+		"nodes": []any{
+			map[string]any{
+				"id": "form", "type": "human_form",
+				"config": map[string]any{
+					"title": "Need reason",
+					"schema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"reason": map[string]any{"type": "string"}},
+						"required":   []any{"reason"},
+					},
+				},
+			},
+		},
+		"edges": []any{},
+	}
+	formRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": formWF}, ""))
+	waitFor("form node waiting", func() bool {
+		var status string
+		_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'form'`, formRunID).Scan(&status)
+		return status == "waiting"
+	})
+	if st, body := postSlack(engine.SlackActionNodeApprovalApprove, formRunID+":form", "UED", now+1); st != 409 || body["code"] != "approval_kind_mismatch" {
+		t.Fatalf("human_form must fail closed on Slack approval button: %d %+v", st, body)
+	}
+
+	// 3) Agent session gate decided via Slack.
+	clientID := "cli_" + uuid.NewString()
+	sessionID := "ses_" + uuid.NewString()
+	gateID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_clients (id, org_id, name, token_digest, token_last4, capabilities, created_by, expires_at)
+		VALUES ($1, $2, 'claude-code', $3, '1234', ARRAY['report'], 'other-creator', now() + interval '1 day')`,
+		clientID, h.org, make([]byte, 32)); err != nil {
+		t.Fatalf("agent_client: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_sessions (id, org_id, agent_client_id, runtime, external_session_id, status, started_at, last_event_at)
+		VALUES ($1, $2, $3, 'claude-code', 'ext-1', 'running', now(), now())`,
+		sessionID, h.org, clientID); err != nil {
+		t.Fatalf("agent_session: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_session_gates (id, org_id, agent_client_id, session_id, tool_use_id, tool, status, expires_at)
+		VALUES ($1, $2, $3, $4, 'tu-1', 'Bash', 'pending', now() + interval '5 minutes')`,
+		gateID, h.org, clientID, sessionID); err != nil {
+		t.Fatalf("agent_session_gate: %v", err)
+	}
+	if st, body := postSlack(engine.SlackActionAgentGateApprove, gateID, "UED", now+2); st != 200 || body["ok"] != true {
+		t.Fatalf("slack agent gate approve: %d %+v", st, body)
+	}
+	var gateStatus, gateDecider string
+	_ = pool.QueryRow(ctx, `SELECT status, COALESCE(decided_by, '') FROM agent_session_gates WHERE id = $1`, gateID).Scan(&gateStatus, &gateDecider)
+	if gateStatus != "approved" || gateDecider != "editor-approver" {
+		t.Fatalf("gate after slack approve: status=%s decider=%s", gateStatus, gateDecider)
+	}
+
+	// 4) Tool approval decided via Slack (with stale digest rejected and valid digest approved).
+	toolTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer toolTarget.Close()
+	if res := h.call("POST", "/org/tool-approval-policy", map[string]any{"tool": "http.request", "required": true}, ""); res.status != 200 {
+		t.Fatalf("enable tool approval policy: %d %+v", res.status, res.body)
+	}
+	toolWF := map[string]any{
+		"id": "wf-tool-slack-" + suffix, "name": "ToolSlack", "dslVersion": "1.0",
+		"nodes": []any{map[string]any{
+			"id": "call", "type": "http", "config": map[string]any{"url": toolTarget.URL, "method": "POST", "body": map[string]any{"k": "v"}},
+		}},
+		"edges": []any{},
+	}
+	toolRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": toolWF}, ""))
+	var approvalID, paramsDigest string
+	waitFor("tool approval pending", func() bool {
+		err := pool.QueryRow(ctx, `SELECT id, params_digest FROM tool_approval_requests WHERE run_id = $1 AND status = 'pending'`, toolRunID).Scan(&approvalID, &paramsDigest)
+		return err == nil && approvalID != ""
+	})
+	if st, body := postSlack(engine.SlackActionToolApprovalApprove, approvalID+":wrong-digest", "UED", now+3); st != 409 || body["code"] != "tool_approval_stale" {
+		t.Fatalf("stale paramsDigest must 409: %d %+v", st, body)
+	}
+	if st, body := postSlack(engine.SlackActionToolApprovalApprove, approvalID+":"+paramsDigest, "UED", now+4); st != 200 || body["ok"] != true {
+		t.Fatalf("slack tool approval: %d %+v", st, body)
+	}
+	h.waitRun(toolRunID, "succeeded")
+
+	// 5) Publish request rejected via Slack (verifying workflows.write RBAC + settlement).
+	pubWFID := "wf-pub-slack-" + suffix
+	draftID := "drf_" + uuid.NewString()
+	qualID := "qal_" + uuid.NewString()
+	pubReqID := "pub_" + uuid.NewString()
+	draftDoc := fmt.Sprintf(`{"id":%q,"name":"Pub","dslVersion":"1.0","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}`, pubWFID)
+	digest64 := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO workflow_drafts (id, org_id, workflow_id, base_version_id, document, digest, created_by)
+		VALUES ($1, $2, $3, NULL, $4::jsonb, $5, 'other-creator')`,
+		draftID, h.org, pubWFID, draftDoc, digest64); err != nil {
+		t.Fatalf("workflow_draft: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO draft_qualifications (id, org_id, draft_id, digest, status, checks, fixture_runs, created_by, completed_at)
+		VALUES ($1, $2, $3, $4, 'passed', '[]'::jsonb, '[]'::jsonb, 'other-creator', now())`,
+		qualID, h.org, draftID, digest64); err != nil {
+		t.Fatalf("draft_qualification: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO publish_requests (id, org_id, workflow_id, draft_id, qualification_id, reasons, requested_by, on_behalf_of, drafted_by, status, expires_at)
+		VALUES ($1, $2, $3, $4, $5, ARRAY['first_publish'], 'agent:cli', 'other-creator', 'other-creator', 'pending', now() + interval '1 hour')`,
+		pubReqID, h.org, pubWFID, draftID, qualID); err != nil {
+		t.Fatalf("publish_request: %v", err)
+	}
+	if st, body := postSlack(engine.SlackActionPublishReject, pubReqID, "UED", now+5); st != 200 || body["ok"] != true {
+		t.Fatalf("slack publish reject: %d %+v", st, body)
+	}
+	var pubStatus, pubDecider string
+	_ = pool.QueryRow(ctx, `SELECT status, COALESCE(decided_by, '') FROM publish_requests WHERE id = $1`, pubReqID).Scan(&pubStatus, &pubDecider)
+	if pubStatus != "rejected" || pubDecider != "editor-approver" {
+		t.Fatalf("publish request after slack reject: status=%s decider=%s", pubStatus, pubDecider)
+	}
+}

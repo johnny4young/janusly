@@ -218,3 +218,33 @@ replayed with fresh headers dedupes to the first delivery:
 A request without a well-formed signature header is refused with `403` before
 any database lookup. `allowedEvents` is evaluated on the version that serves
 the delivery, so during a rollout each variant applies its own filter.
+
+## Signed Slack interactive decisions and approval nudges
+
+`POST /webhooks/slack/interactions/{id}` verifies Slack's `v0` HMAC over the
+exact raw body, checks the configured team and Slack-to-Janusly member mapping,
+authorizes the mapped member through `auth.ModeSupabase` with the surface's
+required permission, and records durable replay receipts:
+
+- Recovery items (`recovery.write`): `janusly_recovery_acknowledge`,
+  `janusly_recovery_assign_to_me`, `janusly_recovery_open`.
+- Workflow `approval` nodes (`runs.start`): `janusly_node_approval_approve` and
+  `janusly_node_approval_reject` (`<runId>:<nodeId>`); fails closed on non-`approval`
+  waits such as `human_form`.
+- Tool approvals (`runs.start`): `janusly_tool_approval_approve` and
+  `janusly_tool_approval_deny` (`<approvalId>:<paramsDigest>`), sharing the same
+  parameter-digest binding and `approvals.requireSecondPerson` check as the web API.
+- Agent session gates (`agents.write`): `janusly_agent_gate_approve` and
+  `janusly_agent_gate_deny` (`<gateId>`), enforcing `agents.publishRequiresSecondPerson`
+  and notifying waiting long-pollers via `pg_notify`.
+- Publish requests (`workflows.write`): `janusly_publish_request_approve` and
+  `janusly_publish_request_reject` (`<publishRequestId>`), sharing the workflow
+  advisory lock, qualification freshness check, and second-person policy.
+
+Alert policies with a `slack` channel naming a non-expired `slack_webhook` vault
+credential (`params.credential`) deliver Block Kit cards carrying interactive
+buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
+`publish_request.created`, and recovery triggers. `approval` nodes also accept
+optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
+`approval_nudge` wakeups that emit `approval.nudged` events and dispatch
+`approval.stalled` alerts before falling through to the approval deadline.
