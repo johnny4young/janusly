@@ -26,6 +26,7 @@ import (
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/mcpclient"
 	"github.com/johnny4young/janusly/internal/memory"
+	"github.com/johnny4young/janusly/internal/orgcatalog"
 	"github.com/johnny4young/janusly/internal/prompts"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/secretstore"
@@ -264,8 +265,10 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		aiDeps = d.buildAIDeps(ctx, claim)
 	}
 	var memoryDeps *executors.MemoryDeps
+	var catalogDeps *executors.CatalogDeps
 	if node.Type == "tool" || node.Type == "loop" || node.Type == "agent" || node.Type == "multi_agent" {
 		memoryDeps = d.buildMemoryDeps(ctx, claim, wf.ID, rendered.RedactedValues)
+		catalogDeps = d.buildCatalogDeps(claim.OrgID)
 	}
 	var integrationDeps *tools.IntegrationDeps
 	if node.Type == "tool" || node.Type == "loop" || node.Type == "agent" || node.Type == "multi_agent" {
@@ -368,7 +371,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: redactedValues,
-		AI:             aiDeps, Memory: memoryDeps, Mcp: mcpDeps, Integrations: integrationDeps,
+		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, Mcp: mcpDeps, Integrations: integrationDeps,
 		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,
@@ -592,6 +595,35 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 				})
 			}
 			return out
+		},
+	}
+}
+
+func (d *Dispatcher) buildCatalogDeps(orgID string) *executors.CatalogDeps {
+	pool := d.engine.pool
+	return &executors.CatalogDeps{
+		Lookup: func(ctx context.Context, req executors.CatalogLookupRequest) (map[string]any, error) {
+			keys := []string{req.Key}
+			if req.FallbackKey != "" {
+				keys = append(keys, req.FallbackKey)
+			}
+			res, err := orgcatalog.LookupCoalesce(ctx, orgcatalog.NewStoreReader(store.New(pool)), orgID, req.Type, keys, req.Path, req.Default, req.HasDefault)
+			if err != nil {
+				return nil, err
+			}
+			out := map[string]any{
+				"found":         res.Found,
+				"type":          res.Type,
+				"key":           res.Key,
+				"resolvedKey":   res.ResolvedKey,
+				"path":          res.Path,
+				"hops":          res.Hops,
+				"cycleDetected": res.CycleDetected,
+				"usedDefault":   res.UsedDefault,
+				"entry":         res.Entry,
+				"value":         res.Value,
+			}
+			return out, nil
 		},
 	}
 }

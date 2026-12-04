@@ -29,7 +29,7 @@ var AllCapabilities = []Capability{
 // its creator holds.
 var capabilityTools = map[Capability][]string{
 	CapabilityRead: {
-		"agent.info", "catalog.describe",
+		"agent.info", "catalog.describe", "catalog.list_types", "catalog.lookup",
 		"workflows.list", "workflows.get", "workflows.assure", "workflows.validate",
 		"runs.list", "runs.status", "runs.inspect", "runs.output",
 		"dlq.list", "operations.brief", "recovery.cases.inspect",

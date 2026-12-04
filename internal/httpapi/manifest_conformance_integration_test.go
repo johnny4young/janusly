@@ -529,6 +529,31 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	rec.record("GET /v1/authoring/experiences", experienceHarness.call("GET", "/v1/authoring/experiences?workflowId="+experienceRequest["workflowId"].(string), nil, ""), http.StatusOK)
 	rec.record("POST /v1/authoring/experiences/revoke", experienceHarness.call("POST", "/v1/authoring/experiences/revoke", map[string]any{"id": registered["id"]}, ""), http.StatusOK)
 	conformancePublishRequests(t, h, rec)
+	rec.record("PUT /v1/catalog/types/{slug}", h.call("PUT", "/v1/catalog/types/team", map[string]any{
+		"name": "Team", "description": "Owning teams",
+	}, ""), http.StatusOK)
+	rec.record("PUT /v1/catalog/types/{slug}", h.call("PUT", "/v1/catalog/types/service", map[string]any{
+		"name": "Service", "description": "Production services",
+	}, ""), http.StatusOK)
+	rec.record("GET /v1/catalog/types", h.call("GET", "/v1/catalog/types", nil, ""), http.StatusOK)
+	rec.record("PUT /v1/catalog/types/{slug}/entries/sync", h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
+		"source": "conformance",
+		"entries": []any{map[string]any{
+			"externalKey": "payments-eng", "name": "Payments Engineering",
+			"attributes": map[string]any{"slack_channel": "#payments-oncall"},
+		}},
+	}, ""), http.StatusOK)
+	rec.record("PUT /v1/catalog/types/{slug}/entries/sync", h.call("PUT", "/v1/catalog/types/service/entries/sync", map[string]any{
+		"source": "conformance",
+		"entries": []any{map[string]any{
+			"externalKey": "payments", "name": "Payments API",
+			"attributes": map[string]any{"tier": "tier-0"},
+			"links":      []any{map[string]any{"relation": "owned_by", "targetType": "team", "targetKey": "payments-eng"}},
+		}},
+	}, ""), http.StatusOK)
+	rec.record("GET /v1/catalog/types/{slug}/entries", h.call("GET", "/v1/catalog/types/service/entries", nil, ""), http.StatusOK)
+	rec.record("GET /v1/catalog/lookup", h.call("GET", "/v1/catalog/lookup?type=service&key=payments&path=owned_by.slack_channel", nil, ""), http.StatusOK)
+	rec.record("GET /v1/catalog/lookup", h.call("GET", "/v1/catalog/lookup?type=service&key=missing", nil, ""), http.StatusOK)
 	rows := manifestConformanceRows()
 	for key, row := range rows {
 		if !row.integration {

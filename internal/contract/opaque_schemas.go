@@ -13,4 +13,6 @@ var (
 	memoryMetadata       = opaqueJSON()
 	runInput             = opaqueJSON()
 	replacementOutput    = opaqueJSON()
+	catalogAttributes    = opaqueJSON()
+	catalogLookupValue   = opaqueJSON()
 )

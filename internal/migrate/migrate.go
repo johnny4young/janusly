@@ -133,6 +133,9 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		"public.oauth_authorization_requests",
 		"public.oauth_refresh_history",
 		"public.run_event_sequences",
+		"public.catalog_types",
+		"public.catalog_entries",
+		"public.catalog_links",
 		"public.run_events_run_seq_idx",
 		"public.workflows_active_search_trgm_idx",
 		"public.dead_letters_recovery_search_trgm_idx",
@@ -173,6 +176,9 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		{"run_events", []string{"org_id", "seq", "actor"}},
 		{"run_event_sequences", []string{"run_id", "last_seq"}},
 		{"workflow_versions", []string{"source"}},
+		{"catalog_types", []string{"id", "org_id", "slug", "name", "description", "created_at", "updated_at"}},
+		{"catalog_entries", []string{"id", "org_id", "type_id", "external_key", "name", "attributes_json", "source", "created_at", "updated_at"}},
+		{"catalog_links", []string{"id", "org_id", "from_entry_id", "relation", "to_entry_id", "created_at"}},
 	}
 	for _, requirement := range requiredColumns {
 		for _, column := range requirement.columns {

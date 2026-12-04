@@ -398,6 +398,60 @@ CREATE TABLE public.auto_healing_runs (
 
 
 --
+-- Name: catalog_entries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_entries (
+    id text NOT NULL,
+    org_id text NOT NULL,
+    type_id text NOT NULL,
+    external_key text NOT NULL,
+    name text NOT NULL,
+    attributes_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source text DEFAULT 'api'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_entries_attributes_object_check CHECK ((jsonb_typeof(attributes_json) = 'object'::text)),
+    CONSTRAINT catalog_entries_external_key_check CHECK (((char_length(external_key) >= 1) AND (char_length(external_key) <= 128))),
+    CONSTRAINT catalog_entries_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 200))),
+    CONSTRAINT catalog_entries_source_check CHECK (((char_length(source) >= 1) AND (char_length(source) <= 64)))
+);
+
+
+--
+-- Name: catalog_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_links (
+    id text NOT NULL,
+    org_id text NOT NULL,
+    from_entry_id text NOT NULL,
+    relation text NOT NULL,
+    to_entry_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_links_relation_check CHECK ((relation ~ '^[a-z0-9][a-z0-9_-]{0,63}$'::text))
+);
+
+
+--
+-- Name: catalog_types; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_types (
+    id text NOT NULL,
+    org_id text NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_types_description_check CHECK ((char_length(description) <= 500)),
+    CONSTRAINT catalog_types_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 120))),
+    CONSTRAINT catalog_types_slug_check CHECK ((slug ~ '^[a-z0-9][a-z0-9_-]{0,63}$'::text))
+);
+
+
+--
 -- Name: confidence_calibrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2144,6 +2198,54 @@ ALTER TABLE ONLY public.auto_healing_runs
 
 
 --
+-- Name: catalog_entries catalog_entries_org_type_key_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_entries
+    ADD CONSTRAINT catalog_entries_org_type_key_unique UNIQUE (org_id, type_id, external_key);
+
+
+--
+-- Name: catalog_entries catalog_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_entries
+    ADD CONSTRAINT catalog_entries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: catalog_links catalog_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_links
+    ADD CONSTRAINT catalog_links_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: catalog_links catalog_links_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_links
+    ADD CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id);
+
+
+--
+-- Name: catalog_types catalog_types_org_slug_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_types
+    ADD CONSTRAINT catalog_types_org_slug_unique UNIQUE (org_id, slug);
+
+
+--
+-- Name: catalog_types catalog_types_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_types
+    ADD CONSTRAINT catalog_types_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: confidence_calibrations confidence_calibrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3119,6 +3221,34 @@ CREATE INDEX auto_healing_runs_publication_repair_idx ON public.auto_healing_run
 --
 
 CREATE INDEX auto_healing_runs_validating_idx ON public.auto_healing_runs USING btree (validation_run_id) WHERE (status = 'validating'::text);
+
+
+--
+-- Name: catalog_entries_org_type_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX catalog_entries_org_type_idx ON public.catalog_entries USING btree (org_id, type_id, external_key);
+
+
+--
+-- Name: catalog_links_org_from_rel_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX catalog_links_org_from_rel_idx ON public.catalog_links USING btree (org_id, from_entry_id, relation);
+
+
+--
+-- Name: catalog_links_org_to_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX catalog_links_org_to_idx ON public.catalog_links USING btree (org_id, to_entry_id);
+
+
+--
+-- Name: catalog_types_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX catalog_types_org_idx ON public.catalog_types USING btree (org_id, slug);
 
 
 --
@@ -4460,6 +4590,30 @@ ALTER TABLE ONLY public.authoring_experiences
 
 ALTER TABLE ONLY public.authoring_experiences
     ADD CONSTRAINT authoring_experiences_workflow_fk FOREIGN KEY (org_id, workflow_id) REFERENCES public.workflows(org_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_entries catalog_entries_type_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_entries
+    ADD CONSTRAINT catalog_entries_type_id_fkey FOREIGN KEY (type_id) REFERENCES public.catalog_types(id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_links catalog_links_from_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_links
+    ADD CONSTRAINT catalog_links_from_entry_id_fkey FOREIGN KEY (from_entry_id) REFERENCES public.catalog_entries(id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_links catalog_links_to_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_links
+    ADD CONSTRAINT catalog_links_to_entry_id_fkey FOREIGN KEY (to_entry_id) REFERENCES public.catalog_entries(id) ON DELETE CASCADE;
 
 
 --

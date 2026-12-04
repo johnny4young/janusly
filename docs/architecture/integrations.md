@@ -218,3 +218,30 @@ replayed with fresh headers dedupes to the first delivery:
 A request without a well-formed signature header is refused with `403` before
 any database lookup. `allowedEvents` is evaluated on the version that serves
 the delivery, so during a rollout each variant applies its own filter.
+
+## Organization context catalog
+
+`internal/orgcatalog` stores non-secret operational metadata (`catalog_types`,
+`catalog_entries`, `catalog_links`) scoped by organization so workflows and
+external agents can resolve owners, channels, environments, and escalation
+targets without hardcoding IDs.
+
+- **Non-secret operational metadata only.** Sync and read projections reject
+  prototype keys, bound attributes to 16 KiB and 8 nesting levels, and redact
+  secret-shaped keys (`grammar.IsSensitiveKey`) and token-shaped values
+  (`signature.ScrubSecretShapes`). Credentials still belong in the encrypted
+  vault.
+- **Declarative sync.** `PUT /v1/catalog/types/{slug}` (`org.config.write`)
+  upserts a type, and `PUT /v1/catalog/types/{slug}/entries/sync`
+  (`org.config.write`) atomically upserts up to 500 entries, optionally prunes
+  omitted keys of that type (`pruneMissing: true`), and replaces outbound links
+  in one transaction alongside `catalog.type.upserted` /
+  `catalog.entries.synced` audit receipts. Links targeting unknown or cross-org
+  entries reject and roll back the entire batch.
+- **Bounded 2-hop lookup.** `GET /v1/catalog/lookup` (`workflows.read`) and the
+  read-side built-in workflow tool `catalog.lookup` (`WriteSide: false`) resolve
+  `(type, key)` with optional `fallbackKey`, `path`, and (in workflow steps)
+  `default`. Traversal follows at most 2 directed relation hops plus an optional
+  top-level attribute or metadata field, tracks visited entry IDs to stop
+  cycles safely without looping, and never evaluates arbitrary scripts.
+  Cross-org lookups answer identically to missing entries.

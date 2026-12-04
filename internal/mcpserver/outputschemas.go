@@ -127,6 +127,20 @@ var outputSchemas = map[string]*jsonschema.Schema{
 		"mcpTools": {kind: "array"}, "warnings": {kind: "array"}, "triggers": {kind: "array"},
 		"subworkflows": {kind: "array"},
 	}),
+	"catalog.list_types": outputObject(fields{
+		"types": {kind: "array", required: true},
+	}),
+	"catalog.lookup": outputObject(fields{
+		"found":         {kind: "boolean", required: true},
+		"type":          {kind: "string", required: true},
+		"key":           {kind: "string", required: true},
+		"resolvedKey":   {kind: "string", nullable: true, required: true},
+		"path":          {kind: "string", required: true},
+		"hops":          {kind: "integer", required: true},
+		"cycleDetected": {kind: "boolean", required: true},
+		"entry":         {kind: "object", nullable: true, required: true},
+		"value":         {required: true},
+	}),
 	"workflows.get": outputObject(fields{
 		"workflowId": {kind: "string", required: true}, "name": {kind: "string", required: true},
 		"status": {kind: "string", required: true}, "versions": {kind: "array", required: true},

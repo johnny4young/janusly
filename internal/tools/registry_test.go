@@ -135,7 +135,7 @@ func TestRegistryValidationAndCatalog(t *testing.T) {
 		err.Error() != "Unknown tool: ghost.tool" {
 		t.Fatalf("unknown tool: %v", err)
 	}
-	// 4 json tools + 3 buffered csv tools + vector pair + text.uppercase
+	// 4 json tools + 3 buffered csv tools + vector pair + catalog.lookup + text.uppercase
 	// + webhook.send + github.create_issue + slack.post + email.send + pdf.generate
 	// + sheet.append (integration chokepoint)
 	// + time.now/time.window + 5 pagerduty.* + 4 db.*; csv.fetch registers from the
@@ -148,7 +148,7 @@ func TestRegistryValidationAndCatalog(t *testing.T) {
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog) != 33 {
+	if len(catalog) != 34 {
 		t.Fatalf("catalog size: %d", len(catalog))
 	}
 	first := catalog[0]
@@ -320,7 +320,7 @@ func TestRegistryClassifiesExternalToolsConservatively(t *testing.T) {
 			t.Fatalf("%s is a deterministic in-process tool", name)
 		}
 	}
-	for _, name := range []string{"pagerduty.incident.get", "db.query.read", "vector.search", "unknown.tool"} {
+	for _, name := range []string{"pagerduty.incident.get", "db.query.read", "vector.search", "catalog.lookup", "unknown.tool"} {
 		if !registry.IsExternal(name) {
 			t.Fatalf("%s must retain external retry posture", name)
 		}
@@ -349,6 +349,8 @@ func TestVectorAndTextToolsRejectUnboundedInputsAtAuthoring(t *testing.T) {
 		{tool: "vector.upsert", input: map[string]any{"content": strings.Repeat("x", vectorTextMaxBytes+1)}, message: "content must be non-empty"},
 		{tool: "vector.upsert", input: map[string]any{"content": "safe", "metadata": map[string]any{"blob": strings.Repeat("x", vectorMetadataMaxBytes)}}, message: "metadata: JSON value exceeds"},
 		{tool: "text.uppercase", input: map[string]any{"value": strings.Repeat("x", jsonToolMaxBytes+1)}, message: "uppercase input or output exceeds"},
+		{tool: "catalog.lookup", input: map[string]any{"type": "Bad Slug", "key": "payments"}, message: "slug must match"},
+		{tool: "catalog.lookup", input: map[string]any{"type": "service", "key": "payments", "path": "a.b.c.d"}, message: "exceeds maximum 2 relation hops"},
 	} {
 		err := registry.ValidateInput(test.tool, test.input)
 		if err == nil || !strings.Contains(err.Error(), test.message) {

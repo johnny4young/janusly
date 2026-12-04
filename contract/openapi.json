@@ -1335,6 +1335,331 @@
         ],
         "type": "object"
       },
+      "CatalogAttributes": {},
+      "CatalogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "$ref": "#/components/schemas/CatalogAttributes"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "externalKey": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogLink"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "externalKey",
+          "name",
+          "attributes",
+          "links",
+          "source",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "CatalogEntrySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "$ref": "#/components/schemas/CatalogAttributes"
+          },
+          "externalKey": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "externalKey",
+          "name",
+          "attributes",
+          "source"
+        ],
+        "type": "object"
+      },
+      "CatalogLink": {
+        "additionalProperties": false,
+        "properties": {
+          "relation": {
+            "type": "string"
+          },
+          "targetKey": {
+            "type": "string"
+          },
+          "targetName": {
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "relation",
+          "targetType",
+          "targetKey",
+          "targetName"
+        ],
+        "type": "object"
+      },
+      "CatalogLookupResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cycleDetected": {
+            "type": "boolean"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogEntrySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "hops": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "resolvedKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/CatalogLookupValue"
+          }
+        },
+        "required": [
+          "found",
+          "type",
+          "key",
+          "resolvedKey",
+          "path",
+          "hops",
+          "cycleDetected",
+          "entry",
+          "value"
+        ],
+        "type": "object"
+      },
+      "CatalogLookupValue": {},
+      "CatalogSyncEntryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "$ref": "#/components/schemas/CatalogAttributes"
+          },
+          "externalKey": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogSyncLinkInput"
+            },
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "externalKey",
+          "name"
+        ],
+        "type": "object"
+      },
+      "CatalogSyncLinkInput": {
+        "additionalProperties": false,
+        "properties": {
+          "relation": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "targetKey": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "targetType": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "relation",
+          "targetType",
+          "targetKey"
+        ],
+        "type": "object"
+      },
+      "CatalogSyncRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogSyncEntryInput"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "pruneMissing": {
+            "type": "boolean"
+          },
+          "source": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "CatalogSyncResult": {
+        "additionalProperties": false,
+        "properties": {
+          "links": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pruned": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "redactedFields": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "typeSlug": {
+            "type": "string"
+          },
+          "upserted": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "typeSlug",
+          "upserted",
+          "pruned",
+          "links",
+          "redactedFields"
+        ],
+        "type": "object"
+      },
+      "CatalogType": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "entryCount": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "entryCount",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "CatalogTypeUpsertRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CostProviderRow": {
         "additionalProperties": false,
         "properties": {
@@ -10810,6 +11135,263 @@
           }
         },
         "summary": "Withdraw a same-tenant authoring experience registration"
+      }
+    },
+    "/catalog/lookup": {
+      "get": {
+        "operationId": "get_v1_catalog_lookup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CatalogLookupResponse"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Resolve operational metadata from the organization context catalog with up to 2 relation hops"
+      }
+    },
+    "/catalog/types": {
+      "get": {
+        "operationId": "get_v1_catalog_types",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "types": {
+                              "items": {
+                                "$ref": "#/components/schemas/CatalogType"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "types"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "List organization context catalog types with entry counts"
+      }
+    },
+    "/catalog/types/{slug}": {
+      "put": {
+        "operationId": "put_v1_catalog_types_slug",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogTypeUpsertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "type": {
+                              "$ref": "#/components/schemas/CatalogType"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Create or update an organization context catalog type"
+      }
+    },
+    "/catalog/types/{slug}/entries": {
+      "get": {
+        "operationId": "get_v1_catalog_types_slug_entries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "entries": {
+                              "items": {
+                                "$ref": "#/components/schemas/CatalogEntry"
+                              },
+                              "type": "array"
+                            },
+                            "type": {
+                              "$ref": "#/components/schemas/CatalogType"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "entries"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "List entries and outbound links for one catalog type"
+      }
+    },
+    "/catalog/types/{slug}/entries/sync": {
+      "put": {
+        "operationId": "put_v1_catalog_types_slug_entries_sync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CatalogSyncResult"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Declaratively sync entries and outbound links for one catalog type"
       }
     },
     "/dlq": {

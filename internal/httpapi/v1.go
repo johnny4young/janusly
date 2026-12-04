@@ -443,6 +443,7 @@ func (s *V1Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.mountRerunRoutes(mux)
 	s.mountToolApprovalRoutes(mux)
 	s.mountWriteKeyRoutes(mux)
+	s.mountOrgCatalogRoutes(mux)
 	s.mountDraftTestRoutes(mux)
 	s.mountRecoveryReadRoutes(mux)
 	s.mountSemanticRecoveryRoutes(mux)
