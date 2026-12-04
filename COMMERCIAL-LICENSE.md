@@ -1,15 +1,19 @@
 # Commercial & Enterprise Edition Licensing — Janusly
 
-Copyright (c) 2026 Johnny IV Young Ospino. All rights reserved.
+Copyright (c) 2026 Johnny IV Young Ospino. All rights reserved except as expressly granted under [LICENSE](LICENSE) or a separate commercial license.
 
 Janusly is dual-licensed:
 
-1. **Community / Open Source — GNU Affero General Public License v3.0 (AGPL-3.0)**
-   You may inspect, evaluate, modify, and self-host Janusly under the terms of the [GNU AGPLv3](LICENSE). If you modify Janusly and make it accessible to users over a network, AGPLv3 requires making the corresponding source code of your modifications available under the same license.
+1. **Open Source — GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**
+   You may inspect, modify, and run Janusly under the [GNU AGPLv3](LICENSE). Under AGPLv3 Sections 4–6 and Section 13, conveying copies or modifying Janusly and offering it to users over a network requires prominently offering recipients the Corresponding Source of your entire modified version under the same license.
 
 2. **Commercial / Enterprise Edition (EE) License**
-   Organizations that cannot comply with AGPLv3 copyleft obligations, want proprietary deployment terms, or require Enterprise Edition capabilities (such as SSO/SAML, multi-organization governance, advanced compliance audit exports, or commercial support/SLA) may obtain a commercial license from the copyright holder.
+   Organizations that want proprietary deployment terms without AGPLv3 copyleft obligations, or that require Enterprise Edition capabilities (SSO/SAML, enterprise RBAC, multi-tenant governance, dedicated support/SLA), may obtain a commercial license from the copyright holder.
+
+## Contributions
+
+By submitting a contribution to Janusly, you grant the copyright holder a perpetual, worldwide, non-exclusive, royalty-free license under the MIT License to use, redistribute, and relicense your contribution as part of Janusly (including under AGPLv3 and commercial or Enterprise Edition licenses).
 
 ## Inquiries
 
-To request a commercial or Enterprise Edition license, open a discussion or reach out via [github.com/johnny4young/janusly](https://github.com/johnny4young/janusly) or [janusly.app](https://janusly.app).
+For commercial or Enterprise Edition licensing, contact the maintainer directly via [github.com/johnny4young/janusly](https://github.com/johnny4young/janusly) or `asesordeprogramacion@gmail.com`.

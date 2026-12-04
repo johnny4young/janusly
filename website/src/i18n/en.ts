@@ -180,9 +180,9 @@ export const en = {
     ],
   },
   access: {
-    kicker: 'Access',
+    kicker: 'Licensing & evaluation',
     title: 'Evaluate Janusly on your infrastructure.',
-    body: 'Janusly is open source under GNU AGPLv3 for self-hosted evaluation and use. Commercial and Enterprise Edition licensing is available for organizations that need proprietary deployment terms.',
+    body: 'Janusly is dual-licensed under GNU AGPLv3 (AGPL-3.0-only) and a Commercial / Enterprise Edition license for organizations that need proprietary deployment terms or Enterprise Edition capabilities.',
     cta: 'View on GitHub',
     cardTitle: 'Evaluation path',
     steps: [

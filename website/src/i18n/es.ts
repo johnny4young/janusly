@@ -182,9 +182,9 @@ export const es: Dictionary = {
     ],
   },
   access: {
-    kicker: 'Acceso',
+    kicker: 'Licencia y evaluación',
     title: 'Evalúa Janusly en tu infraestructura.',
-    body: 'Janusly es código abierto bajo GNU AGPLv3 para evaluación y uso self-hosted. Hay licenciamiento comercial y Enterprise Edition disponible para organizaciones que requieran términos propietarios.',
+    body: 'Janusly tiene doble licencia: GNU AGPLv3 (AGPL-3.0-only) y licencia comercial / Enterprise Edition para organizaciones que requieran términos de despliegue propietarios o capacidades Enterprise Edition.',
     cta: 'Ver en GitHub',
     cardTitle: 'Ruta de evaluación',
     steps: [
