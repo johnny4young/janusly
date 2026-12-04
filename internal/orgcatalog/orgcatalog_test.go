@@ -233,4 +233,21 @@ func TestLookupBoundedTwoHopsCyclesAndFallback(t *testing.T) {
 	if err != nil || res.Found || !res.UsedDefault || res.Value != "#ops-triage" {
 		t.Fatalf("coalesce default failed: res=%+v err=%v", res, err)
 	}
+
+	// Cross-org isolation: entries and links in org-2 never leak to org-1 and vice versa.
+	otherOrg := "org-2"
+	otherSvc := Entry{ID: "svc-other", Type: "service", ExternalKey: "payments", Name: "Other Payments", Attributes: map[string]any{"tier": "t2"}}
+	otherTeam := Entry{ID: "team-other", Type: "team", ExternalKey: "other-team", Name: "Other Team", Attributes: map[string]any{"slack_channel": "#other"}}
+	reader.addEntry(otherOrg, otherSvc)
+	reader.addEntry(otherOrg, otherTeam)
+	reader.addLink(otherOrg, otherSvc.ID, "owned_by", otherTeam)
+
+	res, err = Lookup(context.Background(), reader, otherOrg, "service", "payments", "owned_by.slack_channel")
+	if err != nil || !res.Found || res.Value != "#other" {
+		t.Fatalf("org-2 lookup failed: res=%+v err=%v", res, err)
+	}
+	res, err = Lookup(context.Background(), reader, otherOrg, "service", "default", "owned_by.slack_channel")
+	if err != nil || res.Found {
+		t.Fatalf("org-2 must not see org-1 default service: res=%+v err=%v", res, err)
+	}
 }
