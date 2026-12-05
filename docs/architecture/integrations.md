@@ -219,6 +219,36 @@ A request without a well-formed signature header is refused with `403` before
 any database lookup. `allowedEvents` is evaluated on the version that serves
 the delivery, so during a rollout each variant applies its own filter.
 
+### Resource-scoped trigger deduplication and validation replay
+
+Any trigger node (`webhook_received`, `email_received`, `file_dropped`,
+`mcp_server_event`, or `pagerduty_incident`) may declare optional
+`dedupeKeyExpr` (a bounded `{{...}}` template or dotted path without `secret.*`
+or `env.*` references or sensitive keys) and optional `dedupeWindowSeconds` (`1..2592000`,
+default `3600`; rejected when `dedupeKeyExpr` is absent). Strictly after
+signature verification and event projection, Janusly evaluates `dedupeKeyExpr`
+against the projected payload, hashes `(orgID, workflowID, nodeID, key)`, and
+atomically claims a window slot in `trigger_resource_dedupes` on the database
+clock. A template whose reference is missing, null or not a scalar claims
+nothing. The claim runs before buffer-on-pause, so a paused workflow parks one
+event per resource. A later delivery takes the slot over when the window
+expired, when the owning run failed, was cancelled or timed out, or when the
+owning delivery failed to start; the retention sweep removes expired slots.
+The run never renders `trigger.*` references in the trigger node's config.
+Active collisions skip starting a duplicate run, record a `trigger.deduplicated` audit row with only the hashed key and
+non-secret metadata, and return `200 {"ok":true,"deduplicated":true,"triggerEventId":...,"existingRunId":...}`.
+
+Operators with `runs.read` can inspect recent tenant-scoped events via
+`GET /v1/workflows/{id}/trigger-events` (returning secret-redacted bounded
+payload previews); with `runs.start` they can replay any persisted event via
+`POST /v1/workflows/{id}/replay-event` with an optional draft `workflow`
+document (or the workflow's latest saved version). A replay is a draft test
+started through the shared run-start service, so it keeps every start gate,
+including `runs.requireSavedWorkflow`. Replays execute strictly in
+validation mode (`replayMode = "validation"`), suppressing all write effects,
+leave the source `trigger_events` row untouched, and record
+`workflow.trigger_event.replayed` in the audit trail.
+
 ## Signed Slack interactive decisions and approval nudges
 
 `POST /webhooks/slack/interactions/{id}` verifies Slack's `v0` HMAC over the

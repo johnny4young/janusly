@@ -187,6 +187,9 @@ func projectGitHubIssueOrPR(item map[string]any, isPR bool) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
+	if id, ok := item["id"].(float64); ok && id > 0 {
+		out["id"] = int64(id)
+	}
 	if n, ok := item["number"].(float64); ok && n > 0 {
 		out["number"] = int64(n)
 	}

@@ -377,8 +377,11 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	webhookWorkflowID := "conformance-webhook-" + suffix
 	rec.record("POST /v1/workflows/save", h.call("POST", "/v1/workflows/save", webhookWorkflow(webhookWorkflowID, "conf-hook"), ""), http.StatusOK)
 	webhookEvent := map[string]any{"endpointKey": "conf-hook", "eventId": "evt-1", "payload": map[string]any{"total": 3}}
+	firstWebhook := rec.record("POST /v1/webhooks/{workflowId}", h.call("POST", "/v1/webhooks/"+webhookWorkflowID, webhookEvent, ""), http.StatusOK)
 	rec.record("POST /v1/webhooks/{workflowId}", h.call("POST", "/v1/webhooks/"+webhookWorkflowID, webhookEvent, ""), http.StatusOK)
-	rec.record("POST /v1/webhooks/{workflowId}", h.call("POST", "/v1/webhooks/"+webhookWorkflowID, webhookEvent, ""), http.StatusOK)
+	rec.record("GET /v1/workflows/{id}/trigger-events", h.call("GET", "/v1/workflows/"+webhookWorkflowID+"/trigger-events", nil, ""), http.StatusOK)
+	rec.record("POST /v1/workflows/{id}/replay-event", h.call("POST", "/v1/workflows/"+webhookWorkflowID+"/replay-event",
+		map[string]any{"triggerEventId": firstWebhook["triggerEventId"]}, ""), http.StatusOK)
 	if _, err := pool.Exec(ctx, `UPDATE workflows SET status = 'paused_circuit_breaker', paused_reason = 'conformance'
 		WHERE org_id = $1 AND id = $2`, h.org, webhookWorkflowID); err != nil {
 		t.Fatalf("pause workflow: %v", err)

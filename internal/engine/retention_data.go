@@ -92,6 +92,13 @@ var dataRetentionTables = []dataRetentionTable{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
 		}},
+	// A lapsed dedupe window blocks nothing, so it goes as soon as it expires.
+	{"trigger_resource_dedupes", "retention.runsDays",
+		func(ctx context.Context, q *store.Queries, org string, _ time.Time, batch int32, _ orgRetention) (int64, error) {
+			return q.DeleteExpiredTriggerResourceDedupesBatch(ctx, store.DeleteExpiredTriggerResourceDedupesBatchParams{
+				TargetOrg: org, Cutoff: time.Now().UTC(), BatchSize: batch,
+			})
+		}},
 }
 
 func resolveRetentionDays(key string, tenant map[string]json.RawMessage) (int, bool) {

@@ -440,6 +440,7 @@ func (s *V1Server) mountAPIRoutes(mux *http.ServeMux) {
 	s.mountAiSurfaceRoutes(mux)
 	s.mountBillingRoutes(mux)
 	s.mountReplayLabRoutes(mux)
+	s.mountTriggerReplayRoutes(mux)
 	s.mountRerunRoutes(mux)
 	s.mountToolApprovalRoutes(mux)
 	s.mountWriteKeyRoutes(mux)

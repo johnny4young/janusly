@@ -1159,6 +1159,17 @@ type TriggerEvent struct {
 	WorkflowRolloutVariant pgtype.Text
 }
 
+type TriggerResourceDedupe struct {
+	OrgID           string
+	WorkflowID      string
+	NodeID          string
+	ResourceKeyHash string
+	TriggerEventID  string
+	RunID           pgtype.Text
+	ClaimedAt       time.Time
+	ExpiresAt       time.Time
+}
+
 type UpstreamHealthSource struct {
 	ID                   string
 	OrgID                string

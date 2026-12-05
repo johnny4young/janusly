@@ -1780,6 +1780,22 @@ CREATE TABLE public.trigger_events (
 
 
 --
+-- Name: trigger_resource_dedupes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.trigger_resource_dedupes (
+    org_id text NOT NULL,
+    workflow_id text NOT NULL,
+    node_id text NOT NULL,
+    resource_key_hash text NOT NULL,
+    trigger_event_id text NOT NULL,
+    run_id text,
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
 -- Name: upstream_health_sources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2709,6 +2725,14 @@ ALTER TABLE ONLY public.tool_approval_requests
 
 ALTER TABLE ONLY public.trigger_events
     ADD CONSTRAINT trigger_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: trigger_resource_dedupes trigger_resource_dedupes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.trigger_resource_dedupes
+    ADD CONSTRAINT trigger_resource_dedupes_pkey PRIMARY KEY (org_id, workflow_id, node_id, resource_key_hash);
 
 
 --
@@ -4200,10 +4224,24 @@ CREATE INDEX trigger_events_org_run_idx ON public.trigger_events USING btree (or
 
 
 --
+-- Name: trigger_events_org_workflow_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX trigger_events_org_workflow_created_idx ON public.trigger_events USING btree (org_id, workflow_id, created_at DESC, id DESC) WHERE (workflow_id IS NOT NULL);
+
+
+--
 -- Name: trigger_events_org_workflow_status_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX trigger_events_org_workflow_status_idx ON public.trigger_events USING btree (org_id, workflow_id, status, created_at);
+
+
+--
+-- Name: trigger_resource_dedupes_expires_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX trigger_resource_dedupes_expires_idx ON public.trigger_resource_dedupes USING btree (expires_at);
 
 
 --
