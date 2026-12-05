@@ -9,6 +9,7 @@ export function isCatalogSyncRequest(value: unknown): value is Api.CatalogSyncRe
   return isShape(value, {
     entries: arrayOf(isCatalogSyncEntryInput),
   }, {
+    allowEmptyPrune: isBoolean,
     pruneMissing: isBoolean,
     source: isString,
   })

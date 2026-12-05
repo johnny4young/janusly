@@ -57,18 +57,20 @@ var catalogSyncEntryInput = closedObj(map[string]any{
 }, "externalKey", "name")
 
 var catalogSyncRequest = closedObj(map[string]any{
-	"source":       map[string]any{"type": "string", "maxLength": 64},
-	"pruneMissing": boolT(),
-	"entries":      map[string]any{"type": "array", "items": catalogSyncEntryInput, "maxItems": 500},
+	"source":          map[string]any{"type": "string", "maxLength": 64},
+	"pruneMissing":    boolT(),
+	"allowEmptyPrune": boolT(),
+	"entries":         map[string]any{"type": "array", "items": catalogSyncEntryInput, "maxItems": 500},
 }, "entries")
 
 var catalogSyncResult = closedObj(map[string]any{
-	"typeSlug":       str(),
-	"upserted":       countT(),
-	"pruned":         countT(),
-	"links":          countT(),
-	"redactedFields": countT(),
-}, "typeSlug", "upserted", "pruned", "links", "redactedFields")
+	"typeSlug":           str(),
+	"upserted":           countT(),
+	"pruned":             countT(),
+	"prunedInboundLinks": countT(),
+	"links":              countT(),
+	"redactedFields":     countT(),
+}, "typeSlug", "upserted", "pruned", "prunedInboundLinks", "links", "redactedFields")
 
 var catalogLookupResponse = closedObj(map[string]any{
 	"found":         boolT(),

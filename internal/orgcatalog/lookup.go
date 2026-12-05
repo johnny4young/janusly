@@ -1,6 +1,7 @@
 package orgcatalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,7 +137,9 @@ func decodeSanitizedAttributes(raw json.RawMessage) map[string]any {
 		return map[string]any{}
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed == nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil || parsed == nil {
 		return map[string]any{}
 	}
 	clean, _, err := SanitizeAttributes(parsed)
@@ -336,4 +339,52 @@ func LookupCoalesce(ctx context.Context, reader Reader, orgID, typeSlug string, 
 		last.Value = defaultValue
 	}
 	return last, nil
+}
+
+// EngineMap is the workflow-node projection of a lookup result. Templates and
+// conditions compare float64 numbers, so exact json.Number values convert here.
+func (r LookupResult) EngineMap() map[string]any {
+	entry := r.Entry
+	if entry != nil {
+		copied := *entry
+		copied.Attributes, _ = numbersToFloat(entry.Attributes).(map[string]any)
+		entry = &copied
+	}
+	return map[string]any{
+		"found":         r.Found,
+		"type":          r.Type,
+		"key":           r.Key,
+		"resolvedKey":   r.ResolvedKey,
+		"path":          r.Path,
+		"hops":          r.Hops,
+		"cycleDetected": r.CycleDetected,
+		"usedDefault":   r.UsedDefault,
+		"entry":         entry,
+		"value":         numbersToFloat(r.Value),
+	}
+}
+
+// numbersToFloat copies v with every json.Number replaced by its float64.
+func numbersToFloat(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t.String()
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[k] = numbersToFloat(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = numbersToFloat(item)
+		}
+		return out
+	default:
+		return v
+	}
 }

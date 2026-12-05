@@ -10,6 +10,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/orgcatalog"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -175,14 +176,15 @@ func (s *V1Server) listCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 }
 
 type syncCatalogEntriesRequest struct {
-	Source       string                      `json:"source"`
-	PruneMissing bool                        `json:"pruneMissing"`
-	Entries      []orgcatalog.SyncEntryInput `json:"entries"`
+	Source          string                      `json:"source"`
+	PruneMissing    bool                        `json:"pruneMissing"`
+	AllowEmptyPrune bool                        `json:"allowEmptyPrune"`
+	Entries         []orgcatalog.SyncEntryInput `json:"entries"`
 }
 
 func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug string) opResult {
 	var body syncCatalogEntriesRequest
-	if err := decodeBody(r, &body); err != nil {
+	if err := httpkit.DecodeBodyNumbers(r, &body); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			return opError(http.StatusRequestEntityTooLarge, "server_request_failed", "Request body too large", nil)
@@ -196,10 +198,11 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 	err := s.audit.WithAuditTx(r.Context(), s.pool, rc.authContext, func(tx pgx.Tx, txAudit audit.TxAudit) error {
 		var txErr error
 		result, txErr = orgcatalog.SyncEntries(r.Context(), store.New(tx), rc.orgID, s.newID, orgcatalog.SyncInput{
-			TypeSlug:     slug,
-			Source:       body.Source,
-			PruneMissing: body.PruneMissing,
-			Entries:      body.Entries,
+			TypeSlug:        slug,
+			Source:          body.Source,
+			PruneMissing:    body.PruneMissing,
+			AllowEmptyPrune: body.AllowEmptyPrune,
+			Entries:         body.Entries,
 		})
 		if txErr != nil {
 			return txErr
@@ -208,12 +211,13 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 			TargetType: "catalog_type",
 			TargetID:   result.TypeSlug,
 			Metadata: map[string]any{
-				"slug":           result.TypeSlug,
-				"upserted":       result.Upserted,
-				"pruned":         result.Pruned,
-				"links":          result.Links,
-				"pruneMissing":   body.PruneMissing,
-				"redactedFields": result.RedactedFields,
+				"slug":               result.TypeSlug,
+				"upserted":           result.Upserted,
+				"pruned":             result.Pruned,
+				"prunedInboundLinks": result.PrunedInboundLinks,
+				"links":              result.Links,
+				"pruneMissing":       body.PruneMissing,
+				"redactedFields":     result.RedactedFields,
 			},
 		})
 	})
@@ -228,11 +232,12 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 		}
 	}
 	return opOK(map[string]any{
-		"typeSlug":       result.TypeSlug,
-		"upserted":       result.Upserted,
-		"pruned":         result.Pruned,
-		"links":          result.Links,
-		"redactedFields": result.RedactedFields,
+		"typeSlug":           result.TypeSlug,
+		"upserted":           result.Upserted,
+		"pruned":             result.Pruned,
+		"prunedInboundLinks": result.PrunedInboundLinks,
+		"links":              result.Links,
+		"redactedFields":     result.RedactedFields,
 	})
 }
 

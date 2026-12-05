@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -168,5 +169,50 @@ func TestOrgCatalogHTTPAndWorkflowExecution(t *testing.T) {
 	output := run["outputJson"].(map[string]any)
 	if output["channel"] != "#payments-oncall" {
 		t.Fatalf("workflow catalog.lookup resolved %q, want #payments-oncall (run=%+v)", output["channel"], run)
+	}
+}
+
+func TestOrgCatalogSyncHTTPNumbersPruneGuardAndInboundAudit(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	for _, slug := range []string{"team", "service"} {
+		if res := h.call("PUT", "/v1/catalog/types/"+slug, map[string]any{"name": slug}, ""); res.status != http.StatusOK {
+			t.Fatalf("upsert %s: %d %+v", slug, res.status, res.body)
+		}
+	}
+	if res := h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
+		"source":  "hr",
+		"entries": []any{map[string]any{"externalKey": "sre", "name": "SRE", "attributes": map[string]any{"pd_id": json.Number("9007199254740993")}}},
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("sync teams: %d %+v", res.status, res.body)
+	}
+	var stored string
+	if err := pool.QueryRow(t.Context(), `SELECT attributes_json->>'pd_id' FROM catalog_entries WHERE org_id = $1 AND external_key = 'sre'`, h.org).Scan(&stored); err != nil || stored != "9007199254740993" {
+		t.Fatalf("sync body lost integer precision: stored=%q err=%v", stored, err)
+	}
+	if res := h.call("PUT", "/v1/catalog/types/service/entries/sync", map[string]any{
+		"source":  "git",
+		"entries": []any{map[string]any{"externalKey": "api", "name": "API", "links": []any{map[string]any{"relation": "owned_by", "targetType": "team", "targetKey": "sre"}}}},
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("sync services: %d %+v", res.status, res.body)
+	}
+
+	if res := h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
+		"source": "hr", "pruneMissing": true, "entries": []any{},
+	}, ""); res.status != http.StatusBadRequest {
+		t.Fatalf("unconfirmed empty prune: got %d, want 400: %+v", res.status, res.body)
+	}
+	res := h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
+		"source": "hr", "pruneMissing": true, "allowEmptyPrune": true, "entries": []any{},
+	}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("confirmed empty prune: %d %+v", res.status, res.body)
+	}
+	if data := res.body["data"].(map[string]any); data["pruned"] != float64(1) || data["prunedInboundLinks"] != float64(1) {
+		t.Fatalf("prune response must count the cascaded inbound link: %+v", data)
+	}
+	var audited string
+	if err := pool.QueryRow(t.Context(), `SELECT metadata->>'prunedInboundLinks' FROM audit_logs WHERE org_id = $1 AND action = 'catalog.entries.synced' AND metadata->>'pruned' = '1'`, h.org).Scan(&audited); err != nil || audited != "1" {
+		t.Fatalf("audit must record prunedInboundLinks: %q err=%v", audited, err)
 	}
 }

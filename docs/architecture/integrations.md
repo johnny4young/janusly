@@ -302,11 +302,24 @@ targets without hardcoding IDs.
   omitted keys of that type (`pruneMissing: true`), and replaces outbound links
   in one transaction, serialized per type, alongside `catalog.type.upserted` /
   `catalog.entries.synced` audit receipts. Links targeting unknown or cross-org
-  entries reject and roll back the entire batch.
+  entries reject and roll back the entire batch; composite `(org_id, …)` foreign
+  keys enforce the same boundary in PostgreSQL.
+- **Prune scope.** Each entry belongs to the `source` that last upserted it, and
+  a prune only removes that source's omitted entries, so several feeds can share
+  a type. `pruneMissing` with `entries: []` is refused unless
+  `allowEmptyPrune: true` confirms that every entry of that source goes; that is
+  also how a renamed feed clears its old source. `prunedInboundLinks` (response
+  and audit) counts the links from surviving entries that the prune cascaded
+  away.
+- **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
+  and MCP reads return every digit. Workflow steps receive JSON numbers as
+  float64, like any other input, so integers above 2^53 round there.
 - **Bounded 2-hop lookup.** `GET /v1/catalog/lookup` (`workflows.read`) and the
   read-side built-in workflow tool `catalog.lookup` (`WriteSide: false`) resolve
   `(type, key)` with optional `fallbackKey`, `path`, and (in workflow steps)
   `default`. Traversal follows at most 2 directed relation hops plus an optional
   top-level attribute or metadata field, tracks visited entry IDs to stop
-  cycles safely without looping, and never evaluates arbitrary scripts.
+  cycles safely without looping, and never evaluates arbitrary scripts. A
+  segment resolves as a relation when the entry has links of that name and as
+  an attribute otherwise, at every position, including the last.
   Cross-org lookups answer identically to missing entries.
