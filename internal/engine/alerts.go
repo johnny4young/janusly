@@ -12,6 +12,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -83,6 +85,15 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 		if pattern, ok := params["errorSignaturePattern"].(string); ok && pattern != "" {
 			sig, _ := payload["errorSignature"].(string)
 			if !strings.Contains(sig, pattern) {
+				return false
+			}
+		}
+	case "approval.stalled":
+		// Nudges fire on the node's own cadence; a policy still waits out its
+		// configured stall threshold before paging.
+		if minutes, ok := params["stalledMinutes"].(float64); ok && minutes > 0 {
+			waited, _ := payload["waitingMs"].(int64)
+			if float64(waited) < minutes*float64(time.Minute/time.Millisecond) {
 				return false
 			}
 		}
@@ -172,7 +183,7 @@ func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, paylo
 				card := BuildSlackAlertPayload(trigger, policy.Name, payload)
 				if err := alertHTTPDeliver(ctx, hookURL, card); err != nil {
 					results = append(results, map[string]any{
-						"type": channelType, "status": "failed", "error": err.Error(),
+						"type": channelType, "status": "failed", "error": slackDeliveryError(err),
 					})
 					continue
 				}
@@ -234,6 +245,21 @@ func (e *Engine) claimAlertDispatch(
 		return false
 	}
 	return true
+}
+
+// slackDeliveryError names a failed Slack delivery without echoing the
+// transport error, which embeds the secret webhook URL.
+func slackDeliveryError(err error) string {
+	var shaped *executors.ExecErrorShape
+	if errors.As(err, &shaped) {
+		if shaped.Code == "ETIMEDOUT" {
+			return "delivery_timeout"
+		}
+		if shaped.StatusCode > 0 {
+			return fmt.Sprintf("delivery_http_%d", shaped.StatusCode)
+		}
+	}
+	return "delivery_failed"
 }
 
 func resolveSlackAlertWebhook(ctx context.Context, q *store.Queries, orgID, credName string) (string, string) {

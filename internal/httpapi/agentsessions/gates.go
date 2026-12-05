@@ -355,6 +355,7 @@ func DecideGateByActor(
 func secondPersonRequired(ctx context.Context, pool *pgxpool.Pool, orgID string) bool {
 	raw, err := store.New(pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: SecondPersonKey})
 	if err != nil {
+		// Unreadable policy is the strict one.
 		return !errors.Is(err, pgx.ErrNoRows)
 	}
 	var required bool
@@ -366,13 +367,7 @@ func gateNotFound() httpkit.Result {
 }
 
 func (s *service) secondPerson(r *http.Request, rc httpkit.Request) bool {
-	raw, err := store.New(s.pool).GetOrgConfigValue(r.Context(), store.GetOrgConfigValueParams{OrgID: rc.OrgID, Key: SecondPersonKey})
-	if err != nil {
-		// Unreadable policy is the strict one.
-		return !errors.Is(err, pgx.ErrNoRows)
-	}
-	var required bool
-	return json.Unmarshal(raw, &required) != nil || required
+	return secondPersonRequired(r.Context(), s.pool, rc.OrgID)
 }
 
 // pendingGates lists the session's open gates; canDecide says whether this

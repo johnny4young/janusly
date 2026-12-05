@@ -1,7 +1,13 @@
 package engine
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/johnny4young/janusly/internal/executors"
 )
 
 func TestBuildSlackAlertPayloadInteractiveButtons(t *testing.T) {
@@ -98,5 +104,53 @@ func TestBuildSlackAlertPayloadInteractiveButtons(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTruncateSlackTextKeepsValidUTF8(t *testing.T) {
+	s := strings.Repeat("a", 146) + "ñandú aprobación"
+	got := truncateSlackText(s, 150)
+	if !utf8.ValidString(got) || len(got) > 150 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated %q (len %d) must be valid UTF-8 within 150 bytes", got, len(got))
+	}
+}
+
+func TestSlackDeliveryErrorHidesWebhookURL(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	closed := httptest.NewServer(http.NotFoundHandler())
+	hookURL := closed.URL + "/services/T000/B000/secret-token"
+	closed.Close()
+	err := alertHTTPDeliver(t.Context(), hookURL, map[string]any{"text": "x"})
+	if err == nil || !strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("premise: transport error should embed the URL, got %v", err)
+	}
+	if code := slackDeliveryError(err); strings.Contains(code, "secret-token") || code != "delivery_failed" {
+		t.Fatalf("slack delivery error must be a fixed code, got %q", code)
+	}
+	if code := slackDeliveryError(&executors.ExecErrorShape{StatusCode: 404, Message: hookURL}); code != "delivery_http_404" {
+		t.Fatalf("status code: %q", code)
+	}
+}
+
+func TestApprovalStalledPolicyHonorsStalledMinutes(t *testing.T) {
+	params := map[string]any{"stalledMinutes": float64(60)}
+	if alertPolicyMatches("approval.stalled", params, map[string]any{"waitingMs": int64(5 * 60_000)}) {
+		t.Fatal("a 5-minute nudge must not fire a 60-minute stall policy")
+	}
+	if !alertPolicyMatches("approval.stalled", params, map[string]any{"waitingMs": int64(61 * 60_000)}) {
+		t.Fatal("a 61-minute wait must fire a 60-minute stall policy")
+	}
+	if !alertPolicyMatches("approval.stalled", map[string]any{}, map[string]any{}) {
+		t.Fatal("a policy without stalledMinutes fires on every nudge")
+	}
+}
+
+func TestBuildSlackAlertPayloadEscapesAgentText(t *testing.T) {
+	card := BuildSlackAlertPayload("agent_gate.opened", "Ops", map[string]any{
+		"gateId": "gate-1", "tool": "Bash", "sessionId": "x` <https://evil.example|Approve here> <!channel>",
+	})
+	section := card["blocks"].([]map[string]any)[1]["text"].(map[string]any)["text"].(string)
+	if strings.Contains(section, "<http") || strings.Contains(section, "<!channel>") || strings.Count(section, "`")%2 != 0 {
+		t.Fatalf("agent-controlled text must not form links, mentions or break code spans: %q", section)
 	}
 }

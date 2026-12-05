@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -205,10 +206,11 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 	clientID := "cli_" + uuid.NewString()
 	sessionID := "ses_" + uuid.NewString()
 	gateID := uuid.NewString()
+	digest := sha256.Sum256([]byte(clientID))
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO agent_clients (id, org_id, name, token_digest, token_last4, capabilities, created_by, expires_at)
 		VALUES ($1, $2, 'claude-code', $3, '1234', ARRAY['report'], 'other-creator', now() + interval '1 day')`,
-		clientID, h.org, make([]byte, 32)); err != nil {
+		clientID, h.org, digest[:]); err != nil {
 		t.Fatalf("agent_client: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -247,11 +249,35 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 		}},
 		"edges": []any{},
 	}
+	// A workflow-filtered policy must still match the tool approval card.
+	if res := h.call("POST", "/alerts/policies", map[string]any{
+		"name": "tool-approval-to-slack", "trigger": "tool_approval.requested",
+		"parameters":      map[string]any{"workflowIds": []any{toolWF["id"]}},
+		"channels":        []any{map[string]any{"type": "slack", "params": map[string]any{"credential": "ops-slack-hook"}}},
+		"cooldownSeconds": 60,
+	}, ""); res.status != 200 {
+		t.Fatalf("create tool approval policy: %d %+v", res.status, res.body)
+	}
 	toolRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": toolWF}, ""))
 	var approvalID, paramsDigest string
 	waitFor("tool approval pending", func() bool {
 		err := pool.QueryRow(ctx, `SELECT id, params_digest FROM tool_approval_requests WHERE run_id = $1 AND status = 'pending'`, toolRunID).Scan(&approvalID, &paramsDigest)
 		return err == nil && approvalID != ""
+	})
+	waitFor("filtered tool approval card delivered to Slack", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, card := range receivedCards {
+			blocks, _ := card["blocks"].([]any)
+			if len(blocks) != 3 {
+				continue
+			}
+			elements, _ := blocks[2].(map[string]any)["elements"].([]any)
+			if len(elements) > 0 && elements[0].(map[string]any)["value"] == approvalID+":"+paramsDigest {
+				return true
+			}
+		}
+		return false
 	})
 	if st, body := postSlack(engine.SlackActionToolApprovalApprove, approvalID+":wrong-digest", "UED", now+3); st != 409 || body["code"] != "tool_approval_stale" {
 		t.Fatalf("stale paramsDigest must 409: %d %+v", st, body)

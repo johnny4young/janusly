@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Shared Slack Block Kit action IDs used by outbound interactive cards and the
@@ -49,7 +50,7 @@ func BuildSlackAlertPayload(trigger, policyName string, payload map[string]any) 
 		})
 	}
 	return map[string]any{
-		"text":   truncateSlackText(title+" — "+summary, 500),
+		"text":   truncateSlackText(slackEscape(title)+" — "+summary, 500),
 		"blocks": blocks,
 	}
 }
@@ -65,13 +66,13 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		nodeID := payloadText(payload, "nodeId")
 		lines := []string{"A workflow approval step is waiting for a human decision."}
 		if title := payloadText(payload, "title"); title != "" {
-			lines = append(lines, "*Step:* "+title)
+			lines = append(lines, "*Step:* "+slackEscape(title))
 		}
 		if runID != "" && nodeID != "" {
-			lines = append(lines, fmt.Sprintf("*Run:* `%s` · *Node:* `%s`", runID, nodeID))
+			lines = append(lines, "*Run:* "+slackCode(runID)+" · *Node:* "+slackCode(nodeID))
 		}
 		if assignee := payloadText(payload, "assignee"); assignee != "" {
-			lines = append(lines, "*Assignee:* "+assignee)
+			lines = append(lines, "*Assignee:* "+slackEscape(assignee))
 		}
 		if nudgeCount := payloadInt(payload, "nudgeCount"); nudgeCount > 0 {
 			if maxNudges := payloadInt(payload, "maxNudges"); maxNudges > 0 {
@@ -81,7 +82,7 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 			}
 		}
 		if deadline := payloadText(payload, "deadlineAt"); deadline != "" {
-			lines = append(lines, "*Deadline:* `"+deadline+"`")
+			lines = append(lines, "*Deadline:* "+slackCode(deadline))
 		}
 		var actions []map[string]any
 		if runID != "" && nodeID != "" {
@@ -102,13 +103,13 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		runID := payloadText(payload, "runId")
 		lines := []string{"A write-capable tool call is waiting for approval."}
 		if tool != "" {
-			lines = append(lines, "*Tool:* `"+tool+"`")
+			lines = append(lines, "*Tool:* "+slackCode(tool))
 		}
 		if runID != "" {
-			lines = append(lines, "*Run:* `"+runID+"`")
+			lines = append(lines, "*Run:* "+slackCode(runID))
 		}
 		if expiresAt := payloadText(payload, "expiresAt"); expiresAt != "" {
-			lines = append(lines, "*Expires:* `"+expiresAt+"`")
+			lines = append(lines, "*Expires:* "+slackCode(expiresAt))
 		}
 		var actions []map[string]any
 		if approvalID != "" && digest != "" {
@@ -128,13 +129,13 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		sessionID := payloadText(payload, "sessionId")
 		lines := []string{"An external coding agent is paused on a gated tool call."}
 		if tool != "" {
-			lines = append(lines, "*Tool:* `"+tool+"`")
+			lines = append(lines, "*Tool:* "+slackCode(tool))
 		}
 		if sessionID != "" {
-			lines = append(lines, "*Session:* `"+sessionID+"`")
+			lines = append(lines, "*Session:* "+slackCode(sessionID))
 		}
 		if expiresAt := payloadText(payload, "expiresAt"); expiresAt != "" {
-			lines = append(lines, "*Expires:* `"+expiresAt+"`")
+			lines = append(lines, "*Expires:* "+slackCode(expiresAt))
 		}
 		var actions []map[string]any
 		if gateID != "" && len(gateID) <= 256 {
@@ -150,13 +151,17 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		wfID := payloadText(payload, "workflowId")
 		lines := []string{"An agent proposed a workflow publish request."}
 		if wfID != "" {
-			lines = append(lines, "*Workflow:* `"+wfID+"`")
+			lines = append(lines, "*Workflow:* "+slackCode(wfID))
 		}
 		if reasons := payloadStringSlice(payload, "reasons"); len(reasons) > 0 {
-			lines = append(lines, "*Reasons:* `"+strings.Join(reasons, "`, `")+"`")
+			codes := make([]string, 0, len(reasons))
+			for _, reason := range reasons {
+				codes = append(codes, slackCode(reason))
+			}
+			lines = append(lines, "*Reasons:* "+strings.Join(codes, ", "))
 		}
 		if expiresAt := payloadText(payload, "expiresAt"); expiresAt != "" {
-			lines = append(lines, "*Expires:* `"+expiresAt+"`")
+			lines = append(lines, "*Expires:* "+slackCode(expiresAt))
 		}
 		var actions []map[string]any
 		if reqID != "" && len(reqID) <= 256 {
@@ -169,12 +174,12 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 
 	case "recovery_item.created", "recovery_item.sla_breached":
 		itemID := payloadText(payload, "recoveryItemId")
-		lines := []string{fmt.Sprintf("*Trigger:* `%s`", trigger)}
+		lines := []string{"*Trigger:* " + slackCode(trigger)}
 		if wfID := payloadText(payload, "workflowId"); wfID != "" {
-			lines = append(lines, "*Workflow:* `"+wfID+"`")
+			lines = append(lines, "*Workflow:* "+slackCode(wfID))
 		}
 		if severity := payloadText(payload, "severity"); severity != "" {
-			lines = append(lines, "*Severity:* "+severity)
+			lines = append(lines, "*Severity:* "+slackEscape(severity))
 		}
 		var actions []map[string]any
 		if itemID != "" && len(itemID) <= 256 {
@@ -186,15 +191,25 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		return prefix + " · Recovery alert", strings.Join(lines, "\n"), actions
 
 	default:
-		lines := []string{fmt.Sprintf("*Trigger:* `%s`", trigger)}
+		lines := []string{"*Trigger:* " + slackCode(trigger)}
 		if wfID := payloadText(payload, "workflowId"); wfID != "" {
-			lines = append(lines, "*Workflow:* `"+wfID+"`")
+			lines = append(lines, "*Workflow:* "+slackCode(wfID))
 		}
 		if runID := payloadText(payload, "runId"); runID != "" {
-			lines = append(lines, "*Run:* `"+runID+"`")
+			lines = append(lines, "*Run:* "+slackCode(runID))
 		}
 		return prefix + " · Alert", strings.Join(lines, "\n"), nil
 	}
+}
+
+// slackEscape neutralizes mrkdwn control characters so values written by
+// agents or workflow authors cannot inject links or mentions into a card.
+func slackEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "'").Replace(s)
+}
+
+func slackCode(s string) string {
+	return "`" + slackEscape(s) + "`"
 }
 
 func slackButton(actionID, label, value, style string) map[string]any {
@@ -245,12 +260,18 @@ func payloadStringSlice(payload map[string]any, key string) []string {
 	}
 }
 
+// truncateSlackText caps s at maxLen bytes without splitting a UTF-8 rune.
 func truncateSlackText(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	if maxLen <= 1 {
-		return s[:maxLen]
+	const ellipsis = "…"
+	cut := maxLen - len(ellipsis)
+	if cut <= 0 {
+		return ""
 	}
-	return s[:maxLen-1] + "…"
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ellipsis
 }

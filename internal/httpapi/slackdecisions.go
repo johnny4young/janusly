@@ -26,8 +26,11 @@ func slackRequiredPermission(actionID string) string {
 	case slackActionAcknowledge, slackActionAssignToMe, slackActionOpen:
 		return "recovery.write"
 	case engine.SlackActionToolApprovalApprove, engine.SlackActionToolApprovalDeny,
-		engine.SlackActionNodeApprovalApprove, engine.SlackActionNodeApprovalReject:
+		engine.SlackActionNodeApprovalApprove:
 		return "runs.start"
+	case engine.SlackActionNodeApprovalReject:
+		// Rejecting cancels the run, so it needs the cancel route's permission.
+		return "runs.cancel"
 	case engine.SlackActionAgentGateApprove, engine.SlackActionAgentGateDeny:
 		return "agents.write"
 	case engine.SlackActionPublishApprove, engine.SlackActionPublishReject:
@@ -217,8 +220,15 @@ func (s *V1Server) slackDecideNodeApproval(
 		})
 		return opOK(map[string]any{"runId": run.ID}), "Janusly approved the workflow step."
 	}
-	if err := s.engine.CancelRun(ctx, run.ID, actor.UserID, "Rejected via Slack"); err != nil {
-		return opError(http.StatusConflict, "run_cancel_conflict", err.Error(), nil), ""
+	if err := s.engine.CancelWaitingApproval(ctx, run.ID, nodeID, actor.UserID, "Rejected via Slack"); err != nil {
+		switch {
+		case errors.Is(err, engine.ErrResumeConflict), errors.Is(err, engine.ErrRunAlreadyTerminal):
+			return opError(http.StatusConflict, "approval_not_waiting", "Approval node is no longer waiting", nil), ""
+		case errors.Is(err, engine.ErrResumeNodeNotFound):
+			return opError(http.StatusNotFound, "node_not_found", "Node not found", nil), ""
+		default:
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil), ""
+		}
 	}
 	meta := map[string]any{"nodeId": nodeID, "decision": "rejected"}
 	maps.Copy(meta, slackMetadata)

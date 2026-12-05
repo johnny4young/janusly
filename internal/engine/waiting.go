@@ -94,7 +94,8 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 		"status": "waiting", "reason": waiting.Reason, "metadata": metadata,
 	}, e.persistence.MaxBytes())
 
-	return e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
+	checkpointed := false
+	err := e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
 		events.scope(claim.OrgID)
 		marked, err := q.MarkRunNodeWaiting(ctx, store.MarkRunNodeWaitingParams{
 			RunID: claim.RunID, NodeID: claim.NodeID, StateJson: stateJSON,
@@ -119,7 +120,35 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 				return fmt.Errorf("schedule %s wakeup: %w", wakeReason, err)
 			}
 		}
+		checkpointed = true
 		return nil
+	})
+	// Announce a tool approval only once the node is waiting, so a decision
+	// made from the card can always requeue it.
+	if err == nil && checkpointed && metadata["kind"] == "tool_approval" {
+		e.dispatchToolApprovalRequested(ctx, claim, metadata)
+	}
+	return err
+}
+
+func (e *Engine) dispatchToolApprovalRequested(ctx context.Context, claim ClaimedNode, metadata map[string]any) {
+	approvalID := waitingString(metadata["approvalId"])
+	if approvalID == "" {
+		return
+	}
+	workflowID := ""
+	if wf, _, err := e.runWorkflow(ctx, store.New(e.pool), claim); err == nil && wf != nil {
+		workflowID = wf.ID
+	}
+	e.DispatchAlert(ctx, claim.OrgID, "tool_approval.requested", map[string]any{
+		"dedupeKey":    "tool_approval:" + approvalID,
+		"approvalId":   approvalID,
+		"paramsDigest": waitingString(metadata["paramsDigest"]),
+		"runId":        claim.RunID,
+		"nodeId":       claim.NodeID,
+		"workflowId":   workflowID,
+		"tool":         waitingString(metadata["tool"]),
+		"expiresAt":    waitingString(metadata["deadlineAt"]),
 	})
 }
 
@@ -440,6 +469,9 @@ func (e *Engine) processApprovalNudge(
 			"title":      waitingString(nextWaiting["title"]),
 			"assignee":   waitingString(nextWaiting["assignee"]),
 			"deadlineAt": deadlineStr,
+		}
+		if since := domain.ParseAbsoluteInstant(waitingString(waiting["waitingSince"])); since != nil {
+			alertPayload["waitingMs"] = nudgedAt.Sub(*since).Milliseconds()
 		}
 		applied = true
 		return nil

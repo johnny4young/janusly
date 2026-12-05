@@ -228,9 +228,10 @@ required permission, and records durable replay receipts:
 
 - Recovery items (`recovery.write`): `janusly_recovery_acknowledge`,
   `janusly_recovery_assign_to_me`, `janusly_recovery_open`.
-- Workflow `approval` nodes (`runs.start`): `janusly_node_approval_approve` and
-  `janusly_node_approval_reject` (`<runId>:<nodeId>`); fails closed on non-`approval`
-  waits such as `human_form`.
+- Workflow `approval` nodes: `janusly_node_approval_approve` (`runs.start`) and
+  `janusly_node_approval_reject` (`runs.cancel`, `<runId>:<nodeId>`). Reject cancels
+  the run only while that node still waits on the approval, and both fail closed on
+  non-`approval` waits such as `human_form`.
 - Tool approvals (`runs.start`): `janusly_tool_approval_approve` and
   `janusly_tool_approval_deny` (`<approvalId>:<paramsDigest>`), sharing the same
   parameter-digest binding and `approvals.requireSecondPerson` check as the web API.
@@ -247,4 +248,7 @@ buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
 `publish_request.created`, and recovery triggers. `approval` nodes also accept
 optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
 `approval_nudge` wakeups that emit `approval.nudged` events and dispatch
-`approval.stalled` alerts before falling through to the approval deadline.
+`approval.stalled` alerts before falling through to the approval deadline. A
+policy's `stalledMinutes` still applies: a nudge pages only once the approval has
+waited that long. Failed Slack deliveries record a fixed code such as
+`delivery_failed` or `delivery_http_404`, never the webhook URL.

@@ -7,8 +7,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
@@ -24,6 +27,35 @@ var ErrRunAlreadyTerminal = errors.New("run is already terminal")
 // happens outside this lock, so a completion can commit in between —
 // losing that race must never regress a terminal run to cancelled.
 func (e *Engine) CancelRun(ctx context.Context, runID, actor string, reason any) error {
+	return e.cancelRun(ctx, runID, actor, reason, nil)
+}
+
+// CancelWaitingApproval rejects an approval by cancelling its run, but only
+// while nodeID still waits on that approval under the completion lock, so a
+// concurrent approve can never be overturned.
+func (e *Engine) CancelWaitingApproval(ctx context.Context, runID, nodeID, actor string, reason any) error {
+	return e.cancelRun(ctx, runID, actor, reason, func(q *store.Queries) error {
+		node, err := q.GetRunNode(ctx, store.GetRunNodeParams{RunID: runID, NodeID: nodeID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrResumeNodeNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read approval node: %w", err)
+		}
+		var state struct {
+			Waiting struct {
+				Kind string `json:"kind"`
+			} `json:"waiting"`
+		}
+		_ = json.Unmarshal(node.StateJson, &state)
+		if node.Status != "waiting" || state.Waiting.Kind != "approval" {
+			return ErrResumeConflict
+		}
+		return nil
+	})
+}
+
+func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any, guard func(*store.Queries) error) error {
 	if reason == nil {
 		reason = map[string]any{}
 	}
@@ -39,6 +71,11 @@ func (e *Engine) CancelRun(ctx context.Context, runID, actor string, reason any)
 	q := store.New(e.wrapTx(tx))
 	if err := q.AcquireRunCompletionLock(ctx, runID); err != nil {
 		return fmt.Errorf("acquire completion lock: %w", err)
+	}
+	if guard != nil {
+		if err := guard(q); err != nil {
+			return err
+		}
 	}
 	cancelled, err := q.CancelRun(ctx, runID)
 	if err != nil {
