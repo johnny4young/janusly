@@ -74,3 +74,54 @@ func TestApprovalValidationUsesSharedGrammar(t *testing.T) {
 		t.Fatalf("approval validation must expose stable code: %+v", result)
 	}
 }
+
+func TestApprovalNudgeConfigAndMaterialization(t *testing.T) {
+	resolved, err := ResolveApprovalWaitingConfig(map[string]any{
+		"nudgeEveryMs": float64(300_000),
+		"maxNudges":    float64(4),
+	}, approvalTestNow)
+	if err != nil || resolved.NudgeEveryMS == nil || *resolved.NudgeEveryMS != 300_000 || resolved.MaxNudges != 4 {
+		t.Fatalf("nudge config: %+v err=%v", resolved, err)
+	}
+
+	defMax, err := ResolveApprovalWaitingConfig(map[string]any{
+		"nudgeEveryMs": float64(60_000),
+	}, approvalTestNow)
+	if err != nil || defMax.MaxNudges != DefaultApprovalMaxNudges {
+		t.Fatalf("default max nudges: %+v err=%v", defMax, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]any
+		code string
+	}{
+		{"max without interval", map[string]any{"maxNudges": float64(2)}, "approval_max_nudges_without_interval"},
+		{"invalid interval", map[string]any{"nudgeEveryMs": float64(0)}, "approval_invalid_nudge_interval"},
+		{"max too large", map[string]any{"nudgeEveryMs": float64(1000), "maxNudges": float64(MaxApprovalMaxNudges + 1)}, "approval_invalid_max_nudges"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResolveApprovalWaitingConfig(tc.cfg, approvalTestNow)
+			configErr, ok := err.(*WaitingConfigError)
+			if !ok || configErr.Code != tc.code {
+				t.Fatalf("got %v, want %s", err, tc.code)
+			}
+		})
+	}
+
+	// Nudge before deadline materializes nextNudgeAt.
+	meta := MaterializeApprovalWaitingMetadata(map[string]any{
+		"kind": "approval", "decisionTimeoutMs": float64(180_000), "nudgeEveryMs": float64(60_000), "maxNudges": float64(2),
+	}, approvalTestNow)
+	if meta["nextNudgeAt"] != "2026-07-14T12:01:00.000Z" || meta["nudgeCount"] != 0 || meta["maxNudges"] != 2 {
+		t.Fatalf("materialized nudge before deadline: %+v", meta)
+	}
+
+	// Nudge at or after deadline does not schedule nextNudgeAt.
+	past := MaterializeApprovalWaitingMetadata(map[string]any{
+		"kind": "approval", "decisionTimeoutMs": float64(60_000), "nudgeEveryMs": float64(60_000),
+	}, approvalTestNow)
+	if _, present := past["nextNudgeAt"]; present {
+		t.Fatalf("nudge at deadline should not schedule nextNudgeAt: %+v", past)
+	}
+}

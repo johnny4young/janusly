@@ -241,3 +241,37 @@ document (or the workflow's latest saved version). Replays execute strictly in
 validation mode (`replayMode = "validation"`), suppressing all write effects,
 leave the source `trigger_events` row untouched, and record
 `workflow.trigger_event.replayed` in the audit trail.
+
+## Signed Slack interactive decisions and approval nudges
+
+`POST /webhooks/slack/interactions/{id}` verifies Slack's `v0` HMAC over the
+exact raw body, checks the configured team and Slack-to-Janusly member mapping,
+authorizes the mapped member through `auth.ModeSupabase` with the surface's
+required permission, and records durable replay receipts:
+
+- Recovery items (`recovery.write`): `janusly_recovery_acknowledge`,
+  `janusly_recovery_assign_to_me`, `janusly_recovery_open`.
+- Workflow `approval` nodes: `janusly_node_approval_approve` (`runs.start`) and
+  `janusly_node_approval_reject` (`runs.cancel`, `<runId>:<nodeId>`). Reject cancels
+  the run only while that node still waits on the approval, and both fail closed on
+  non-`approval` waits such as `human_form`.
+- Tool approvals (`runs.start`): `janusly_tool_approval_approve` and
+  `janusly_tool_approval_deny` (`<approvalId>:<paramsDigest>`), sharing the same
+  parameter-digest binding and `approvals.requireSecondPerson` check as the web API.
+- Agent session gates (`agents.write`): `janusly_agent_gate_approve` and
+  `janusly_agent_gate_deny` (`<gateId>`), enforcing `agents.publishRequiresSecondPerson`
+  and notifying waiting long-pollers via `pg_notify`.
+- Publish requests (`workflows.write`): `janusly_publish_request_approve` and
+  `janusly_publish_request_reject` (`<publishRequestId>`), sharing the workflow
+  advisory lock, qualification freshness check, and second-person policy.
+
+Alert policies with a `slack` channel naming a non-expired `slack_webhook` vault
+credential (`params.credential`) deliver Block Kit cards carrying interactive
+buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
+`publish_request.created`, and recovery triggers. `approval` nodes also accept
+optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
+`approval_nudge` wakeups that emit `approval.nudged` events and dispatch
+`approval.stalled` alerts before falling through to the approval deadline. A
+policy's `stalledMinutes` still applies: a nudge pages only once the approval has
+waited that long. Failed Slack deliveries record a fixed code such as
+`delivery_failed` or `delivery_http_404`, never the webhook URL.

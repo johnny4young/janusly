@@ -288,6 +288,14 @@ WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND state_json #>> '{waiting,deadlineAt}' = sqlc.arg(expected_deadline_at)::text
   AND state_json #>> '{waiting,timeoutState}' IS NULL;
 
+-- name: UpdateWaitingApprovalNudge :execrows
+UPDATE run_nodes
+SET state_json = sqlc.arg(state_json), waiting_repair_after = NULL
+WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
+  AND status = 'waiting'
+  AND state_json #>> '{waiting,kind}' = 'approval'
+  AND state_json #>> '{waiting,nextNudgeAt}' = sqlc.arg(expected_nudge_at)::text;
+
 -- name: SkipRunNode :execrows
 UPDATE run_nodes
 SET status = 'skipped', state_json = sqlc.arg(state_json),

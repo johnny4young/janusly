@@ -192,4 +192,4 @@ Report vulnerabilities according to [SECURITY.md](SECURITY.md).
 
 ## License
 
-See [LICENSE](LICENSE).
+Janusly is dual-licensed under the [GNU AGPLv3 (`AGPL-3.0-only`)](LICENSE) and a [Commercial / Enterprise Edition License](COMMERCIAL-LICENSE.md) for organizations that cannot comply with AGPLv3 copyleft obligations or require Enterprise Edition capabilities.

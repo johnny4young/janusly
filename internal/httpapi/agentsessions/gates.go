@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -173,6 +174,15 @@ func OpenGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			return
 		}
 		reply, err := agentsession.OpenGate(r.Context(), deps.Pool, principal, request, at, deps.NewID)
+		if err == nil && reply.Decision == hookwire.DecisionPending && deps.OnGateOpened != nil {
+			deps.OnGateOpened(r.Context(), principal.OrgID, map[string]any{
+				"dedupeKey":     "agent_gate:" + reply.GateID,
+				"gateId":        reply.GateID,
+				"tool":          request.Tool,
+				"sessionId":     request.SessionID,
+				"agentClientId": principal.ClientID,
+			})
+		}
 		writeGate(w, deps, reply, err)
 	}
 }
@@ -280,30 +290,46 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if err := httpkit.DecodeBodyBounded(r, &body, 4<<10); err != nil {
 		return httpkit.Error(http.StatusBadRequest, "invalid_body", "request body is not a valid gate decision", nil)
 	}
-	status := map[string]string{"approve": "approved", "deny": "denied"}[body.Decision]
-	reason := strings.TrimSpace(body.Reason)
+	return DecideGateByActor(r.Context(), s.pool, s.audit, s.now, rc.Auth, rc.OrgID, rc.UserID, r.PathValue("gateId"), body.Decision, body.Reason, nil)
+}
+
+// DecideGateByActor records one person's approve/deny decision on a pending
+// agent gate, shared by both the web API and signed Slack interactions.
+func DecideGateByActor(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	auditWriter audit.Writer,
+	nowFn func() time.Time,
+	actorAuth *auth.Context,
+	orgID, userID, gateID, decision, rawReason string,
+	extraAudit map[string]any,
+) httpkit.Result {
+	status := map[string]string{"approve": "approved", "deny": "denied"}[decision]
+	reason := strings.TrimSpace(rawReason)
 	if status == "" || len(reason) > 500 {
 		return httpkit.Error(http.StatusBadRequest, "invalid_decision", "decision must be approve or deny, with a reason of at most 500 characters", nil)
 	}
-	id := r.PathValue("gateId")
-	if uuid.Validate(id) != nil {
+	if uuid.Validate(gateID) != nil {
 		return gateNotFound()
 	}
-	q := store.New(s.pool)
-	gate, err := q.GetAgentGate(r.Context(), store.GetAgentGateParams{OrgID: rc.OrgID, ID: id})
+	q := store.New(pool)
+	gate, err := q.GetAgentGate(ctx, store.GetAgentGateParams{OrgID: orgID, ID: gateID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gateNotFound()
 	}
 	if err != nil {
 		return internalError()
 	}
-	if gate.ClientCreatedBy == rc.UserID && s.secondPerson(r, rc) {
+	if gate.ClientCreatedBy == userID && secondPersonRequired(ctx, pool, orgID) {
 		return httpkit.Error(http.StatusForbidden, "agent_gate_self_decision",
 			"this organization requires someone other than the agent client's creator to decide", nil)
 	}
-	now := s.now().UTC()
-	decided, err := q.DecideAgentGate(r.Context(), store.DecideAgentGateParams{
-		OrgID: rc.OrgID, ID: id, Status: status, DecidedBy: pgtype.Text{String: rc.UserID, Valid: true},
+	now := time.Now().UTC()
+	if nowFn != nil {
+		now = nowFn().UTC()
+	}
+	decided, err := q.DecideAgentGate(ctx, store.DecideAgentGateParams{
+		OrgID: orgID, ID: gateID, Status: status, DecidedBy: pgtype.Text{String: userID, Valid: true},
 		DecidedAt: &now, Reason: pgtype.Text{String: reason, Valid: reason != ""},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -313,15 +339,27 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return internalError()
 	}
 	// Best-effort wake-up for any long-poller waiting on this gate.
-	_, _ = s.pool.Exec(r.Context(), "SELECT pg_notify($1, $2)", gateNotifyChannel, decided.ID)
-	s.audit.Write(r.Context(), s.pool, rc.Auth, gateDecidedAction, audit.Options{
+	_, _ = pool.Exec(ctx, "SELECT pg_notify($1, $2)", gateNotifyChannel, decided.ID)
+	meta := map[string]any{
+		"decision": decided.Status, "tool": decided.Tool, "sessionId": decided.SessionID,
+		"agentClientId": decided.AgentClientID, "contentCaptured": len(gate.Content) > 0,
+	}
+	maps.Copy(meta, extraAudit)
+	auditWriter.Write(ctx, pool, actorAuth, gateDecidedAction, audit.Options{
 		TargetType: "agent_gate", TargetID: decided.ID,
-		Metadata: map[string]any{
-			"decision": decided.Status, "tool": decided.Tool, "sessionId": decided.SessionID,
-			"agentClientId": decided.AgentClientID, "contentCaptured": len(gate.Content) > 0,
-		},
+		Metadata: meta,
 	})
 	return httpkit.OK(map[string]any{"gate": map[string]any{"id": decided.ID, "status": decided.Status}})
+}
+
+func secondPersonRequired(ctx context.Context, pool *pgxpool.Pool, orgID string) bool {
+	raw, err := store.New(pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: SecondPersonKey})
+	if err != nil {
+		// Unreadable policy is the strict one.
+		return !errors.Is(err, pgx.ErrNoRows)
+	}
+	var required bool
+	return json.Unmarshal(raw, &required) != nil || required
 }
 
 func gateNotFound() httpkit.Result {
@@ -329,13 +367,7 @@ func gateNotFound() httpkit.Result {
 }
 
 func (s *service) secondPerson(r *http.Request, rc httpkit.Request) bool {
-	raw, err := store.New(s.pool).GetOrgConfigValue(r.Context(), store.GetOrgConfigValueParams{OrgID: rc.OrgID, Key: SecondPersonKey})
-	if err != nil {
-		// Unreadable policy is the strict one.
-		return !errors.Is(err, pgx.ErrNoRows)
-	}
-	var required bool
-	return json.Unmarshal(raw, &required) != nil || required
+	return secondPersonRequired(r.Context(), s.pool, rc.OrgID)
 }
 
 // pendingGates lists the session's open gates; canDecide says whether this
