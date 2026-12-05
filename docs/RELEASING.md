@@ -171,5 +171,6 @@ step above cannot run.
   the first before shipping it to real customers.
 - **Required checks.** `main` is unprotected, so **CI gate** is advisory.
   Decide whether to require it before the first release.
-- **Distribution terms.** `LICENSE` reserves all rights. Decide what a
-  customer receives (hosted service only, or an image) and under which terms.
+- **Distribution terms.** `LICENSE` is AGPL-3.0-only, with a commercial
+  license offered in `COMMERCIAL-LICENSE.md`. Decide what a customer receives
+  (hosted service only, or an image) and which license applies to each.
