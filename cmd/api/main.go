@@ -345,6 +345,9 @@ func run() error {
 		hookDeps := agentsessions.IngestDeps{
 			Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
 			ShutdownCtx: streamCtx, GateHub: gateHub,
+			OnGateOpened: func(ctx context.Context, orgID string, payload map[string]any) {
+				eng.DispatchAlert(ctx, orgID, "agent_gate.opened", payload)
+			},
 		}
 		hookHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.Ingest(hookDeps)), agentHTTP)
 		gateOpenHandler = mcpserver.GuardAgentHTTP(mcpserver.AgentAuth(hookAuth, agentsessions.OpenGate(hookDeps)), agentHTTP)

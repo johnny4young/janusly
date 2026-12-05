@@ -24,6 +24,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/webhooksig"
@@ -38,9 +39,9 @@ const (
 	slackUserIDMax              = 128
 	slackUserMappingsMax        = 100
 
-	slackActionAcknowledge = "janusly_recovery_acknowledge"
-	slackActionAssignToMe  = "janusly_recovery_assign_to_me"
-	slackActionOpen        = "janusly_recovery_open"
+	slackActionAcknowledge = engine.SlackActionRecoveryAcknowledge
+	slackActionAssignToMe  = engine.SlackActionRecoveryAssignToMe
+	slackActionOpen        = engine.SlackActionRecoveryOpen
 )
 
 var slackTeamIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -105,9 +106,7 @@ func parseSlackInteractionPayload(rawBody string) *slackInteraction {
 	if action.Value == "" || len(action.Value) > 256 {
 		return nil
 	}
-	switch action.ActionID {
-	case slackActionAcknowledge, slackActionAssignToMe, slackActionOpen:
-	default:
+	if slackRequiredPermission(action.ActionID) == "" {
 		return nil
 	}
 	return &slackInteraction{
@@ -250,28 +249,34 @@ func (s *V1Server) slackCallbackHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Authorization through the NORMAL layer, mode supabase — a mapped
-	// user without a real membership (or below editor + recovery.write)
-	// is refused; no dev auto-admin applies here.
+	// user without a real membership (or below editor + the surface's
+	// required permission) is refused; no dev auto-admin applies here.
+	requiredPerm := slackRequiredPermission(interaction.ActionID)
 	role, err := auth.ResolveMemberRole(r.Context(), q, connection.OrgID, mappedUserID, auth.ModeSupabase)
 	permitted := false
 	if err == nil && role != nil && auth.Rank[role.InheritsFrom] >= auth.Rank[auth.RoleEditor] {
 		permissions, err := auth.EffectivePermissions(r.Context(), q, connection.OrgID, role)
-		permitted = err == nil && permissions["recovery.write"]
+		permitted = err == nil && permissions[requiredPerm]
 	}
 	if !permitted {
 		rejected("permission_denied", map[string]any{
-			"slackUserId": interaction.SlackUserID, "mappedUserId": mappedUserID,
+			"slackUserId": interaction.SlackUserID, "mappedUserId": mappedUserID, "requiredPermission": requiredPerm,
 		})
-		writeUnversioned(w, opError(http.StatusForbidden, "slack_interaction_unauthorized", "mapped user lacks recovery permission", nil))
+		writeUnversioned(w, opError(http.StatusForbidden, "slack_interaction_unauthorized", "mapped user lacks required permission", nil))
 		return
 	}
-	actor := &auth.Context{OrgID: connection.OrgID, UserID: mappedUserID}
+	actor := &auth.Context{OrgID: connection.OrgID, UserID: mappedUserID, Mode: auth.ModeSupabase}
 	slackMetadata := map[string]any{
 		"source": "slack",
 		"slack": map[string]any{
 			"connectionId": connection.ID, "teamId": connection.TeamID,
 			"slackUserId": interaction.SlackUserID,
 		},
+	}
+	if !isSlackRecoveryAction(interaction.ActionID) {
+		receiptID := slackReceiptID(connection.ID, timestamp, string(rawBody))
+		s.handleSlackDecisionAction(w, r, connection, actor, interaction, receiptID, slackMetadata)
+		return
 	}
 	if interaction.ActionID == slackActionOpen {
 		s.audit.Write(r.Context(), s.pool, actor, "slack.interaction.opened", audit.Options{

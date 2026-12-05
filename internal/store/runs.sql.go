@@ -2883,6 +2883,35 @@ func (q *Queries) UpdateRunWorkflowSnapshot(ctx context.Context, arg UpdateRunWo
 	return err
 }
 
+const updateWaitingApprovalNudge = `-- name: UpdateWaitingApprovalNudge :execrows
+UPDATE run_nodes
+SET state_json = $1, waiting_repair_after = NULL
+WHERE run_id = $2 AND node_id = $3
+  AND status = 'waiting'
+  AND state_json #>> '{waiting,kind}' = 'approval'
+  AND state_json #>> '{waiting,nextNudgeAt}' = $4::text
+`
+
+type UpdateWaitingApprovalNudgeParams struct {
+	StateJson       json.RawMessage
+	RunID           string
+	NodeID          string
+	ExpectedNudgeAt string
+}
+
+func (q *Queries) UpdateWaitingApprovalNudge(ctx context.Context, arg UpdateWaitingApprovalNudgeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateWaitingApprovalNudge,
+		arg.StateJson,
+		arg.RunID,
+		arg.NodeID,
+		arg.ExpectedNudgeAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertExternalRunObservation = `-- name: UpsertExternalRunObservation :execrows
 INSERT INTO external_runs (id, org_id, connection_id, external_workflow_id,
                            external_run_id, status, started_at, completed_at,
