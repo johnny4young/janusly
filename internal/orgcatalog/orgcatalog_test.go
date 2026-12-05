@@ -262,18 +262,20 @@ func TestSanitizeAttributesRedactsEscalationSecrets(t *testing.T) {
 		"dsn":                   "postgres://svc@db/app",
 		"primary":               "postgres://svc:hunter2@db/app",
 		"alerts":                "https://hooks.slack.com/services/T1/B1/def",
+		"cache":                 "redis://:hunter2@cache:6379/0",
+		"homepage":              "https://status.example.com:8443/payments",
 		"slack_channel":         "#payments",
 		"tier":                  1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"pagerduty_routing_key", "slackWebhookUrl", "db_password", "dsn", "primary", "alerts"} {
+	for _, key := range []string{"pagerduty_routing_key", "slackWebhookUrl", "db_password", "dsn", "primary", "alerts", "cache"} {
 		if clean[key] != grammar.RedactedPlaceholder {
 			t.Fatalf("%s must be redacted, got %v", key, clean[key])
 		}
 	}
-	if redacted != 6 || clean["slack_channel"] != "#payments" || clean["tier"] != 1 {
+	if redacted != 7 || clean["slack_channel"] != "#payments" || clean["tier"] != 1 || clean["homepage"] != "https://status.example.com:8443/payments" {
 		t.Fatalf("unexpected sanitize result: redacted=%d %+v", redacted, clean)
 	}
 }

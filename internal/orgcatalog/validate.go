@@ -43,7 +43,7 @@ var (
 		"routingkey", "integrationkey", "signingkey", "webhook", "connectionstring", "credential",
 	}
 	keySeparators      = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
-	secretValuePattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/`)
+	secretValuePattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s@]*:[^/\s@]+@|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/`)
 )
 
 func isSensitiveAttributeKey(key string) bool {
