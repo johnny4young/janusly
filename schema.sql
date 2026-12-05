@@ -19,6 +19,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+-- *not* creating schema, since initdb creates it
+
+
+--
 -- Name: pg_trgm; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -3248,31 +3255,17 @@ CREATE INDEX auto_healing_runs_validating_idx ON public.auto_healing_runs USING 
 
 
 --
--- Name: catalog_entries_org_type_idx; Type: INDEX; Schema: public; Owner: -
+-- Name: catalog_links_from_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX catalog_entries_org_type_idx ON public.catalog_entries USING btree (org_id, type_id, external_key);
-
-
---
--- Name: catalog_links_org_from_rel_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX catalog_links_org_from_rel_idx ON public.catalog_links USING btree (org_id, from_entry_id, relation);
+CREATE INDEX catalog_links_from_idx ON public.catalog_links USING btree (from_entry_id);
 
 
 --
--- Name: catalog_links_org_to_idx; Type: INDEX; Schema: public; Owner: -
+-- Name: catalog_links_to_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX catalog_links_org_to_idx ON public.catalog_links USING btree (org_id, to_entry_id);
-
-
---
--- Name: catalog_types_org_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX catalog_types_org_idx ON public.catalog_types USING btree (org_id, slug);
+CREATE INDEX catalog_links_to_idx ON public.catalog_links USING btree (to_entry_id);
 
 
 --

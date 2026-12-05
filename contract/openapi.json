@@ -1510,6 +1510,7 @@
             "items": {
               "$ref": "#/components/schemas/CatalogSyncLinkInput"
             },
+            "maxItems": 50,
             "type": "array"
           },
           "name": {

@@ -53,7 +53,7 @@ var catalogSyncEntryInput = closedObj(map[string]any{
 	"externalKey": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 	"name":        map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
 	"attributes":  catalogAttributes,
-	"links":       arr(catalogSyncLinkInput),
+	"links":       cappedArr(catalogSyncLinkInput, 50),
 }, "externalKey", "name")
 
 var catalogSyncRequest = closedObj(map[string]any{

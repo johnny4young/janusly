@@ -7,6 +7,12 @@ ORDER BY slug ASC;
 SELECT * FROM catalog_types
 WHERE org_id = $1 AND slug = $2;
 
+-- name: LockCatalogTypeBySlug :one
+-- Serializes declarative syncs of one type.
+SELECT * FROM catalog_types
+WHERE org_id = $1 AND slug = $2
+FOR UPDATE;
+
 -- name: UpsertCatalogType :one
 INSERT INTO catalog_types (id, org_id, slug, name, description, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, now(), now())

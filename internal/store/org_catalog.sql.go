@@ -380,6 +380,33 @@ func (q *Queries) ListCatalogTypes(ctx context.Context, orgID string) ([]Catalog
 	return items, nil
 }
 
+const lockCatalogTypeBySlug = `-- name: LockCatalogTypeBySlug :one
+SELECT id, org_id, slug, name, description, created_at, updated_at FROM catalog_types
+WHERE org_id = $1 AND slug = $2
+FOR UPDATE
+`
+
+type LockCatalogTypeBySlugParams struct {
+	OrgID string
+	Slug  string
+}
+
+// Serializes declarative syncs of one type.
+func (q *Queries) LockCatalogTypeBySlug(ctx context.Context, arg LockCatalogTypeBySlugParams) (CatalogType, error) {
+	row := q.db.QueryRow(ctx, lockCatalogTypeBySlug, arg.OrgID, arg.Slug)
+	var i CatalogType
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const upsertCatalogEntry = `-- name: UpsertCatalogEntry :one
 INSERT INTO catalog_entries (id, org_id, type_id, external_key, name, attributes_json, source, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())

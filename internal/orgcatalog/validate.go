@@ -35,6 +35,30 @@ var (
 	ErrHopLimitExceeded  = errors.New("catalog lookup exceeds maximum 2 relation hops")
 )
 
+// Escalation metadata leaks secrets the shared key pattern lets through:
+// routing keys, webhook URLs, DSNs and credential-bearing connection URLs.
+var (
+	catalogSensitiveKeyParts = []string{
+		"secret", "password", "passwd", "token", "apikey", "privatekey", "accesskey",
+		"routingkey", "integrationkey", "signingkey", "webhook", "connectionstring", "credential",
+	}
+	keySeparators      = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
+	secretValuePattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/`)
+)
+
+func isSensitiveAttributeKey(key string) bool {
+	if grammar.IsSensitiveKey(key) {
+		return true
+	}
+	normalized := strings.ToLower(keySeparators.Replace(key))
+	for _, part := range catalogSensitiveKeyParts {
+		if strings.Contains(normalized, part) {
+			return true
+		}
+	}
+	return strings.HasSuffix(normalized, "dsn")
+}
+
 var (
 	slugPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	pathSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -173,7 +197,7 @@ func sanitizeObject(in map[string]any, depth int, redacted *int) (map[string]any
 		if prototypeKeys[key] || hasControlChars(key) {
 			return nil, fmt.Errorf("%w: invalid attribute key %q", ErrInvalidInput, key)
 		}
-		if grammar.IsSensitiveKey(key) {
+		if isSensitiveAttributeKey(key) {
 			out[key] = grammar.RedactedPlaceholder
 			*redacted++
 			continue
@@ -193,6 +217,10 @@ func sanitizeValue(val any, depth int, redacted *int) (any, error) {
 	}
 	switch typed := val.(type) {
 	case string:
+		if secretValuePattern.MatchString(typed) {
+			*redacted++
+			return grammar.RedactedPlaceholder, nil
+		}
 		scrubbed := signature.ScrubSecretShapes(typed)
 		if scrubbed != typed {
 			*redacted++

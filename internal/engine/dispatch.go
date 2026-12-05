@@ -614,7 +614,12 @@ func (d *Dispatcher) buildCatalogDeps(orgID string) *executors.CatalogDeps {
 			}
 			res, err := orgcatalog.LookupCoalesce(ctx, orgcatalog.NewStoreReader(store.New(pool)), orgID, req.Type, keys, req.Path, req.Default, req.HasDefault)
 			if err != nil {
-				return nil, err
+				if errors.Is(err, orgcatalog.ErrInvalidInput) || errors.Is(err, orgcatalog.ErrHopLimitExceeded) {
+					return nil, err
+				}
+				// Node output is persisted and shown to operators: keep driver text in logs.
+				slog.Warn("catalog lookup failed", "orgId", orgID, "error", err)
+				return nil, errors.New("catalog lookup failed")
 			}
 			out := map[string]any{
 				"found":         res.Found,

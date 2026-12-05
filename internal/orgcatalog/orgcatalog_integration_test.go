@@ -204,3 +204,59 @@ func TestOrgCatalogSyncLookupPruneAndIsolation(t *testing.T) {
 		t.Fatalf("pruned entry still found: res=%+v err=%v", legacyLookup, err)
 	}
 }
+
+func TestOrgCatalogConcurrentSyncsSerializePerType(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	orgID := "org-cat-race-" + fmt.Sprint(time.Now().UnixNano())
+	if _, err := orgcatalog.UpsertType(ctx, store.New(pool), orgID, uuid.NewString, orgcatalog.UpsertTypeInput{Slug: "service", Name: "Service"}); err != nil {
+		t.Fatalf("upsert type: %v", err)
+	}
+	entries := func(keys ...string) []orgcatalog.SyncEntryInput {
+		out := make([]orgcatalog.SyncEntryInput, 0, len(keys))
+		for _, key := range keys {
+			out = append(out, orgcatalog.SyncEntryInput{ExternalKey: key, Name: key})
+		}
+		return out
+	}
+	sync := func(keys ...string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := orgcatalog.SyncEntries(ctx, store.New(tx), orgID, uuid.NewString, orgcatalog.SyncInput{
+			TypeSlug: "service", PruneMissing: true, Entries: entries(keys...),
+		}); err != nil {
+			return err
+		}
+		// Hold the transaction open so the other sync overlaps it.
+		time.Sleep(20 * time.Millisecond)
+		return tx.Commit(ctx)
+	}
+	for i := range 10 {
+		errs := make(chan error, 2)
+		go func() { errs <- sync("a", "b") }()
+		go func() { errs <- sync("c", "b") }()
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("iteration %d: concurrent sync failed: %v", i, err)
+			}
+		}
+		var keys []string
+		rows, err := pool.Query(ctx, `SELECT e.external_key FROM catalog_entries e WHERE e.org_id = $1 ORDER BY 1`, orgID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var key string
+			_ = rows.Scan(&key)
+			keys = append(keys, key)
+		}
+		rows.Close()
+		got := strings.Join(keys, ",")
+		if got != "a,b" && got != "b,c" {
+			t.Fatalf("iteration %d: declarative sync left a mixed catalog %q", i, got)
+		}
+	}
+}

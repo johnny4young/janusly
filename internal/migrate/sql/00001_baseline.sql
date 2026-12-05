@@ -3968,7 +3968,6 @@ CREATE TABLE public.catalog_types (
     CONSTRAINT catalog_types_description_check CHECK (char_length(description) <= 500),
     CONSTRAINT catalog_types_org_slug_unique UNIQUE (org_id, slug)
 );
-CREATE INDEX catalog_types_org_idx ON public.catalog_types (org_id, slug);
 
 CREATE TABLE public.catalog_entries (
     id text PRIMARY KEY,
@@ -3986,7 +3985,6 @@ CREATE TABLE public.catalog_entries (
     CONSTRAINT catalog_entries_attributes_object_check CHECK (jsonb_typeof(attributes_json) = 'object'),
     CONSTRAINT catalog_entries_org_type_key_unique UNIQUE (org_id, type_id, external_key)
 );
-CREATE INDEX catalog_entries_org_type_idx ON public.catalog_entries (org_id, type_id, external_key);
 
 CREATE TABLE public.catalog_links (
     id text PRIMARY KEY,
@@ -3998,7 +3996,8 @@ CREATE TABLE public.catalog_links (
     CONSTRAINT catalog_links_relation_check CHECK (relation ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
     CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id)
 );
-CREATE INDEX catalog_links_org_from_rel_idx ON public.catalog_links (org_id, from_entry_id, relation);
-CREATE INDEX catalog_links_org_to_idx ON public.catalog_links (org_id, to_entry_id);
+-- The entry FKs cascade by bare id, so each side needs an index of its own.
+CREATE INDEX catalog_links_from_idx ON public.catalog_links (from_entry_id);
+CREATE INDEX catalog_links_to_idx ON public.catalog_links (to_entry_id);
 
 -- +goose StatementEnd

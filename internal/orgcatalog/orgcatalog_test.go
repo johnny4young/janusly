@@ -6,6 +6,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/johnny4young/janusly/internal/grammar"
 )
 
 type memoryReader struct {
@@ -249,5 +251,29 @@ func TestLookupBoundedTwoHopsCyclesAndFallback(t *testing.T) {
 	res, err = Lookup(context.Background(), reader, otherOrg, "service", "default", "owned_by.slack_channel")
 	if err != nil || res.Found {
 		t.Fatalf("org-2 must not see org-1 default service: res=%+v err=%v", res, err)
+	}
+}
+
+func TestSanitizeAttributesRedactsEscalationSecrets(t *testing.T) {
+	clean, redacted, err := SanitizeAttributes(map[string]any{
+		"pagerduty_routing_key": "0123456789abcdef0123456789abcdef",
+		"slackWebhookUrl":       "https://hooks.slack.com/services/T0/B0/abc",
+		"db_password":           "hunter2",
+		"dsn":                   "postgres://svc@db/app",
+		"primary":               "postgres://svc:hunter2@db/app",
+		"alerts":                "https://hooks.slack.com/services/T1/B1/def",
+		"slack_channel":         "#payments",
+		"tier":                  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"pagerduty_routing_key", "slackWebhookUrl", "db_password", "dsn", "primary", "alerts"} {
+		if clean[key] != grammar.RedactedPlaceholder {
+			t.Fatalf("%s must be redacted, got %v", key, clean[key])
+		}
+	}
+	if redacted != 6 || clean["slack_channel"] != "#payments" || clean["tier"] != 1 {
+		t.Fatalf("unexpected sanitize result: redacted=%d %+v", redacted, clean)
 	}
 }

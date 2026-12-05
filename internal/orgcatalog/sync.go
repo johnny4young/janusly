@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -304,13 +307,15 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 	if err != nil {
 		return SyncResult{}, err
 	}
-	catType, err := q.GetCatalogTypeBySlug(ctx, store.GetCatalogTypeBySlugParams{OrgID: orgID, Slug: in.TypeSlug})
+	catType, err := q.LockCatalogTypeBySlug(ctx, store.LockCatalogTypeBySlugParams{OrgID: orgID, Slug: in.TypeSlug})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SyncResult{}, ErrTypeNotFound
 	}
 	if err != nil {
 		return SyncResult{}, err
 	}
+	// Key order keeps concurrent syncs that share entries from deadlocking.
+	slices.SortFunc(prepared, func(a, b validatedEntry) int { return strings.Compare(a.externalKey, b.externalKey) })
 
 	entryIDs := make([]string, len(prepared))
 	keys := make([]string, 0, len(prepared))
@@ -386,6 +391,11 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 				Relation:    link.Relation,
 				ToEntryID:   toID,
 			}); err != nil {
+				// A concurrent sync of the target's type pruned it after we resolved it.
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+					return SyncResult{}, fmt.Errorf("%w: %s:%s", ErrUnknownLinkTarget, link.TargetType, link.TargetKey)
+				}
 				return SyncResult{}, err
 			}
 			totalLinks++
