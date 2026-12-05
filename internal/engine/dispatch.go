@@ -184,6 +184,11 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		// never defers past it.
 		renderOpts.DeferredRoots = append([]string{"previousAgents"}, renderOpts.DeferredRoots...)
 	}
+	if domain.IsInboundTriggerType(node.Type) {
+		// dedupeKeyExpr is evaluated at ingest against the raw event; the
+		// run never binds a trigger root.
+		renderOpts.DeferredRoots = append([]string{"trigger"}, renderOpts.DeferredRoots...)
+	}
 	rendered, err := grammar.RenderTemplateWithRedactions(config, map[string]any{
 		"context": runContext,
 		"inputs":  config,

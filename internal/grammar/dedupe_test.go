@@ -133,3 +133,19 @@ func TestEvaluateTriggerDedupeKey(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluateTriggerDedupeKeyFailsClosedOnNullParts(t *testing.T) {
+	payload := map[string]any{"data": map[string]any{"orderId": "42", "lineId": nil, "blank": "  "}}
+	for _, expr := range []string{
+		"order:{{trigger.data.orderId}}:{{trigger.data.lineId}}",
+		"{{trigger.data.lineId}}:{{trigger.data.lineId}}",
+		"order:{{trigger.data.orderId}}:{{trigger.data.blank}}",
+	} {
+		if key, ok := EvaluateTriggerDedupeKey(expr, payload, 512); ok {
+			t.Errorf("%s: a null or blank part must fail closed, got %q", expr, key)
+		}
+	}
+	if key, ok := EvaluateTriggerDedupeKey("order:{{trigger.data.orderId}}", payload, 512); !ok || key != "order:42" {
+		t.Fatalf("resolved composite key: %q %v", key, ok)
+	}
+}

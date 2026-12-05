@@ -394,4 +394,105 @@ func TestHistoricalTriggerEventListAndValidationReplayIntegration(t *testing.T) 
 	}
 	savedReplayRunID := savedReplayRes.body["data"].(map[string]any)["runId"].(string)
 	h.waitRun(savedReplayRunID, "succeeded")
+
+	// 5. Replay enters through runstart: saved-only tenants refuse a draft.
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id,org_id,key,value_json,category,description,value_type)
+		VALUES ($1,$2,'runs.requireSavedWorkflow','true','runs','test','boolean')`, h.org+"-saved-only", h.org); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if res := h.call("POST", "/v1/workflows/"+wfID+"/replay-event", map[string]any{
+		"triggerEventId": eventID, "workflow": draftWorkflow,
+	}, ""); res.status != http.StatusForbidden || res.body["error"].(map[string]any)["code"] != "runs_adhoc_disabled" {
+		t.Fatalf("saved-only tenant must refuse a draft replay: %d %+v", res.status, res.body)
+	}
+	if res := h.call("POST", "/v1/workflows/"+wfID+"/replay-event", map[string]any{"triggerEventId": eventID}, ""); res.status != http.StatusOK {
+		t.Fatalf("saved-only tenant still replays the saved version: %d %+v", res.status, res.body)
+	}
+}
+
+func TestWebhookResourceDedupeTakeoverAndPauseIntegration(t *testing.T) {
+	h := newAPIHarness(t)
+	secretstore.ResetForTests()
+	t.Cleanup(secretstore.ResetForTests)
+	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
+		base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	pool := testPool(t)
+	ctx := context.Background()
+
+	ghSecret := "gh-takeover-secret-" + suffix
+	if res := h.call("POST", "/credentials", map[string]any{
+		"name": "gh-takeover-cred", "kind": "github_webhook_secret", "secretValue": ghSecret,
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("create credential: %d %+v", res.status, res.body)
+	}
+	wfID := "wf-gh-takeover-" + suffix
+	if res := h.call("POST", "/v1/workflows/save", map[string]any{
+		"id": wfID, "name": "GitHub PR Takeover", "dslVersion": "1.0",
+		"nodes": []any{
+			map[string]any{
+				"id": "on_github", "type": "webhook_received",
+				"config": map[string]any{
+					"provider":            "github",
+					"webhookCredential":   "gh-takeover-cred",
+					"allowedEvents":       []string{"pull_request"},
+					"dedupeKeyExpr":       "{{trigger.pullRequest.id}}",
+					"dedupeWindowSeconds": 3600,
+				},
+			},
+			map[string]any{"id": "echo", "type": "transform", "config": map[string]any{"mapping": map[string]any{
+				"prId": "{{context.on_github.output.event.pullRequest.id}}",
+			}}},
+		},
+		"edges": []any{map[string]any{"from": "on_github", "to": "echo"}},
+	}, ""); res.status != http.StatusOK {
+		t.Fatalf("save workflow: %d %+v", res.status, res.body)
+	}
+	callbackURL := h.server.URL + "/webhooks/inbound/github/" + wfID + "/on_github"
+	deliver := func(n int, prID int) (int, map[string]any) {
+		t.Helper()
+		body := fmt.Sprintf(`{"action":"synchronize","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":%d,"number":%d,"title":"PR","state":"open"}}`, prID, n)
+		return postRawWebhook(t, callbackURL, body, map[string]string{
+			"X-GitHub-Delivery":   fmt.Sprintf("deliv-%d-%s", n, suffix),
+			"X-GitHub-Event":      "pull_request",
+			"X-Hub-Signature-256": signInboundSHA256(ghSecret, body),
+		})
+	}
+
+	// A failed owner run releases the window: the next delivery takes over.
+	st, first := deliver(1, 9101)
+	if st != http.StatusOK || first["runId"] == nil {
+		t.Fatalf("first delivery: %d %+v", st, first)
+	}
+	run1 := first["runId"].(string)
+	h.waitRun(run1, "succeeded")
+	if st, dup := deliver(2, 9101); st != http.StatusOK || dup["deduplicated"] != true {
+		t.Fatalf("expected dedupe while owner run succeeded, got %d %+v", st, dup)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET status = 'failed' WHERE org_id = $1 AND id = $2`, h.org, run1); err != nil {
+		t.Fatalf("fail owner run: %v", err)
+	}
+	st, takeover := deliver(3, 9101)
+	if st != http.StatusOK || takeover["deduplicated"] == true || takeover["runId"] == nil || takeover["runId"] == run1 {
+		t.Fatalf("expected takeover after failed owner run, got %d %+v", st, takeover)
+	}
+
+	// Paused workflow: the buffered event claims the window, so a second
+	// delivery for the same resource collapses instead of parking twice.
+	if _, err := pool.Exec(ctx, `UPDATE workflows SET status = 'paused_circuit_breaker' WHERE org_id = $1 AND id = $2`, h.org, wfID); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	if st, buffered := deliver(4, 9102); st != http.StatusAccepted || buffered["buffered"] != true {
+		t.Fatalf("expected buffered delivery, got %d %+v", st, buffered)
+	}
+	if st, dup := deliver(5, 9102); st != http.StatusOK || dup["deduplicated"] != true {
+		t.Fatalf("expected paused duplicate to dedupe, got %d %+v", st, dup)
+	}
+	var bufferedCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM trigger_events WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID).Scan(&bufferedCount); err != nil {
+		t.Fatalf("count buffered: %v", err)
+	}
+	if bufferedCount != 1 {
+		t.Fatalf("want 1 buffered event, got %d", bufferedCount)
+	}
 }

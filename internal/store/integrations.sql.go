@@ -72,7 +72,7 @@ const claimTriggerResourceDedupe = `-- name: ClaimTriggerResourceDedupe :one
 INSERT INTO trigger_resource_dedupes (
   org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, claimed_at, expires_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+VALUES ($1, $2, $3, $4, $5, now(), now() + make_interval(secs => $6::int))
 ON CONFLICT (org_id, workflow_id, node_id, resource_key_hash) DO UPDATE
 SET trigger_event_id = EXCLUDED.trigger_event_id,
     run_id = NULL,
@@ -80,6 +80,14 @@ SET trigger_event_id = EXCLUDED.trigger_event_id,
     expires_at = EXCLUDED.expires_at
 WHERE trigger_resource_dedupes.expires_at <= EXCLUDED.claimed_at
    OR trigger_resource_dedupes.trigger_event_id = EXCLUDED.trigger_event_id
+   OR EXISTS (
+     SELECT 1 FROM runs r
+     WHERE r.org_id = trigger_resource_dedupes.org_id
+       AND r.id = COALESCE(trigger_resource_dedupes.run_id, (
+         SELECT te.run_id FROM trigger_events te
+         WHERE te.org_id = trigger_resource_dedupes.org_id
+           AND te.id = trigger_resource_dedupes.trigger_event_id))
+       AND r.status IN ('failed', 'cancelled', 'timed_out'))
 RETURNING trigger_event_id
 `
 
@@ -89,10 +97,12 @@ type ClaimTriggerResourceDedupeParams struct {
 	NodeID          string
 	ResourceKeyHash string
 	TriggerEventID  string
-	ClaimedAt       time.Time
-	ExpiresAt       time.Time
+	WindowSeconds   int32
 }
 
+// A window is taken over when it expired, when the same event retries, or
+// when the run that owns it ended without succeeding, so a failed run never
+// swallows the resource's later events. The database clock decides expiry.
 func (q *Queries) ClaimTriggerResourceDedupe(ctx context.Context, arg ClaimTriggerResourceDedupeParams) (string, error) {
 	row := q.db.QueryRow(ctx, claimTriggerResourceDedupe,
 		arg.OrgID,
@@ -100,8 +110,7 @@ func (q *Queries) ClaimTriggerResourceDedupe(ctx context.Context, arg ClaimTrigg
 		arg.NodeID,
 		arg.ResourceKeyHash,
 		arg.TriggerEventID,
-		arg.ClaimedAt,
-		arg.ExpiresAt,
+		arg.WindowSeconds,
 	)
 	var trigger_event_id string
 	err := row.Scan(&trigger_event_id)
@@ -184,6 +193,30 @@ type DeleteCredentialParams struct {
 
 func (q *Queries) DeleteCredential(ctx context.Context, arg DeleteCredentialParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCredential, arg.OrgID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredTriggerResourceDedupesBatch = `-- name: DeleteExpiredTriggerResourceDedupesBatch :execrows
+DELETE FROM trigger_resource_dedupes WHERE (org_id, workflow_id, node_id, resource_key_hash) IN (
+  SELECT d.org_id, d.workflow_id, d.node_id, d.resource_key_hash FROM trigger_resource_dedupes d
+  WHERE d.org_id = $1::text
+    AND d.expires_at < $2::timestamptz
+  ORDER BY d.expires_at
+  LIMIT $3
+)
+`
+
+type DeleteExpiredTriggerResourceDedupesBatchParams struct {
+	TargetOrg string
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) DeleteExpiredTriggerResourceDedupesBatch(ctx context.Context, arg DeleteExpiredTriggerResourceDedupesBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredTriggerResourceDedupesBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

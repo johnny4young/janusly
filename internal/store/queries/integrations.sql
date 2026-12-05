@@ -51,11 +51,14 @@ SET status = 'skipped', skipped_reason = 'rate_limited'
 WHERE org_id = $1 AND id = $2
   AND status = 'received' AND rate_admitted_at IS NULL;
 
+-- A window is taken over when it expired, when the same event retries, or
+-- when the run that owns it ended without succeeding, so a failed run never
+-- swallows the resource's later events. The database clock decides expiry.
 -- name: ClaimTriggerResourceDedupe :one
 INSERT INTO trigger_resource_dedupes (
   org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, claimed_at, expires_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+VALUES ($1, $2, $3, $4, $5, now(), now() + make_interval(secs => sqlc.arg(window_seconds)::int))
 ON CONFLICT (org_id, workflow_id, node_id, resource_key_hash) DO UPDATE
 SET trigger_event_id = EXCLUDED.trigger_event_id,
     run_id = NULL,
@@ -63,6 +66,14 @@ SET trigger_event_id = EXCLUDED.trigger_event_id,
     expires_at = EXCLUDED.expires_at
 WHERE trigger_resource_dedupes.expires_at <= EXCLUDED.claimed_at
    OR trigger_resource_dedupes.trigger_event_id = EXCLUDED.trigger_event_id
+   OR EXISTS (
+     SELECT 1 FROM runs r
+     WHERE r.org_id = trigger_resource_dedupes.org_id
+       AND r.id = COALESCE(trigger_resource_dedupes.run_id, (
+         SELECT te.run_id FROM trigger_events te
+         WHERE te.org_id = trigger_resource_dedupes.org_id
+           AND te.id = trigger_resource_dedupes.trigger_event_id))
+       AND r.status IN ('failed', 'cancelled', 'timed_out'))
 RETURNING trigger_event_id;
 
 -- name: GetTriggerResourceDedupe :one
@@ -80,6 +91,15 @@ WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
 DELETE FROM trigger_resource_dedupes
 WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
   AND resource_key_hash = $4 AND trigger_event_id = $5 AND run_id IS NULL;
+
+-- name: DeleteExpiredTriggerResourceDedupesBatch :execrows
+DELETE FROM trigger_resource_dedupes WHERE (org_id, workflow_id, node_id, resource_key_hash) IN (
+  SELECT d.org_id, d.workflow_id, d.node_id, d.resource_key_hash FROM trigger_resource_dedupes d
+  WHERE d.org_id = sqlc.arg(target_org)::text
+    AND d.expires_at < sqlc.arg(cutoff)::timestamptz
+  ORDER BY d.expires_at
+  LIMIT sqlc.arg(batch_size)
+);
 
 -- name: ListWorkflowTriggerEvents :many
 SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,

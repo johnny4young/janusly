@@ -207,6 +207,7 @@ func TestTriggerDedupeConfigValidation(t *testing.T) {
 		{name: "expr double dot", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload..id"}},
 		{name: "expr control char", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id\n"}},
 		{name: "expr too deep", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q"}},
+		{name: "expr sensitive key", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{trigger.data.password}}"}},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {

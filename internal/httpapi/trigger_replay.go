@@ -177,7 +177,7 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 	q := store.New(s.pool)
 	if _, err := q.GetWorkflow(ctx, store.GetWorkflowParams{ID: workflowID, OrgID: rc.orgID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return opError(http.StatusNotFound, "trigger_event_not_found", "Trigger event not found", nil)
+			return opError(http.StatusNotFound, "workflow_not_found", "Workflow not found", nil)
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
@@ -250,17 +250,12 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 		workflowVersionID = latest.ID
 	}
 
-	// Start a validation-mode run (write effects suppressed) seeded with the
-	// historical trigger event's projected payload without altering the stored
-	// trigger_events row.
-	runID, err := s.engine.StartRun(ctx, engine.StartInput{
-		OrgID:             rc.orgID,
-		Workflow:          wf,
-		WorkflowVersionID: workflowVersionID,
-		CreatedBy:         rc.userID,
-		StartedBy:         engine.ApprovalActorID(rc.authContext),
-		ServicePrincipal:  servicePrincipal(rc),
-		ReplayMode:        "validation",
+	// A replay is a draft test without stand-ins: it passes every start gate
+	// (pause, ad-hoc policy, readiness) and runs in validation mode, seeded with
+	// the historical event without altering the stored trigger_events row.
+	started, err := (runstart.Service{Engine: s.engine, Pool: s.pool, NewID: s.newID}).Start(ctx, runstart.Request{
+		OrgID: rc.orgID, CreatedBy: rc.userID, ServicePrincipal: servicePrincipal(rc),
+		Workflow: wf, RequestedVersionID: workflowVersionID, DraftTest: &engine.DraftTest{},
 		Input: map[string]any{
 			"triggeredBy":          eventRow.TriggerType,
 			"triggerEventId":       eventRow.ID,
@@ -271,6 +266,7 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 	if err != nil {
 		return runStartFailure(err)
 	}
+	runID := started.RunID
 	s.audit.Write(ctx, s.pool, rc.authContext, "workflow.trigger_event.replayed", audit.Options{
 		TargetType: "trigger_event", TargetID: eventRow.ID,
 		Metadata: map[string]any{
@@ -293,11 +289,11 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 const v1WorkflowSubresourcePattern = "GET /v1/workflows/{id}/{subresource}"
 
 func (s *V1Server) mountTriggerReplayRoutes(mux *http.ServeMux) {
-	triggerEventsGate := routeGate{auth.RoleViewer, "workflows.read"}
+	// Event previews are run input, so they carry the run read gate.
+	triggerEventsGate := baseRouteAuthz["GET /v1/workflows/{id}/trigger-events"]
 	if s.routeAuthz == nil {
 		s.routeAuthz = newRouteAuthz()
 	}
-	s.routeAuthz["GET /v1/workflows/{id}/trigger-events"] = triggerEventsGate
 	authedListV1 := s.auth(func(w http.ResponseWriter, r *http.Request, rc v1Request) {
 		writeVersioned(w, rc.id, s.listWorkflowTriggerEventsCore(r, rc, r.PathValue("id")))
 	})

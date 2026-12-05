@@ -30,6 +30,14 @@ func EvaluateTriggerDedupeKey(expr string, eventPayload map[string]any, maxKeyBy
 
 	var raw any
 	if strings.Contains(expr, "{{") {
+		// Every referenced part must be a non-empty scalar: a null part would
+		// otherwise render as "" and merge unrelated resources into one key.
+		for _, ref := range multiRefPattern.FindAllStringSubmatch(expr, -1) {
+			part, found := GetByPath(scope, strings.TrimSpace(ref[1]))
+			if text, ok := scalarDedupeString(part); !found || !ok || strings.TrimSpace(text) == "" {
+				return "", false
+			}
+		}
 		rendered, err := RenderTemplateWithRedactions(expr, scope, RenderOptions{})
 		if err != nil || len(rendered.UnresolvedPaths) > 0 {
 			return "", false

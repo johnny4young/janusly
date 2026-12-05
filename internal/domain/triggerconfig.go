@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/webhookproviders"
 )
 
@@ -36,6 +37,16 @@ const (
 type TriggerDedupeConfig struct {
 	KeyExpr       string
 	WindowSeconds int
+}
+
+// IsInboundTriggerType reports whether nodeType is an event trigger whose
+// config carries dedupeKeyExpr, evaluated against the inbound event.
+func IsInboundTriggerType(nodeType string) bool {
+	switch nodeType {
+	case "webhook_received", "email_received", "file_dropped", "mcp_server_event", "pagerduty_incident":
+		return true
+	}
+	return false
 }
 
 // ValidateTriggerConfig is the single shape grammar shared by workflow
@@ -447,6 +458,10 @@ func validateDedupePath(nodeType, path string) error {
 		}
 		if dedupeForbiddenPathSegment[strings.ToLower(seg)] {
 			return fmt.Errorf("%s.dedupeKeyExpr cannot reference reserved key %q", nodeType, seg)
+		}
+		// The key's hash is audited, so a low-entropy secret could be recovered.
+		if grammar.IsSensitiveKey(seg) {
+			return fmt.Errorf("%s.dedupeKeyExpr cannot reference sensitive key %q", nodeType, seg)
 		}
 	}
 	return nil

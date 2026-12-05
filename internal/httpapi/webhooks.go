@@ -433,6 +433,23 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 		}}
 	}
 
+	// Dedupe before buffering, so events parked on a paused workflow collapse
+	// the same way live ones do and the backfill starts one run per resource.
+	resourceClaim, dedupeResult := s.claimTriggerResourceDedupe(ctx, q, in, nodeID, nodeConfig, eventPayload, triggerEventID)
+	if dedupeResult.status != 0 || dedupeResult.data != nil {
+		return dedupeResult
+	}
+	// Writes that settle the claim outlive a disconnected client.
+	settleCtx := context.WithoutCancel(ctx)
+	releaseClaim := func() {
+		if resourceClaim != nil {
+			_ = q.ReleaseTriggerResourceDedupe(settleCtx, store.ReleaseTriggerResourceDedupeParams{
+				OrgID: in.orgID, WorkflowID: in.workflowID, NodeID: nodeID,
+				ResourceKeyHash: resourceClaim.keyHash, TriggerEventID: triggerEventID,
+			})
+		}
+	}
+
 	// Buffer-on-pause: an inbound event is data the upstream system already
 	// committed and will not re-send — a paused workflow parks it as
 	// `buffered` (202: accepted, run deferred) instead of dropping it.
@@ -441,6 +458,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 			OrgID: in.orgID, ID: triggerEventID, Status: "buffered",
 			SkippedReason: pgtype.Text{String: ownerState.Status, Valid: true},
 		}); err != nil {
+			releaseClaim()
 			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 		}
 		s.audit.Write(ctx, s.pool, in.authContext, "trigger.event.buffered", audit.Options{
@@ -456,17 +474,13 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 	}
 
 	if valid := workflowvalidation.Validate(wf); !valid.Valid {
+		releaseClaim()
 		_, _ = q.MarkTriggerEventOutcome(ctx, store.MarkTriggerEventOutcomeParams{
 			OrgID: in.orgID, ID: triggerEventID, Status: "failed",
 			SkippedReason: pgtype.Text{String: "workflow_parse_failed", Valid: true},
 		})
 		return opError(http.StatusUnprocessableEntity, "trigger_invalid_payload",
 			"Resolved workflow failed schema validation", nil)
-	}
-
-	resourceClaim, dedupeResult := s.claimTriggerResourceDedupe(ctx, q, in, nodeID, nodeConfig, eventPayload, triggerEventID)
-	if dedupeResult.status != 0 || dedupeResult.data != nil {
-		return dedupeResult
 	}
 
 	ingestStart := engine.StartInput{
@@ -490,7 +504,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 				return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 			}
 			if resourceClaim != nil && claimed.RunID.Valid {
-				_ = q.SetTriggerResourceDedupeRunID(ctx, store.SetTriggerResourceDedupeRunIDParams{
+				_ = q.SetTriggerResourceDedupeRunID(settleCtx, store.SetTriggerResourceDedupeRunIDParams{
 					OrgID: in.orgID, WorkflowID: in.workflowID, NodeID: nodeID,
 					ResourceKeyHash: resourceClaim.keyHash, RunID: claimed.RunID, TriggerEventID: triggerEventID,
 				})
@@ -500,17 +514,12 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 				"triggerEventId": claimed.ID, "runId": textOrNull(claimed.RunID),
 			})
 		}
-		if resourceClaim != nil {
-			_ = q.ReleaseTriggerResourceDedupe(ctx, store.ReleaseTriggerResourceDedupeParams{
-				OrgID: in.orgID, WorkflowID: in.workflowID, NodeID: nodeID,
-				ResourceKeyHash: resourceClaim.keyHash, TriggerEventID: triggerEventID,
-			})
-		}
+		releaseClaim()
 		// The event row stays `received` so the relay's retry converges.
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	if resourceClaim != nil {
-		_ = q.SetTriggerResourceDedupeRunID(ctx, store.SetTriggerResourceDedupeRunIDParams{
+		_ = q.SetTriggerResourceDedupeRunID(settleCtx, store.SetTriggerResourceDedupeRunIDParams{
 			OrgID: in.orgID, WorkflowID: in.workflowID, NodeID: nodeID,
 			ResourceKeyHash: resourceClaim.keyHash, RunID: pgtype.Text{String: runID, Valid: true}, TriggerEventID: triggerEventID,
 		})
@@ -556,12 +565,10 @@ func (s *V1Server) claimTriggerResourceDedupe(
 		return nil, opResult{}
 	}
 	keyHash := resourceDedupeHash(in.orgID, in.workflowID, nodeID, resolvedKey)
-	now := time.Now().UTC()
-	expiresAt := now.Add(time.Duration(dedupeCfg.WindowSeconds) * time.Second)
 	claimParams := store.ClaimTriggerResourceDedupeParams{
 		OrgID: in.orgID, WorkflowID: in.workflowID, NodeID: nodeID,
 		ResourceKeyHash: keyHash, TriggerEventID: triggerEventID,
-		ClaimedAt: now, ExpiresAt: expiresAt,
+		WindowSeconds: int32(dedupeCfg.WindowSeconds),
 	}
 	_, claimErr := q.ClaimTriggerResourceDedupe(ctx, claimParams)
 	if claimErr == nil {
