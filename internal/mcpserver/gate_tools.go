@@ -687,6 +687,16 @@ func (d Deps) requestPublication(ctx context.Context, draft store.WorkflowDraft,
 		TargetType: "workflow", TargetID: draft.WorkflowID,
 		Metadata: map[string]any{"publishRequestId": request.ID, "draftId": draft.ID, "reasons": reasons},
 	})
+	if d.Engine != nil {
+		d.Engine.DispatchAlert(ctx, d.OrgID, "publish_request.created", map[string]any{
+			"dedupeKey":        "publish_request:" + request.ID,
+			"publishRequestId": request.ID,
+			"workflowId":       draft.WorkflowID,
+			"draftId":          draft.ID,
+			"reasons":          reasons,
+			"expiresAt":        request.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+	}
 	view := map[string]any{
 		"status": "approval_required", "workflowId": draft.WorkflowID, "publishRequestId": request.ID,
 		"reasons": reasons, "message": publishWaitMessage(reasons), "expiresAt": request.ExpiresAt.UTC().Format(time.RFC3339),

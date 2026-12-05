@@ -102,3 +102,118 @@ func TestWebhookReceivedSignedProviderValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestTriggerDedupeConfigValidation(t *testing.T) {
+	valid := []struct {
+		name       string
+		nodeType   string
+		config     map[string]any
+		wantExpr   string
+		wantWindow int
+	}{
+		{
+			name:     "absent dedupe config",
+			nodeType: "webhook_received",
+			config:   map[string]any{"provider": "github", "webhookCredential": "gh"},
+		},
+		{
+			name:       "template expr with default window",
+			nodeType:   "webhook_received",
+			config:     map[string]any{"provider": "github", "webhookCredential": "gh", "dedupeKeyExpr": "{{trigger.pullRequest.id}}"},
+			wantExpr:   "{{trigger.pullRequest.id}}",
+			wantWindow: TriggerDefaultDedupeWindowSec,
+		},
+		{
+			name:       "dotted path with custom window",
+			nodeType:   "webhook_received",
+			config:     map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.incident.id", "dedupeWindowSeconds": 120},
+			wantExpr:   "payload.incident.id",
+			wantWindow: 120,
+		},
+		{
+			name:       "composite template with max window",
+			nodeType:   "webhook_received",
+			config:     map[string]any{"provider": "github", "webhookCredential": "gh", "dedupeKeyExpr": "pr:{{trigger.repository.fullName}}#{{trigger.pullRequest.number}}", "dedupeWindowSeconds": float64(TriggerMaxDedupeWindowSec)},
+			wantExpr:   "pr:{{trigger.repository.fullName}}#{{trigger.pullRequest.number}}",
+			wantWindow: TriggerMaxDedupeWindowSec,
+		},
+		{
+			name:       "min window on pagerduty trigger",
+			nodeType:   "pagerduty_incident",
+			config:     map[string]any{"webhookCredential": "pd", "dedupeKeyExpr": "incidentId", "dedupeWindowSeconds": 1},
+			wantExpr:   "incidentId",
+			wantWindow: 1,
+		},
+		{
+			name:       "email trigger with dedupeKeyExpr",
+			nodeType:   "email_received",
+			config:     map[string]any{"aliasKey": "support", "dedupeKeyExpr": "{{trigger.subject}}"},
+			wantExpr:   "{{trigger.subject}}",
+			wantWindow: TriggerDefaultDedupeWindowSec,
+		},
+		{
+			name:       "file trigger with dedupeKeyExpr",
+			nodeType:   "file_dropped",
+			config:     map[string]any{"bucket": "in", "dedupeKeyExpr": "key", "dedupeWindowSeconds": 60},
+			wantExpr:   "key",
+			wantWindow: 60,
+		},
+		{
+			name:       "mcp trigger with dedupeKeyExpr",
+			nodeType:   "mcp_server_event",
+			config:     map[string]any{"connectionAlias": "crm", "resourceUri": "mcp://crm/a", "dedupeKeyExpr": "payload.entityId"},
+			wantExpr:   "payload.entityId",
+			wantWindow: TriggerDefaultDedupeWindowSec,
+		},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateTriggerConfig(tc.nodeType, tc.config); err != nil {
+				t.Fatalf("expected valid config, got %v", err)
+			}
+			got, err := ResolveTriggerDedupeConfig(tc.nodeType, tc.config)
+			if err != nil {
+				t.Fatalf("resolve failed: %v", err)
+			}
+			if got.KeyExpr != tc.wantExpr || got.WindowSeconds != tc.wantWindow {
+				t.Fatalf("got %+v, want expr=%q window=%d", got, tc.wantExpr, tc.wantWindow)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name     string
+		nodeType string
+		config   map[string]any
+	}{
+		{name: "window without expr", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeWindowSeconds": 60}},
+		{name: "window zero", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id", "dedupeWindowSeconds": 0}},
+		{name: "window negative", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id", "dedupeWindowSeconds": -10}},
+		{name: "window above max", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id", "dedupeWindowSeconds": TriggerMaxDedupeWindowSec + 1}},
+		{name: "window fractional", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id", "dedupeWindowSeconds": 10.5}},
+		{name: "window string", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id", "dedupeWindowSeconds": "60"}},
+		{name: "expr non string", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": 123}},
+		{name: "expr empty", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": ""}},
+		{name: "expr whitespace", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": " payload.id "}},
+		{name: "expr secret ref", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{secret.API_KEY}}"}},
+		{name: "expr plain secret path", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "secret.API_KEY"}},
+		{name: "expr env ref", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{env.HOME}}"}},
+		{name: "expr prototype key", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.__proto__.x"}},
+		{name: "expr constructor key", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{trigger.constructor}}"}},
+		{name: "expr unbalanced open", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{trigger.id"}},
+		{name: "expr unbalanced close", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "trigger.id}}"}},
+		{name: "expr nested braces", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{trigger.{{id}}}}"}},
+		{name: "expr empty braces", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{}}"}},
+		{name: "expr double dot", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload..id"}},
+		{name: "expr control char", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "payload.id\n"}},
+		{name: "expr too deep", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q"}},
+		{name: "expr sensitive key", nodeType: "webhook_received", config: map[string]any{"endpointKey": "orders", "dedupeKeyExpr": "{{trigger.data.password}}"}},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateTriggerConfig(tc.nodeType, tc.config); err == nil {
+				t.Fatalf("expected invalid config %+v to fail", tc.config)
+			}
+		})
+	}
+}

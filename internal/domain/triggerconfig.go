@@ -5,19 +5,49 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/webhookproviders"
 )
 
 var (
-	webhookEndpointKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	webhookEventTypePattern   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	emailAliasKeyPattern      = regexp.MustCompile(`^[a-zA-Z0-9._+-]+$`)
+	webhookEndpointKeyPattern  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	webhookEventTypePattern    = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	emailAliasKeyPattern       = regexp.MustCompile(`^[a-zA-Z0-9._+-]+$`)
+	dedupePathSegmentPattern   = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	dedupeForbiddenPathSegment = map[string]bool{
+		"__proto__":   true,
+		"constructor": true,
+		"prototype":   true,
+	}
 )
 
 const (
-	TriggerDefaultRateLimitPerMin = 60
-	TriggerRateLimitMaxPerMin     = 10_000
+	TriggerDefaultRateLimitPerMin    = 60
+	TriggerRateLimitMaxPerMin        = 10_000
+	TriggerDefaultDedupeWindowSec    = 3600
+	TriggerMinDedupeWindowSec        = 1
+	TriggerMaxDedupeWindowSec        = 2_592_000
+	TriggerDedupeKeyExprMaxLen       = 256
+	TriggerDedupePathMaxSegments     = 16
+	TriggerDedupeResolvedKeyMaxBytes = 512
 )
+
+// TriggerDedupeConfig is the validated resource-scoped deduplication policy
+// declared on a trigger node. An empty KeyExpr disables resource deduplication.
+type TriggerDedupeConfig struct {
+	KeyExpr       string
+	WindowSeconds int
+}
+
+// IsInboundTriggerType reports whether nodeType is an event trigger whose
+// config carries dedupeKeyExpr, evaluated against the inbound event.
+func IsInboundTriggerType(nodeType string) bool {
+	switch nodeType {
+	case "webhook_received", "email_received", "file_dropped", "mcp_server_event", "pagerduty_incident":
+		return true
+	}
+	return false
+}
 
 // ValidateTriggerConfig is the single shape grammar shared by workflow
 // validation, inbound trigger lookup and the trigger executors.
@@ -70,7 +100,7 @@ func ValidateWebhookReceivedConfig(config map[string]any) error {
 				return fmt.Errorf("webhook_received.allowedEvents requires a signed provider")
 			}
 		}
-		return validateTriggerRateLimit("webhook_received", config)
+		return validateTriggerCommon("webhook_received", config)
 	}
 	if key != "" {
 		return fmt.Errorf("webhook_received.endpointKey cannot be combined with a signed provider")
@@ -86,7 +116,7 @@ func ValidateWebhookReceivedConfig(config map[string]any) error {
 	if _, err := ResolveWebhookAllowedEvents(config); err != nil {
 		return err
 	}
-	return validateTriggerRateLimit("webhook_received", config)
+	return validateTriggerCommon("webhook_received", config)
 }
 
 // ResolveWebhookProvider returns the optional signed inbound provider name
@@ -225,7 +255,7 @@ func ValidateEmailReceivedConfig(config map[string]any) error {
 			seen[key] = true
 		}
 	}
-	return validateTriggerRateLimit("email_received", config)
+	return validateTriggerCommon("email_received", config)
 }
 
 func ValidatePagerDutyIncidentConfig(config map[string]any) error {
@@ -237,7 +267,7 @@ func ValidatePagerDutyIncidentConfig(config map[string]any) error {
 	if credential != raw {
 		return fmt.Errorf("pagerduty_incident.webhookCredential must not have leading or trailing whitespace")
 	}
-	return validateTriggerRateLimit("pagerduty_incident", config)
+	return validateTriggerCommon("pagerduty_incident", config)
 }
 
 func ValidateFileDroppedConfig(config map[string]any) error {
@@ -275,7 +305,7 @@ func ValidateFileDroppedConfig(config map[string]any) error {
 			seen[key] = true
 		}
 	}
-	return validateTriggerRateLimit("file_dropped", config)
+	return validateTriggerCommon("file_dropped", config)
 }
 
 func ValidateMcpServerEventConfig(config map[string]any) error {
@@ -314,7 +344,127 @@ func ValidateMcpServerEventConfig(config map[string]any) error {
 			seen[eventType] = true
 		}
 	}
-	return validateTriggerRateLimit("mcp_server_event", config)
+	return validateTriggerCommon("mcp_server_event", config)
+}
+
+func validateTriggerCommon(nodeType string, config map[string]any) error {
+	if err := validateTriggerRateLimit(nodeType, config); err != nil {
+		return err
+	}
+	_, err := ResolveTriggerDedupeConfig(nodeType, config)
+	return err
+}
+
+// ResolveTriggerDedupeConfig validates and resolves optional resource-scoped
+// deduplication settings on any trigger node.
+func ResolveTriggerDedupeConfig(nodeType string, config map[string]any) (TriggerDedupeConfig, error) {
+	rawExpr, exprPresent := config["dedupeKeyExpr"]
+	rawWindow, windowPresent := config["dedupeWindowSeconds"]
+
+	expr := ""
+	if exprPresent && rawExpr != nil {
+		s, ok := rawExpr.(string)
+		if !ok {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeKeyExpr must be a string", nodeType)
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeKeyExpr must be a non-empty string", nodeType)
+		}
+		if s != trimmed {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeKeyExpr must not have leading or trailing whitespace", nodeType)
+		}
+		if len(s) > TriggerDedupeKeyExprMaxLen {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeKeyExpr must be at most %d characters", nodeType, TriggerDedupeKeyExprMaxLen)
+		}
+		if err := validateDedupeKeyExpr(nodeType, s); err != nil {
+			return TriggerDedupeConfig{}, err
+		}
+		expr = s
+	}
+
+	if windowPresent && rawWindow != nil {
+		if expr == "" {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeWindowSeconds requires dedupeKeyExpr", nodeType)
+		}
+		if !boundedWholeNumber(rawWindow, TriggerMinDedupeWindowSec, TriggerMaxDedupeWindowSec) {
+			return TriggerDedupeConfig{}, fmt.Errorf("%s.dedupeWindowSeconds must be an integer between %d and %d",
+				nodeType, TriggerMinDedupeWindowSec, TriggerMaxDedupeWindowSec)
+		}
+		value, _ := validationFiniteNumber(rawWindow)
+		return TriggerDedupeConfig{KeyExpr: expr, WindowSeconds: int(value)}, nil
+	}
+	if expr == "" {
+		return TriggerDedupeConfig{}, nil
+	}
+	return TriggerDedupeConfig{KeyExpr: expr, WindowSeconds: TriggerDefaultDedupeWindowSec}, nil
+}
+
+func validateDedupeKeyExpr(nodeType, expr string) error {
+	for i := 0; i < len(expr); i++ {
+		if expr[i] < 0x20 || expr[i] == 0x7f {
+			return fmt.Errorf("%s.dedupeKeyExpr must not contain control characters", nodeType)
+		}
+	}
+	if !strings.Contains(expr, "{{") && !strings.Contains(expr, "}}") {
+		return validateDedupePath(nodeType, expr)
+	}
+	rest := expr
+	refCount := 0
+	for len(rest) > 0 {
+		openIdx := strings.Index(rest, "{{")
+		closeIdx := strings.Index(rest, "}}")
+		if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
+			return fmt.Errorf("%s.dedupeKeyExpr has unbalanced template braces", nodeType)
+		}
+		if openIdx < 0 {
+			break
+		}
+		afterOpen := rest[openIdx+2:]
+		inner, afterClose, found := strings.Cut(afterOpen, "}}")
+		if !found {
+			return fmt.Errorf("%s.dedupeKeyExpr has unbalanced template braces", nodeType)
+		}
+		if strings.Contains(inner, "{{") {
+			return fmt.Errorf("%s.dedupeKeyExpr has unbalanced template braces", nodeType)
+		}
+		if err := validateDedupePath(nodeType, strings.TrimSpace(inner)); err != nil {
+			return err
+		}
+		refCount++
+		rest = afterClose
+	}
+	if refCount == 0 {
+		return fmt.Errorf("%s.dedupeKeyExpr must contain a valid template or dotted path", nodeType)
+	}
+	return nil
+}
+
+func validateDedupePath(nodeType, path string) error {
+	if path == "" {
+		return fmt.Errorf("%s.dedupeKeyExpr contains an empty path reference", nodeType)
+	}
+	segments := strings.Split(path, ".")
+	if len(segments) > TriggerDedupePathMaxSegments {
+		return fmt.Errorf("%s.dedupeKeyExpr path exceeds maximum depth of %d", nodeType, TriggerDedupePathMaxSegments)
+	}
+	root := strings.ToLower(segments[0])
+	if root == "secret" || root == "env" {
+		return fmt.Errorf("%s.dedupeKeyExpr cannot reference secret or env values", nodeType)
+	}
+	for _, seg := range segments {
+		if seg == "" || !dedupePathSegmentPattern.MatchString(seg) {
+			return fmt.Errorf("%s.dedupeKeyExpr contains invalid path segment %q", nodeType, seg)
+		}
+		if dedupeForbiddenPathSegment[strings.ToLower(seg)] {
+			return fmt.Errorf("%s.dedupeKeyExpr cannot reference reserved key %q", nodeType, seg)
+		}
+		// The key's hash is audited, so a low-entropy secret could be recovered.
+		if grammar.IsSensitiveKey(seg) {
+			return fmt.Errorf("%s.dedupeKeyExpr cannot reference sensitive key %q", nodeType, seg)
+		}
+	}
+	return nil
 }
 
 func validateTriggerRateLimit(nodeType string, config map[string]any) error {

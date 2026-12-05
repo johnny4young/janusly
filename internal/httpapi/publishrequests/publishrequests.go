@@ -256,8 +256,30 @@ func (s *service) decide(r *http.Request, rc httpkit.Request, approve bool) http
 		return httpkit.Error(http.StatusBadRequest, "invalid_reason", "reason must be at most 500 characters of text",
 			map[string]any{"max": maxReasonLength})
 	}
-	ctx := r.Context()
-	id := r.PathValue("id")
+	return s.decideByID(r.Context(), rc, r.PathValue("id"), approve, reason, nil)
+}
+
+// DecideByActor approves or rejects a pending publish request for an already
+// authorized person (used by signed Slack interactions as well as HTTP routes).
+func DecideByActor(
+	ctx context.Context,
+	deps Deps,
+	actorAuth *auth.Context,
+	orgID, userID, requestID string,
+	approve bool,
+	reason string,
+	extraAudit map[string]any,
+) httpkit.Result {
+	s := &service{
+		audit: deps.Audit,
+		pool:  deps.Pool,
+		gate:  publishgate.Gate{Engine: deps.Engine, Pool: deps.Pool, NewID: uuid.NewString},
+	}
+	rc := httpkit.Request{OrgID: orgID, UserID: userID, Auth: actorAuth}
+	return s.decideByID(ctx, rc, requestID, approve, strings.TrimSpace(reason), extraAudit)
+}
+
+func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string, approve bool, reason string, extraAudit map[string]any) httpkit.Result {
 	q := store.New(s.pool)
 	found, err := q.GetPublishRequest(ctx, store.GetPublishRequestParams{OrgID: rc.OrgID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -303,7 +325,7 @@ func (s *service) decide(r *http.Request, rc httpkit.Request, approve bool) http
 		}
 	}
 	if !approve {
-		return s.settle(ctx, rc, request, "rejected", pgtype.Text{}, reason, nil)
+		return s.settle(ctx, rc, request, "rejected", pgtype.Text{}, reason, extraAudit)
 	}
 	draft, err := q.GetWorkflowDraft(ctx, store.GetWorkflowDraftParams{OrgID: rc.OrgID, ID: request.DraftID})
 	if err != nil {
@@ -336,8 +358,9 @@ func (s *service) decide(r *http.Request, rc httpkit.Request, approve bool) http
 	case err != nil:
 		return internalError()
 	}
-	return s.settle(ctx, rc, request, "published", pgtype.Text{String: saved.VersionID, Valid: true}, reason,
-		map[string]any{"versionId": saved.VersionID, "version": saved.Version})
+	extra := map[string]any{"versionId": saved.VersionID, "version": saved.Version}
+	maps.Copy(extra, extraAudit)
+	return s.settle(ctx, rc, request, "published", pgtype.Text{String: saved.VersionID, Valid: true}, reason, extra)
 }
 
 func (s *service) settle(ctx context.Context, rc httpkit.Request, request store.PublishRequest, status string, version pgtype.Text, reason string, extra map[string]any) httpkit.Result {

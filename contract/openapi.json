@@ -6554,6 +6554,33 @@
           {
             "additionalProperties": false,
             "properties": {
+              "deduplicated": {
+                "const": true
+              },
+              "existingRunId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ok": {
+                "const": true
+              },
+              "triggerEventId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "deduplicated",
+              "triggerEventId",
+              "existingRunId"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "buffered": {
                 "const": true
               },
@@ -16070,6 +16097,92 @@
         "summary": "Pause a workflow without touching its versions, schedules or rollout"
       }
     },
+    "/workflows/{id}/replay-event": {
+      "post": {
+        "operationId": "post_v1_workflows_id_replay-event",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "triggerEventId": {
+                    "type": "string"
+                  },
+                  "workflow": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/WorkflowDoc"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "triggerEventId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "replayMode": {
+                              "const": "validation"
+                            },
+                            "runId": {
+                              "type": "string"
+                            },
+                            "sourceTriggerEventId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "replayMode",
+                            "sourceTriggerEventId"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Replay a historical trigger event in draft validation mode"
+      }
+    },
     "/workflows/{id}/resume": {
       "post": {
         "operationId": "post_v1_workflows_id_resume",
@@ -16140,6 +16253,123 @@
           }
         },
         "summary": "Resume a manually paused or circuit-breaker-paused workflow"
+      }
+    },
+    "/workflows/{id}/trigger-events": {
+      "get": {
+        "operationId": "get_v1_workflows_id_trigger-events",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "events": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "createdAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "eventType": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "nodeId": {
+                                    "type": "string"
+                                  },
+                                  "payloadPreview": {
+                                    "type": "string"
+                                  },
+                                  "provider": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "runId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "skippedReason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "status": {
+                                    "type": "string"
+                                  },
+                                  "triggerType": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "nodeId",
+                                  "triggerType",
+                                  "provider",
+                                  "eventType",
+                                  "status",
+                                  "runId",
+                                  "skippedReason",
+                                  "payloadPreview",
+                                  "createdAt"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 100,
+                              "type": "array"
+                            },
+                            "workflowId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "workflowId",
+                            "events"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "List bounded recent trigger events for a workflow"
       }
     },
     "/workflows/{workflowId}/rollout": {

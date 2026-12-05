@@ -51,6 +51,70 @@ SET status = 'skipped', skipped_reason = 'rate_limited'
 WHERE org_id = $1 AND id = $2
   AND status = 'received' AND rate_admitted_at IS NULL;
 
+-- A window is taken over when it expired, when the same event retries, or
+-- when the run that owns it ended without succeeding, so a failed run never
+-- swallows the resource's later events. The database clock decides expiry.
+-- name: ClaimTriggerResourceDedupe :one
+INSERT INTO trigger_resource_dedupes (
+  org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, claimed_at, expires_at
+)
+VALUES ($1, $2, $3, $4, $5, now(), now() + make_interval(secs => sqlc.arg(window_seconds)::int))
+ON CONFLICT (org_id, workflow_id, node_id, resource_key_hash) DO UPDATE
+SET trigger_event_id = EXCLUDED.trigger_event_id,
+    run_id = NULL,
+    claimed_at = EXCLUDED.claimed_at,
+    expires_at = EXCLUDED.expires_at
+WHERE trigger_resource_dedupes.expires_at <= EXCLUDED.claimed_at
+   OR trigger_resource_dedupes.trigger_event_id = EXCLUDED.trigger_event_id
+   OR EXISTS (
+     SELECT 1 FROM runs r
+     WHERE r.org_id = trigger_resource_dedupes.org_id
+       AND r.id = COALESCE(trigger_resource_dedupes.run_id, (
+         SELECT te.run_id FROM trigger_events te
+         WHERE te.org_id = trigger_resource_dedupes.org_id
+           AND te.id = trigger_resource_dedupes.trigger_event_id))
+       AND r.status IN ('failed', 'cancelled', 'timed_out'))
+RETURNING trigger_event_id;
+
+-- name: GetTriggerResourceDedupe :one
+SELECT org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, run_id, claimed_at, expires_at
+FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3 AND resource_key_hash = $4;
+
+-- name: SetTriggerResourceDedupeRunID :exec
+UPDATE trigger_resource_dedupes
+SET run_id = $5
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $6;
+
+-- name: ReleaseTriggerResourceDedupe :exec
+DELETE FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $5 AND run_id IS NULL;
+
+-- name: DeleteExpiredTriggerResourceDedupesBatch :execrows
+DELETE FROM trigger_resource_dedupes WHERE (org_id, workflow_id, node_id, resource_key_hash) IN (
+  SELECT d.org_id, d.workflow_id, d.node_id, d.resource_key_hash FROM trigger_resource_dedupes d
+  WHERE d.org_id = sqlc.arg(target_org)::text
+    AND d.expires_at < sqlc.arg(cutoff)::timestamptz
+  ORDER BY d.expires_at
+  LIMIT sqlc.arg(batch_size)
+);
+
+-- name: ListWorkflowTriggerEvents :many
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT $3;
+
+-- name: GetWorkflowTriggerEvent :one
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2 AND id = $3;
+
 -- name: GetMcpConnectionByAlias :one
 SELECT * FROM mcp_connections WHERE org_id = $1 AND alias = $2;
 
@@ -253,6 +317,12 @@ WHERE org_id = $1 AND connection_id = $2 AND created_at < $3;
 INSERT INTO slack_interaction_receipts (id, org_id, connection_id)
 VALUES ($1, $2, $3)
 ON CONFLICT (id) DO NOTHING;
+
+-- name: HasSlackInteractionReceipt :one
+SELECT EXISTS (
+  SELECT 1 FROM slack_interaction_receipts
+  WHERE id = $1 AND org_id = $2 AND connection_id = $3
+);
 
 -- name: InsertUpstreamHealthSource :one
 INSERT INTO upstream_health_sources (id, org_id, name, kind, url,

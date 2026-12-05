@@ -68,6 +68,55 @@ func (q *Queries) ClaimDueUpstreamHealthSources(ctx context.Context, rowLimit in
 	return items, nil
 }
 
+const claimTriggerResourceDedupe = `-- name: ClaimTriggerResourceDedupe :one
+INSERT INTO trigger_resource_dedupes (
+  org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, claimed_at, expires_at
+)
+VALUES ($1, $2, $3, $4, $5, now(), now() + make_interval(secs => $6::int))
+ON CONFLICT (org_id, workflow_id, node_id, resource_key_hash) DO UPDATE
+SET trigger_event_id = EXCLUDED.trigger_event_id,
+    run_id = NULL,
+    claimed_at = EXCLUDED.claimed_at,
+    expires_at = EXCLUDED.expires_at
+WHERE trigger_resource_dedupes.expires_at <= EXCLUDED.claimed_at
+   OR trigger_resource_dedupes.trigger_event_id = EXCLUDED.trigger_event_id
+   OR EXISTS (
+     SELECT 1 FROM runs r
+     WHERE r.org_id = trigger_resource_dedupes.org_id
+       AND r.id = COALESCE(trigger_resource_dedupes.run_id, (
+         SELECT te.run_id FROM trigger_events te
+         WHERE te.org_id = trigger_resource_dedupes.org_id
+           AND te.id = trigger_resource_dedupes.trigger_event_id))
+       AND r.status IN ('failed', 'cancelled', 'timed_out'))
+RETURNING trigger_event_id
+`
+
+type ClaimTriggerResourceDedupeParams struct {
+	OrgID           string
+	WorkflowID      string
+	NodeID          string
+	ResourceKeyHash string
+	TriggerEventID  string
+	WindowSeconds   int32
+}
+
+// A window is taken over when it expired, when the same event retries, or
+// when the run that owns it ended without succeeding, so a failed run never
+// swallows the resource's later events. The database clock decides expiry.
+func (q *Queries) ClaimTriggerResourceDedupe(ctx context.Context, arg ClaimTriggerResourceDedupeParams) (string, error) {
+	row := q.db.QueryRow(ctx, claimTriggerResourceDedupe,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.NodeID,
+		arg.ResourceKeyHash,
+		arg.TriggerEventID,
+		arg.WindowSeconds,
+	)
+	var trigger_event_id string
+	err := row.Scan(&trigger_event_id)
+	return trigger_event_id, err
+}
+
 const countBufferedTriggerEvents = `-- name: CountBufferedTriggerEvents :one
 SELECT count(*) FROM trigger_events te
 WHERE te.org_id = $1 AND te.workflow_id = $2 AND te.status = 'buffered'
@@ -144,6 +193,30 @@ type DeleteCredentialParams struct {
 
 func (q *Queries) DeleteCredential(ctx context.Context, arg DeleteCredentialParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCredential, arg.OrgID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredTriggerResourceDedupesBatch = `-- name: DeleteExpiredTriggerResourceDedupesBatch :execrows
+DELETE FROM trigger_resource_dedupes WHERE (org_id, workflow_id, node_id, resource_key_hash) IN (
+  SELECT d.org_id, d.workflow_id, d.node_id, d.resource_key_hash FROM trigger_resource_dedupes d
+  WHERE d.org_id = $1::text
+    AND d.expires_at < $2::timestamptz
+  ORDER BY d.expires_at
+  LIMIT $3
+)
+`
+
+type DeleteExpiredTriggerResourceDedupesBatchParams struct {
+	TargetOrg string
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) DeleteExpiredTriggerResourceDedupesBatch(ctx context.Context, arg DeleteExpiredTriggerResourceDedupesBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredTriggerResourceDedupesBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -603,6 +676,40 @@ func (q *Queries) GetTriggerEventRateAdmissionForUpdate(ctx context.Context, arg
 	return i, err
 }
 
+const getTriggerResourceDedupe = `-- name: GetTriggerResourceDedupe :one
+SELECT org_id, workflow_id, node_id, resource_key_hash, trigger_event_id, run_id, claimed_at, expires_at
+FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3 AND resource_key_hash = $4
+`
+
+type GetTriggerResourceDedupeParams struct {
+	OrgID           string
+	WorkflowID      string
+	NodeID          string
+	ResourceKeyHash string
+}
+
+func (q *Queries) GetTriggerResourceDedupe(ctx context.Context, arg GetTriggerResourceDedupeParams) (TriggerResourceDedupe, error) {
+	row := q.db.QueryRow(ctx, getTriggerResourceDedupe,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.NodeID,
+		arg.ResourceKeyHash,
+	)
+	var i TriggerResourceDedupe
+	err := row.Scan(
+		&i.OrgID,
+		&i.WorkflowID,
+		&i.NodeID,
+		&i.ResourceKeyHash,
+		&i.TriggerEventID,
+		&i.RunID,
+		&i.ClaimedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getUpstreamHealthSource = `-- name: GetUpstreamHealthSource :one
 SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2
@@ -634,6 +741,72 @@ func (q *Queries) GetUpstreamHealthSource(ctx context.Context, arg GetUpstreamHe
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getWorkflowTriggerEvent = `-- name: GetWorkflowTriggerEvent :one
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2 AND id = $3
+`
+
+type GetWorkflowTriggerEventParams struct {
+	OrgID      string
+	WorkflowID pgtype.Text
+	ID         string
+}
+
+type GetWorkflowTriggerEventRow struct {
+	ID                string
+	OrgID             string
+	TriggerType       string
+	WorkflowID        pgtype.Text
+	WorkflowVersionID string
+	NodeID            string
+	Status            string
+	RunID             pgtype.Text
+	PayloadJson       json.RawMessage
+	SkippedReason     pgtype.Text
+	CreatedAt         *time.Time
+}
+
+func (q *Queries) GetWorkflowTriggerEvent(ctx context.Context, arg GetWorkflowTriggerEventParams) (GetWorkflowTriggerEventRow, error) {
+	row := q.db.QueryRow(ctx, getWorkflowTriggerEvent, arg.OrgID, arg.WorkflowID, arg.ID)
+	var i GetWorkflowTriggerEventRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.TriggerType,
+		&i.WorkflowID,
+		&i.WorkflowVersionID,
+		&i.NodeID,
+		&i.Status,
+		&i.RunID,
+		&i.PayloadJson,
+		&i.SkippedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const hasSlackInteractionReceipt = `-- name: HasSlackInteractionReceipt :one
+SELECT EXISTS (
+  SELECT 1 FROM slack_interaction_receipts
+  WHERE id = $1 AND org_id = $2 AND connection_id = $3
+)
+`
+
+type HasSlackInteractionReceiptParams struct {
+	ID           string
+	OrgID        string
+	ConnectionID string
+}
+
+func (q *Queries) HasSlackInteractionReceipt(ctx context.Context, arg HasSlackInteractionReceiptParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSlackInteractionReceipt, arg.ID, arg.OrgID, arg.ConnectionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertCredential = `-- name: InsertCredential :exec
@@ -1362,6 +1535,67 @@ func (q *Queries) ListUpstreamHealthSources(ctx context.Context, orgID string) (
 	return items, nil
 }
 
+const listWorkflowTriggerEvents = `-- name: ListWorkflowTriggerEvents :many
+SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
+       status, run_id, payload_json, skipped_reason, created_at
+FROM trigger_events
+WHERE org_id = $1 AND workflow_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT $3
+`
+
+type ListWorkflowTriggerEventsParams struct {
+	OrgID      string
+	WorkflowID pgtype.Text
+	Limit      int32
+}
+
+type ListWorkflowTriggerEventsRow struct {
+	ID                string
+	OrgID             string
+	TriggerType       string
+	WorkflowID        pgtype.Text
+	WorkflowVersionID string
+	NodeID            string
+	Status            string
+	RunID             pgtype.Text
+	PayloadJson       json.RawMessage
+	SkippedReason     pgtype.Text
+	CreatedAt         *time.Time
+}
+
+func (q *Queries) ListWorkflowTriggerEvents(ctx context.Context, arg ListWorkflowTriggerEventsParams) ([]ListWorkflowTriggerEventsRow, error) {
+	rows, err := q.db.Query(ctx, listWorkflowTriggerEvents, arg.OrgID, arg.WorkflowID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkflowTriggerEventsRow
+	for rows.Next() {
+		var i ListWorkflowTriggerEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.TriggerType,
+			&i.WorkflowID,
+			&i.WorkflowVersionID,
+			&i.NodeID,
+			&i.Status,
+			&i.RunID,
+			&i.PayloadJson,
+			&i.SkippedReason,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCredentialByName = `-- name: LockCredentialByName :one
 SELECT id, kind, secret_ref, updated_at FROM credentials
 WHERE org_id = $1 AND name = $2 FOR UPDATE
@@ -1566,6 +1800,31 @@ func (q *Queries) RecordUpstreamStatus(ctx context.Context, arg RecordUpstreamSt
 	return err
 }
 
+const releaseTriggerResourceDedupe = `-- name: ReleaseTriggerResourceDedupe :exec
+DELETE FROM trigger_resource_dedupes
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $5 AND run_id IS NULL
+`
+
+type ReleaseTriggerResourceDedupeParams struct {
+	OrgID           string
+	WorkflowID      string
+	NodeID          string
+	ResourceKeyHash string
+	TriggerEventID  string
+}
+
+func (q *Queries) ReleaseTriggerResourceDedupe(ctx context.Context, arg ReleaseTriggerResourceDedupeParams) error {
+	_, err := q.db.Exec(ctx, releaseTriggerResourceDedupe,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.NodeID,
+		arg.ResourceKeyHash,
+		arg.TriggerEventID,
+	)
+	return err
+}
+
 const resumeWorkflowsForUpstream = `-- name: ResumeWorkflowsForUpstream :many
 UPDATE workflows
 SET status = 'active', paused_reason = NULL
@@ -1704,6 +1963,34 @@ func (q *Queries) SetMcpConnectionStatus(ctx context.Context, arg SetMcpConnecti
 		arg.Status,
 		arg.StatusReason,
 		arg.LastDiscoveryAt,
+	)
+	return err
+}
+
+const setTriggerResourceDedupeRunID = `-- name: SetTriggerResourceDedupeRunID :exec
+UPDATE trigger_resource_dedupes
+SET run_id = $5
+WHERE org_id = $1 AND workflow_id = $2 AND node_id = $3
+  AND resource_key_hash = $4 AND trigger_event_id = $6
+`
+
+type SetTriggerResourceDedupeRunIDParams struct {
+	OrgID           string
+	WorkflowID      string
+	NodeID          string
+	ResourceKeyHash string
+	RunID           pgtype.Text
+	TriggerEventID  string
+}
+
+func (q *Queries) SetTriggerResourceDedupeRunID(ctx context.Context, arg SetTriggerResourceDedupeRunIDParams) error {
+	_, err := q.db.Exec(ctx, setTriggerResourceDedupeRunID,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.NodeID,
+		arg.ResourceKeyHash,
+		arg.RunID,
+		arg.TriggerEventID,
 	)
 	return err
 }

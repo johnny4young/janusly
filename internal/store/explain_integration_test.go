@@ -27,7 +27,7 @@ var watchedTables = map[string]bool{
 	"workflow_versions": true, "workflows": true,
 	"scim_user_state": true, "scim_user_groups": true, "scim_group_role_mappings": true,
 	"eval_examples": true, "usage_events": true, "audit_logs": true,
-	"trigger_events": true, "schedule_entries": true, "run_start_idempotency": true,
+	"trigger_events": true, "trigger_resource_dedupes": true, "schedule_entries": true, "run_start_idempotency": true,
 	"rate_limit_windows": true, "sso_state_nonces": true, "auto_healing_runs": true,
 	"tool_approval_requests": true,
 }
@@ -94,6 +94,8 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 		// The needs-you inbox reads the organization's live tool approvals.
 		{"listPendingToolApprovalsForOrg", listPendingToolApprovalsForOrg, []any{"org-x", "user-x"}},
 		{"listPendingToolApprovalRequesters", listPendingToolApprovalRequesters, []any{"org-x", "run-x"}},
+		{"listWorkflowTriggerEvents", listWorkflowTriggerEvents, []any{"org-x", "wf-x", int32(25)}},
+		{"getTriggerResourceDedupe", getTriggerResourceDedupe, []any{"org-x", "wf-x", "node-x", "hash-x"}},
 	}
 	// Only queries whose predicate no other index can serve pin their index:
 	// on the empty controlled keys the planner is indifferent between two

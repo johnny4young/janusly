@@ -1470,6 +1470,8 @@ export type TriggerIngestResponse = {
   "runId": string
   "triggerEventId": string
   "duplicate"?: never
+  "deduplicated"?: never
+  "existingRunId"?: never
   "buffered"?: never
   "reason"?: never
 } | {
@@ -1477,6 +1479,17 @@ export type TriggerIngestResponse = {
   "ok": true
   "runId": string | null
   "triggerEventId": string
+  "deduplicated"?: never
+  "existingRunId"?: never
+  "buffered"?: never
+  "reason"?: never
+} | {
+  "deduplicated": true
+  "existingRunId": string | null
+  "ok": true
+  "triggerEventId": string
+  "runId"?: never
+  "duplicate"?: never
   "buffered"?: never
   "reason"?: never
 } | {
@@ -1486,6 +1499,8 @@ export type TriggerIngestResponse = {
   "triggerEventId": string
   "runId"?: never
   "duplicate"?: never
+  "deduplicated"?: never
+  "existingRunId"?: never
 }
 
 export type UsageCosts = {
@@ -2067,6 +2082,8 @@ export interface ApiRequests {
   "GET /usage/costs": undefined
   /** Keyset-paginated workflow list */
   "GET /workflows": undefined
+  /** List bounded recent trigger events for a workflow */
+  "GET /workflows/{id}/trigger-events": undefined
   /** Recorded recovery qualification for a version pair */
   "GET /workflows/{workflowId}/rollout/qualification": undefined
   /** Workflow assurance health score */
@@ -2270,6 +2287,11 @@ export interface ApiRequests {
   /** Pause a workflow without touching its versions, schedules or rollout */
   "POST /workflows/{id}/pause": {
     "reason"?: string
+  }
+  /** Replay a historical trigger event in draft validation mode */
+  "POST /workflows/{id}/replay-event": {
+    "triggerEventId": string
+    "workflow"?: WorkflowDoc | null
   }
   /** Resume a manually paused or circuit-breaker-paused workflow */
   "POST /workflows/{id}/resume": undefined
@@ -2744,6 +2766,22 @@ export interface ApiResponses {
   "GET /usage/costs": UsageCosts
   /** Keyset-paginated workflow list */
   "GET /workflows": WorkflowListItem[]
+  /** List bounded recent trigger events for a workflow */
+  "GET /workflows/{id}/trigger-events": {
+    "events": ({
+      "createdAt": string | null
+      "eventType": string | null
+      "id": string
+      "nodeId": string
+      "payloadPreview": string
+      "provider": string | null
+      "runId": string | null
+      "skippedReason": string | null
+      "status": string
+      "triggerType": string
+    })[]
+    "workflowId": string
+  }
   /** Recorded recovery qualification for a version pair */
   "GET /workflows/{workflowId}/rollout/qualification": QualificationEnvelope
   /** Workflow assurance health score */
@@ -3043,6 +3081,12 @@ export interface ApiResponses {
     "status": "paused_manual" | "paused_circuit_breaker"
     "workflowId": string
   }
+  /** Replay a historical trigger event in draft validation mode */
+  "POST /workflows/{id}/replay-event": {
+    "replayMode": "validation"
+    "runId": string
+    "sourceTriggerEventId": string
+  }
   /** Resume a manually paused or circuit-breaker-paused workflow */
   "POST /workflows/{id}/resume": {
     "backfilled": number
@@ -3161,6 +3205,8 @@ export interface ApiSuccessStatuses {
   "GET /usage/costs": 200
   /** Keyset-paginated workflow list */
   "GET /workflows": 200
+  /** List bounded recent trigger events for a workflow */
+  "GET /workflows/{id}/trigger-events": 200
   /** Recorded recovery qualification for a version pair */
   "GET /workflows/{workflowId}/rollout/qualification": 200
   /** Workflow assurance health score */
@@ -3243,6 +3289,8 @@ export interface ApiSuccessStatuses {
   "POST /webhooks/{workflowId}": 200
   /** Pause a workflow without touching its versions, schedules or rollout */
   "POST /workflows/{id}/pause": 200
+  /** Replay a historical trigger event in draft validation mode */
+  "POST /workflows/{id}/replay-event": 200
   /** Resume a manually paused or circuit-breaker-paused workflow */
   "POST /workflows/{id}/resume": 200
   /** Start a bounded canary rollout */

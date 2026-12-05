@@ -15,6 +15,11 @@ export function isTriggerIngestResponse(value: unknown): value is Api.TriggerIng
     runId: nullable(isString),
     triggerEventId: isString,
   }), shape({
+    deduplicated: literal(true),
+    existingRunId: nullable(isString),
+    ok: literal(true),
+    triggerEventId: isString,
+  }), shape({
     buffered: literal(true),
     ok: literal(true),
     reason: isString,

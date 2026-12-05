@@ -116,6 +116,16 @@ export const AlertParamsWorkflowCircuitBreakerTrippedSchema = /* @__PURE__ */ z.
  * Per-trigger parameters dispatch table. Caller picks the schema by the
  * value of `policy.trigger` then runs `.safeParse(policy.parameters)`.
  */
+export const AlertParamsToolApprovalRequestedSchema = /* @__PURE__ */ z.strictObject({
+  workflowIds: optionalStringList(120, 50),
+})
+
+export const AlertParamsAgentGateOpenedSchema = /* @__PURE__ */ z.strictObject({})
+
+export const AlertParamsPublishRequestCreatedSchema = /* @__PURE__ */ z.strictObject({
+  workflowIds: optionalStringList(120, 50),
+})
+
 export const ALERT_PARAMS_SCHEMAS = {
   'dlq.entry_created': AlertParamsDlqEntryCreatedSchema,
   'failure_cluster.threshold': AlertParamsFailureClusterThresholdSchema,
@@ -123,6 +133,9 @@ export const ALERT_PARAMS_SCHEMAS = {
   'limiter.degraded': AlertParamsLimiterDegradedSchema,
   'workflow.slo_breach': AlertParamsWorkflowSloBreachSchema,
   'approval.stalled': AlertParamsApprovalStalledSchema,
+  'tool_approval.requested': AlertParamsToolApprovalRequestedSchema,
+  'agent_gate.opened': AlertParamsAgentGateOpenedSchema,
+  'publish_request.created': AlertParamsPublishRequestCreatedSchema,
   'recovery_item.created': AlertParamsRecoveryItemCreatedSchema,
   'recovery_item.sla_breached': AlertParamsRecoveryItemSlaBreachedSchema,
   'workflow.schedule_anomaly': AlertParamsWorkflowScheduleAnomalySchema,
@@ -137,6 +150,7 @@ export type AlertDestination = z.infer<typeof AlertDestinationSchema>
 
 export const AlertChannelSlackParamsSchema = /* @__PURE__ */ z.strictObject({
   channel: z.optional(boundedString(1, 120)),
+  credential: z.optional(boundedString(1, 120)),
   threadTs: z.optional(boundedString(1, 64)),
   interactionConnectionId: z.optional(z.uuid()),
 })
