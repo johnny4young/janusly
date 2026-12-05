@@ -182,6 +182,37 @@ type AutoHealingRun struct {
 	ValidationEvidenceLevel pgtype.Text
 }
 
+type CatalogEntry struct {
+	ID             string
+	OrgID          string
+	TypeID         string
+	ExternalKey    string
+	Name           string
+	AttributesJson json.RawMessage
+	Source         string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type CatalogLink struct {
+	ID          string
+	OrgID       string
+	FromEntryID string
+	Relation    string
+	ToEntryID   string
+	CreatedAt   time.Time
+}
+
+type CatalogType struct {
+	ID          string
+	OrgID       string
+	Slug        string
+	Name        string
+	Description string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type ConfidenceCalibration struct {
 	ID             string
 	OrgID          string

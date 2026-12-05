@@ -144,6 +144,18 @@ var Components = []Component{
 	{"ToolInputExample", toolInputExample},
 	{"ToolCatalogEntry", toolCatalogEntry},
 	{"TemplateCatalogEntry", templateCatalogEntry},
+	{"CatalogAttributes", catalogAttributes},
+	{"CatalogLookupValue", catalogLookupValue},
+	{"CatalogType", catalogType},
+	{"CatalogLink", catalogLink},
+	{"CatalogEntry", catalogEntry},
+	{"CatalogEntrySummary", catalogEntrySummary},
+	{"CatalogTypeUpsertRequest", catalogTypeUpsertRequest},
+	{"CatalogSyncLinkInput", catalogSyncLinkInput},
+	{"CatalogSyncEntryInput", catalogSyncEntryInput},
+	{"CatalogSyncRequest", catalogSyncRequest},
+	{"CatalogSyncResult", catalogSyncResult},
+	{"CatalogLookupResponse", catalogLookupResponse},
 
 	// Suggestions
 	{"SuggestionSafety", suggestionSafety},

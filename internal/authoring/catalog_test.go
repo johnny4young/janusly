@@ -28,14 +28,14 @@ func (truncatedMcpCatalog) ListExposedToolsForCatalog(context.Context, string) (
 func TestCapabilityBuilderUsesCompleteRuntimeRegistry(t *testing.T) {
 	t.Parallel()
 	catalog := NewBuilder(nil, nil).Build(context.Background(), "catalog-test")
-	if len(catalog.BuiltinTools) != 35 {
-		t.Fatalf("builtin tools=%d want complete 35-tool runtime catalog", len(catalog.BuiltinTools))
+	if len(catalog.BuiltinTools) != 36 {
+		t.Fatalf("builtin tools=%d want complete 36-tool runtime catalog", len(catalog.BuiltinTools))
 	}
 	byName := make(map[string]bool, len(catalog.BuiltinTools))
 	for _, tool := range catalog.BuiltinTools {
 		byName[tool.Name] = true
 	}
-	for _, name := range []string{"http.request", "csv.fetch", "time.now", "pagerduty.incident.get", "github.list_pull_requests", "github.create_comment"} {
+	for _, name := range []string{"http.request", "csv.fetch", "time.now", "pagerduty.incident.get", "github.list_pull_requests", "github.create_comment", "catalog.lookup"} {
 		if !byName[name] {
 			t.Fatalf("runtime capability %q missing from authoring catalog", name)
 		}

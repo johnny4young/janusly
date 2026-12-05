@@ -260,13 +260,14 @@ claude mcp add --transport http janusly https://janusly.example.com/mcp --header
 
 ## Catalog
 
-The stable catalog contains 36 tools:
+The stable catalog contains 38 tools:
 
 - agent: `agent.info`;
 - publish gate: `drafts.save`, `drafts.get`, `drafts.list`, `workflows.test`,
   `workflows.qualify`, `qualifications.get`, `workflows.publish`,
   `publish.status`, `credentials.request`, `sessions.to_draft`;
 - authoring: `catalog.describe`, `workflows.validate`;
+- context catalog: `catalog.list_types`, `catalog.lookup`;
 - workflow: `workflows.list`, `workflows.get`, `workflows.assure`,
   `workflows.propose`, `workflows.save`, `workflows.rollback`,
   `workflows.pause`, `workflows.resume`, `workflows.deactivate`,
@@ -305,6 +306,14 @@ executable step type, and `tools` lists names unless `tool` selects one entry
 with its input fields. The `credentials` section requires `credentials.read`
 and returns credential names, kinds and status plus exposed external MCP tools,
 never secret material.
+
+`catalog.list_types` and `catalog.lookup` (`read` capability, `workflows.read`)
+expose the organization's context catalog read-only. `catalog.list_types` lists
+configured types with entry counts; `catalog.lookup` resolves `(type, key)` with
+optional `fallbackKey` and a bounded `path` of at most 2 relation hops plus a
+top-level attribute, stopping cycles safely and redacting any secret-shaped
+attribute values. Both are strictly organization-scoped via `d.OrgID`, and
+cross-org lookups answer identically to missing entries.
 
 `workflows.validate` (`workflows.read`) runs the same structural gate as
 `workflows.save`, plus readiness, and saves nothing. Tenant bindings, whose

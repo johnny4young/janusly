@@ -158,6 +158,8 @@ var openSchemaAllowlist = map[string]string{
 	"recoveryEvidenceJSON#":       "recovery case details, artifact payloads and transition evidence are versioned engine evidence",
 	"memoryMetadata#":             "memory metadata is redacted context recorded with each summary",
 	"replacementOutput#":          "replacement output is validated against the workflow's business outcome contract",
+	"catalogAttributes#":          "catalog entry attributes hold caller-defined non-secret operational metadata",
+	"catalogLookupValue#":         "catalog lookup returns a resolved attribute value or entry projection of arbitrary JSON type",
 }
 
 func namedFragments() map[uintptr]string {
@@ -170,6 +172,7 @@ func namedFragments() map[uintptr]string {
 		"toolInputExample": toolInputExample, "runJSON": runJSON, "dlqSnapshot": dlqSnapshot,
 		"storedColumnJSON": storedColumnJSON, "recoveryEvidenceJSON": recoveryEvidenceJSON,
 		"memoryMetadata": memoryMetadata, "replacementOutput": replacementOutput,
+		"catalogAttributes": catalogAttributes, "catalogLookupValue": catalogLookupValue,
 	}
 	byIdentity := make(map[uintptr]string, len(fragments))
 	for name, schema := range fragments {

@@ -71,6 +71,9 @@ func executeRegisteredTool(ctx context.Context, registry *tools.Registry, httpEx
 	if name == "vector.search" || name == "vector.upsert" {
 		return executeVectorTool(name, input, in.Memory)
 	}
+	if name == "catalog.lookup" {
+		return executeCatalogLookupTool(ctx, input, in.Catalog)
+	}
 	// The sandbox gate: a validation replay must not produce external
 	// effects — every registered write-side tool skips cooperatively.
 	if in.DryRun && registry.IsWriteSide(name) {
@@ -192,4 +195,47 @@ func executeVectorTool(name string, input map[string]any, deps *MemoryDeps) map[
 	}
 	metadata, _ := input["metadata"].(map[string]any)
 	return deps.Commit(content, metadata)
+}
+
+func executeCatalogLookupTool(ctx context.Context, input map[string]any, deps *CatalogDeps) map[string]any {
+	typeSlug, _ := input["type"].(string)
+	key, _ := input["key"].(string)
+	fallbackKey, _ := input["fallbackKey"].(string)
+	path, _ := input["path"].(string)
+	defaultVal, hasDefault := input["default"]
+
+	if deps == nil || deps.Lookup == nil {
+		out := map[string]any{
+			"ok":            true,
+			"found":         false,
+			"type":          typeSlug,
+			"key":           key,
+			"resolvedKey":   nil,
+			"path":          path,
+			"hops":          0,
+			"cycleDetected": false,
+			"usedDefault":   hasDefault,
+			"entry":         nil,
+			"value":         nil,
+		}
+		if hasDefault {
+			out["value"] = defaultVal
+		}
+		return out
+	}
+
+	lookedUp, err := deps.Lookup(ctx, CatalogLookupRequest{
+		Type:        typeSlug,
+		Key:         key,
+		FallbackKey: fallbackKey,
+		Path:        path,
+		Default:     defaultVal,
+		HasDefault:  hasDefault,
+	})
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	result := map[string]any{"ok": true}
+	maps.Copy(result, lookedUp)
+	return result
 }

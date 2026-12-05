@@ -292,6 +292,92 @@ export type CanonicalWorkflowDoc = {
   }
 }
 
+export type CatalogAttributes = unknown
+
+export type CatalogEntry = {
+  "attributes": CatalogAttributes
+  "createdAt": string
+  "externalKey": string
+  "id": string
+  "links": CatalogLink[]
+  "name": string
+  "source": string
+  "type": string
+  "updatedAt": string
+}
+
+export type CatalogEntrySummary = {
+  "attributes": CatalogAttributes
+  "externalKey": string
+  "id": string
+  "name": string
+  "source": string
+  "type": string
+}
+
+export type CatalogLink = {
+  "relation": string
+  "targetKey": string
+  "targetName": string
+  "targetType": string
+}
+
+export type CatalogLookupResponse = {
+  "cycleDetected": boolean
+  "entry": CatalogEntrySummary | null
+  "found": boolean
+  "hops": number
+  "key": string
+  "path": string
+  "resolvedKey": string | null
+  "type": string
+  "value": CatalogLookupValue
+}
+
+export type CatalogLookupValue = unknown
+
+export type CatalogSyncEntryInput = {
+  "attributes"?: CatalogAttributes
+  "externalKey": string
+  "links"?: CatalogSyncLinkInput[]
+  "name": string
+}
+
+export type CatalogSyncLinkInput = {
+  "relation": string
+  "targetKey": string
+  "targetType": string
+}
+
+export type CatalogSyncRequest = {
+  "entries": CatalogSyncEntryInput[]
+  "pruneMissing"?: boolean
+  "source"?: string
+}
+
+export type CatalogSyncResult = {
+  "links": number
+  "pruned": number
+  "redactedFields": number
+  "typeSlug": string
+  "upserted": number
+}
+
+export type CatalogType = {
+  "createdAt": string
+  "description": string
+  "entryCount": number
+  "id": string
+  "name": string
+  "slug": string
+  "updatedAt": string
+}
+
+export type CatalogTypeUpsertRequest = {
+  "description"?: string
+  "name": string
+}
+
 export type CostProviderRow = {
   "aggregated": boolean
   "cacheCreationInputTokens": number
@@ -1934,6 +2020,12 @@ export interface ApiRequests {
   "GET /authoring/capabilities": undefined
   /** Bounded registered experience provenance for a saved workflow */
   "GET /authoring/experiences": undefined
+  /** Resolve operational metadata from the organization context catalog with up to 2 relation hops */
+  "GET /catalog/lookup": undefined
+  /** List organization context catalog types with entry counts */
+  "GET /catalog/types": undefined
+  /** List entries and outbound links for one catalog type */
+  "GET /catalog/types/{slug}/entries": undefined
   /** Dead-letter list with server-side filters */
   "GET /dlq": undefined
   /** Failure clusters over open dead letters */
@@ -2229,6 +2321,10 @@ export interface ApiRequests {
   }
   /** Save a workflow as a new immutable version */
   "POST /workflows/save": WorkflowSaveRequest
+  /** Create or update an organization context catalog type */
+  "PUT /catalog/types/{slug}": CatalogTypeUpsertRequest
+  /** Declaratively sync entries and outbound links for one catalog type */
+  "PUT /catalog/types/{slug}/entries/sync": CatalogSyncRequest
 }
 
 /** Parsed payloads by operation, after any v1 envelope is unwrapped. */
@@ -2360,6 +2456,17 @@ export interface ApiResponses {
   "GET /authoring/capabilities": AuthoringCapabilities
   /** Bounded registered experience provenance for a saved workflow */
   "GET /authoring/experiences": AuthoringExperienceList
+  /** Resolve operational metadata from the organization context catalog with up to 2 relation hops */
+  "GET /catalog/lookup": CatalogLookupResponse
+  /** List organization context catalog types with entry counts */
+  "GET /catalog/types": {
+    "types": CatalogType[]
+  }
+  /** List entries and outbound links for one catalog type */
+  "GET /catalog/types/{slug}/entries": {
+    "entries": CatalogEntry[]
+    "type": CatalogType
+  }
   /** Dead-letter list with server-side filters */
   "GET /dlq": DeadLetterSummary[]
   /** Failure clusters over open dead letters */
@@ -3010,6 +3117,12 @@ export interface ApiResponses {
     "versionId": string
     "workflowId": string
   }
+  /** Create or update an organization context catalog type */
+  "PUT /catalog/types/{slug}": {
+    "type": CatalogType
+  }
+  /** Declaratively sync entries and outbound links for one catalog type */
+  "PUT /catalog/types/{slug}/entries/sync": CatalogSyncResult
 }
 
 /** Successful HTTP status codes declared for each operation. */
@@ -3030,6 +3143,12 @@ export interface ApiSuccessStatuses {
   "GET /authoring/capabilities": 200
   /** Bounded registered experience provenance for a saved workflow */
   "GET /authoring/experiences": 200
+  /** Resolve operational metadata from the organization context catalog with up to 2 relation hops */
+  "GET /catalog/lookup": 200
+  /** List organization context catalog types with entry counts */
+  "GET /catalog/types": 200
+  /** List entries and outbound links for one catalog type */
+  "GET /catalog/types/{slug}/entries": 200
   /** Dead-letter list with server-side filters */
   "GET /dlq": 200
   /** Failure clusters over open dead letters */
@@ -3186,6 +3305,10 @@ export interface ApiSuccessStatuses {
   "POST /workflows/rollback": 200
   /** Save a workflow as a new immutable version */
   "POST /workflows/save": 200
+  /** Create or update an organization context catalog type */
+  "PUT /catalog/types/{slug}": 200
+  /** Declaratively sync entries and outbound links for one catalog type */
+  "PUT /catalog/types/{slug}/entries/sync": 200
 }
 
 export type ApiOperation = keyof ApiResponses

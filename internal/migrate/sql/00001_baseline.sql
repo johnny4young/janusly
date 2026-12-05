@@ -3952,4 +3952,52 @@ CREATE TABLE public.trigger_resource_dedupes (
 );
 CREATE INDEX trigger_resource_dedupes_expires_idx ON public.trigger_resource_dedupes USING btree (expires_at);
 
+-- Organization context catalog: non-secret operational metadata (services,
+-- teams, environments, escalation targets) with bounded directed links so
+-- workflows and agents resolve ownership without hardcoding IDs.
+CREATE TABLE public.catalog_types (
+    id text PRIMARY KEY,
+    org_id text NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_types_slug_check CHECK (slug ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    CONSTRAINT catalog_types_name_check CHECK (char_length(name) BETWEEN 1 AND 120),
+    CONSTRAINT catalog_types_description_check CHECK (char_length(description) <= 500),
+    CONSTRAINT catalog_types_org_slug_unique UNIQUE (org_id, slug)
+);
+
+CREATE TABLE public.catalog_entries (
+    id text PRIMARY KEY,
+    org_id text NOT NULL,
+    type_id text NOT NULL REFERENCES public.catalog_types(id) ON DELETE CASCADE,
+    external_key text NOT NULL,
+    name text NOT NULL,
+    attributes_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source text DEFAULT 'api'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_entries_external_key_check CHECK (char_length(external_key) BETWEEN 1 AND 128),
+    CONSTRAINT catalog_entries_name_check CHECK (char_length(name) BETWEEN 1 AND 200),
+    CONSTRAINT catalog_entries_source_check CHECK (char_length(source) BETWEEN 1 AND 64),
+    CONSTRAINT catalog_entries_attributes_object_check CHECK (jsonb_typeof(attributes_json) = 'object'),
+    CONSTRAINT catalog_entries_org_type_key_unique UNIQUE (org_id, type_id, external_key)
+);
+
+CREATE TABLE public.catalog_links (
+    id text PRIMARY KEY,
+    org_id text NOT NULL,
+    from_entry_id text NOT NULL REFERENCES public.catalog_entries(id) ON DELETE CASCADE,
+    relation text NOT NULL,
+    to_entry_id text NOT NULL REFERENCES public.catalog_entries(id) ON DELETE CASCADE,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_links_relation_check CHECK (relation ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+    CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id)
+);
+-- The entry FKs cascade by bare id, so each side needs an index of its own.
+CREATE INDEX catalog_links_from_idx ON public.catalog_links (from_entry_id);
+CREATE INDEX catalog_links_to_idx ON public.catalog_links (to_entry_id);
+
 -- +goose StatementEnd

@@ -1,0 +1,85 @@
+-- name: ListCatalogTypes :many
+SELECT * FROM catalog_types
+WHERE org_id = $1
+ORDER BY slug ASC;
+
+-- name: GetCatalogTypeBySlug :one
+SELECT * FROM catalog_types
+WHERE org_id = $1 AND slug = $2;
+
+-- name: LockCatalogTypeBySlug :one
+-- Serializes declarative syncs of one type.
+SELECT * FROM catalog_types
+WHERE org_id = $1 AND slug = $2
+FOR UPDATE;
+
+-- name: UpsertCatalogType :one
+INSERT INTO catalog_types (id, org_id, slug, name, description, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, now(), now())
+ON CONFLICT (org_id, slug) DO UPDATE
+SET name = EXCLUDED.name,
+    description = EXCLUDED.description,
+    updated_at = now()
+RETURNING *;
+
+-- name: CountCatalogEntriesByType :many
+SELECT type_id, count(*)::bigint AS entry_count
+FROM catalog_entries
+WHERE org_id = $1
+GROUP BY type_id;
+
+-- name: ListCatalogEntriesByType :many
+SELECT * FROM catalog_entries
+WHERE org_id = $1 AND type_id = $2
+ORDER BY external_key ASC
+LIMIT $3 OFFSET $4;
+
+-- name: GetCatalogEntryByKey :one
+SELECT e.id, e.org_id, e.type_id, t.slug AS type_slug, e.external_key, e.name, e.attributes_json, e.source, e.created_at, e.updated_at
+FROM catalog_entries e
+JOIN catalog_types t ON t.id = e.type_id AND t.org_id = e.org_id
+WHERE e.org_id = $1 AND t.slug = $2 AND e.external_key = $3;
+
+-- name: UpsertCatalogEntry :one
+INSERT INTO catalog_entries (id, org_id, type_id, external_key, name, attributes_json, source, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
+ON CONFLICT (org_id, type_id, external_key) DO UPDATE
+SET name = EXCLUDED.name,
+    attributes_json = EXCLUDED.attributes_json,
+    source = EXCLUDED.source,
+    updated_at = now()
+RETURNING *;
+
+-- name: DeleteCatalogEntriesNotInKeys :execrows
+DELETE FROM catalog_entries
+WHERE org_id = $1 AND type_id = $2 AND NOT (external_key = ANY($3::text[]));
+
+-- name: DeleteAllCatalogEntriesForType :execrows
+DELETE FROM catalog_entries
+WHERE org_id = $1 AND type_id = $2;
+
+-- name: DeleteCatalogLinksFromEntry :exec
+DELETE FROM catalog_links
+WHERE org_id = $1 AND from_entry_id = $2;
+
+-- name: InsertCatalogLink :exec
+INSERT INTO catalog_links (id, org_id, from_entry_id, relation, to_entry_id, created_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (org_id, from_entry_id, relation, to_entry_id) DO NOTHING;
+
+-- name: ListCatalogLinksFromEntries :many
+SELECT l.from_entry_id, l.relation, t.slug AS to_type_slug, e.external_key AS to_external_key, e.name AS to_name
+FROM catalog_links l
+JOIN catalog_entries e ON e.id = l.to_entry_id AND e.org_id = l.org_id
+JOIN catalog_types t ON t.id = e.type_id AND t.org_id = e.org_id
+WHERE l.org_id = $1 AND l.from_entry_id = ANY($2::text[])
+ORDER BY l.from_entry_id ASC, l.relation ASC, t.slug ASC, e.external_key ASC;
+
+-- name: ListCatalogLinksByRelation :many
+SELECT e.id, e.org_id, e.type_id, t.slug AS type_slug, e.external_key, e.name, e.attributes_json, e.source, e.created_at, e.updated_at
+FROM catalog_links l
+JOIN catalog_entries e ON e.id = l.to_entry_id AND e.org_id = l.org_id
+JOIN catalog_types t ON t.id = e.type_id AND t.org_id = e.org_id
+WHERE l.org_id = $1 AND l.from_entry_id = $2 AND l.relation = $3
+ORDER BY t.slug ASC, e.external_key ASC
+LIMIT 50;

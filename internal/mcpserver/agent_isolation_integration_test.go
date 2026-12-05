@@ -214,7 +214,8 @@ func TestAgentClientCannotReachAnotherOrganization(t *testing.T) {
 		map[string]any{"sessionId": uuid.NewString()})
 	// Tools without a resource id are checked by what their results leak.
 	noForeignInput := map[string]bool{
-		"agent.info": true, "catalog.describe": true, "workflows.validate": true, "operations.brief": true,
+		"agent.info": true, "catalog.describe": true, "catalog.list_types": true, "catalog.lookup": true,
+		"workflows.validate": true, "operations.brief": true,
 		"workflows.list": true, "runs.list": true, "dlq.list": true, "drafts.list": true, "credentials.request": true,
 	}
 	for _, tool := range allAgentTools() {
@@ -258,6 +259,23 @@ func TestAgentClientCannotReachAnotherOrganization(t *testing.T) {
 		t.Fatalf("filtering by a foreign workflow returned runs: %s", text)
 	}
 	leaks("catalog.describe", map[string]any{"section": "subworkflows"})
+	if _, err := pool.Exec(t.Context(), `INSERT INTO catalog_types (id, org_id, slug, name) VALUES ($1, $2, 'service', 'Foreign Services')`,
+		"ct-"+foreign.org, foreign.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO catalog_entries (id, org_id, type_id, external_key, name, attributes_json) VALUES ($1, $2, $3, 'payments', 'Foreign Payments', '{"owner":"foreign-only"}'::jsonb)`,
+		"ce-"+foreign.org, foreign.org, "ct-"+foreign.org); err != nil {
+		t.Fatal(err)
+	}
+	if text := leaks("catalog.list_types", map[string]any{}); strings.Contains(text, "Foreign Services") {
+		t.Fatalf("catalog.list_types leaked foreign type: %s", text)
+	}
+	foreignLookup, foreignPayload := callTool(t, session, "catalog.lookup", map[string]any{"type": "service", "key": "payments"})
+	missingLookup, missingPayload := callTool(t, session, "catalog.lookup", map[string]any{"type": "service", "key": "does-not-exist"})
+	if foreignLookup.IsError || missingLookup.IsError || foreignPayload["found"] != false || missingPayload["found"] != false ||
+		foreignPayload["entry"] != nil || foreignPayload["value"] != nil || strings.Contains(resultText(foreignLookup), "foreign-only") {
+		t.Fatalf("catalog.lookup leaked foreign org entry: foreign=%+v missing=%+v", foreignPayload, missingPayload)
+	}
 	leaks("drafts.list", map[string]any{"limit": 100})
 	leaks("operations.brief", map[string]any{})
 	if text := leaks("agent.info", map[string]any{}); !strings.Contains(text, home.org) {

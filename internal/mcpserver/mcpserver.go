@@ -183,6 +183,7 @@ func NewServer(deps Deps) *mcp.Server {
 	registerGateTools(server, deps)
 	registerOperatorTools(server, deps)
 	registerAuthoringTools(server, deps)
+	registerOrgCatalogTools(server, deps)
 	registerLifecycleTools(server, deps)
 	return server
 }

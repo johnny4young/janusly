@@ -47,6 +47,9 @@ type Input struct {
 	// Memory carries the org-scoped memory seams for the vector tools;
 	// nil behaves as consent-off (search empty, upsert memory_disabled).
 	Memory *MemoryDeps
+	// Catalog carries the org-scoped lookup seam for catalog.lookup; nil
+	// behaves as an empty catalog (found=false or caller default).
+	Catalog *CatalogDeps
 	// Mcp carries the dispatcher-built MCP client seam (mcp_tool nodes).
 	Mcp *McpDeps
 	// Integrations carries the engine-built chokepoint seams (credential
@@ -95,6 +98,21 @@ type MemoryDeps struct {
 	// record commits one goal+outcome episode. Nil = memory off.
 	RecallEpisodes func(goal string) (block string, count int, fingerprints []string)
 	RecordEpisode  func(goal, outcome string, success bool, stepCount int)
+}
+
+// CatalogLookupRequest carries the validated arguments for catalog.lookup.
+type CatalogLookupRequest struct {
+	Type        string
+	Key         string
+	FallbackKey string
+	Path        string
+	Default     any
+	HasDefault  bool
+}
+
+// CatalogDeps wraps org-scoped catalog reads without coupling executors to pgx.
+type CatalogDeps struct {
+	Lookup func(ctx context.Context, req CatalogLookupRequest) (map[string]any, error)
 }
 
 // HTTPBounds are the tenant-effective outbound HTTP defaults.
