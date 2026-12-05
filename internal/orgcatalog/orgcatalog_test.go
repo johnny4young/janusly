@@ -2,6 +2,7 @@ package orgcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"strings"
@@ -277,5 +278,61 @@ func TestSanitizeAttributesRedactsEscalationSecrets(t *testing.T) {
 	}
 	if redacted != 7 || clean["slack_channel"] != "#payments" || clean["tier"] != 1 || clean["homepage"] != "https://status.example.com:8443/payments" {
 		t.Fatalf("unexpected sanitize result: redacted=%d %+v", redacted, clean)
+	}
+}
+
+func TestLookupFinalSegmentPrefersRelationOverAttribute(t *testing.T) {
+	reader := &memoryReader{}
+	const org = "org-1"
+	svc := Entry{ID: "e-svc", Type: "service", ExternalKey: "api", Name: "API", Attributes: map[string]any{"owner": "legacy-string"}}
+	team := Entry{ID: "e-team", Type: "team", ExternalKey: "payments", Name: "Payments"}
+	reader.addEntry(org, svc)
+	reader.addEntry(org, team)
+	reader.addLink(org, svc.ID, "owner", team)
+
+	res, err := Lookup(context.Background(), reader, org, "service", "api", "owner")
+	if err != nil || !res.Found || res.Hops != 1 || res.Entry == nil || res.Entry.ExternalKey != "payments" {
+		t.Fatalf("a segment naming a relation and an attribute must resolve the relation: res=%+v err=%v", res, err)
+	}
+}
+
+func TestPrepareSyncBatchRejectsUnconfirmedEmptyPrune(t *testing.T) {
+	base := SyncInput{TypeSlug: "service", PruneMissing: true, Entries: []SyncEntryInput{}}
+	if _, _, _, err := prepareSyncBatch(base); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty prune without confirmation: got %v", err)
+	}
+	base.AllowEmptyPrune = true
+	if _, _, _, err := prepareSyncBatch(base); err != nil {
+		t.Fatalf("confirmed empty prune: %v", err)
+	}
+	if _, _, _, err := prepareSyncBatch(SyncInput{TypeSlug: "service", Entries: []SyncEntryInput{}}); err != nil {
+		t.Fatalf("empty batch without prune is a no-op: %v", err)
+	}
+}
+
+func TestDecodedLargeIntegersStayExactAndEngineGetsFloat64(t *testing.T) {
+	attrs := decodeSanitizedAttributes([]byte(`{"billing_id":9007199254740993,"nested":{"n":12345678901234567890}}`))
+	if raw, _ := json.Marshal(attrs); string(raw) != `{"billing_id":9007199254740993,"nested":{"n":12345678901234567890}}` {
+		t.Fatalf("read path lost precision: %s", raw)
+	}
+
+	reader := &memoryReader{}
+	reader.addEntry("org-1", Entry{ID: "e1", Type: "account", ExternalKey: "acme", Name: "Acme", Attributes: attrs})
+	res, err := Lookup(context.Background(), reader, "org-1", "account", "acme", "billing_id")
+	if err != nil || !res.Found {
+		t.Fatalf("lookup: %+v %v", res, err)
+	}
+	out := res.EngineMap()
+	if _, ok := out["value"].(float64); !ok {
+		t.Fatalf("engine value must be float64 for templates and conditions, got %T", out["value"])
+	}
+	res, _ = Lookup(context.Background(), reader, "org-1", "account", "acme", "")
+	entry := res.EngineMap()["entry"].(*EntrySummary)
+	nested := entry.Attributes["nested"].(map[string]any)
+	if _, ok := nested["n"].(float64); !ok {
+		t.Fatalf("engine entry attributes must be float64, got %T", nested["n"])
+	}
+	if _, ok := attrs["billing_id"].(json.Number); !ok {
+		t.Fatal("engine projection must not mutate the reader's attributes")
 	}
 }

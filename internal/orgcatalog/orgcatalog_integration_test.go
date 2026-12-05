@@ -4,6 +4,7 @@ package orgcatalog_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/orgcatalog"
@@ -186,6 +188,7 @@ func TestOrgCatalogSyncLookupPruneAndIsolation(t *testing.T) {
 	// Prune missing entries in orgA:service.
 	pruneRes, err := syncTx(t, pool, orgA, orgcatalog.SyncInput{
 		TypeSlug:     "service",
+		Source:       "git",
 		PruneMissing: true,
 		Entries: []orgcatalog.SyncEntryInput{
 			{
@@ -258,5 +261,168 @@ func TestOrgCatalogConcurrentSyncsSerializePerType(t *testing.T) {
 		if got != "a,b" && got != "b,c" {
 			t.Fatalf("iteration %d: declarative sync left a mixed catalog %q", i, got)
 		}
+	}
+}
+
+func TestOrgCatalogCompositeForeignKeysRejectCrossOrgRows(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	orgA, orgB := "org-cat-fk-a-"+suffix, "org-cat-fk-b-"+suffix
+	typeA, typeB := "ct-a-"+suffix, "ct-b-"+suffix
+	entryA, entryB := "ce-a-"+suffix, "ce-b-"+suffix
+	for _, row := range [][2]string{{typeA, orgA}, {typeB, orgB}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO catalog_types (id, org_id, slug, name) VALUES ($1, $2, 'team', 'Team')`, row[0], row[1]); err != nil {
+			t.Fatalf("seed type: %v", err)
+		}
+	}
+	for _, row := range [][3]string{{entryA, orgA, typeA}, {entryB, orgB, typeB}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO catalog_entries (id, org_id, type_id, external_key, name) VALUES ($1, $2, $3, 'k', 'K')`, row[0], row[1], row[2]); err != nil {
+			t.Fatalf("seed entry: %v", err)
+		}
+	}
+	cases := map[string]struct {
+		sql  string
+		args []any
+	}{
+		"entry of another org's type": {
+			`INSERT INTO catalog_entries (id, org_id, type_id, external_key, name) VALUES ($1, $2, $3, 'x', 'X')`,
+			[]any{"ce-x-" + suffix, orgB, typeA},
+		},
+		"link to another org's entry": {
+			`INSERT INTO catalog_links (id, org_id, from_entry_id, relation, to_entry_id) VALUES ($1, $2, $3, 'owned_by', $4)`,
+			[]any{"cl-to-" + suffix, orgA, entryA, entryB},
+		},
+		"link from another org's entry": {
+			`INSERT INTO catalog_links (id, org_id, from_entry_id, relation, to_entry_id) VALUES ($1, $2, $3, 'owned_by', $4)`,
+			[]any{"cl-from-" + suffix, orgA, entryB, entryA},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := pool.Exec(ctx, tc.sql, tc.args...)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+				t.Fatalf("cross-org row must violate a foreign key (23503), got %v", err)
+			}
+		})
+	}
+}
+
+func seedTypes(t *testing.T, q *store.Queries, orgID string, slugs ...string) {
+	t.Helper()
+	for _, slug := range slugs {
+		if _, err := orgcatalog.UpsertType(t.Context(), q, orgID, uuid.NewString, orgcatalog.UpsertTypeInput{Slug: slug, Name: slug}); err != nil {
+			t.Fatalf("upsert type %s: %v", slug, err)
+		}
+	}
+}
+
+func entryKeys(t *testing.T, q *store.Queries, orgID, typeSlug string) string {
+	t.Helper()
+	_, entries, err := orgcatalog.ListEntries(t.Context(), q, orgID, typeSlug, 50, 0)
+	if err != nil {
+		t.Fatalf("list %s: %v", typeSlug, err)
+	}
+	keys := make([]string, 0, len(entries))
+	for _, e := range entries {
+		keys = append(keys, e.ExternalKey+"@"+e.Source)
+	}
+	return strings.Join(keys, ",")
+}
+
+func TestOrgCatalogPruneOnlyRemovesEntriesOfTheSyncingSource(t *testing.T) {
+	pool := testPool(t)
+	q := store.New(pool)
+	orgID := "org-cat-src-" + fmt.Sprint(time.Now().UnixNano())
+	seedTypes(t, q, orgID, "service")
+	entries := func(keys ...string) []orgcatalog.SyncEntryInput {
+		out := make([]orgcatalog.SyncEntryInput, 0, len(keys))
+		for _, key := range keys {
+			out = append(out, orgcatalog.SyncEntryInput{ExternalKey: key, Name: key})
+		}
+		return out
+	}
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "cmdb", PruneMissing: true, Entries: entries("a", "b")}); err != nil {
+		t.Fatalf("cmdb sync: %v", err)
+	}
+	res, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "git", PruneMissing: true, Entries: entries("c")})
+	if err != nil || res.Pruned != 0 {
+		t.Fatalf("git sync must not prune cmdb entries: res=%+v err=%v", res, err)
+	}
+	if got := entryKeys(t, q, orgID, "service"); got != "a@cmdb,b@cmdb,c@git" {
+		t.Fatalf("after git sync: %q", got)
+	}
+	res, err = syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "cmdb", PruneMissing: true, Entries: entries("a")})
+	if err != nil || res.Pruned != 1 {
+		t.Fatalf("cmdb prune: res=%+v err=%v", res, err)
+	}
+	if got := entryKeys(t, q, orgID, "service"); got != "a@cmdb,c@git" {
+		t.Fatalf("after cmdb prune: %q", got)
+	}
+
+	// An empty batch only prunes when the caller confirms it, and then only its own source.
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "cmdb", PruneMissing: true, Entries: []orgcatalog.SyncEntryInput{}}); !errors.Is(err, orgcatalog.ErrInvalidInput) {
+		t.Fatalf("unconfirmed empty prune must be rejected, got %v", err)
+	}
+	res, err = syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "cmdb", PruneMissing: true, AllowEmptyPrune: true, Entries: []orgcatalog.SyncEntryInput{}})
+	if err != nil || res.Pruned != 1 {
+		t.Fatalf("confirmed empty prune: res=%+v err=%v", res, err)
+	}
+	if got := entryKeys(t, q, orgID, "service"); got != "c@git" {
+		t.Fatalf("after confirmed empty prune: %q", got)
+	}
+}
+
+func TestOrgCatalogPruneReportsInboundLinksItRemoves(t *testing.T) {
+	pool := testPool(t)
+	q := store.New(pool)
+	orgID := "org-cat-inbound-" + fmt.Sprint(time.Now().UnixNano())
+	seedTypes(t, q, orgID, "team", "service")
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "hr", Entries: []orgcatalog.SyncEntryInput{
+		{ExternalKey: "sre", Name: "SRE"},
+		{ExternalKey: "payments", Name: "Payments", Links: []orgcatalog.SyncLinkInput{{Relation: "escalates_to", TargetType: "team", TargetKey: "sre"}}},
+		{ExternalKey: "keep", Name: "Keep", Links: []orgcatalog.SyncLinkInput{{Relation: "escalates_to", TargetType: "team", TargetKey: "sre"}}},
+	}}); err != nil {
+		t.Fatalf("team sync: %v", err)
+	}
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "service", Source: "git", Entries: []orgcatalog.SyncEntryInput{
+		{ExternalKey: "api", Name: "API", Links: []orgcatalog.SyncLinkInput{{Relation: "owned_by", TargetType: "team", TargetKey: "payments"}}},
+	}}); err != nil {
+		t.Fatalf("service sync: %v", err)
+	}
+	// Pruning sre and payments breaks keep→sre and api→payments; payments→sre leaves with its owner.
+	res, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "hr", PruneMissing: true, Entries: []orgcatalog.SyncEntryInput{
+		{ExternalKey: "keep", Name: "Keep"},
+	}})
+	if err != nil || res.Pruned != 2 || res.PrunedInboundLinks != 2 {
+		t.Fatalf("prune must report the 2 inbound links it removed: res=%+v err=%v", res, err)
+	}
+	var remaining int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM catalog_links WHERE org_id = $1`, orgID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("links left after prune: %d err=%v", remaining, err)
+	}
+}
+
+func TestOrgCatalogReadsLargeIntegersExactly(t *testing.T) {
+	pool := testPool(t)
+	q := store.New(pool)
+	orgID := "org-cat-num-" + fmt.Sprint(time.Now().UnixNano())
+	seedTypes(t, q, orgID, "account")
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "account", Entries: []orgcatalog.SyncEntryInput{
+		{ExternalKey: "acme", Name: "Acme", Attributes: map[string]any{"billing_id": json.Number("9007199254740993")}},
+	}}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	_, entries, err := orgcatalog.ListEntries(t.Context(), q, orgID, "account", 50, 0)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("list: %+v %v", entries, err)
+	}
+	if raw, _ := json.Marshal(entries[0].Attributes["billing_id"]); string(raw) != "9007199254740993" {
+		t.Fatalf("list lost precision: %s", raw)
+	}
+	res, err := orgcatalog.Lookup(t.Context(), orgcatalog.NewStoreReader(q), orgID, "account", "acme", "billing_id")
+	if raw, _ := json.Marshal(res.Value); err != nil || string(raw) != "9007199254740993" {
+		t.Fatalf("lookup lost precision: %s err=%v", raw, err)
 	}
 }

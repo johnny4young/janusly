@@ -53,16 +53,21 @@ type SyncInput struct {
 	TypeSlug     string
 	Source       string
 	PruneMissing bool
-	Entries      []SyncEntryInput
+	// AllowEmptyPrune confirms that an empty batch with PruneMissing removes
+	// every entry this source owns in the type.
+	AllowEmptyPrune bool
+	Entries         []SyncEntryInput
 }
 
 // SyncResult summarizes an atomic sync operation.
 type SyncResult struct {
-	TypeSlug       string `json:"typeSlug"`
-	Upserted       int    `json:"upserted"`
-	Pruned         int    `json:"pruned"`
-	Links          int    `json:"links"`
-	RedactedFields int    `json:"redactedFields"`
+	TypeSlug string `json:"typeSlug"`
+	Upserted int    `json:"upserted"`
+	Pruned   int    `json:"pruned"`
+	// PrunedInboundLinks counts links from surviving entries that the prune cascaded away.
+	PrunedInboundLinks int `json:"prunedInboundLinks"`
+	Links              int `json:"links"`
+	RedactedFields     int `json:"redactedFields"`
 }
 
 // ListTypes returns all catalog types for orgID ordered by slug with entry counts.
@@ -246,6 +251,9 @@ func prepareSyncBatch(in SyncInput) (string, []validatedEntry, int, error) {
 	if err != nil {
 		return "", nil, 0, err
 	}
+	if in.PruneMissing && len(in.Entries) == 0 && !in.AllowEmptyPrune {
+		return "", nil, 0, fmt.Errorf("%w: pruneMissing with no entries deletes every entry from source %q; set allowEmptyPrune to confirm", ErrInvalidInput, source)
+	}
 	if len(in.Entries) > MaxSyncEntries {
 		return "", nil, 0, fmt.Errorf("%w: batch size %d exceeds maximum %d entries", ErrInvalidInput, len(in.Entries), MaxSyncEntries)
 	}
@@ -297,8 +305,8 @@ func prepareSyncBatch(in SyncInput) (string, []validatedEntry, int, error) {
 	return source, prepared, totalRedacted, nil
 }
 
-// SyncEntries atomically upserts entries, optionally prunes omitted entries of
-// the same type, and replaces outbound links. Callers must pass a tx-bound *store.Queries.
+// SyncEntries atomically upserts entries, optionally prunes the source's own
+// omitted entries of the same type, and replaces outbound links. Callers must pass a tx-bound *store.Queries.
 func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func() string, in SyncInput) (SyncResult, error) {
 	if orgID == "" {
 		return SyncResult{}, fmt.Errorf("%w: orgID is required", ErrInvalidInput)
@@ -336,17 +344,11 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 		keys = append(keys, item.externalKey)
 	}
 
-	var pruned int64
+	var pruned store.PruneCatalogEntriesRow
 	if in.PruneMissing {
-		if len(keys) == 0 {
-			pruned, err = q.DeleteAllCatalogEntriesForType(ctx, store.DeleteAllCatalogEntriesForTypeParams{
-				OrgID: orgID, TypeID: catType.ID,
-			})
-		} else {
-			pruned, err = q.DeleteCatalogEntriesNotInKeys(ctx, store.DeleteCatalogEntriesNotInKeysParams{
-				OrgID: orgID, TypeID: catType.ID, Column3: keys,
-			})
-		}
+		pruned, err = q.PruneCatalogEntries(ctx, store.PruneCatalogEntriesParams{
+			OrgID: orgID, TypeID: catType.ID, Source: source, Keys: keys,
+		})
 		if err != nil {
 			return SyncResult{}, err
 		}
@@ -403,10 +405,11 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 	}
 
 	return SyncResult{
-		TypeSlug:       catType.Slug,
-		Upserted:       len(prepared),
-		Pruned:         int(pruned),
-		Links:          totalLinks,
-		RedactedFields: redactedFields,
+		TypeSlug:           catType.Slug,
+		Upserted:           len(prepared),
+		Pruned:             int(pruned.Pruned),
+		PrunedInboundLinks: int(pruned.InboundLinks),
+		Links:              totalLinks,
+		RedactedFields:     redactedFields,
 	}, nil
 }

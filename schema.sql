@@ -19,13 +19,6 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
--- Name: public; Type: SCHEMA; Schema: -; Owner: -
---
-
--- *not* creating schema, since initdb creates it
-
-
---
 -- Name: pg_trgm; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -2221,6 +2214,14 @@ ALTER TABLE ONLY public.auto_healing_runs
 
 
 --
+-- Name: catalog_entries catalog_entries_org_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_entries
+    ADD CONSTRAINT catalog_entries_org_id_unique UNIQUE (org_id, id);
+
+
+--
 -- Name: catalog_entries catalog_entries_org_type_key_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2250,6 +2251,14 @@ ALTER TABLE ONLY public.catalog_links
 
 ALTER TABLE ONLY public.catalog_links
     ADD CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id);
+
+
+--
+-- Name: catalog_types catalog_types_org_id_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_types
+    ADD CONSTRAINT catalog_types_org_id_unique UNIQUE (org_id, id);
 
 
 --
@@ -4624,27 +4633,27 @@ ALTER TABLE ONLY public.authoring_experiences
 
 
 --
--- Name: catalog_entries catalog_entries_type_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: catalog_entries catalog_entries_type_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.catalog_entries
-    ADD CONSTRAINT catalog_entries_type_id_fkey FOREIGN KEY (type_id) REFERENCES public.catalog_types(id) ON DELETE CASCADE;
+    ADD CONSTRAINT catalog_entries_type_fkey FOREIGN KEY (org_id, type_id) REFERENCES public.catalog_types(org_id, id) ON DELETE CASCADE;
 
 
 --
--- Name: catalog_links catalog_links_from_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.catalog_links
-    ADD CONSTRAINT catalog_links_from_entry_id_fkey FOREIGN KEY (from_entry_id) REFERENCES public.catalog_entries(id) ON DELETE CASCADE;
-
-
---
--- Name: catalog_links catalog_links_to_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: catalog_links catalog_links_from_entry_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.catalog_links
-    ADD CONSTRAINT catalog_links_to_entry_id_fkey FOREIGN KEY (to_entry_id) REFERENCES public.catalog_entries(id) ON DELETE CASCADE;
+    ADD CONSTRAINT catalog_links_from_entry_fkey FOREIGN KEY (org_id, from_entry_id) REFERENCES public.catalog_entries(org_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_links catalog_links_to_entry_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_links
+    ADD CONSTRAINT catalog_links_to_entry_fkey FOREIGN KEY (org_id, to_entry_id) REFERENCES public.catalog_entries(org_id, id) ON DELETE CASCADE;
 
 
 --

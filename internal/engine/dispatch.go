@@ -621,19 +621,7 @@ func (d *Dispatcher) buildCatalogDeps(orgID string) *executors.CatalogDeps {
 				slog.Warn("catalog lookup failed", "orgId", orgID, "error", err)
 				return nil, errors.New("catalog lookup failed")
 			}
-			out := map[string]any{
-				"found":         res.Found,
-				"type":          res.Type,
-				"key":           res.Key,
-				"resolvedKey":   res.ResolvedKey,
-				"path":          res.Path,
-				"hops":          res.Hops,
-				"cycleDetected": res.CycleDetected,
-				"usedDefault":   res.UsedDefault,
-				"entry":         res.Entry,
-				"value":         res.Value,
-			}
-			return out, nil
+			return res.EngineMap(), nil
 		},
 	}
 }
