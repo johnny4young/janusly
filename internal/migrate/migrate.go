@@ -240,6 +240,34 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("database schema is outdated: constraint tool_approval_requests_self_check must not exist; reset the database and rerun migrate")
 	}
 
+	// Catalog tenant isolation relies on composite (org_id, ...) foreign keys;
+	// an older baseline created bare single-column FKs.
+	requiredCatalogFKs := []struct {
+		relation   string
+		constraint string
+	}{
+		{"public.catalog_entries", "catalog_entries_type_fkey"},
+		{"public.catalog_links", "catalog_links_from_entry_fkey"},
+		{"public.catalog_links", "catalog_links_to_entry_fkey"},
+	}
+	for _, fk := range requiredCatalogFKs {
+		var ready bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_constraint
+				WHERE conrelid = $1::regclass
+				  AND conname = $2
+				  AND contype = 'f'
+				  AND convalidated
+				  AND array_length(conkey, 1) = 2
+			)`, fk.relation, fk.constraint).Scan(&ready); err != nil {
+			return fmt.Errorf("inspect catalog foreign key %s: %w", fk.constraint, err)
+		}
+		if !ready {
+			return fmt.Errorf("database schema is outdated: composite foreign key %s is missing; reset the database and rerun migrate", fk.constraint)
+		}
+	}
+
 	var obsoleteSchema bool
 	if err := db.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'drizzle')`).Scan(&obsoleteSchema); err != nil {

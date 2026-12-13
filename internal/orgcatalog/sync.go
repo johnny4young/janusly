@@ -344,13 +344,21 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 		keys = append(keys, item.externalKey)
 	}
 
-	var pruned store.PruneCatalogEntriesRow
+	var pruned store.DeleteCatalogEntriesAndCountInboundLinksRow
 	if in.PruneMissing {
-		pruned, err = q.PruneCatalogEntries(ctx, store.PruneCatalogEntriesParams{
+		doomedIDs, err := q.LockPrunableCatalogEntries(ctx, store.LockPrunableCatalogEntriesParams{
 			OrgID: orgID, TypeID: catType.ID, Source: source, Keys: keys,
 		})
 		if err != nil {
 			return SyncResult{}, err
+		}
+		if len(doomedIDs) > 0 {
+			pruned, err = q.DeleteCatalogEntriesAndCountInboundLinks(ctx, store.DeleteCatalogEntriesAndCountInboundLinksParams{
+				OrgID: orgID, Ids: doomedIDs,
+			})
+			if err != nil {
+				return SyncResult{}, err
+			}
 		}
 	}
 

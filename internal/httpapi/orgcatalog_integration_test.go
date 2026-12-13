@@ -190,6 +190,12 @@ func TestOrgCatalogSyncHTTPNumbersPruneGuardAndInboundAudit(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `SELECT attributes_json->>'pd_id' FROM catalog_entries WHERE org_id = $1 AND external_key = 'sre'`, h.org).Scan(&stored); err != nil || stored != "9007199254740993" {
 		t.Fatalf("sync body lost integer precision: stored=%q err=%v", stored, err)
 	}
+	if res := h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
+		"source":  "hr",
+		"entries": []any{map[string]any{"externalKey": "bad-num", "name": "BadNum", "attributes": map[string]any{"n": json.Number("1e200000")}}},
+	}, ""); res.status != http.StatusBadRequest {
+		t.Fatalf("extreme numeric exponent must return 400, got %d %+v", res.status, res.body)
+	}
 	if res := h.call("PUT", "/v1/catalog/types/service/entries/sync", map[string]any{
 		"source":  "git",
 		"entries": []any{map[string]any{"externalKey": "api", "name": "API", "links": []any{map[string]any{"relation": "owned_by", "targetType": "team", "targetKey": "sre"}}}},

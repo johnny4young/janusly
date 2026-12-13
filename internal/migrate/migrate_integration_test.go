@@ -251,3 +251,26 @@ func TestBootGateRefusesSelfApprovalCheck(t *testing.T) {
 		t.Fatalf("the older self-approval check must fail the boot gate: %v", err)
 	}
 }
+
+func TestBootGateRefusesBareCatalogForeignKeys(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := createMigrationTestDatabase(t)
+	if err := Up(ctx, dsn); err != nil {
+		t.Fatalf("migrate fresh database: %v", err)
+	}
+	db, err := open(dsn)
+	if err != nil {
+		t.Fatalf("open migrated database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, `
+		ALTER TABLE catalog_links DROP CONSTRAINT catalog_links_to_entry_fkey;
+		ALTER TABLE catalog_links ADD CONSTRAINT catalog_links_to_entry_id_fkey
+			FOREIGN KEY (to_entry_id) REFERENCES catalog_entries (id) ON DELETE CASCADE`); err != nil {
+		t.Fatalf("replace composite FK with legacy bare FK: %v", err)
+	}
+	if err := AssertMigrated(ctx, dsn); err == nil || !strings.Contains(err.Error(), "catalog_links_to_entry_fkey") {
+		t.Fatalf("a legacy bare catalog FK must fail the boot gate: %v", err)
+	}
+}

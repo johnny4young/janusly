@@ -327,12 +327,99 @@ func TestDecodedLargeIntegersStayExactAndEngineGetsFloat64(t *testing.T) {
 		t.Fatalf("engine value must be float64 for templates and conditions, got %T", out["value"])
 	}
 	res, _ = Lookup(context.Background(), reader, "org-1", "account", "acme", "")
-	entry := res.EngineMap()["entry"].(*EntrySummary)
-	nested := entry.Attributes["nested"].(map[string]any)
+	engineMap := res.EngineMap()
+	entry, ok := engineMap["entry"].(map[string]any)
+	if !ok {
+		t.Fatalf("engine entry must be a plain map for grammar/schema evaluation, got %T", engineMap["entry"])
+	}
+	nested := entry["attributes"].(map[string]any)["nested"].(map[string]any)
 	if _, ok := nested["n"].(float64); !ok {
 		t.Fatalf("engine entry attributes must be float64, got %T", nested["n"])
 	}
 	if _, ok := attrs["billing_id"].(json.Number); !ok {
 		t.Fatal("engine projection must not mutate the reader's attributes")
+	}
+}
+
+func TestEngineMapEvaluatesInMemoryWithGrammarExpressions(t *testing.T) {
+	reader := &memoryReader{}
+	team := Entry{ID: "e-team", Type: "team", ExternalKey: "sre", Name: "SRE", Source: "hr"}
+	svc := Entry{ID: "e-svc", Type: "service", ExternalKey: "api", Name: "API", Source: "git"}
+	reader.addEntry("org-1", team)
+	reader.addEntry("org-1", svc)
+	reader.addLink("org-1", svc.ID, "owned_by", team)
+
+	found, err := Lookup(context.Background(), reader, "org-1", "service", "api", "owned_by")
+	if err != nil || !found.Found {
+		t.Fatalf("found lookup: %+v %v", found, err)
+	}
+	foundScope := grammar.Scope{
+		Context: map[string]any{
+			"resolve": map[string]any{"output": map[string]any{"result": found.EngineMap()}},
+		},
+		Inputs: map[string]any{},
+	}
+	for _, expr := range []string{
+		`context.resolve.output.result.entry.externalKey == "sre"`,
+		`context.resolve.output.result.hops == 1`,
+		`context.resolve.output.result.resolvedKey == "api"`,
+	} {
+		ok, err := grammar.EvaluateExpression(expr, foundScope)
+		if err != nil || !ok {
+			t.Fatalf("expression %q must pass on in-memory EngineMap, got ok=%v err=%v", expr, ok, err)
+		}
+	}
+
+	missing, err := Lookup(context.Background(), reader, "org-1", "service", "unknown", "")
+	if err != nil || missing.Found {
+		t.Fatalf("missing lookup: %+v %v", missing, err)
+	}
+	missingMap := missing.EngineMap()
+	if missingMap["entry"] != nil || missingMap["resolvedKey"] != nil {
+		t.Fatalf("missing EngineMap must use untyped nil, got entry=%T resolvedKey=%T", missingMap["entry"], missingMap["resolvedKey"])
+	}
+	missingScope := grammar.Scope{
+		Context: map[string]any{
+			"resolve": map[string]any{"output": map[string]any{"result": missingMap}},
+		},
+		Inputs: map[string]any{},
+	}
+	ok, err := grammar.EvaluateExpression(`context.resolve.output.result.entry == null && context.resolve.output.result.resolvedKey == null`, missingScope)
+	if err != nil || !ok {
+		t.Fatalf("missing nil expression failed: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSanitizeAttributesRejectsOutOfRangeJSONNumbers(t *testing.T) {
+	for _, raw := range []string{"1e200000", "1e20000", "1e309", "1e-20000", "0e200000", "0e-200000", "not-a-number"} {
+		if _, _, err := SanitizeAttributes(map[string]any{"n": json.Number(raw)}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("SanitizeAttributes must reject out-of-range json.Number %q, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"0", "9007199254740993", "12345678901234567890", "-9223372036854775808", "1e308", "1e-308"} {
+		clean, _, err := SanitizeAttributes(map[string]any{"n": json.Number(raw)})
+		if err != nil {
+			t.Fatalf("SanitizeAttributes must accept valid json.Number %q: %v", raw, err)
+		}
+		if got, ok := clean["n"].(json.Number); !ok || got.String() != raw {
+			t.Fatalf("SanitizeAttributes altered valid json.Number %q -> %T %v", raw, clean["n"], clean["n"])
+		}
+	}
+}
+
+func TestDecodeSanitizedAttributesPreservesExpandedNumericPayload(t *testing.T) {
+	// PostgreSQL jsonb_out formats numeric in fixed-point decimal, so valid
+	// scientific-notation floats accepted at sync time can expand past MaxAttributesBytes on read.
+	expanded := `{"channel":"#ops","api_key":"secret-val","big":[` +
+		strings.Repeat("1"+strings.Repeat("0", 300)+",", 60) + `0]}`
+	if len(expanded) <= MaxAttributesBytes {
+		t.Fatalf("fixture must exceed MaxAttributesBytes (%d), got %d", MaxAttributesBytes, len(expanded))
+	}
+	attrs := decodeSanitizedAttributes([]byte(expanded))
+	if attrs["channel"] != "#ops" {
+		t.Fatalf("expanded stored payload must not wipe non-secret attributes, got %+v", attrs["channel"])
+	}
+	if attrs["api_key"] != grammar.RedactedPlaceholder {
+		t.Fatalf("read-side sanitization must still redact secrets, got %+v", attrs["api_key"])
 	}
 }

@@ -50,24 +50,27 @@ SET name = EXCLUDED.name,
     updated_at = now()
 RETURNING *;
 
--- name: PruneCatalogEntries :one
--- Deletes the source's entries of a type missing from keys (all of them when
--- keys is empty) and counts the links from surviving entries the cascade drops.
-WITH doomed AS (
-    SELECT c.id FROM catalog_entries c
-    WHERE c.org_id = @org_id AND c.type_id = @type_id AND c.source = @source
-      AND NOT (c.external_key = ANY(@keys::text[]))
-    FOR UPDATE
-), inbound AS (
+-- name: LockPrunableCatalogEntries :many
+-- Locks the source's omitted entries FOR UPDATE before counting inbound links
+-- so concurrent cross-type link inserts settle before the count snapshot.
+SELECT id FROM catalog_entries
+WHERE org_id = @org_id AND type_id = @type_id AND source = @source
+  AND NOT (external_key = ANY(COALESCE(@keys::text[], ARRAY[]::text[])))
+ORDER BY id ASC
+FOR UPDATE;
+
+-- name: DeleteCatalogEntriesAndCountInboundLinks :one
+-- Deletes already-locked entry IDs and counts links from surviving entries
+-- that the FK cascade drops.
+WITH inbound AS (
     SELECT count(*)::bigint AS n
     FROM catalog_links l
     WHERE l.org_id = @org_id
-      AND l.to_entry_id IN (SELECT id FROM doomed)
-      AND l.from_entry_id NOT IN (SELECT id FROM doomed)
+      AND l.to_entry_id = ANY(@ids::text[])
+      AND NOT (l.from_entry_id = ANY(@ids::text[]))
 ), deleted AS (
     DELETE FROM catalog_entries e
-    USING doomed d
-    WHERE e.org_id = @org_id AND e.id = d.id
+    WHERE e.org_id = @org_id AND e.id = ANY(@ids::text[])
     RETURNING e.id
 )
 SELECT (SELECT count(*) FROM deleted)::bigint AS pruned,

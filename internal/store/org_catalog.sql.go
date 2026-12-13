@@ -43,6 +43,41 @@ func (q *Queries) CountCatalogEntriesByType(ctx context.Context, orgID string) (
 	return items, nil
 }
 
+const deleteCatalogEntriesAndCountInboundLinks = `-- name: DeleteCatalogEntriesAndCountInboundLinks :one
+WITH inbound AS (
+    SELECT count(*)::bigint AS n
+    FROM catalog_links l
+    WHERE l.org_id = $1
+      AND l.to_entry_id = ANY($2::text[])
+      AND NOT (l.from_entry_id = ANY($2::text[]))
+), deleted AS (
+    DELETE FROM catalog_entries e
+    WHERE e.org_id = $1 AND e.id = ANY($2::text[])
+    RETURNING e.id
+)
+SELECT (SELECT count(*) FROM deleted)::bigint AS pruned,
+       (SELECT n FROM inbound)::bigint AS inbound_links
+`
+
+type DeleteCatalogEntriesAndCountInboundLinksParams struct {
+	OrgID string
+	Ids   []string
+}
+
+type DeleteCatalogEntriesAndCountInboundLinksRow struct {
+	Pruned       int64
+	InboundLinks int64
+}
+
+// Deletes already-locked entry IDs and counts links from surviving entries
+// that the FK cascade drops.
+func (q *Queries) DeleteCatalogEntriesAndCountInboundLinks(ctx context.Context, arg DeleteCatalogEntriesAndCountInboundLinksParams) (DeleteCatalogEntriesAndCountInboundLinksRow, error) {
+	row := q.db.QueryRow(ctx, deleteCatalogEntriesAndCountInboundLinks, arg.OrgID, arg.Ids)
+	var i DeleteCatalogEntriesAndCountInboundLinksRow
+	err := row.Scan(&i.Pruned, &i.InboundLinks)
+	return i, err
+}
+
 const deleteCatalogLinksFromEntry = `-- name: DeleteCatalogLinksFromEntry :exec
 DELETE FROM catalog_links
 WHERE org_id = $1 AND from_entry_id = $2
@@ -370,52 +405,46 @@ func (q *Queries) LockCatalogTypeBySlug(ctx context.Context, arg LockCatalogType
 	return i, err
 }
 
-const pruneCatalogEntries = `-- name: PruneCatalogEntries :one
-WITH doomed AS (
-    SELECT c.id FROM catalog_entries c
-    WHERE c.org_id = $1 AND c.type_id = $2 AND c.source = $3
-      AND NOT (c.external_key = ANY($4::text[]))
-    FOR UPDATE
-), inbound AS (
-    SELECT count(*)::bigint AS n
-    FROM catalog_links l
-    WHERE l.org_id = $1
-      AND l.to_entry_id IN (SELECT id FROM doomed)
-      AND l.from_entry_id NOT IN (SELECT id FROM doomed)
-), deleted AS (
-    DELETE FROM catalog_entries e
-    USING doomed d
-    WHERE e.org_id = $1 AND e.id = d.id
-    RETURNING e.id
-)
-SELECT (SELECT count(*) FROM deleted)::bigint AS pruned,
-       (SELECT n FROM inbound)::bigint AS inbound_links
+const lockPrunableCatalogEntries = `-- name: LockPrunableCatalogEntries :many
+SELECT id FROM catalog_entries
+WHERE org_id = $1 AND type_id = $2 AND source = $3
+  AND NOT (external_key = ANY(COALESCE($4::text[], ARRAY[]::text[])))
+ORDER BY id ASC
+FOR UPDATE
 `
 
-type PruneCatalogEntriesParams struct {
+type LockPrunableCatalogEntriesParams struct {
 	OrgID  string
 	TypeID string
 	Source string
 	Keys   []string
 }
 
-type PruneCatalogEntriesRow struct {
-	Pruned       int64
-	InboundLinks int64
-}
-
-// Deletes the source's entries of a type missing from keys (all of them when
-// keys is empty) and counts the links from surviving entries the cascade drops.
-func (q *Queries) PruneCatalogEntries(ctx context.Context, arg PruneCatalogEntriesParams) (PruneCatalogEntriesRow, error) {
-	row := q.db.QueryRow(ctx, pruneCatalogEntries,
+// Locks the source's omitted entries FOR UPDATE before counting inbound links
+// so concurrent cross-type link inserts settle before the count snapshot.
+func (q *Queries) LockPrunableCatalogEntries(ctx context.Context, arg LockPrunableCatalogEntriesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockPrunableCatalogEntries,
 		arg.OrgID,
 		arg.TypeID,
 		arg.Source,
 		arg.Keys,
 	)
-	var i PruneCatalogEntriesRow
-	err := row.Scan(&i.Pruned, &i.InboundLinks)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertCatalogEntry = `-- name: UpsertCatalogEntry :one

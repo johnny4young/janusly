@@ -142,7 +142,8 @@ func decodeSanitizedAttributes(raw json.RawMessage) map[string]any {
 	if err := decoder.Decode(&parsed); err != nil || parsed == nil {
 		return map[string]any{}
 	}
-	clean, _, err := SanitizeAttributes(parsed)
+	redacted := 0
+	clean, err := sanitizeObject(parsed, 1, &redacted, false)
 	if err != nil {
 		return map[string]any{}
 	}
@@ -341,22 +342,36 @@ func LookupCoalesce(ctx context.Context, reader Reader, orgID, typeSlug string, 
 	return last, nil
 }
 
-// EngineMap is the workflow-node projection of a lookup result. Templates and
-// conditions compare float64 numbers, so exact json.Number values convert here.
+// EngineMap is the workflow-node projection of a lookup result. Templates,
+// expressions, and schema detectors operate on plain JSON primitives, so
+// json.Number, *EntrySummary, *string, and int normalize here.
 func (r LookupResult) EngineMap() map[string]any {
-	entry := r.Entry
-	if entry != nil {
-		copied := *entry
-		copied.Attributes, _ = numbersToFloat(entry.Attributes).(map[string]any)
-		entry = &copied
+	var entry any
+	if r.Entry != nil {
+		attrs, _ := numbersToFloat(r.Entry.Attributes).(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		entry = map[string]any{
+			"id":          r.Entry.ID,
+			"type":        r.Entry.Type,
+			"externalKey": r.Entry.ExternalKey,
+			"name":        r.Entry.Name,
+			"attributes":  attrs,
+			"source":      r.Entry.Source,
+		}
+	}
+	var resolvedKey any
+	if r.ResolvedKey != nil {
+		resolvedKey = *r.ResolvedKey
 	}
 	return map[string]any{
 		"found":         r.Found,
 		"type":          r.Type,
 		"key":           r.Key,
-		"resolvedKey":   r.ResolvedKey,
+		"resolvedKey":   resolvedKey,
 		"path":          r.Path,
-		"hops":          r.Hops,
+		"hops":          float64(r.Hops),
 		"cycleDetected": r.CycleDetected,
 		"usedDefault":   r.UsedDefault,
 		"entry":         entry,

@@ -319,7 +319,8 @@ targets without hardcoding IDs.
   `(type, key)` with optional `fallbackKey`, `path`, and (in workflow steps)
   `default`. Traversal follows at most 2 directed relation hops plus an optional
   top-level attribute or metadata field, tracks visited entry IDs to stop
-  cycles safely without looping, and never evaluates arbitrary scripts. A
-  segment resolves as a relation when the entry has links of that name and as
-  an attribute otherwise, at every position, including the last.
+  cycles safely without looping, and never evaluates arbitrary scripts. Within
+  the 2-hop budget, a segment resolves as a relation when the entry has links of
+  that name and as an attribute otherwise, including at the last position (after
+  2 hops, only an attribute or metadata field can resolve).
   Cross-org lookups answer identically to missing entries.

@@ -426,3 +426,110 @@ func TestOrgCatalogReadsLargeIntegersExactly(t *testing.T) {
 		t.Fatalf("lookup lost precision: %s err=%v", raw, err)
 	}
 }
+
+func TestOrgCatalogPruneCountsConcurrentCrossTypeInboundLink(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	q := store.New(pool)
+	orgID := "org-cat-concurrent-inbound-" + fmt.Sprint(time.Now().UnixNano())
+	seedTypes(t, q, orgID, "team", "service")
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{
+		TypeSlug: "team", Source: "hr",
+		Entries: []orgcatalog.SyncEntryInput{{ExternalKey: "sre", Name: "SRE"}},
+	}); err != nil {
+		t.Fatalf("seed team: %v", err)
+	}
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{
+		TypeSlug: "service", Source: "git",
+		Entries: []orgcatalog.SyncEntryInput{{ExternalKey: "api", Name: "API"}},
+	}); err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
+
+	// Hold an uncommitted cross-type link insert (FOR KEY SHARE on team:sre)
+	// while a team prune starts and blocks on FOR UPDATE, then commit the link.
+	linkTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin link tx: %v", err)
+	}
+	defer func() { _ = linkTx.Rollback(context.Background()) }()
+	if _, err := orgcatalog.SyncEntries(ctx, store.New(linkTx), orgID, uuid.NewString, orgcatalog.SyncInput{
+		TypeSlug: "service", Source: "git",
+		Entries: []orgcatalog.SyncEntryInput{{
+			ExternalKey: "api", Name: "API",
+			Links: []orgcatalog.SyncLinkInput{{Relation: "owned_by", TargetType: "team", TargetKey: "sre"}},
+		}},
+	}); err != nil {
+		t.Fatalf("uncommitted service link sync: %v", err)
+	}
+
+	type pruneOutcome struct {
+		res orgcatalog.SyncResult
+		err error
+	}
+	done := make(chan pruneOutcome, 1)
+	go func() {
+		tx, txErr := pool.Begin(ctx)
+		if txErr != nil {
+			done <- pruneOutcome{err: txErr}
+			return
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		res, pruneErr := orgcatalog.SyncEntries(ctx, store.New(tx), orgID, uuid.NewString, orgcatalog.SyncInput{
+			TypeSlug: "team", Source: "hr", PruneMissing: true, AllowEmptyPrune: true,
+			Entries: []orgcatalog.SyncEntryInput{},
+		})
+		if pruneErr != nil {
+			done <- pruneOutcome{err: pruneErr}
+			return
+		}
+		if commitErr := tx.Commit(ctx); commitErr != nil {
+			done <- pruneOutcome{err: commitErr}
+			return
+		}
+		done <- pruneOutcome{res: res}
+	}()
+
+	// Wait until the prune query is blocked on FOR UPDATE before committing linkTx.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var blocked bool
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND wait_event_type = 'Lock'
+				  AND query LIKE '%FOR UPDATE%'
+				  AND query LIKE '%catalog_entries%'
+			)`).Scan(&blocked)
+		if err != nil {
+			_ = linkTx.Rollback(context.Background())
+			<-done
+			t.Fatalf("inspect pg_stat_activity: %v", err)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = linkTx.Rollback(context.Background())
+			<-done
+			t.Fatal("timed out waiting for prune transaction to block on FOR UPDATE")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := linkTx.Commit(ctx); err != nil {
+		<-done
+		t.Fatalf("commit link tx: %v", err)
+	}
+	outcome := <-done
+	if outcome.err != nil {
+		t.Fatalf("concurrent prune failed: %v", outcome.err)
+	}
+	if outcome.res.Pruned != 1 || outcome.res.PrunedInboundLinks != 1 {
+		t.Fatalf("prune must count the concurrent inbound link it cascaded: %+v", outcome.res)
+	}
+	var remaining int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM catalog_links WHERE org_id = $1`, orgID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("expected 0 remaining links after cascade, got %d err=%v", remaining, err)
+	}
+}
