@@ -48,8 +48,13 @@ func startRollout(t *testing.T, ctx context.Context, eng *Engine, org, workflowI
 
 func finishRollout(t *testing.T, ctx context.Context, eng *Engine, org, workflowID, rolloutID, decision string) {
 	t.Helper()
-	if kind, _, err := eng.FinishWorkflowRollout(ctx, org, workflowID, rolloutID, decision, ""); err != nil || kind != RolloutFinishUpdated {
-		t.Fatalf("%s rollout: %s %v", decision, kind, err)
+	input := FinishRolloutInput{OrgID: org, WorkflowID: workflowID, RolloutID: rolloutID, Decision: decision}
+	if decision == "promote" {
+		input.Force = true
+		input.Reason = "test_promote"
+	}
+	if res, err := eng.FinishWorkflowRollout(ctx, input); err != nil || res.Kind != RolloutFinishUpdated {
+		t.Fatalf("%s rollout: %s %v", decision, res.Kind, err)
 	}
 }
 

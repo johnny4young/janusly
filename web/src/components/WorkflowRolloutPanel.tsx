@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/Button'
 import { isRecord } from '../lib/guards'
 import type { WorkflowRollout } from '../lib/api-types.generated'
 import type { PromoteDraft } from './WorkflowPromoteDialog'
+import type { RolloutDecisionOptions } from './WorkflowRolloutStatus'
 import { isWorkflowRollout } from '../lib/api-guards/components/WorkflowRollout'
 import { isPostWorkflowsWorkflowIdRolloutResponse } from '../lib/api-guards/operations/PostWorkflowsWorkflowIdRollout'
 import { isPostWorkflowsWorkflowIdRolloutRolloutIdDecisionResponse } from '../lib/api-guards/operations/PostWorkflowsWorkflowIdRolloutRolloutIdDecision'
@@ -62,11 +63,6 @@ const ICON_SIZE = 13 // wire-policy: presentation, not a wire bound.
 // only ever shows a rollout of the workflow it is scoped to.
 function acceptRollout(row: WorkflowRollout, workflowId: string): WorkflowRollout | null {
   return row.workflowId === workflowId ? row : null
-}
-
-function successRate(succeeded: number, failed: number): number | null {
-  const total = succeeded + failed
-  return total === 0 ? null : (succeeded / total) * 100 // wire-policy: ratio to percent, not a wire bound.
 }
 
 function rolloutScope(state: ReturnType<typeof useWorkflowStore.getState>): string {
@@ -155,9 +151,6 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
   const qualificationCandidateVersionId = rollout && rolloutControlsLatest
     ? rollout.canaryVersionId
     : latest?.id
-  const canaryRate = rollout
-    ? successRate(rollout.canarySucceeded, rollout.canaryFailed)
-    : null
 
   // Mirrors the engine's assignment: outside the canary share, only a promoted canary replaces baseline.
   const production = rollout && rolloutControlsLatest ? (rollout.status === 'promoted' ? canary : baseline) : latest
@@ -203,21 +196,23 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
     if (started) requestAnimationFrame(() => stageRef.current?.focus())
   }
 
-  const decide = async (decision: 'promote' | 'rollback') => {
+  const decide = async (decision: 'promote' | 'rollback', payload: RolloutDecisionOptions = {}) => {
     const request = owner.current
     if (!current(request) || readOnly || loading || loadError || mutating || !rollout || rollout.status !== 'active') return
+    const isRollback = decision === 'rollback'
+    const forced = Boolean(payload.force)
     const accepted = await confirm({
-      title: t(decision === 'promote' ? 'workflowRollout.promoteTitle' : 'workflowRollout.rollbackTitle'),
-      body: t(decision === 'promote' ? 'workflowRollout.promoteConfirm' : 'workflowRollout.rollbackConfirm'),
-      confirmLabel: t(decision === 'promote' ? 'workflowRollout.promote' : 'workflowRollout.rollback'),
-      tone: decision === 'rollback' ? 'danger' : 'default',
+      title: t(isRollback ? 'workflowRollout.rollbackTitle' : forced ? 'workflowRollout.forcePromote' : 'workflowRollout.promoteTitle'),
+      body: t(isRollback ? 'workflowRollout.rollbackConfirm' : 'workflowRollout.promoteConfirm'),
+      confirmLabel: t(isRollback ? 'workflowRollout.rollback' : forced ? 'workflowRollout.forcePromote' : 'workflowRollout.promote'),
+      tone: isRollback || forced ? 'danger' : 'default',
     })
     const write = writer.current
     if (!accepted || !current(request) || !current(write)) return
     await mutate(write, () => contractApi('POST /workflows/{workflowId}/rollout/{rolloutId}/{decision}',
-      `${rolloutPath}/${encodeURIComponent(rollout.id)}/${decision}`, {},
+      `${rolloutPath}/${encodeURIComponent(rollout.id)}/${decision}`, payload,
       { signal: write.signal, guard: isPostWorkflowsWorkflowIdRolloutRolloutIdDecisionResponse }),
-    decision === 'promote' ? 'workflowRollout.promoted' : 'workflowRollout.rolledBack', value => value.id === rollout.id)
+    isRollback ? 'workflowRollout.rolledBack' : 'workflowRollout.promoted', value => value.id === rollout.id)
   }
 
   const qualification = !loading && versions.length >= MIN_ROLLOUT_VERSIONS
@@ -261,18 +256,13 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
       {!loading && rollout && rolloutControlsLatest && (
         <Suspense fallback={<p className="helper-text" role="status">{t('workflowRollout.loading')}</p>}>
           <WorkflowRolloutStatus
-            status={rollout.status}
-            trafficPercent={rollout.trafficPercent}
-            minimumSampleSize={rollout.minimumSampleSize}
-            minimumSuccessRatePercent={rollout.minimumSuccessRatePercent}
+            key={rollout.id}
+            rollout={rollout}
             baselineVersion={baseline?.version}
             canaryVersion={canary?.version}
-            baselineRuns={rollout.baselineSucceeded + rollout.baselineFailed}
-            canaryRuns={rollout.canarySucceeded + rollout.canaryFailed}
-            canarySuccessRate={canaryRate}
             readOnly={readOnly}
             mutating={mutating}
-            onDecide={decision => { void decide(decision) }}
+            onDecide={(decision, options) => { void decide(decision, options) }}
           />
         </Suspense>
       )}

@@ -67,9 +67,12 @@ func (q *Queries) AddWorkflowTagBulk(ctx context.Context, arg AddWorkflowTagBulk
 
 const autoRollbackRollout = `-- name: AutoRollbackRollout :one
 UPDATE workflow_rollouts
-SET status = 'rolled_back', rolled_back_reason = $2, ended_at = now(), updated_at = now()
+SET status = 'rolled_back',
+    rolled_back_reason = NULLIF(TRIM($2::text), ''),
+    decision_reason = NULLIF(TRIM($2::text), ''),
+    ended_at = now(), updated_at = now()
 WHERE id = $1 AND status = 'active'
-RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
+RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
 `
 
 type AutoRollbackRolloutParams struct {
@@ -95,6 +98,7 @@ func (q *Queries) AutoRollbackRollout(ctx context.Context, arg AutoRollbackRollo
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -106,7 +110,9 @@ func (q *Queries) AutoRollbackRollout(ctx context.Context, arg AutoRollbackRollo
 
 const cancelActiveWorkflowRollout = `-- name: CancelActiveWorkflowRollout :execrows
 UPDATE workflow_rollouts
-SET status = 'cancelled', rolled_back_reason = $3,
+SET status = 'cancelled',
+    rolled_back_reason = NULLIF(TRIM($3::text), ''),
+    decision_reason = NULLIF(TRIM($3::text), ''),
     ended_at = now(), updated_at = now()
 WHERE org_id = $1 AND workflow_id = $2 AND status = 'active'
 `
@@ -350,10 +356,11 @@ func (q *Queries) FindWorkflowStatusPageByTokenDigest(ctx context.Context, token
 const finishWorkflowRolloutCAS = `-- name: FinishWorkflowRolloutCAS :one
 UPDATE workflow_rollouts
 SET status = $4,
-    rolled_back_reason = CASE WHEN $4 = 'rolled_back' THEN $5 ELSE NULL END,
+    rolled_back_reason = CASE WHEN $4 = 'rolled_back' THEN NULLIF(TRIM($5::text), '') ELSE NULL END,
+    decision_reason = NULLIF(TRIM($5::text), ''),
     ended_at = now(), updated_at = now()
 WHERE id = $1 AND org_id = $2 AND workflow_id = $3 AND status = 'active'
-RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
+RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
 `
 
 type FinishWorkflowRolloutCASParams struct {
@@ -388,6 +395,7 @@ func (q *Queries) FinishWorkflowRolloutCAS(ctx context.Context, arg FinishWorkfl
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -398,7 +406,7 @@ func (q *Queries) FinishWorkflowRolloutCAS(ctx context.Context, arg FinishWorkfl
 }
 
 const getActiveRolloutForOutcome = `-- name: GetActiveRolloutForOutcome :one
-SELECT id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND status = 'active'
+SELECT id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND status = 'active'
 `
 
 type GetActiveRolloutForOutcomeParams struct {
@@ -424,6 +432,7 @@ func (q *Queries) GetActiveRolloutForOutcome(ctx context.Context, arg GetActiveR
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -516,7 +525,7 @@ func (q *Queries) GetLatestWorkflowHealthSnapshot(ctx context.Context, arg GetLa
 }
 
 const getLatestWorkflowRolloutRow = `-- name: GetLatestWorkflowRolloutRow :one
-SELECT wr.id, wr.org_id, wr.workflow_id, wr.baseline_version_id, wr.canary_version_id, wr.traffic_percent, wr.minimum_sample_size, wr.minimum_success_rate_percent, wr.status, wr.baseline_succeeded, wr.baseline_failed, wr.canary_succeeded, wr.canary_failed, wr.rolled_back_reason, wr.created_by, wr.created_at, wr.updated_at, wr.ended_at, wr.last_outcome_at FROM workflow_rollouts wr
+SELECT wr.id, wr.org_id, wr.workflow_id, wr.baseline_version_id, wr.canary_version_id, wr.traffic_percent, wr.minimum_sample_size, wr.minimum_success_rate_percent, wr.status, wr.baseline_succeeded, wr.baseline_failed, wr.canary_succeeded, wr.canary_failed, wr.rolled_back_reason, wr.decision_reason, wr.created_by, wr.created_at, wr.updated_at, wr.ended_at, wr.last_outcome_at FROM workflow_rollouts wr
 JOIN workflows w ON w.id = wr.workflow_id AND w.org_id = wr.org_id
 WHERE wr.org_id = $1 AND wr.workflow_id = $2 AND w.deleted_at IS NULL
 ORDER BY CASE WHEN wr.status = 'active' THEN 0 ELSE 1 END, wr.created_at DESC, wr.id DESC
@@ -546,6 +555,7 @@ func (q *Queries) GetLatestWorkflowRolloutRow(ctx context.Context, arg GetLatest
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -843,18 +853,18 @@ func (q *Queries) GetWorkflowOwnerState(ctx context.Context, arg GetWorkflowOwne
 	return deleted_at, err
 }
 
-const getWorkflowRolloutRow = `-- name: GetWorkflowRolloutRow :one
-SELECT id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND workflow_id = $3
+const getWorkflowRolloutRowForUpdate = `-- name: GetWorkflowRolloutRowForUpdate :one
+SELECT id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND workflow_id = $3 FOR UPDATE
 `
 
-type GetWorkflowRolloutRowParams struct {
+type GetWorkflowRolloutRowForUpdateParams struct {
 	ID         string
 	OrgID      string
 	WorkflowID string
 }
 
-func (q *Queries) GetWorkflowRolloutRow(ctx context.Context, arg GetWorkflowRolloutRowParams) (WorkflowRollout, error) {
-	row := q.db.QueryRow(ctx, getWorkflowRolloutRow, arg.ID, arg.OrgID, arg.WorkflowID)
+func (q *Queries) GetWorkflowRolloutRowForUpdate(ctx context.Context, arg GetWorkflowRolloutRowForUpdateParams) (WorkflowRollout, error) {
+	row := q.db.QueryRow(ctx, getWorkflowRolloutRowForUpdate, arg.ID, arg.OrgID, arg.WorkflowID)
 	var i WorkflowRollout
 	err := row.Scan(
 		&i.ID,
@@ -871,6 +881,7 @@ func (q *Queries) GetWorkflowRolloutRow(ctx context.Context, arg GetWorkflowRoll
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1016,7 +1027,7 @@ UPDATE workflow_rollouts SET
   canary_failed = canary_failed + $5,
   last_outcome_at = now(), updated_at = now()
 WHERE id = $1 AND status = 'active'
-RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
+RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
 `
 
 type IncrementRolloutCountersParams struct {
@@ -1051,6 +1062,7 @@ func (q *Queries) IncrementRolloutCounters(ctx context.Context, arg IncrementRol
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1116,7 +1128,7 @@ const insertWorkflowRollout = `-- name: InsertWorkflowRollout :one
 INSERT INTO workflow_rollouts (id, org_id, workflow_id, baseline_version_id, canary_version_id,
   traffic_percent, minimum_sample_size, minimum_success_rate_percent, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
+RETURNING id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, status, baseline_succeeded, baseline_failed, canary_succeeded, canary_failed, rolled_back_reason, decision_reason, created_by, created_at, updated_at, ended_at, last_outcome_at
 `
 
 type InsertWorkflowRolloutParams struct {
@@ -1159,6 +1171,7 @@ func (q *Queries) InsertWorkflowRollout(ctx context.Context, arg InsertWorkflowR
 		&i.CanarySucceeded,
 		&i.CanaryFailed,
 		&i.RolledBackReason,
+		&i.DecisionReason,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1826,6 +1839,56 @@ func (q *Queries) ListUnrecordedRolloutOutcomes(ctx context.Context, pageLimit i
 	var items []ListUnrecordedRolloutOutcomesRow
 	for rows.Next() {
 		var i ListUnrecordedRolloutOutcomesRow
+		if err := rows.Scan(&i.RunID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnrecordedRolloutOutcomesForRollout = `-- name: ListUnrecordedRolloutOutcomesForRollout :many
+SELECT r.id AS run_id, r.status FROM runs r
+JOIN workflow_rollouts wr ON wr.id = r.workflow_rollout_id AND wr.org_id = r.org_id AND wr.status = 'active'
+LEFT JOIN workflow_rollout_outcomes o ON o.run_id = r.id
+WHERE wr.id = $1
+  AND wr.org_id = $2
+  AND wr.workflow_id = $3
+  AND r.replay_mode IS NULL
+  AND r.status IN ('succeeded','failed','cancelled') AND o.run_id IS NULL
+ORDER BY r.created_at ASC, r.id ASC
+LIMIT $4
+`
+
+type ListUnrecordedRolloutOutcomesForRolloutParams struct {
+	RolloutID  string
+	OrgID      string
+	WorkflowID string
+	PageLimit  int32
+}
+
+type ListUnrecordedRolloutOutcomesForRolloutRow struct {
+	RunID  string
+	Status string
+}
+
+func (q *Queries) ListUnrecordedRolloutOutcomesForRollout(ctx context.Context, arg ListUnrecordedRolloutOutcomesForRolloutParams) ([]ListUnrecordedRolloutOutcomesForRolloutRow, error) {
+	rows, err := q.db.Query(ctx, listUnrecordedRolloutOutcomesForRollout,
+		arg.RolloutID,
+		arg.OrgID,
+		arg.WorkflowID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnrecordedRolloutOutcomesForRolloutRow
+	for rows.Next() {
+		var i ListUnrecordedRolloutOutcomesForRolloutRow
 		if err := rows.Scan(&i.RunID, &i.Status); err != nil {
 			return nil, err
 		}

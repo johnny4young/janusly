@@ -1879,6 +1879,7 @@ export type WorkflowRollout = {
   "canarySucceeded": number
   "canaryVersionId": string
   "createdAt": string
+  "decisionReason": string | null
   "endedAt": string | null
   "id": string
   "lastOutcomeAt": string | null
@@ -2309,6 +2310,7 @@ export interface ApiRequests {
   }
   /** Promote or roll back an active rollout */
   "POST /workflows/{workflowId}/rollout/{rolloutId}/{decision}": {
+    "force"?: boolean
     "reason"?: string
   }
   /** Qualify a candidate version against the baseline dataset */

@@ -215,7 +215,7 @@ var Routes = []Route{
 		}, "baselineVersionId", "canaryVersionId"),
 		Response: rolloutEnvelope},
 	{Method: "POST", Path: "/v1/workflows/{workflowId}/rollout/{rolloutId}/{decision}", Summary: "Promote or roll back an active rollout",
-		Request:  closedObj(map[string]any{"reason": str()}),
+		Request:  closedObj(map[string]any{"reason": str(), "force": boolT()}),
 		Response: rolloutEnvelope},
 	{Method: "GET", Path: "/v1/workflows/{workflowId}/rollout/qualification", Summary: "Recorded recovery qualification for a version pair",
 		Response: qualificationEnvelope},

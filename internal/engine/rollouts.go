@@ -336,44 +336,134 @@ func (e *Engine) resolveRolloutAssignment(ctx context.Context, orgID, workflowID
 type FinishRolloutKind string
 
 const (
-	RolloutFinishUpdated  FinishRolloutKind = "updated"
-	RolloutFinishNotFound FinishRolloutKind = "not_found"
-	RolloutFinishInactive FinishRolloutKind = "not_active"
+	RolloutFinishUpdated              FinishRolloutKind = "updated"
+	RolloutFinishNotFound             FinishRolloutKind = "not_found"
+	RolloutFinishInactive             FinishRolloutKind = "not_active"
+	RolloutFinishInsufficientEvidence FinishRolloutKind = "insufficient_evidence"
+	RolloutFinishReasonRequired       FinishRolloutKind = "reason_required"
 )
 
+// RolloutEvidence captures observed canary outcomes against the rollout thresholds.
+type RolloutEvidence struct {
+	CanarySucceeded           int32
+	SampleSize                int32
+	MinimumSampleSize         int32
+	SuccessRatePercent        *float64
+	MinimumSuccessRatePercent int32
+}
+
+// EvaluateRolloutEvidence computes the canary sample size and success rate
+// using the same ratio as automatic rollback.
+func EvaluateRolloutEvidence(rollout store.WorkflowRollout) RolloutEvidence {
+	sample := rollout.CanarySucceeded + rollout.CanaryFailed
+	var rate *float64
+	if sample > 0 {
+		value := float64(int64(rollout.CanarySucceeded)*100) / float64(sample)
+		rate = &value
+	}
+	return RolloutEvidence{
+		CanarySucceeded:           rollout.CanarySucceeded,
+		SampleSize:                sample,
+		MinimumSampleSize:         rollout.MinimumSampleSize,
+		SuccessRatePercent:        rate,
+		MinimumSuccessRatePercent: rollout.MinimumSuccessRatePercent,
+	}
+}
+
+// meetsSuccessRate uses exact integer cross-multiplication so ratios like
+// 29/50 (58%) and 57/100 (57%) are never misclassified by IEEE-754 rounding.
+func (e RolloutEvidence) meetsSuccessRate() bool {
+	if e.SampleSize <= 0 {
+		return false
+	}
+	return int64(e.CanarySucceeded)*100 >= int64(e.MinimumSuccessRatePercent)*int64(e.SampleSize)
+}
+
+// Sufficient reports whether the canary meets both sample size and success rate floors.
+func (e RolloutEvidence) Sufficient() bool {
+	return e.SampleSize >= e.MinimumSampleSize && e.meetsSuccessRate()
+}
+
+// FinishRolloutInput carries one operator promote or rollback decision.
+type FinishRolloutInput struct {
+	OrgID      string
+	WorkflowID string
+	RolloutID  string
+	Decision   string
+	Reason     string
+	Force      bool
+}
+
+// FinishRolloutResult pairs the decision outcome with the updated rollout and evaluated evidence.
+type FinishRolloutResult struct {
+	Kind     FinishRolloutKind
+	Rollout  *store.WorkflowRollout
+	Evidence RolloutEvidence
+}
+
 // FinishWorkflowRollout promotes the canary or returns all traffic to
-// baseline with a CAS on the active status.
-func (e *Engine) FinishWorkflowRollout(ctx context.Context, orgID, workflowID, rolloutID, decision, reason string) (FinishRolloutKind, *store.WorkflowRollout, error) {
-	q := store.New(e.pool)
-	if _, err := q.GetWorkflowRolloutRow(ctx, store.GetWorkflowRolloutRowParams{
-		ID: rolloutID, OrgID: orgID, WorkflowID: workflowID,
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RolloutFinishNotFound, nil, nil
+// baseline inside a row-locked transaction so evidence checks cannot race outcomes.
+func (e *Engine) FinishWorkflowRollout(ctx context.Context, input FinishRolloutInput) (FinishRolloutResult, error) {
+	trimmed := strings.TrimSpace(input.Reason)
+	if runes := []rune(trimmed); len(runes) > 500 {
+		trimmed = string(runes[:500])
+	}
+	if input.Decision == "promote" && input.Force && trimmed == "" {
+		return FinishRolloutResult{Kind: RolloutFinishReasonRequired}, nil
+	}
+	// Drain any pending terminal receipts for this rollout before locking and
+	// evaluating promotion evidence; fail closed on DB error so stale counters
+	// cannot bypass the threshold.
+	if input.Decision == "promote" {
+		if err := e.RepairWorkflowRolloutOutcomesForRollout(ctx, input.OrgID, input.WorkflowID, input.RolloutID); err != nil {
+			return FinishRolloutResult{}, fmt.Errorf("repair rollout outcomes: %w", err)
 		}
-		return "", nil, err
 	}
-	newStatus := "rolled_back"
-	if decision == "promote" {
-		newStatus = "promoted"
+
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return FinishRolloutResult{}, fmt.Errorf("begin: %w", err)
 	}
-	trimmed := strings.TrimSpace(reason)
-	if len(trimmed) > 500 {
-		trimmed = trimmed[:500]
-	}
-	if trimmed == "" {
-		trimmed = "operator_rollback"
-	}
-	updated, err := q.FinishWorkflowRolloutCAS(ctx, store.FinishWorkflowRolloutCASParams{
-		ID: rolloutID, OrgID: orgID, WorkflowID: workflowID,
-		NewStatus: newStatus,
-		Reason:    pgtype.Text{String: trimmed, Valid: true},
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := store.New(e.wrapTx(tx))
+
+	row, err := q.GetWorkflowRolloutRowForUpdate(ctx, store.GetWorkflowRolloutRowForUpdateParams{
+		ID: input.RolloutID, OrgID: input.OrgID, WorkflowID: input.WorkflowID,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return RolloutFinishInactive, nil, nil
+			return FinishRolloutResult{Kind: RolloutFinishNotFound}, nil
 		}
-		return "", nil, err
+		return FinishRolloutResult{}, err
 	}
-	return RolloutFinishUpdated, &updated, nil
+	evidence := EvaluateRolloutEvidence(row)
+	if row.Status != "active" {
+		return FinishRolloutResult{Kind: RolloutFinishInactive, Evidence: evidence}, nil
+	}
+	if input.Decision == "promote" && !input.Force && !evidence.Sufficient() {
+		return FinishRolloutResult{Kind: RolloutFinishInsufficientEvidence, Evidence: evidence}, nil
+	}
+
+	newStatus := "rolled_back"
+	reasonParam := pgtype.Text{String: trimmed, Valid: trimmed != ""}
+	if input.Decision == "promote" {
+		newStatus = "promoted"
+	} else if trimmed == "" {
+		reasonParam = pgtype.Text{String: "operator_rollback", Valid: true}
+	}
+	updated, err := q.FinishWorkflowRolloutCAS(ctx, store.FinishWorkflowRolloutCASParams{
+		ID: input.RolloutID, OrgID: input.OrgID, WorkflowID: input.WorkflowID,
+		NewStatus: newStatus,
+		Reason:    reasonParam,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return FinishRolloutResult{Kind: RolloutFinishInactive, Evidence: evidence}, nil
+		}
+		return FinishRolloutResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return FinishRolloutResult{}, fmt.Errorf("commit: %w", err)
+	}
+	return FinishRolloutResult{Kind: RolloutFinishUpdated, Rollout: &updated, Evidence: evidence}, nil
 }

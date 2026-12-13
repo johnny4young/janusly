@@ -55,6 +55,7 @@ function activeRollout(overrides: Record<string, unknown> = {}) {
     canarySucceeded: 4,
     canaryFailed: 1,
     rolledBackReason: null,
+    decisionReason: null,
     createdAt: '2026-07-21T12:00:00.000Z',
     updatedAt: '2026-07-21T12:05:00.000Z',
     endedAt: null,
@@ -579,5 +580,111 @@ describe('<WorkflowRolloutPanel />', () => {
 
     const stage = await screen.findByTestId('workflow-stage')
     expect(stage).toHaveTextContent('In productionv5')
+  })
+
+  it('blocks promotion below threshold until force-promote and reason are provided', async () => {
+    let rollout = activeRollout({ canarySucceeded: 2, canaryFailed: 0 })
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      if (path.endsWith('/promote') && options?.method === 'POST') {
+        const body = JSON.parse(String(options.body)) as { force?: boolean; reason?: string }
+        rollout = activeRollout({
+          status: 'promoted',
+          canarySucceeded: 2,
+          canaryFailed: 0,
+          decisionReason: body.reason ?? null,
+          endedAt: '2026-07-21T12:10:00.000Z',
+        })
+      }
+      return { rollout }
+    })
+
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+
+    const gate = await screen.findByTestId('workflow-rollout-gate')
+    expect(gate).toHaveTextContent('Below threshold: 2/5, 100.0% (≥ 90%).')
+    const promoteButton = screen.getByRole('button', { name: 'Promote canary' })
+    expect(promoteButton).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Force promote' }))
+    const forceButton = screen.getByRole('button', { name: 'Force promote' })
+    expect(forceButton).toBeDisabled()
+
+    const reasonInput = screen.getByLabelText('Reason')
+    fireEvent.change(reasonInput, { target: { value: '   ' } })
+    expect(forceButton).toBeDisabled()
+
+    fireEvent.change(reasonInput, { target: { value: 'Urgent security hotfix' } })
+    expect(forceButton).toBeEnabled()
+
+    await act(async () => { fireEvent.click(forceButton) })
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Force promote')
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Force promote' }))
+    })
+
+    const promoteCall = vi.mocked(api).mock.calls.find(
+      ([path, options]) => path.endsWith('/promote') && options?.method === 'POST',
+    )
+    expect(JSON.parse(String(promoteCall?.[1]?.body))).toEqual({
+      force: true,
+      reason: 'Urgent security hotfix',
+    })
+    expect(await screen.findByText('Reason: Urgent security hotfix')).toBeInTheDocument()
+  })
+
+  it('shows rate-gap notice when sample size is met but success rate is below floor', async () => {
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      return { rollout: activeRollout({ canarySucceeded: 4, canaryFailed: 1 }) }
+    })
+
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+
+    const gate = await screen.findByTestId('workflow-rollout-gate')
+    expect(gate).toHaveTextContent('Below threshold: 5/5, 80.0% (≥ 90%).')
+    expect(screen.getByRole('button', { name: 'Promote canary' })).toBeDisabled()
+  })
+
+  it('allows normal promotion with an optional reason once thresholds are met', async () => {
+    let rollout = activeRollout({ canarySucceeded: 5, canaryFailed: 0 })
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      if (path.endsWith('/promote') && options?.method === 'POST') {
+        const body = JSON.parse(String(options.body)) as { reason?: string }
+        rollout = activeRollout({
+          status: 'promoted',
+          canarySucceeded: 5,
+          canaryFailed: 0,
+          decisionReason: body.reason ?? null,
+          endedAt: '2026-07-21T12:10:00.000Z',
+        })
+      }
+      return { rollout }
+    })
+
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+
+    const promoteButton = await screen.findByRole('button', { name: 'Promote canary' })
+    expect(screen.queryByTestId('workflow-rollout-gate')).not.toBeInTheDocument()
+    expect(promoteButton).toBeEnabled()
+
+    fireEvent.change(screen.getByLabelText('Reason (Optional)'), { target: { value: 'All 5 runs healthy' } })
+    await act(async () => { fireEvent.click(promoteButton) })
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Promote canary' }))
+    })
+
+    const promoteCall = vi.mocked(api).mock.calls.find(
+      ([path, options]) => path.endsWith('/promote') && options?.method === 'POST',
+    )
+    expect(JSON.parse(String(promoteCall?.[1]?.body))).toEqual({
+      reason: 'All 5 runs healthy',
+    })
+    expect(await screen.findByText('Reason: All 5 runs healthy')).toBeInTheDocument()
   })
 })

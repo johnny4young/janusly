@@ -8,7 +8,9 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,6 +33,7 @@ func rolloutView(rollout store.WorkflowRollout) map[string]any {
 		"baselineSucceeded":         rollout.BaselineSucceeded, "baselineFailed": rollout.BaselineFailed,
 		"canarySucceeded": rollout.CanarySucceeded, "canaryFailed": rollout.CanaryFailed,
 		"rolledBackReason": textOrNull(rollout.RolledBackReason),
+		"decisionReason":   textOrNull(rollout.DecisionReason),
 		"createdAt":        rollout.CreatedAt, "updatedAt": rollout.UpdatedAt,
 		"endedAt": timeOrNull(rollout.EndedAt), "lastOutcomeAt": timeOrNull(rollout.LastOutcomeAt),
 	}
@@ -112,32 +115,65 @@ func (s *V1Server) decideRolloutCore(r *http.Request, rc v1Request, workflowID, 
 	}
 	var body struct {
 		Reason string `json:"reason"`
+		Force  bool   `json:"force"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		return opError(http.StatusBadRequest, "workflow_rollout_invalid", "Invalid request body", nil)
 	}
-	kind, rollout, err := s.engine.FinishWorkflowRollout(r.Context(), rc.orgID, workflowID, rolloutID, decision, body.Reason)
+	if decision == "promote" && body.Force && strings.TrimSpace(body.Reason) == "" {
+		return opError(http.StatusBadRequest, "rollout_reason_required",
+			"A reason is required to force-promote a canary", nil)
+	}
+	res, err := s.engine.FinishWorkflowRollout(r.Context(), engine.FinishRolloutInput{
+		OrgID: rc.orgID, WorkflowID: workflowID, RolloutID: rolloutID,
+		Decision: decision, Reason: body.Reason, Force: body.Force,
+	})
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	switch kind {
+	switch res.Kind {
 	case engine.RolloutFinishNotFound:
 		return opError(http.StatusNotFound, "workflow_rollout_not_found", "Workflow rollout not found", nil)
 	case engine.RolloutFinishInactive:
 		return opError(http.StatusConflict, "workflow_rollout_not_active",
 			"Workflow rollout is no longer active", nil)
+	case engine.RolloutFinishReasonRequired:
+		return opError(http.StatusBadRequest, "rollout_reason_required",
+			"A reason is required to force-promote a canary", nil)
+	case engine.RolloutFinishInsufficientEvidence:
+		ev := res.Evidence
+		msg := fmt.Sprintf("Canary evidence is below the promotion threshold (%d/%d outcomes, >= %d%% required)",
+			ev.SampleSize, ev.MinimumSampleSize, ev.MinimumSuccessRatePercent)
+		if ev.SuccessRatePercent != nil {
+			msg = fmt.Sprintf("Canary evidence is below the promotion threshold (%d/%d outcomes, %.1f%% vs >= %d%% required)",
+				ev.SampleSize, ev.MinimumSampleSize, *ev.SuccessRatePercent, ev.MinimumSuccessRatePercent)
+		}
+		return opError(http.StatusConflict, "rollout_evidence_insufficient", msg, map[string]any{
+			"sampleSize":                ev.SampleSize,
+			"minimumSampleSize":         ev.MinimumSampleSize,
+			"successRatePercent":        ev.SuccessRatePercent,
+			"minimumSuccessRatePercent": ev.MinimumSuccessRatePercent,
+		})
 	}
+	rollout := res.Rollout
 	auditName := "workflow.rollout.rolled_back"
+	metadata := map[string]any{
+		"workflowId":        workflowID,
+		"baselineVersionId": rollout.BaselineVersionID, "canaryVersionId": rollout.CanaryVersionID,
+		"reason": textOrNull(rollout.DecisionReason),
+	}
 	if decision == "promote" {
 		auditName = "workflow.rollout.promoted"
+		metadata["forced"] = body.Force
+		metadata["gateBypassed"] = body.Force && !res.Evidence.Sufficient()
+		metadata["sampleSize"] = res.Evidence.SampleSize
+		metadata["minimumSampleSize"] = res.Evidence.MinimumSampleSize
+		metadata["successRatePercent"] = res.Evidence.SuccessRatePercent
+		metadata["minimumSuccessRatePercent"] = res.Evidence.MinimumSuccessRatePercent
 	}
 	s.audit.Write(r.Context(), s.pool, rc.authContext, audit.Action(auditName), audit.Options{
 		TargetType: "workflow_rollout", TargetID: rollout.ID,
-		Metadata: map[string]any{
-			"workflowId":        workflowID,
-			"baselineVersionId": rollout.BaselineVersionID, "canaryVersionId": rollout.CanaryVersionID,
-			"reason": textOrNull(rollout.RolledBackReason),
-		},
+		Metadata: metadata,
 	})
 	return opOK(map[string]any{"rollout": rolloutView(*rollout)})
 }

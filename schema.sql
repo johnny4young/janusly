@@ -2077,6 +2077,7 @@ CREATE TABLE public.workflow_rollouts (
     canary_succeeded integer DEFAULT 0 NOT NULL,
     canary_failed integer DEFAULT 0 NOT NULL,
     rolled_back_reason text,
+    decision_reason text,
     created_by text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
