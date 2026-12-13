@@ -291,7 +291,8 @@ external agents can resolve owners, channels, environments, and escalation
 targets without hardcoding IDs.
 
 - **Non-secret operational metadata only.** Sync and read projections reject
-  prototype keys, bound attributes to 16 KiB and 8 nesting levels, and redact
+  prototype keys, bound attributes to 16 KiB (measured as PostgreSQL prints
+  them, so exponent numbers count in fixed-point) and 8 nesting levels, and redact
   secret-shaped keys (`grammar.IsSensitiveKey` plus routing and integration
   keys, webhooks, DSNs and connection strings), token-shaped values
   (`signature.ScrubSecretShapes`), URLs carrying a password, and Slack or
@@ -308,9 +309,9 @@ targets without hardcoding IDs.
   a prune only removes that source's omitted entries, so several feeds can share
   a type. `pruneMissing` with `entries: []` is refused unless
   `allowEmptyPrune: true` confirms that every entry of that source goes; that is
-  also how a renamed feed clears its old source. `prunedInboundLinks` (response
-  and audit) counts the links from surviving entries that the prune cascaded
-  away.
+  also how a renamed feed clears its old source. The audit receipt records the
+  source and `allowEmptyPrune`. `prunedInboundLinks` (response and audit)
+  counts the links from surviving entries that the prune cascaded away.
 - **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
   and MCP reads return every digit. Workflow steps receive JSON numbers as
   float64, like any other input, so integers above 2^53 round there.

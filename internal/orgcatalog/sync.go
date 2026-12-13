@@ -62,6 +62,8 @@ type SyncInput struct {
 // SyncResult summarizes an atomic sync operation.
 type SyncResult struct {
 	TypeSlug string `json:"typeSlug"`
+	// Source is the normalized source the prune was scoped to.
+	Source   string `json:"source"`
 	Upserted int    `json:"upserted"`
 	Pruned   int    `json:"pruned"`
 	// PrunedInboundLinks counts links from surviving entries that the prune cascaded away.
@@ -414,6 +416,7 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 
 	return SyncResult{
 		TypeSlug:           catType.Slug,
+		Source:             source,
 		Upserted:           len(prepared),
 		Pruned:             int(pruned.Pruned),
 		PrunedInboundLinks: int(pruned.InboundLinks),

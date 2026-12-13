@@ -463,6 +463,11 @@ func TestOrgCatalogPruneCountsConcurrentCrossTypeInboundLink(t *testing.T) {
 		t.Fatalf("uncommitted service link sync: %v", err)
 	}
 
+	var linkPID int32
+	if err := linkTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&linkPID); err != nil {
+		t.Fatalf("link tx backend pid: %v", err)
+	}
+
 	type pruneOutcome struct {
 		res orgcatalog.SyncResult
 		err error
@@ -501,7 +506,8 @@ func TestOrgCatalogPruneCountsConcurrentCrossTypeInboundLink(t *testing.T) {
 				  AND wait_event_type = 'Lock'
 				  AND query LIKE '%FOR UPDATE%'
 				  AND query LIKE '%catalog_entries%'
-			)`).Scan(&blocked)
+				  AND $1::int = ANY(pg_blocking_pids(pid))
+			)`, linkPID).Scan(&blocked)
 		if err != nil {
 			_ = linkTx.Rollback(context.Background())
 			<-done

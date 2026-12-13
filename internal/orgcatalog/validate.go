@@ -184,10 +184,54 @@ func SanitizeAttributes(attrs map[string]any) (map[string]any, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: attributes must be valid JSON", ErrInvalidInput)
 	}
-	if len(raw) > MaxAttributesBytes {
+	if len(raw)+fixedPointGrowth(clean) > MaxAttributesBytes {
 		return nil, 0, fmt.Errorf("%w: attributes exceed %d bytes", ErrInvalidInput, MaxAttributesBytes)
 	}
 	return clean, redacted, nil
+}
+
+// fixedPointGrowth counts the bytes jsonb adds when it prints exponent
+// numbers in fixed-point, so the cap also bounds what reads return.
+func fixedPointGrowth(val any) int {
+	switch typed := val.(type) {
+	case json.Number:
+		return fixedPointLen(string(typed)) - len(typed)
+	case map[string]any:
+		growth := 0
+		for _, item := range typed {
+			growth += fixedPointGrowth(item)
+		}
+		return growth
+	case []any:
+		growth := 0
+		for _, item := range typed {
+			growth += fixedPointGrowth(item)
+		}
+		return growth
+	default:
+		return 0
+	}
+}
+
+func fixedPointLen(s string) int {
+	idx := strings.IndexAny(s, "eE")
+	if idx < 0 {
+		return len(s)
+	}
+	exp, err := strconv.Atoi(s[idx+1:])
+	if err != nil {
+		return len(s)
+	}
+	mantissa, sign := s[:idx], 0
+	if strings.HasPrefix(mantissa, "-") {
+		mantissa, sign = mantissa[1:], 1
+	}
+	intPart, frac, _ := strings.Cut(mantissa, ".")
+	n := sign + max(1, len(intPart)+exp)
+	if scale := len(frac) - exp; scale > 0 {
+		n += 1 + scale
+	}
+	return n
 }
 
 func sanitizeObject(in map[string]any, depth int, redacted *int, validateNumbers bool) (map[string]any, error) {

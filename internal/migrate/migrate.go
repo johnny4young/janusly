@@ -245,10 +245,11 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 	requiredCatalogFKs := []struct {
 		relation   string
 		constraint string
+		referenced string
 	}{
-		{"public.catalog_entries", "catalog_entries_type_fkey"},
-		{"public.catalog_links", "catalog_links_from_entry_fkey"},
-		{"public.catalog_links", "catalog_links_to_entry_fkey"},
+		{"public.catalog_entries", "catalog_entries_type_fkey", "public.catalog_types"},
+		{"public.catalog_links", "catalog_links_from_entry_fkey", "public.catalog_entries"},
+		{"public.catalog_links", "catalog_links_to_entry_fkey", "public.catalog_entries"},
 	}
 	for _, fk := range requiredCatalogFKs {
 		var ready bool
@@ -260,7 +261,9 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 				  AND contype = 'f'
 				  AND convalidated
 				  AND array_length(conkey, 1) = 2
-			)`, fk.relation, fk.constraint).Scan(&ready); err != nil {
+				  AND confrelid = $3::regclass
+				  AND confdeltype = 'c'
+			)`, fk.relation, fk.constraint, fk.referenced).Scan(&ready); err != nil {
 			return fmt.Errorf("inspect catalog foreign key %s: %w", fk.constraint, err)
 		}
 		if !ready {

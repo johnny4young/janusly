@@ -216,7 +216,9 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 				"pruned":             result.Pruned,
 				"prunedInboundLinks": result.PrunedInboundLinks,
 				"links":              result.Links,
+				"source":             result.Source,
 				"pruneMissing":       body.PruneMissing,
+				"allowEmptyPrune":    body.AllowEmptyPrune,
 				"redactedFields":     result.RedactedFields,
 			},
 		})

@@ -407,6 +407,28 @@ func TestSanitizeAttributesRejectsOutOfRangeJSONNumbers(t *testing.T) {
 	}
 }
 
+func TestSanitizeAttributesCapsFixedPointExpansion(t *testing.T) {
+	for raw, want := range map[string]int{"42": 2, "1e308": 309, "1E+2": 3, "1.5e3": 4, "-1.5e-3": 7, "2.50": 4} {
+		if got := fixedPointLen(raw); got != want {
+			t.Fatalf("fixedPointLen(%q) = %d, want %d", raw, got, want)
+		}
+	}
+	big := make([]any, 60)
+	for i := range big {
+		big[i] = json.Number("1e308")
+	}
+	if _, _, err := SanitizeAttributes(map[string]any{"big": big}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("attributes that expand past MaxAttributesBytes in jsonb must be rejected, got %v", err)
+	}
+	underflow := json.Number("0." + strings.Repeat("0", 16100) + "1e-300")
+	if _, _, err := SanitizeAttributes(map[string]any{"n": underflow}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a scale past PostgreSQL numeric limits must be rejected, got %v", err)
+	}
+	if _, _, err := SanitizeAttributes(map[string]any{"big": big[:10]}); err != nil {
+		t.Fatalf("expansion under MaxAttributesBytes must pass: %v", err)
+	}
+}
+
 func TestDecodeSanitizedAttributesPreservesExpandedNumericPayload(t *testing.T) {
 	// PostgreSQL jsonb_out formats numeric in fixed-point decimal, so valid
 	// scientific-notation floats accepted at sync time can expand past MaxAttributesBytes on read.
