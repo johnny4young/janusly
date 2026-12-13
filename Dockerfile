@@ -19,7 +19,7 @@ RUN JANUSLY_BUILD_ID="${JANUSLY_BUILD_ID}" \
     VITE_DOCS_URL="${VITE_DOCS_URL}" \
     pnpm build
 
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go-build
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,id=janusly-mod,target=/go/pkg/mod go mod download

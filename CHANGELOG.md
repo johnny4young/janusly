@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Builds use Go 1.26.12 and golang.org/x/net v0.64.0, which fix five new
+  advisories in net/http and mime/multipart (GO-2026-7037, 7039, 7049, 7051 and
+  7052). The website pins css-what 8.1.0, which fixes three selector parser
+  advisories pulled in through svgo.
+
 - The Builder's right rail is one full-height column, as in the design: the
   proposal review and the step inspector lie flat on it instead of floating as
   cards. While a proposal is reviewed the canvas fits it at up to full size
