@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +44,9 @@ type Definition struct {
 	// Validate runs after the standard normalization pipeline. It is not
 	// serialized into the public catalog.
 	Validate func(any) error `json:"-"`
+	// ValidateWithEnv runs when validation depends on the environment lookup
+	// passed to ResolveValue / ResolveAll.
+	ValidateWithEnv func(any, func(string) (string, bool)) error `json:"-"`
 }
 
 // Forbidden-name / forbidden-value guards, verbatim from the contract.
@@ -56,7 +60,7 @@ var (
 // Definitions is the closed catalog. Order matches the contract file.
 var Definitions = []Definition{
 	{Key: "ai.generationCandidates", Category: "ai", Description: "Best-of-N for AI workflow authoring: how many candidate workflows are sampled sequentially per request, rechecking the tenant budget before every provider call and keeping the best by a deterministic readiness score (no LLM judge). 1 (default) samples once; 2–5 trade additional bounded generation calls for lower per-prompt variance.", ValueType: "number", Default: float64(1), EnvKeys: []string{"JANUSLY_AI_GENERATION_CANDIDATES"}, Min: new(float64(1)), Max: new(float64(5))},
-	{Key: "ai.anthropic.model", Category: "ai", Description: "Default Anthropic model for this tenant.", ValueType: "string", Default: "claude-haiku-5-5", EnvKeys: []string{"ANTHROPIC_MODEL"}, Validate: validateAnthropicModelID},
+	{Key: "ai.anthropic.model", Category: "ai", Description: "Default Anthropic model for this tenant. Must be in the static price catalog or carry a complete JANUSLY_LLM_PRICE_<MODEL> override.", ValueType: "string", Default: "claude-haiku-5-5", EnvKeys: []string{"ANTHROPIC_MODEL"}, ValidateWithEnv: validateAnthropicModelIDWithEnv},
 	{Key: "ai.operatorGuidance", Category: "ai", Description: "Bounded Janusly operator guidance for AI generation and recovery. Preferences only: cannot override security, workflow contracts, or system policy. Do not store secrets.", ValueType: "string", Default: "", AllowEmpty: true, Validate: validateAIOperatorGuidance},
 	{Key: "ai.authoringExperienceEnabled", Category: "ai", Description: "Opt in to explicitly registered saved-version examples for review-only authoring. Requires the process experience gate and workflow_vector memory consent. No env fallback, automatic registration or execution authority.", ValueType: "boolean", Default: false},
 	{Key: "ai.agentWriteConsent", Category: "ai", Description: "Allow agent and multi-agent planners to invoke write-capable tools only when the workflow also opts in, the process gate is enabled, and human approval dominates every path into the node. No env fallback by design; each tenant must opt in explicitly through the admin API.", ValueType: "boolean", Default: false},
@@ -159,9 +163,21 @@ func Get(key string) *Definition { return byKey[key] }
 // Normalize runs the contract's standard validation pipeline over a raw
 // JSON-decoded value and returns the normalized typed value.
 func Normalize(def *Definition, value any) (any, error) {
+	return normalizeWithEnv(def, value, os.LookupEnv)
+}
+
+func normalizeWithEnv(def *Definition, value any, lookupEnv func(string) (string, bool)) (any, error) {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
 	validate := func(normalized any) (any, error) {
 		if def.Validate != nil {
 			if err := def.Validate(normalized); err != nil {
+				return nil, err
+			}
+		}
+		if def.ValidateWithEnv != nil {
+			if err := def.ValidateWithEnv(normalized, lookupEnv); err != nil {
 				return nil, err
 			}
 		}
@@ -229,13 +245,24 @@ func validateAIOperatorGuidance(value any) error {
 	return nil
 }
 
-func validateAnthropicModelID(value any) error {
+func validateAnthropicModelIDWithEnv(value any, lookupEnv func(string) (string, bool)) error {
 	text, ok := value.(string)
 	if !ok {
 		return fmt.Errorf("ai.anthropic.model must be a string")
 	}
-	if _, valid := ai.NormalizeModelID(text); !valid {
+	model, valid := ai.NormalizeModelID(text)
+	if !valid {
 		return fmt.Errorf("ai.anthropic.model must be a lowercase Anthropic model id of at most %d bytes", ai.MaxModelIDBytes)
+	}
+	getenv := func(key string) string {
+		if v, found := lookupEnv(key); found {
+			return v
+		}
+		return ""
+	}
+	if ai.GetModelPriceWithEnv(model, getenv) == nil {
+		return fmt.Errorf("ai.anthropic.model %q has no complete configured price; choose a priced model or set %s=<input>,<output>,<cache-write-5m>,<cache-read>",
+			model, ai.PriceOverrideEnvKey(model))
 	}
 	return nil
 }

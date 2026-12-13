@@ -41,7 +41,7 @@ func ResolveValue(key string, tenantRows map[string]json.RawMessage, lookupEnv f
 
 func resolveOne(def *Definition, tenantRows map[string]json.RawMessage, lookupEnv func(string) (string, bool)) (any, string) {
 	if raw, ok := tenantRows[def.Key]; ok {
-		if value, ok := parseStored(def, raw); ok {
+		if value, ok := parseStored(def, raw, lookupEnv); ok {
 			return value, "tenant"
 		}
 	}
@@ -50,7 +50,7 @@ func resolveOne(def *Definition, tenantRows map[string]json.RawMessage, lookupEn
 		if !ok || raw == "" {
 			continue
 		}
-		if value, ok := parseEnv(def, raw); ok {
+		if value, ok := parseEnv(def, raw, lookupEnv); ok {
 			return value, "env"
 		}
 	}
@@ -59,27 +59,27 @@ func resolveOne(def *Definition, tenantRows map[string]json.RawMessage, lookupEn
 
 // parseStored decodes a tenant row's value_json into the definition's
 // type; a mismatched or malformed row falls through to the next layer.
-func parseStored(def *Definition, raw json.RawMessage) (any, bool) {
+func parseStored(def *Definition, raw json.RawMessage, lookupEnv func(string) (string, bool)) (any, bool) {
 	var decoded any
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return nil, false
 	}
-	value, err := Normalize(def, decoded)
+	value, err := normalizeWithEnv(def, decoded, lookupEnv)
 	return value, err == nil
 }
 
 // parseEnv interprets an env string per the definition's type; invalid or
 // out-of-range values fall through to the default (the contract's
 // posture: a bad env never half-applies).
-func parseEnv(def *Definition, raw string) (any, bool) {
+func parseEnv(def *Definition, raw string, lookupEnv func(string) (string, bool)) (any, bool) {
 	switch def.ValueType {
 	case "boolean":
 		if raw == "true" {
-			value, err := Normalize(def, true)
+			value, err := normalizeWithEnv(def, true, lookupEnv)
 			return value, err == nil
 		}
 		if raw == "false" {
-			value, err := Normalize(def, false)
+			value, err := normalizeWithEnv(def, false, lookupEnv)
 			return value, err == nil
 		}
 		return nil, false
@@ -88,10 +88,10 @@ func parseEnv(def *Definition, raw string) (any, bool) {
 		if err != nil {
 			return nil, false
 		}
-		value, err := Normalize(def, parsed)
+		value, err := normalizeWithEnv(def, parsed, lookupEnv)
 		return value, err == nil
 	default:
-		value, err := Normalize(def, raw)
+		value, err := normalizeWithEnv(def, raw, lookupEnv)
 		return value, err == nil
 	}
 }
