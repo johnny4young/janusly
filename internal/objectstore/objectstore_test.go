@@ -61,6 +61,36 @@ func TestProviderLadder(t *testing.T) {
 	}
 }
 
+func TestConfigured(t *testing.T) {
+	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "")
+	t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", "")
+	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", "")
+	if Configured() {
+		t.Fatal("unset provider must not be configured")
+	}
+	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "noop")
+	if Configured() {
+		t.Fatal("noop provider must not be configured")
+	}
+	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "s3")
+	if Configured() {
+		t.Fatal("s3 without bucket must not be configured")
+	}
+	t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", "archive-bucket")
+	if !Configured() {
+		t.Fatal("s3 with bucket must be configured")
+	}
+	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "local")
+	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", "")
+	if Configured() {
+		t.Fatal("local without directory must not be configured")
+	}
+	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", t.TempDir())
+	if !Configured() {
+		t.Fatal("local with directory must be configured")
+	}
+}
+
 func TestLocalStoreRejectsSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -145,6 +146,77 @@ func TestOrgConfigCatalogSurface(t *testing.T) {
 	}, "", viewerHeaders); res.status != 403 {
 		t.Fatalf("viewer write must 403: %d %+v", res.status, res.body)
 	}
+}
+
+func TestOrgConfigRejectsArchiveRunEventsWithoutObjectStore(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM org_configs WHERE org_id = $1 AND key = 'retention.archiveRunEvents'`, h.org)
+	})
+
+	for _, tc := range []struct {
+		name, provider, bucket, localDir string
+	}{
+		{name: "unset", provider: "", bucket: "", localDir: ""},
+		{name: "noop", provider: "noop", bucket: "", localDir: ""},
+		{name: "s3 without bucket", provider: "s3", bucket: "", localDir: ""},
+		{name: "local without dir", provider: "local", bucket: "", localDir: ""},
+	} {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", tc.provider)
+			t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", tc.bucket)
+			t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", tc.localDir)
+
+			res := h.call("POST", "/org/config", map[string]any{
+				"key": "retention.archiveRunEvents", "value": true,
+			}, "")
+			if res.status != 400 || res.body["code"] != "org_config_invalid" {
+				t.Fatalf("enabling archival with %s must 400 org_config_invalid: %d %+v", tc.name, res.status, res.body)
+			}
+			msg, _ := res.body["error"].(string)
+			if !strings.Contains(msg, "object store") {
+				t.Fatalf("rejection message must mention object store: %q", msg)
+			}
+			var count int
+			_ = pool.QueryRow(t.Context(), `SELECT count(*) FROM org_configs
+				WHERE org_id = $1 AND key = 'retention.archiveRunEvents'`, h.org).Scan(&count)
+			if count != 0 {
+				t.Fatalf("rejected update must not persist a config row: %d", count)
+			}
+
+			// Turning archival off is always allowed even when the store is noop.
+			off := h.call("POST", "/org/config", map[string]any{
+				"key": "retention.archiveRunEvents", "value": false,
+			}, "")
+			if off.status != 200 || off.body["value"] != false {
+				t.Fatalf("disabling archival must succeed even on noop: %d %+v", off.status, off.body)
+			}
+			_, _ = pool.Exec(t.Context(), `DELETE FROM org_configs WHERE org_id = $1 AND key = 'retention.archiveRunEvents'`, h.org)
+		})
+	}
+
+	t.Run("accepts local store", func(t *testing.T) {
+		t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "local")
+		t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", t.TempDir())
+		res := h.call("POST", "/org/config", map[string]any{
+			"key": "retention.archiveRunEvents", "value": true,
+		}, "")
+		if res.status != 200 || res.body["value"] != true || res.body["source"] != "tenant" {
+			t.Fatalf("enabling archival with local store must 200: %d %+v", res.status, res.body)
+		}
+	})
+
+	t.Run("accepts s3 store", func(t *testing.T) {
+		t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "s3")
+		t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", "archive-bucket")
+		res := h.call("POST", "/org/config", map[string]any{
+			"key": "retention.archiveRunEvents", "value": true,
+		}, "")
+		if res.status != 200 || res.body["value"] != true || res.body["source"] != "tenant" {
+			t.Fatalf("enabling archival with s3 store must 200: %d %+v", res.status, res.body)
+		}
+	})
 }
 
 func TestMemoryConsentTransitionSchedulesPurgeAndAudits(t *testing.T) {

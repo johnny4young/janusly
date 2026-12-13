@@ -32,6 +32,12 @@ type PutResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// Configured reports whether the active object store resolves to a durable
+// backend (local or s3) rather than the default noop provider.
+func Configured() bool {
+	return resolveProvider("") != "noop"
+}
+
 // resolveProvider ports getObjectStore's ladder.
 func resolveProvider(override string) string {
 	requested := strings.ToLower(override)
