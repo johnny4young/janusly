@@ -311,8 +311,9 @@ never secret material.
 expose the organization's context catalog read-only. `catalog.list_types` lists
 configured types with entry counts; `catalog.lookup` resolves `(type, key)` with
 optional `fallbackKey` and a bounded `path` of at most 2 relation hops plus a
-top-level attribute, stopping cycles safely and redacting any secret-shaped
-attribute values. Both are strictly organization-scoped via `d.OrgID`, and
+top-level attribute (a segment naming both resolves the relation), stopping
+cycles safely, redacting any secret-shaped attribute values, and returning
+integers exactly. Both are strictly organization-scoped via `d.OrgID`, and
 cross-org lookups answer identically to missing entries.
 
 `workflows.validate` (`workflows.read`) runs the same structural gate as

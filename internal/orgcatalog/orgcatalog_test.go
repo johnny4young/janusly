@@ -2,6 +2,7 @@ package orgcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"strings"
@@ -277,5 +278,170 @@ func TestSanitizeAttributesRedactsEscalationSecrets(t *testing.T) {
 	}
 	if redacted != 7 || clean["slack_channel"] != "#payments" || clean["tier"] != 1 || clean["homepage"] != "https://status.example.com:8443/payments" {
 		t.Fatalf("unexpected sanitize result: redacted=%d %+v", redacted, clean)
+	}
+}
+
+func TestLookupFinalSegmentPrefersRelationOverAttribute(t *testing.T) {
+	reader := &memoryReader{}
+	const org = "org-1"
+	svc := Entry{ID: "e-svc", Type: "service", ExternalKey: "api", Name: "API", Attributes: map[string]any{"owner": "legacy-string"}}
+	team := Entry{ID: "e-team", Type: "team", ExternalKey: "payments", Name: "Payments"}
+	reader.addEntry(org, svc)
+	reader.addEntry(org, team)
+	reader.addLink(org, svc.ID, "owner", team)
+
+	res, err := Lookup(context.Background(), reader, org, "service", "api", "owner")
+	if err != nil || !res.Found || res.Hops != 1 || res.Entry == nil || res.Entry.ExternalKey != "payments" {
+		t.Fatalf("a segment naming a relation and an attribute must resolve the relation: res=%+v err=%v", res, err)
+	}
+}
+
+func TestPrepareSyncBatchRejectsUnconfirmedEmptyPrune(t *testing.T) {
+	base := SyncInput{TypeSlug: "service", PruneMissing: true, Entries: []SyncEntryInput{}}
+	if _, _, _, err := prepareSyncBatch(base); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty prune without confirmation: got %v", err)
+	}
+	base.AllowEmptyPrune = true
+	if _, _, _, err := prepareSyncBatch(base); err != nil {
+		t.Fatalf("confirmed empty prune: %v", err)
+	}
+	if _, _, _, err := prepareSyncBatch(SyncInput{TypeSlug: "service", Entries: []SyncEntryInput{}}); err != nil {
+		t.Fatalf("empty batch without prune is a no-op: %v", err)
+	}
+}
+
+func TestDecodedLargeIntegersStayExactAndEngineGetsFloat64(t *testing.T) {
+	attrs := decodeSanitizedAttributes([]byte(`{"billing_id":9007199254740993,"nested":{"n":12345678901234567890}}`))
+	if raw, _ := json.Marshal(attrs); string(raw) != `{"billing_id":9007199254740993,"nested":{"n":12345678901234567890}}` {
+		t.Fatalf("read path lost precision: %s", raw)
+	}
+
+	reader := &memoryReader{}
+	reader.addEntry("org-1", Entry{ID: "e1", Type: "account", ExternalKey: "acme", Name: "Acme", Attributes: attrs})
+	res, err := Lookup(context.Background(), reader, "org-1", "account", "acme", "billing_id")
+	if err != nil || !res.Found {
+		t.Fatalf("lookup: %+v %v", res, err)
+	}
+	out := res.EngineMap()
+	if _, ok := out["value"].(float64); !ok {
+		t.Fatalf("engine value must be float64 for templates and conditions, got %T", out["value"])
+	}
+	res, _ = Lookup(context.Background(), reader, "org-1", "account", "acme", "")
+	engineMap := res.EngineMap()
+	entry, ok := engineMap["entry"].(map[string]any)
+	if !ok {
+		t.Fatalf("engine entry must be a plain map for grammar/schema evaluation, got %T", engineMap["entry"])
+	}
+	nested := entry["attributes"].(map[string]any)["nested"].(map[string]any)
+	if _, ok := nested["n"].(float64); !ok {
+		t.Fatalf("engine entry attributes must be float64, got %T", nested["n"])
+	}
+	if _, ok := attrs["billing_id"].(json.Number); !ok {
+		t.Fatal("engine projection must not mutate the reader's attributes")
+	}
+}
+
+func TestEngineMapEvaluatesInMemoryWithGrammarExpressions(t *testing.T) {
+	reader := &memoryReader{}
+	team := Entry{ID: "e-team", Type: "team", ExternalKey: "sre", Name: "SRE", Source: "hr"}
+	svc := Entry{ID: "e-svc", Type: "service", ExternalKey: "api", Name: "API", Source: "git"}
+	reader.addEntry("org-1", team)
+	reader.addEntry("org-1", svc)
+	reader.addLink("org-1", svc.ID, "owned_by", team)
+
+	found, err := Lookup(context.Background(), reader, "org-1", "service", "api", "owned_by")
+	if err != nil || !found.Found {
+		t.Fatalf("found lookup: %+v %v", found, err)
+	}
+	foundScope := grammar.Scope{
+		Context: map[string]any{
+			"resolve": map[string]any{"output": map[string]any{"result": found.EngineMap()}},
+		},
+		Inputs: map[string]any{},
+	}
+	for _, expr := range []string{
+		`context.resolve.output.result.entry.externalKey == "sre"`,
+		`context.resolve.output.result.hops == 1`,
+		`context.resolve.output.result.resolvedKey == "api"`,
+	} {
+		ok, err := grammar.EvaluateExpression(expr, foundScope)
+		if err != nil || !ok {
+			t.Fatalf("expression %q must pass on in-memory EngineMap, got ok=%v err=%v", expr, ok, err)
+		}
+	}
+
+	missing, err := Lookup(context.Background(), reader, "org-1", "service", "unknown", "")
+	if err != nil || missing.Found {
+		t.Fatalf("missing lookup: %+v %v", missing, err)
+	}
+	missingMap := missing.EngineMap()
+	if missingMap["entry"] != nil || missingMap["resolvedKey"] != nil {
+		t.Fatalf("missing EngineMap must use untyped nil, got entry=%T resolvedKey=%T", missingMap["entry"], missingMap["resolvedKey"])
+	}
+	missingScope := grammar.Scope{
+		Context: map[string]any{
+			"resolve": map[string]any{"output": map[string]any{"result": missingMap}},
+		},
+		Inputs: map[string]any{},
+	}
+	ok, err := grammar.EvaluateExpression(`context.resolve.output.result.entry == null && context.resolve.output.result.resolvedKey == null`, missingScope)
+	if err != nil || !ok {
+		t.Fatalf("missing nil expression failed: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSanitizeAttributesRejectsOutOfRangeJSONNumbers(t *testing.T) {
+	for _, raw := range []string{"1e200000", "1e20000", "1e309", "1e-20000", "0e200000", "0e-200000", "not-a-number"} {
+		if _, _, err := SanitizeAttributes(map[string]any{"n": json.Number(raw)}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("SanitizeAttributes must reject out-of-range json.Number %q, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"0", "9007199254740993", "12345678901234567890", "-9223372036854775808", "1e308", "1e-308"} {
+		clean, _, err := SanitizeAttributes(map[string]any{"n": json.Number(raw)})
+		if err != nil {
+			t.Fatalf("SanitizeAttributes must accept valid json.Number %q: %v", raw, err)
+		}
+		if got, ok := clean["n"].(json.Number); !ok || got.String() != raw {
+			t.Fatalf("SanitizeAttributes altered valid json.Number %q -> %T %v", raw, clean["n"], clean["n"])
+		}
+	}
+}
+
+func TestSanitizeAttributesCapsFixedPointExpansion(t *testing.T) {
+	for raw, want := range map[string]int{"42": 2, "1e308": 309, "1E+2": 3, "1.5e3": 4, "-1.5e-3": 7, "2.50": 4} {
+		if got := fixedPointLen(raw); got != want {
+			t.Fatalf("fixedPointLen(%q) = %d, want %d", raw, got, want)
+		}
+	}
+	big := make([]any, 60)
+	for i := range big {
+		big[i] = json.Number("1e308")
+	}
+	if _, _, err := SanitizeAttributes(map[string]any{"big": big}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("attributes that expand past MaxAttributesBytes in jsonb must be rejected, got %v", err)
+	}
+	underflow := json.Number("0." + strings.Repeat("0", 16100) + "1e-300")
+	if _, _, err := SanitizeAttributes(map[string]any{"n": underflow}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a scale past PostgreSQL numeric limits must be rejected, got %v", err)
+	}
+	if _, _, err := SanitizeAttributes(map[string]any{"big": big[:10]}); err != nil {
+		t.Fatalf("expansion under MaxAttributesBytes must pass: %v", err)
+	}
+}
+
+func TestDecodeSanitizedAttributesPreservesExpandedNumericPayload(t *testing.T) {
+	// PostgreSQL jsonb_out formats numeric in fixed-point decimal, so valid
+	// scientific-notation floats accepted at sync time can expand past MaxAttributesBytes on read.
+	expanded := `{"channel":"#ops","api_key":"secret-val","big":[` +
+		strings.Repeat("1"+strings.Repeat("0", 300)+",", 60) + `0]}`
+	if len(expanded) <= MaxAttributesBytes {
+		t.Fatalf("fixture must exceed MaxAttributesBytes (%d), got %d", MaxAttributesBytes, len(expanded))
+	}
+	attrs := decodeSanitizedAttributes([]byte(expanded))
+	if attrs["channel"] != "#ops" {
+		t.Fatalf("expanded stored payload must not wipe non-secret attributes, got %+v", attrs["channel"])
+	}
+	if attrs["api_key"] != grammar.RedactedPlaceholder {
+		t.Fatalf("read-side sanitization must still redact secrets, got %+v", attrs["api_key"])
 	}
 }

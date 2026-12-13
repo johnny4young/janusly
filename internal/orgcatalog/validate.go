@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -174,7 +176,7 @@ func SanitizeAttributes(attrs map[string]any) (map[string]any, int, error) {
 		return map[string]any{}, 0, nil
 	}
 	redacted := 0
-	clean, err := sanitizeObject(attrs, 1, &redacted)
+	clean, err := sanitizeObject(attrs, 1, &redacted, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -182,13 +184,57 @@ func SanitizeAttributes(attrs map[string]any) (map[string]any, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: attributes must be valid JSON", ErrInvalidInput)
 	}
-	if len(raw) > MaxAttributesBytes {
+	if len(raw)+fixedPointGrowth(clean) > MaxAttributesBytes {
 		return nil, 0, fmt.Errorf("%w: attributes exceed %d bytes", ErrInvalidInput, MaxAttributesBytes)
 	}
 	return clean, redacted, nil
 }
 
-func sanitizeObject(in map[string]any, depth int, redacted *int) (map[string]any, error) {
+// fixedPointGrowth counts the bytes jsonb adds when it prints exponent
+// numbers in fixed-point, so the cap also bounds what reads return.
+func fixedPointGrowth(val any) int {
+	switch typed := val.(type) {
+	case json.Number:
+		return fixedPointLen(string(typed)) - len(typed)
+	case map[string]any:
+		growth := 0
+		for _, item := range typed {
+			growth += fixedPointGrowth(item)
+		}
+		return growth
+	case []any:
+		growth := 0
+		for _, item := range typed {
+			growth += fixedPointGrowth(item)
+		}
+		return growth
+	default:
+		return 0
+	}
+}
+
+func fixedPointLen(s string) int {
+	idx := strings.IndexAny(s, "eE")
+	if idx < 0 {
+		return len(s)
+	}
+	exp, err := strconv.Atoi(s[idx+1:])
+	if err != nil {
+		return len(s)
+	}
+	mantissa, sign := s[:idx], 0
+	if strings.HasPrefix(mantissa, "-") {
+		mantissa, sign = mantissa[1:], 1
+	}
+	intPart, frac, _ := strings.Cut(mantissa, ".")
+	n := sign + max(1, len(intPart)+exp)
+	if scale := len(frac) - exp; scale > 0 {
+		n += 1 + scale
+	}
+	return n
+}
+
+func sanitizeObject(in map[string]any, depth int, redacted *int, validateNumbers bool) (map[string]any, error) {
 	if depth > MaxAttributesDepth {
 		return nil, fmt.Errorf("%w: attributes exceed maximum nesting depth %d", ErrInvalidInput, MaxAttributesDepth)
 	}
@@ -202,7 +248,7 @@ func sanitizeObject(in map[string]any, depth int, redacted *int) (map[string]any
 			*redacted++
 			continue
 		}
-		cleanVal, err := sanitizeValue(val, depth+1, redacted)
+		cleanVal, err := sanitizeValue(val, depth+1, redacted, validateNumbers)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +257,7 @@ func sanitizeObject(in map[string]any, depth int, redacted *int) (map[string]any
 	return out, nil
 }
 
-func sanitizeValue(val any, depth int, redacted *int) (any, error) {
+func sanitizeValue(val any, depth int, redacted *int, validateNumbers bool) (any, error) {
 	if depth > MaxAttributesDepth {
 		return nil, fmt.Errorf("%w: attributes exceed maximum nesting depth %d", ErrInvalidInput, MaxAttributesDepth)
 	}
@@ -226,12 +272,19 @@ func sanitizeValue(val any, depth int, redacted *int) (any, error) {
 			*redacted++
 		}
 		return scrubbed, nil
+	case json.Number:
+		if validateNumbers {
+			if err := validateJSONNumber(typed); err != nil {
+				return nil, err
+			}
+		}
+		return typed, nil
 	case map[string]any:
-		return sanitizeObject(typed, depth, redacted)
+		return sanitizeObject(typed, depth, redacted, validateNumbers)
 	case []any:
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			cleanItem, err := sanitizeValue(item, depth+1, redacted)
+			cleanItem, err := sanitizeValue(item, depth+1, redacted, validateNumbers)
 			if err != nil {
 				return nil, err
 			}
@@ -241,6 +294,23 @@ func sanitizeValue(val any, depth int, redacted *int) (any, error) {
 	default:
 		return val, nil
 	}
+}
+
+// Keep exact integer digits while rejecting extreme exponents that overflow
+// PostgreSQL numeric (22003) or blow up fixed-point jsonb output.
+func validateJSONNumber(n json.Number) error {
+	s := string(n)
+	f, err := n.Float64()
+	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+		return fmt.Errorf("%w: numeric attribute out of range", ErrInvalidInput)
+	}
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		exp, expErr := strconv.Atoi(s[idx+1:])
+		if expErr != nil || exp < -324 || exp > 308 {
+			return fmt.Errorf("%w: numeric attribute exponent out of range", ErrInvalidInput)
+		}
+	}
+	return nil
 }
 
 func hasControlChars(s string) bool {

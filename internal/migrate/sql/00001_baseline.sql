@@ -3966,13 +3966,14 @@ CREATE TABLE public.catalog_types (
     CONSTRAINT catalog_types_slug_check CHECK (slug ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
     CONSTRAINT catalog_types_name_check CHECK (char_length(name) BETWEEN 1 AND 120),
     CONSTRAINT catalog_types_description_check CHECK (char_length(description) <= 500),
-    CONSTRAINT catalog_types_org_slug_unique UNIQUE (org_id, slug)
+    CONSTRAINT catalog_types_org_slug_unique UNIQUE (org_id, slug),
+    CONSTRAINT catalog_types_org_id_unique UNIQUE (org_id, id)
 );
 
 CREATE TABLE public.catalog_entries (
     id text PRIMARY KEY,
     org_id text NOT NULL,
-    type_id text NOT NULL REFERENCES public.catalog_types(id) ON DELETE CASCADE,
+    type_id text NOT NULL,
     external_key text NOT NULL,
     name text NOT NULL,
     attributes_json jsonb DEFAULT '{}'::jsonb NOT NULL,
@@ -3983,20 +3984,28 @@ CREATE TABLE public.catalog_entries (
     CONSTRAINT catalog_entries_name_check CHECK (char_length(name) BETWEEN 1 AND 200),
     CONSTRAINT catalog_entries_source_check CHECK (char_length(source) BETWEEN 1 AND 64),
     CONSTRAINT catalog_entries_attributes_object_check CHECK (jsonb_typeof(attributes_json) = 'object'),
-    CONSTRAINT catalog_entries_org_type_key_unique UNIQUE (org_id, type_id, external_key)
+    CONSTRAINT catalog_entries_org_type_key_unique UNIQUE (org_id, type_id, external_key),
+    CONSTRAINT catalog_entries_org_id_unique UNIQUE (org_id, id),
+    -- Composite keys keep every row inside its type's organization.
+    CONSTRAINT catalog_entries_type_fkey FOREIGN KEY (org_id, type_id)
+        REFERENCES public.catalog_types (org_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE public.catalog_links (
     id text PRIMARY KEY,
     org_id text NOT NULL,
-    from_entry_id text NOT NULL REFERENCES public.catalog_entries(id) ON DELETE CASCADE,
+    from_entry_id text NOT NULL,
     relation text NOT NULL,
-    to_entry_id text NOT NULL REFERENCES public.catalog_entries(id) ON DELETE CASCADE,
+    to_entry_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT catalog_links_relation_check CHECK (relation ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
-    CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id)
+    CONSTRAINT catalog_links_unique UNIQUE (org_id, from_entry_id, relation, to_entry_id),
+    CONSTRAINT catalog_links_from_entry_fkey FOREIGN KEY (org_id, from_entry_id)
+        REFERENCES public.catalog_entries (org_id, id) ON DELETE CASCADE,
+    CONSTRAINT catalog_links_to_entry_fkey FOREIGN KEY (org_id, to_entry_id)
+        REFERENCES public.catalog_entries (org_id, id) ON DELETE CASCADE
 );
--- The entry FKs cascade by bare id, so each side needs an index of its own.
+-- Entry deletes cascade per side; each side keeps an index of its own.
 CREATE INDEX catalog_links_from_idx ON public.catalog_links (from_entry_id);
 CREATE INDEX catalog_links_to_idx ON public.catalog_links (to_entry_id);
 

@@ -1554,6 +1554,9 @@
       "CatalogSyncRequest": {
         "additionalProperties": false,
         "properties": {
+          "allowEmptyPrune": {
+            "type": "boolean"
+          },
           "entries": {
             "items": {
               "$ref": "#/components/schemas/CatalogSyncEntryInput"
@@ -1585,6 +1588,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "prunedInboundLinks": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "redactedFields": {
             "minimum": 0,
             "type": "integer"
@@ -1601,6 +1608,7 @@
           "typeSlug",
           "upserted",
           "pruned",
+          "prunedInboundLinks",
           "links",
           "redactedFields"
         ],

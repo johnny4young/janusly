@@ -16,10 +16,23 @@ func DecodeBody(r *http.Request, into any) error {
 	return DecodeBodyBounded(r, into, DefaultBodyLimit)
 }
 
+// DecodeBodyNumbers is DecodeBody with numbers decoded as json.Number, so
+// integers above 2^53 inside free-form values keep every digit.
+func DecodeBodyNumbers(r *http.Request, into any) error {
+	return decodeStrict(r, into, DefaultBodyLimit, true)
+}
+
 // DecodeBodyBounded decodes exactly one strict JSON value under maxBytes.
 func DecodeBodyBounded(r *http.Request, into any, maxBytes int64) error {
+	return decodeStrict(r, into, maxBytes, false)
+}
+
+func decodeStrict(r *http.Request, into any, maxBytes int64, useNumber bool) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
 	decoder.DisallowUnknownFields()
+	if useNumber {
+		decoder.UseNumber()
+	}
 	if err := decoder.Decode(into); err != nil {
 		return err
 	}

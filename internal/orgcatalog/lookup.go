@@ -1,6 +1,7 @@
 package orgcatalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,10 +137,13 @@ func decodeSanitizedAttributes(raw json.RawMessage) map[string]any {
 		return map[string]any{}
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed == nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil || parsed == nil {
 		return map[string]any{}
 	}
-	clean, _, err := SanitizeAttributes(parsed)
+	redacted := 0
+	clean, err := sanitizeObject(parsed, 1, &redacted, false)
 	if err != nil {
 		return map[string]any{}
 	}
@@ -336,4 +340,66 @@ func LookupCoalesce(ctx context.Context, reader Reader, orgID, typeSlug string, 
 		last.Value = defaultValue
 	}
 	return last, nil
+}
+
+// EngineMap is the workflow-node projection of a lookup result. Templates,
+// expressions, and schema detectors operate on plain JSON primitives, so
+// json.Number, *EntrySummary, *string, and int normalize here.
+func (r LookupResult) EngineMap() map[string]any {
+	var entry any
+	if r.Entry != nil {
+		attrs, _ := numbersToFloat(r.Entry.Attributes).(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		entry = map[string]any{
+			"id":          r.Entry.ID,
+			"type":        r.Entry.Type,
+			"externalKey": r.Entry.ExternalKey,
+			"name":        r.Entry.Name,
+			"attributes":  attrs,
+			"source":      r.Entry.Source,
+		}
+	}
+	var resolvedKey any
+	if r.ResolvedKey != nil {
+		resolvedKey = *r.ResolvedKey
+	}
+	return map[string]any{
+		"found":         r.Found,
+		"type":          r.Type,
+		"key":           r.Key,
+		"resolvedKey":   resolvedKey,
+		"path":          r.Path,
+		"hops":          float64(r.Hops),
+		"cycleDetected": r.CycleDetected,
+		"usedDefault":   r.UsedDefault,
+		"entry":         entry,
+		"value":         numbersToFloat(r.Value),
+	}
+}
+
+// numbersToFloat copies v with every json.Number replaced by its float64.
+func numbersToFloat(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t.String()
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[k] = numbersToFloat(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = numbersToFloat(item)
+		}
+		return out
+	default:
+		return v
+	}
 }

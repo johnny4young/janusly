@@ -8,6 +8,7 @@ export function isCatalogSyncResult(value: unknown): value is Api.CatalogSyncRes
   return isShape(value, {
     links: isInteger,
     pruned: isInteger,
+    prunedInboundLinks: isInteger,
     redactedFields: isInteger,
     typeSlug: isString,
     upserted: isInteger,

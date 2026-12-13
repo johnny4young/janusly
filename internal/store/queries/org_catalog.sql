@@ -50,13 +50,31 @@ SET name = EXCLUDED.name,
     updated_at = now()
 RETURNING *;
 
--- name: DeleteCatalogEntriesNotInKeys :execrows
-DELETE FROM catalog_entries
-WHERE org_id = $1 AND type_id = $2 AND NOT (external_key = ANY($3::text[]));
+-- name: LockPrunableCatalogEntries :many
+-- Locks the source's omitted entries FOR UPDATE before counting inbound links
+-- so concurrent cross-type link inserts settle before the count snapshot.
+SELECT id FROM catalog_entries
+WHERE org_id = @org_id AND type_id = @type_id AND source = @source
+  AND NOT (external_key = ANY(COALESCE(@keys::text[], ARRAY[]::text[])))
+ORDER BY id ASC
+FOR UPDATE;
 
--- name: DeleteAllCatalogEntriesForType :execrows
-DELETE FROM catalog_entries
-WHERE org_id = $1 AND type_id = $2;
+-- name: DeleteCatalogEntriesAndCountInboundLinks :one
+-- Deletes already-locked entry IDs and counts links from surviving entries
+-- that the FK cascade drops.
+WITH inbound AS (
+    SELECT count(*)::bigint AS n
+    FROM catalog_links l
+    WHERE l.org_id = @org_id
+      AND l.to_entry_id = ANY(@ids::text[])
+      AND NOT (l.from_entry_id = ANY(@ids::text[]))
+), deleted AS (
+    DELETE FROM catalog_entries e
+    WHERE e.org_id = @org_id AND e.id = ANY(@ids::text[])
+    RETURNING e.id
+)
+SELECT (SELECT count(*) FROM deleted)::bigint AS pruned,
+       (SELECT n FROM inbound)::bigint AS inbound_links;
 
 -- name: DeleteCatalogLinksFromEntry :exec
 DELETE FROM catalog_links

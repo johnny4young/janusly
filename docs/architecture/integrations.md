@@ -291,7 +291,8 @@ external agents can resolve owners, channels, environments, and escalation
 targets without hardcoding IDs.
 
 - **Non-secret operational metadata only.** Sync and read projections reject
-  prototype keys, bound attributes to 16 KiB and 8 nesting levels, and redact
+  prototype keys, bound attributes to 16 KiB (measured as PostgreSQL prints
+  them, so exponent numbers count in fixed-point) and 8 nesting levels, and redact
   secret-shaped keys (`grammar.IsSensitiveKey` plus routing and integration
   keys, webhooks, DSNs and connection strings), token-shaped values
   (`signature.ScrubSecretShapes`), URLs carrying a password, and Slack or
@@ -302,11 +303,25 @@ targets without hardcoding IDs.
   omitted keys of that type (`pruneMissing: true`), and replaces outbound links
   in one transaction, serialized per type, alongside `catalog.type.upserted` /
   `catalog.entries.synced` audit receipts. Links targeting unknown or cross-org
-  entries reject and roll back the entire batch.
+  entries reject and roll back the entire batch; composite `(org_id, …)` foreign
+  keys enforce the same boundary in PostgreSQL.
+- **Prune scope.** Each entry belongs to the `source` that last upserted it, and
+  a prune only removes that source's omitted entries, so several feeds can share
+  a type. `pruneMissing` with `entries: []` is refused unless
+  `allowEmptyPrune: true` confirms that every entry of that source goes; that is
+  also how a renamed feed clears its old source. The audit receipt records the
+  source and `allowEmptyPrune`. `prunedInboundLinks` (response and audit)
+  counts the links from surviving entries that the prune cascaded away.
+- **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
+  and MCP reads return every digit. Workflow steps receive JSON numbers as
+  float64, like any other input, so integers above 2^53 round there.
 - **Bounded 2-hop lookup.** `GET /v1/catalog/lookup` (`workflows.read`) and the
   read-side built-in workflow tool `catalog.lookup` (`WriteSide: false`) resolve
   `(type, key)` with optional `fallbackKey`, `path`, and (in workflow steps)
   `default`. Traversal follows at most 2 directed relation hops plus an optional
   top-level attribute or metadata field, tracks visited entry IDs to stop
-  cycles safely without looping, and never evaluates arbitrary scripts.
+  cycles safely without looping, and never evaluates arbitrary scripts. Within
+  the 2-hop budget, a segment resolves as a relation when the entry has links of
+  that name and as an attribute otherwise, including at the last position (after
+  2 hops, only an attribute or metadata field can resolve).
   Cross-org lookups answer identically to missing entries.
