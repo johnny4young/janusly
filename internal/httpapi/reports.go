@@ -494,33 +494,58 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	auditRows, _ := q.ListAuditRowsForTargets(r.Context(), store.ListAuditRowsForTargetsParams{
-		OrgID: rc.orgID, TargetIds: targets,
-	})
+	auditRows, auditTotal, err := s.queryEvidenceAuditTrail(r.Context(), rc.orgID, targets, s.recoveryEvidenceAuditLimit())
+	if err != nil {
+		writeUnversioned(w, opError(http.StatusInternalServerError, "recovery_evidence_audit_unavailable",
+			"Failed to load incident audit trail", nil))
+		return
+	}
 	trail := make([]map[string]any, 0, len(auditRows))
 	for _, row := range auditRows {
 		trail = append(trail, map[string]any{
 			"action": row.Action, "targetType": textOrNull(row.TargetType),
 			"targetId": textOrNull(row.TargetID), "actor": textOrNull(row.UserID),
-			"at": timeOrNull(row.CreatedAt),
+			"at": timeOrNull(row.CreatedAt), "metadata": scrubEvidenceMetadata(row.Metadata),
 		})
 	}
+	totalCount := max(int(auditTotal), len(trail))
+	truncated := len(trail) < totalCount
 	report := map[string]any{
-		"generatedAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		"incident":    incident, "deadLetter": deadLetterBlock,
-		"originalRun": runReport, "validationRun": validationBlock,
-		"auditTrail": trail,
+		"generatedAt":         time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"incident":            incident,
+		"deadLetter":          deadLetterBlock,
+		"originalRun":         runReport,
+		"validationRun":       validationBlock,
+		"auditTrail":          trail,
+		"auditTrailTotal":     totalCount,
+		"auditTrailTruncated": truncated,
+	}
+	seal, err := sealRecoveryEvidence(rc.orgID, report)
+	if err != nil {
+		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+		return
+	}
+	report["integrity"] = map[string]any{
+		"algorithm":  seal.Algorithm,
+		"sha256":     seal.SHA256,
+		"hmacSha256": seal.HMACSHA256,
 	}
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "report.evidence.exported", audit.Options{
 		TargetType: "recovery-item", TargetID: id,
 		Metadata: map[string]any{
-			"format": format, "deadLetterId": item.DeadLetterID,
-			"runId": runID, "auditRowCount": len(trail),
+			"format":              format,
+			"deadLetterId":        item.DeadLetterID,
+			"runId":               runID,
+			"auditRowCount":       len(trail),
+			"auditTrailTotal":     totalCount,
+			"auditTrailTruncated": truncated,
+			"digest":              seal.SHA256,
 		},
 	})
 	filename := reportAttachmentName("evidence", id, "evidence-"+item.Status, format)
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Request-Id")
+	w.Header().Set("X-Janusly-Evidence-Digest", "sha256="+seal.SHA256)
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Request-Id, X-Janusly-Evidence-Digest")
 	if format == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
@@ -537,6 +562,11 @@ func renderEvidenceMarkdown(report map[string]any) string {
 	push(fmt.Sprintf("# Incident Evidence — %s", incident["id"]))
 	push("")
 	push(fmt.Sprintf("> Generated %s", report["generatedAt"]))
+	if integrity, ok := report["integrity"].(map[string]any); ok {
+		if digest, ok := integrity["sha256"].(string); ok && digest != "" {
+			push(fmt.Sprintf("> Canonical JSON Digest (SHA-256): `%s`", digest))
+		}
+	}
 	push("")
 	push("## Incident")
 	push(fmt.Sprintf("- **Status:** %v", incident["status"]))
@@ -559,6 +589,11 @@ func renderEvidenceMarkdown(report map[string]any) string {
 	}
 	if trail, ok := report["auditTrail"].([]map[string]any); ok {
 		push("## Audit trail")
+		if truncated, _ := report["auditTrailTruncated"].(bool); truncated {
+			total, _ := report["auditTrailTotal"].(int)
+			push(fmt.Sprintf("> Warning: Audit trail truncated — showing %d of %d entries (earliest entries retained).", len(trail), total))
+			push("")
+		}
 		for _, row := range trail {
 			push(fmt.Sprintf("- %v — **%v** %v `%v`", row["at"], row["action"], row["targetType"], row["targetId"]))
 		}
@@ -572,7 +607,14 @@ func (s *V1Server) mountReportRoutes(mux *http.ServeMux) {
 	s.route(mux, "GET /v1/reports/run-explain", routeGate{auth.RoleViewer, "reports.read"}, s.runExplainHandler)
 	s.route(mux, "GET /reports/recovery-validation", routeGate{role: "viewer", permission: "reports.read"}, s.recoveryValidationReportHandler)
 	s.route(mux, "POST /reports/run-explain/deliver", routeGate{auth.RoleEditor, "reports.deliver"}, s.runExplainDeliveryHandler)
-	s.route(mux, "POST /recovery/items/{id}/evidence", routeGate{auth.RoleEditor, "recovery.read"}, s.recoveryEvidenceHandler)
+	evidenceGate := routeGate{auth.RoleEditor, "recovery.read"}
+	s.route(mux, "POST /recovery/items/{id}/evidence", evidenceGate, s.recoveryEvidenceHandler)
+	s.route(mux, "POST /recovery/evidence/verify", evidenceGate, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
+		writeUnversioned(w, s.verifyRecoveryEvidenceCore(w, r, rc))
+	})
+	s.route(mux, "POST /v1/recovery/evidence/verify", evidenceGate, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
+		writeVersioned(w, rc.id, s.verifyRecoveryEvidenceCore(w, r, rc))
+	})
 	s.route(mux, "GET /reports/value-dashboard", routeGate{auth.RoleViewer, "reports.read"}, s.valueDashboardReportHandler)
 }
 

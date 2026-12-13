@@ -402,9 +402,14 @@ ORDER BY dispatched_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListAuditRowsForTargets :many
-SELECT id, action, target_type, target_id, user_id, created_at FROM audit_logs
+SELECT id, action, target_type, target_id, user_id, metadata, created_at FROM audit_logs
 WHERE org_id = $1 AND target_id = ANY(sqlc.arg(target_ids)::text[])
-ORDER BY created_at DESC, id DESC LIMIT 50;
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg(row_limit);
+
+-- name: CountAuditRowsForTargets :one
+SELECT count(*)::int AS total FROM audit_logs
+WHERE org_id = $1 AND target_id = ANY(sqlc.arg(target_ids)::text[]);
 
 -- name: QueryTimeToFirstAction :one
 WITH samples AS (

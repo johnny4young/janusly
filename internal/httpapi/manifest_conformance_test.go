@@ -298,9 +298,41 @@ func manifestConformanceRows() map[string]conformanceRow {
 				"resumed": true, "resolvedCaseIds": []string{"case-1"},
 			})}
 		}},
-		"GET /v1/recovery/metrics":           onlyIntegration(),
-		"GET /v1/recovery/ledger":            onlyIntegration(),
-		"GET /v1/recovery/my-wins":           onlyIntegration(),
+		"GET /v1/recovery/metrics": onlyIntegration(),
+		"GET /v1/recovery/ledger":  onlyIntegration(),
+		"GET /v1/recovery/my-wins": onlyIntegration(),
+		"POST /v1/recovery/evidence/verify": {integration: true, fixtures: func(t *testing.T) []any {
+			sample := map[string]any{
+				"generatedAt":         conformanceInstant.Format("2006-01-02T15:04:05.000Z"),
+				"incident":            map[string]any{"id": "ri-1", "orgId": "org"},
+				"deadLetter":          nil,
+				"originalRun":         nil,
+				"validationRun":       nil,
+				"auditTrail":          []map[string]any{},
+				"auditTrailTotal":     0,
+				"auditTrailTruncated": false,
+			}
+			seal, err := sealRecoveryEvidence("org", sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample["integrity"] = map[string]any{
+				"algorithm":  seal.Algorithm,
+				"sha256":     seal.SHA256,
+				"hmacSha256": seal.HMACSHA256,
+			}
+			raw, err := json.Marshal(sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verify := func(r *http.Request) opResult {
+				return server.verifyRecoveryEvidenceCore(httptest.NewRecorder(), r, v1Request{orgID: "org"})
+			}
+			return []any{
+				postToCore(t, verify, "/v1/recovery/evidence/verify", string(raw)),
+				postToCore(t, verify, "/v1/recovery/evidence/verify", `{"generatedAt":"2026-09-21T12:00:00.000Z"}`),
+			}
+		}},
 		"GET /v1/memory/consent-status":      onlyIntegration(),
 		"GET /v1/run/usage":                  onlyIntegration(),
 		"GET /v1/usage/costs":                onlyIntegration(),

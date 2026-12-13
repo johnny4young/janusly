@@ -233,6 +233,23 @@ func (q *Queries) CountAuditAICalls(ctx context.Context, arg CountAuditAICallsPa
 	return i, err
 }
 
+const countAuditRowsForTargets = `-- name: CountAuditRowsForTargets :one
+SELECT count(*)::int AS total FROM audit_logs
+WHERE org_id = $1 AND target_id = ANY($2::text[])
+`
+
+type CountAuditRowsForTargetsParams struct {
+	OrgID     string
+	TargetIds []string
+}
+
+func (q *Queries) CountAuditRowsForTargets(ctx context.Context, arg CountAuditRowsForTargetsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAuditRowsForTargets, arg.OrgID, arg.TargetIds)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
+}
+
 const countAuditToolCalls = `-- name: CountAuditToolCalls :one
 SELECT count(*)::int AS calls,
   count(*) FILTER (WHERE metadata->>'write' = 'true' AND metadata->>'allowed' = 'true')::int AS writes,
@@ -708,14 +725,16 @@ func (q *Queries) ListAlertPolicies(ctx context.Context, orgID string) ([]AlertP
 }
 
 const listAuditRowsForTargets = `-- name: ListAuditRowsForTargets :many
-SELECT id, action, target_type, target_id, user_id, created_at FROM audit_logs
+SELECT id, action, target_type, target_id, user_id, metadata, created_at FROM audit_logs
 WHERE org_id = $1 AND target_id = ANY($2::text[])
-ORDER BY created_at DESC, id DESC LIMIT 50
+ORDER BY created_at ASC, id ASC
+LIMIT $3
 `
 
 type ListAuditRowsForTargetsParams struct {
 	OrgID     string
 	TargetIds []string
+	RowLimit  int32
 }
 
 type ListAuditRowsForTargetsRow struct {
@@ -724,11 +743,12 @@ type ListAuditRowsForTargetsRow struct {
 	TargetType pgtype.Text
 	TargetID   pgtype.Text
 	UserID     pgtype.Text
+	Metadata   json.RawMessage
 	CreatedAt  *time.Time
 }
 
 func (q *Queries) ListAuditRowsForTargets(ctx context.Context, arg ListAuditRowsForTargetsParams) ([]ListAuditRowsForTargetsRow, error) {
-	rows, err := q.db.Query(ctx, listAuditRowsForTargets, arg.OrgID, arg.TargetIds)
+	rows, err := q.db.Query(ctx, listAuditRowsForTargets, arg.OrgID, arg.TargetIds, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -742,6 +762,7 @@ func (q *Queries) ListAuditRowsForTargets(ctx context.Context, arg ListAuditRows
 			&i.TargetType,
 			&i.TargetID,
 			&i.UserID,
+			&i.Metadata,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

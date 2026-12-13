@@ -48,6 +48,9 @@ func TestSecretRequiredInProduction(t *testing.T) {
 	if _, err := Digest("purpose", []byte("data")); err == nil {
 		t.Fatal("Digest in production without secret must fail")
 	}
+	if _, err := DigestHex("purpose", []byte("data")); err == nil {
+		t.Fatal("DigestHex in production without secret must fail")
+	}
 }
 
 func TestDigestSeparatesPurpose(t *testing.T) {
@@ -63,5 +66,16 @@ func TestDigestSeparatesPurpose(t *testing.T) {
 	}
 	if a == "" || a == b {
 		t.Fatalf("digests must be non-empty and purpose-separated: %q vs %q", a, b)
+	}
+	hexA, err := DigestHex("purpose-a", []byte("value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hexB, err := DigestHex("purpose-b", []byte("value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hexA) != 64 || hexA == hexB {
+		t.Fatalf("hex digests must be 64-char hex and purpose-separated: %q vs %q", hexA, hexB)
 	}
 }

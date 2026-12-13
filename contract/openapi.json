@@ -13693,6 +13693,81 @@
         "summary": "Validate one immutable recovery candidate"
       }
     },
+    "/recovery/evidence/verify": {
+      "post": {
+        "operationId": "post_v1_recovery_evidence_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/V1Envelope"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "actualSha256": {
+                              "type": "string"
+                            },
+                            "expectedSha256": {
+                              "type": "string"
+                            },
+                            "hmacMatch": {
+                              "type": "boolean"
+                            },
+                            "sha256Match": {
+                              "type": "boolean"
+                            },
+                            "valid": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "valid",
+                            "sha256Match",
+                            "hmacMatch",
+                            "expectedSha256",
+                            "actualSha256"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success — the data payload inside the v1 envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V1ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Error — the v1 error envelope"
+          }
+        },
+        "summary": "Verify canonical SHA-256 and deployment HMAC integrity of an exported incident evidence package"
+      }
+    },
     "/recovery/home": {
       "get": {
         "operationId": "get_v1_recovery_home",
