@@ -110,8 +110,10 @@ var aiProviderReasons = []struct {
 }{
 	{regexp.MustCompile(`(?i)\bcontext[_\s]?length(?:_exceeded)?\b|\bcontext\s+too\s+long\b`), "context too long"},
 	{regexp.MustCompile(`(?i)\binsufficient_quota\b|\bquota\s+exceeded\b`), "quota exceeded"},
-	{regexp.MustCompile(`(?i)\brate[_\s]?limit(?:ed|s)?\b`), "rate limit"},
+	{regexp.MustCompile(`(?i)\brate[_\s-]?limit(?:ed|s)?\b`), "rate limit"},
 	{regexp.MustCompile(`(?i)\bmodel\s+not\s+found\b|\bunknown\s+model\b`), "model not found"},
+	{regexp.MustCompile(`(?i)(?:^|:\s*)refusal(?::|\b)|\bprovider\s+refused\b`), "request refused"},
+	{regexp.MustCompile(`(?i)(?:^|:\s*)truncated(?::|\b)|stop_reason["'\s:=]+max_tokens|\boutput\s+(?:token\s+)?limit\b|\bmodel_context_window_exceeded\b`), "output truncated"},
 }
 
 // IsNetworkFailure reports resolver and connection wording or error codes.

@@ -12,6 +12,7 @@
 import React from 'react'
 import { AlertCircle } from 'lucide-react'
 import type { RecoverySandboxStatus } from '@/lib/recovery-passport'
+import { describeAiError } from '../../lib/ai-error'
 import { useT } from '../../i18n'
 import type { WorkflowDefinition } from '../../types'
 import { WorkflowDiffView } from '../WorkflowDiffView'
@@ -83,7 +84,7 @@ export function ReviewBody({
           <AlertCircle size={14} aria-hidden="true" />
           <div>
             <strong>{t('recoveryDialog.review.aiUnavailable')}</strong> {t('recoveryDialog.review.aiUnavailableBody')}
-            {suggestion.aiError ? ` ${t('recoveryDialog.review.aiUnavailableReason', { reason: suggestion.aiError })}` : null}
+            {suggestion.aiError ? ` ${t('recoveryDialog.review.aiUnavailableReason', { reason: describeAiError(t, suggestion.aiError) })}` : null}
           </div>
         </div>
       )}

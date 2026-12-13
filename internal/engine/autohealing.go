@@ -322,7 +322,7 @@ func (e *Engine) llmHealingPatch(ctx context.Context, orgID string, row store.Li
 	if aiErr != nil {
 		return nil, 0
 	}
-	if result == nil {
+	if result == nil || result.IsTruncated() {
 		return nil, 0
 	}
 	parsed, ok := ai.ParseJSONValueBounded(result.Text, healingMaxOutputBytes)

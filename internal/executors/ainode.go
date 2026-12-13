@@ -302,6 +302,14 @@ func executeAiNode(ctx context.Context, in Input) (any, error) {
 	if result == nil {
 		return fb.output("provider_returned_empty_result", nil), nil
 	}
+	if result.IsTruncated() && (hasOutputSchema || strings.EqualFold(strings.TrimSpace(responseFormat), "json") || strings.TrimSpace(result.Text) == "") {
+		truncErr := result.TruncatedError(modelNodeMaxOutputUnits)
+		safeError, _ := modelSafeOutputText(truncErr.Error(), in.RedactedValues, agentPlanReasonMaxBytes)
+		if in.Emit != nil {
+			in.Emit("ai.fallback", map[string]any{"error": safeError, "modelHint": safeModelHint})
+		}
+		return fb.output(safeError, nil), nil
+	}
 	if len(result.Text) > modelRawOutputMaxBytes {
 		return fb.output("output_exceeded_limit", map[string]any{
 			"error": "output exceeded the hard provider response limit",
@@ -314,6 +322,9 @@ func executeAiNode(ctx context.Context, in Input) (any, error) {
 	}
 
 	response, responseTruncated := modelSafeOutputText(result.Text, in.RedactedValues, modelOutputMaxBytes)
+	if result.IsTruncated() {
+		responseTruncated = true
+	}
 	model, _ := modelSafeOutputText(result.Model, in.RedactedValues, 256)
 	provider, _ := modelSafeOutputText(result.Provider, in.RedactedValues, 128)
 	output := map[string]any{

@@ -79,7 +79,7 @@ func acceptsEffort(model string) bool {
 type AIError struct {
 	// Class: "no_client" | "auth" | "rate_limit" | "overloaded" |
 	// "timeout" | "network" | "invalid_request" | "budget_blocked" |
-	// "invalid_output" | "unknown".
+	// "refusal" | "truncated" | "invalid_output" | "unknown".
 	Class   string
 	Message string
 	// BeforeEgress is true only when Janusly rejected the logical call before
@@ -88,6 +88,13 @@ type AIError struct {
 	// callers can preserve deterministic fallback semantics and account for the
 	// attempted model call accurately.
 	BeforeEgress bool
+	// Post-egress billing metadata populated for HTTP 200 stop_reason errors
+	// (refusal / truncated) so callers preserve cost, latency, and model identity.
+	Provider  string
+	Model     string
+	Usage     *Usage
+	CostUsd   *float64
+	LatencyMs int64
 }
 
 func (e *AIError) Error() string { return e.Class + ": " + e.Message }
@@ -126,9 +133,13 @@ type CallContext struct {
 type GenerateTextResult struct {
 	Text         string
 	FinishReason string
-	Usage        Usage
-	Provider     string
-	Model        string
+	// Truncated is true when the provider stopped at max_tokens.
+	Truncated bool
+	// AppliedMaxOutputUnits is the effective max_tokens cap sent to the provider.
+	AppliedMaxOutputUnits int
+	Usage                 Usage
+	Provider              string
+	Model                 string
 	// ProviderSimulated is true only for an explicitly declared
 	// provider-compatible simulator (never billed).
 	ProviderSimulated bool
@@ -136,6 +147,58 @@ type GenerateTextResult struct {
 	// CostUsd is always finite on a successful result: explicitly zero for a
 	// simulator, otherwise computed from the price admitted before egress.
 	CostUsd *float64
+}
+
+func isTruncatedStopReason(reason string) bool {
+	return reason == string(anthropic.StopReasonMaxTokens) || reason == "model_context_window_exceeded"
+}
+
+// IsTruncated reports whether the provider stopped because it reached the
+// output token or context window limit.
+func (r *GenerateTextResult) IsTruncated() bool {
+	return r != nil && (r.Truncated || isTruncatedStopReason(r.FinishReason))
+}
+
+// TruncatedError translates a max_tokens result into a classified *AIError
+// naming the applied output token limit, or returns nil when not truncated.
+func (r *GenerateTextResult) TruncatedError(fallbackLimit int) *AIError {
+	if !r.IsTruncated() {
+		return nil
+	}
+	limit := r.AppliedMaxOutputUnits
+	if limit <= 0 {
+		limit = fallbackLimit
+	}
+	return truncatedAIError(limit)
+}
+
+func truncatedAIError(limit int) *AIError {
+	if limit > 0 {
+		return &AIError{
+			Class:   "truncated",
+			Message: fmt.Sprintf("provider response was truncated at the %d-token output limit; raise ai.maxOutputUnits if needed", limit),
+		}
+	}
+	return &AIError{
+		Class:   "truncated",
+		Message: "provider response was truncated at the configured output token limit; raise ai.maxOutputUnits if needed",
+	}
+}
+
+func refusalAIError(details anthropic.RefusalStopDetails) *AIError {
+	if details.JSON.Category.Valid() {
+		category := strings.Join(strings.Fields(compact(string(details.Category))), " ")
+		if category != "" {
+			return &AIError{
+				Class:   "refusal",
+				Message: "provider refused the request (category: " + category + ")",
+			}
+		}
+	}
+	return &AIError{
+		Class:   "refusal",
+		Message: "provider refused the request",
+	}
 }
 
 // Usage is the token accounting passthrough.
@@ -404,29 +467,69 @@ func (c *anthropicClient) GenerateText(ctx context.Context, input GenerateTextIn
 		return nil, classified
 	}
 
+	// Cost: the price admitted before the request (env override wins). An
+	// explicitly simulated provider always records ZERO cost; a real provider
+	// is never called without a price.
+	var costUsd *float64
+	if c.cfg.ProviderSimulated {
+		zero := 0.0
+		costUsd = &zero
+	} else {
+		costUsd = ComputeCostUsd(price, providerUsage)
+	}
+
 	var text strings.Builder
 	for _, block := range message.Content {
 		if block.Type == "text" {
 			text.WriteString(block.Text)
 		}
 	}
-	out := &GenerateTextResult{
-		Text:              text.String(),
-		FinishReason:      string(message.StopReason),
-		Provider:          "anthropic",
-		Model:             model,
-		ProviderSimulated: c.cfg.ProviderSimulated,
-		LatencyMs:         latency,
-		Usage:             providerUsage,
+	textStr := text.String()
+
+	attachBilling := func(aiErr *AIError) *AIError {
+		usageCopy := providerUsage
+		aiErr.Provider = "anthropic"
+		aiErr.Model = model
+		aiErr.Usage = &usageCopy
+		aiErr.CostUsd = costUsd
+		aiErr.LatencyMs = latency
+		return aiErr
 	}
-	// Cost: the price admitted before the request (env override wins). An
-	// explicitly simulated provider always records ZERO cost; a real provider
-	// is never called without a price.
-	if c.cfg.ProviderSimulated {
-		zero := 0.0
-		out.CostUsd = &zero
-	} else {
-		out.CostUsd = ComputeCostUsd(price, out.Usage)
+
+	if message.StopReason == anthropic.StopReasonRefusal {
+		classified := attachBilling(refusalAIError(message.StopDetails))
+		usageRecorded = true
+		fireUsage(ctx, input.Context, usageRecord{
+			provider: "anthropic", model: model, latencyMs: latency,
+			simulated: c.cfg.ProviderSimulated, mode: "fallback", aiError: classified.Error(),
+			usage: &providerUsage, costUsd: costUsd,
+		})
+		return nil, classified
+	}
+
+	truncated := isTruncatedStopReason(string(message.StopReason))
+	if truncated && (strings.EqualFold(strings.TrimSpace(input.ResponseFormat), "json") || strings.TrimSpace(textStr) == "") {
+		classified := attachBilling(truncatedAIError(maxOutput))
+		usageRecorded = true
+		fireUsage(ctx, input.Context, usageRecord{
+			provider: "anthropic", model: model, latencyMs: latency,
+			simulated: c.cfg.ProviderSimulated, mode: "fallback", aiError: classified.Error(),
+			usage: &providerUsage, costUsd: costUsd,
+		})
+		return nil, classified
+	}
+
+	out := &GenerateTextResult{
+		Text:                  textStr,
+		FinishReason:          string(message.StopReason),
+		Truncated:             truncated,
+		AppliedMaxOutputUnits: maxOutput,
+		Provider:              "anthropic",
+		Model:                 model,
+		ProviderSimulated:     c.cfg.ProviderSimulated,
+		LatencyMs:             latency,
+		Usage:                 providerUsage,
+		CostUsd:               costUsd,
 	}
 	usageRecorded = true
 	fireUsage(ctx, input.Context, usageRecord{

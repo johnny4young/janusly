@@ -29,6 +29,7 @@ func (c *experimentCaptureClient) GenerateText(_ context.Context, input ai.Gener
 
 type scriptedExperimentReply struct {
 	text      string
+	truncated bool
 	costUsd   *float64
 	latencyMs int64
 	err       *ai.AIError
@@ -50,8 +51,13 @@ func (c *scriptedExperimentClient) GenerateText(_ context.Context, _ ai.Generate
 	if reply.err != nil {
 		return nil, reply.err
 	}
+	finishReason := "end_turn"
+	if reply.truncated {
+		finishReason = "max_tokens"
+	}
 	return &ai.GenerateTextResult{
-		Text: reply.text, Provider: "scripted", Model: "scripted-model",
+		Text: reply.text, FinishReason: finishReason, Truncated: reply.truncated,
+		Provider: "scripted", Model: "scripted-model",
 		CostUsd: reply.costUsd, LatencyMs: reply.latencyMs,
 	}, nil
 }
@@ -244,5 +250,25 @@ func TestExperimentNeverPromotesCandidateWithMoreOutputFailures(t *testing.T) {
 	if summary.Candidate.ErrorCount != 1 || summary.Control.ErrorCount != 0 ||
 		summary.Recommendation != "keep_control" || summary.RecommendationReasonCode != "candidate_error_regression" {
 		t.Fatalf("candidate reliability regression must block promotion: %+v", summary)
+	}
+}
+
+func TestExperimentHandlesTruncatedArmAndJudge(t *testing.T) {
+	client := &scriptedExperimentClient{replies: []scriptedExperimentReply{
+		{text: "ok", costUsd: new(0.01), latencyMs: 10},
+		{text: "cut", truncated: true, costUsd: new(0.02), latencyMs: 20},
+		{text: "0", truncated: true, costUsd: new(0.005), latencyMs: 5},
+	}}
+	var recorded []Call
+	summary := Run(context.Background(), client, "llm_judge", Arm{}, Arm{},
+		[]Example{{Input: "case", Expected: "ok"}}, ai.CallContext{}, func(c Call) {
+			recorded = append(recorded, c)
+		})
+	if summary.Candidate.ErrorCount != 1 || summary.Control.ScoringFallbackCount != 1 ||
+		summary.Recommendation != "inconclusive" {
+		t.Fatalf("truncated arm and judge handling: %+v", summary)
+	}
+	if len(recorded) != 2 || !strings.HasPrefix(recorded[1].AiError, "truncated: ") {
+		t.Fatalf("truncated candidate arm must record truncated aiError: %+v", recorded)
 	}
 }

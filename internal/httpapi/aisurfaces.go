@@ -302,6 +302,9 @@ func (s *V1Server) explainWorkflowCore(r *http.Request, rc v1Request) opResult {
 	if result == nil {
 		return fallback("provider returned an empty result")
 	}
+	if result.IsTruncated() && strings.TrimSpace(result.Text) == "" {
+		return fallback(result.TruncatedError(aiExplainMaxOutputUnits).Error())
+	}
 	if len(result.Text) > aiResponseRawMaxBytes {
 		return fallback("model output exceeded the bounded explanation envelope")
 	}
@@ -395,6 +398,14 @@ func (s *V1Server) explainRunCore(r *http.Request, rc v1Request) opResult {
 		writeAudit("fallback", "", "", "provider returned an empty result")
 		return opOK(map[string]any{
 			"mode": "fallback", "aiError": "provider returned an empty result",
+			"explanation": markdown, "report": report, "evidence": evidence,
+		})
+	}
+	if result.IsTruncated() && strings.TrimSpace(result.Text) == "" {
+		msg := result.TruncatedError(aiExplainMaxOutputUnits).Error()
+		writeAudit("fallback", "", "", msg)
+		return opOK(map[string]any{
+			"mode": "fallback", "aiError": msg,
 			"explanation": markdown, "report": report, "evidence": evidence,
 		})
 	}
@@ -501,6 +512,12 @@ func (s *V1Server) reviewWorkflowCore(r *http.Request, rc v1Request) opResult {
 		writeAudit("fallback", map[string]any{"error": "provider returned an empty result"})
 		return opOK(map[string]any{
 			"mode": "fallback", "aiError": "provider returned an empty result", "review": fallbackReview,
+		})
+	}
+	if truncErr := result.TruncatedError(aiReviewMaxOutputUnits); truncErr != nil {
+		writeAudit("fallback", map[string]any{"error": truncErr.Error()})
+		return opOK(map[string]any{
+			"mode": "fallback", "aiError": truncErr.Error(), "review": fallbackReview,
 		})
 	}
 	if len(result.Text) > aiReviewOutputMaxBytes {
@@ -710,6 +727,9 @@ func (s *V1Server) suggestImprovementCore(r *http.Request, rc v1Request) opResul
 	}
 	if result == nil {
 		return fallback("provider returned an empty result")
+	}
+	if truncErr := result.TruncatedError(aiImprovementMaxOutputUnits); truncErr != nil {
+		return fallback(truncErr.Error())
 	}
 	if len(result.Text) > aiImprovementOutputMaxBytes {
 		return fallback("model output exceeded the bounded improvement envelope")

@@ -78,7 +78,9 @@ func TestGenerateTextClassifiesEveryFailure(t *testing.T) {
 				baseURL = server.URL
 			}
 			client := New(Config{APIKey: "test-key", BaseURL: baseURL, TimeoutMs: 300})
-			result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{Prompt: "hi"})
+			result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{
+				Prompt: "hi", ResponseFormat: tc.ResponseFormat,
+			})
 			if result != nil || aiErr == nil {
 				t.Fatalf("must fail classified: %+v %v", result, aiErr)
 			}
@@ -307,6 +309,133 @@ func TestGenerateTextRecordsRecoveredProviderPanicOnce(t *testing.T) {
 		record.WorkflowID != "wf-panic" || !strings.Contains(record.AiError, "transport exploded") {
 		t.Fatalf("panic usage record lost attribution: %+v", record)
 	}
+}
+
+func TestGenerateTextStopReasonRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		category    string
+		wantMessage string
+	}{
+		{name: "with stop_details category", category: "cyber", wantMessage: "provider refused the request (category: cyber)"},
+		{name: "without stop_details", category: "", wantMessage: "provider refused the request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []usage.Record
+			usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+				records = append(records, record)
+				return nil
+			})
+			t.Cleanup(func() { usage.SetRecorder(nil) })
+
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(failcat.RefusalEnvelope(tc.category)))
+			}))
+			t.Cleanup(server.Close)
+
+			client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2})
+			result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+				Prompt:  "trigger",
+				Context: CallContext{OrgID: "org-refusal"},
+			})
+			if result != nil || aiErr == nil || aiErr.Class != "refusal" || aiErr.Message != tc.wantMessage {
+				t.Fatalf("refusal classification: result=%+v err=%+v", result, aiErr)
+			}
+			if requests != 1 {
+				t.Fatalf("refusal must not be retried: requests=%d", requests)
+			}
+			if len(records) != 1 {
+				t.Fatalf("expected one usage record, got %d", len(records))
+			}
+			rec := records[0]
+			if rec.Mode != "fallback" || !strings.HasPrefix(rec.AiError, "refusal: ") ||
+				rec.InputTokens == nil || *rec.InputTokens != 12 ||
+				rec.OutputTokens == nil || *rec.OutputTokens != 3 ||
+				rec.CostUsd == nil || *rec.CostUsd <= 0 {
+				t.Fatalf("refusal usage must record fallback with tokens and cost: %+v", rec)
+			}
+		})
+	}
+}
+
+func TestGenerateTextStopReasonMaxTokens(t *testing.T) {
+	t.Run("free-form marks Truncated without retrying", func(t *testing.T) {
+		var records []usage.Record
+		usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+			records = append(records, record)
+			return nil
+		})
+		t.Cleanup(func() { usage.SetRecorder(nil) })
+
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.TruncatedEnvelope("partial prose")))
+		}))
+		t.Cleanup(server.Close)
+
+		client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2, MaxOutputTokens: 256})
+		result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+			Prompt:  "explain",
+			Context: CallContext{OrgID: "org-trunc-text"},
+		})
+		if aiErr != nil || result == nil || !result.Truncated || result.FinishReason != "max_tokens" ||
+			result.AppliedMaxOutputUnits != 256 || result.Text != "partial prose" {
+			t.Fatalf("free-form max_tokens result: result=%+v err=%+v", result, aiErr)
+		}
+		if requests != 1 {
+			t.Fatalf("max_tokens must not be retried: requests=%d", requests)
+		}
+		if len(records) != 1 || records[0].Mode != "ai" {
+			t.Fatalf("free-form max_tokens usage: %+v", records)
+		}
+	})
+
+	t.Run("json response returns classified truncated error and records fallback usage", func(t *testing.T) {
+		var records []usage.Record
+		usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+			records = append(records, record)
+			return nil
+		})
+		t.Cleanup(func() { usage.SetRecorder(nil) })
+
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.TruncatedEnvelope(`{"name":"cut`)))
+		}))
+		t.Cleanup(server.Close)
+
+		client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2, MaxOutputTokens: 512})
+		result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+			Prompt:         "generate",
+			ResponseFormat: "json",
+			MaxOutputUnits: 256,
+			Context:        CallContext{OrgID: "org-trunc-json"},
+		})
+		if result != nil || aiErr == nil || aiErr.Class != "truncated" ||
+			!strings.Contains(aiErr.Message, "256") || !strings.Contains(aiErr.Message, "ai.maxOutputUnits") {
+			t.Fatalf("json max_tokens classification: result=%+v err=%+v", result, aiErr)
+		}
+		if requests != 1 {
+			t.Fatalf("max_tokens must not be retried: requests=%d", requests)
+		}
+		if len(records) != 1 {
+			t.Fatalf("expected one usage record, got %d", len(records))
+		}
+		rec := records[0]
+		if rec.Mode != "fallback" || !strings.HasPrefix(rec.AiError, "truncated: ") ||
+			rec.InputTokens == nil || *rec.InputTokens != 12 ||
+			rec.OutputTokens == nil || *rec.OutputTokens != 256 ||
+			rec.CostUsd == nil || *rec.CostUsd <= 0 {
+			t.Fatalf("truncated json usage must record fallback with tokens and cost: %+v", rec)
+		}
+	})
 }
 
 func TestCompactScrubsAndRuneBoundsProviderErrors(t *testing.T) {

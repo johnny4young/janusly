@@ -240,7 +240,18 @@ func scoreWithJudge(ctx context.Context, output, expected string, client ai.Clie
 		Prompt: string(prompt), MaxOutputUnits: judgeMaxOutputUnits, Context: callContext,
 	})
 	if aiErr != nil || result == nil {
-		return ScoreResult{Score: tokenOverlap(output, expected), FallbackReason: "judge_failed"}
+		out := ScoreResult{Score: tokenOverlap(output, expected), FallbackReason: "judge_failed"}
+		if aiErr != nil {
+			out.CostUsd = aiErr.CostUsd
+			out.LatencyMs = aiErr.LatencyMs
+		}
+		return out
+	}
+	if result.IsTruncated() {
+		return ScoreResult{
+			Score: tokenOverlap(output, expected), FallbackReason: "judge_unparseable",
+			CostUsd: result.CostUsd, LatencyMs: result.LatencyMs,
+		}
 	}
 	judgeText, truncated := boundedExperimentText(result.Text, maxJudgeOutputBytes)
 	if truncated {
@@ -301,10 +312,29 @@ func runArm(ctx context.Context, client ai.Client, arm Arm, input string, callCo
 	})
 	if aiErr != nil || result == nil {
 		message := "provider returned no result"
+		provider := "unknown"
+		model := safeExperimentMeta(orUnknown(arm.ModelHint))
+		var costUsd *float64
+		var latencyMs int64
 		if aiErr != nil {
 			message, _ = boundedExperimentText(aiErr.Error(), maxExperimentMeta)
+			if aiErr.Provider != "" {
+				provider = safeExperimentMeta(aiErr.Provider)
+			}
+			if aiErr.Model != "" {
+				model = safeExperimentMeta(aiErr.Model)
+			}
+			costUsd = aiErr.CostUsd
+			latencyMs = aiErr.LatencyMs
 		}
-		return armOutcome{provider: "unknown", model: safeExperimentMeta(orUnknown(arm.ModelHint)), aiError: message}
+		return armOutcome{provider: provider, model: model, costUsd: costUsd, latencyMs: latencyMs, aiError: message}
+	}
+	if truncErr := result.TruncatedError(MaxArmOutputUnits); truncErr != nil {
+		return armOutcome{
+			provider: safeExperimentMeta(result.Provider), model: safeExperimentMeta(result.Model),
+			costUsd: result.CostUsd, latencyMs: result.LatencyMs,
+			aiError: safeExperimentMeta(truncErr.Error()),
+		}
 	}
 	output, outputTruncated := boundedExperimentText(result.Text, MaxArmOutputBytes)
 	if outputTruncated {
