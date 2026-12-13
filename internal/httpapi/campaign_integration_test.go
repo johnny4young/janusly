@@ -767,7 +767,7 @@ func TestStartIdempotencyMismatch(t *testing.T) {
 		t.Fatalf("canonical JSON replay failed: %d %+v", replay.status, replay.body)
 	}
 
-	wantMsg := "Idempotency-Key was already used with a different request"
+	wantMsg := "idempotency key was already used with a different request"
 
 	// Different workflow -> 409 idempotency_mismatch.
 	diffWF := h.callWithHeaders("POST", "/v1/start", map[string]any{
