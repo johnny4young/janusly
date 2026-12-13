@@ -95,8 +95,17 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 	}, e.persistence.MaxBytes())
 
 	checkpointed := false
-	err := e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
+	cancelledInTx := false
+	committed, err := e.inCompletionTxCommitted(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
 		events.scope(claim.OrgID)
+		header, err := q.GetRunHeader(ctx, claim.RunID)
+		if err != nil {
+			return fmt.Errorf("read run header: %w", err)
+		}
+		if header.Status == "cancelled" {
+			cancelledInTx = true
+			return e.cancelRunningNodeInTx(ctx, q, events, claim, checkpointAt)
+		}
 		marked, err := q.MarkRunNodeWaiting(ctx, store.MarkRunNodeWaitingParams{
 			RunID: claim.RunID, NodeID: claim.NodeID, StateJson: stateJSON,
 		})
@@ -123,6 +132,9 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 		checkpointed = true
 		return nil
 	})
+	if err == nil && committed && cancelledInTx {
+		metricNodeCompletions.WithLabelValues("cancelled").Inc()
+	}
 	// Announce a tool approval only once the node is waiting, so a decision
 	// made from the card can always requeue it.
 	if err == nil && checkpointed && metadata["kind"] == "tool_approval" {

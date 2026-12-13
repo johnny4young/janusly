@@ -368,7 +368,7 @@ func (q *Queries) DeleteWakeup(ctx context.Context, runNodeID string) error {
 }
 
 const demoteQueuedRunNodes = `-- name: DemoteQueuedRunNodes :execrows
-UPDATE run_nodes SET status = 'pending', attempts = 0
+UPDATE run_nodes SET status = 'pending', attempts = 0, heartbeat_at = NULL
 WHERE run_id = $1 AND status = 'queued'
 `
 
@@ -410,15 +410,15 @@ func (q *Queries) FailClaimedTriggerEvent(ctx context.Context, arg FailClaimedTr
 
 const findScopedStalledRunningNodes = `-- name: FindScopedStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at
+       rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
-  AND rn.started_at < now() - make_interval(secs => $1::float8)
-  AND r.status IN ('running', 'failed')
+  AND COALESCE(rn.heartbeat_at, rn.started_at) < now() - make_interval(secs => $1::float8)
+  AND r.status IN ('running', 'failed', 'cancelled', 'timed_out')
   AND r.org_id = $2
   AND r.id = $3
-ORDER BY rn.started_at
+ORDER BY COALESCE(rn.heartbeat_at, rn.started_at)
 LIMIT $4
 `
 
@@ -430,12 +430,14 @@ type FindScopedStalledRunningNodesParams struct {
 }
 
 type FindScopedStalledRunningNodesRow struct {
-	ID        string
-	RunID     string
-	OrgID     string
-	NodeID    string
-	Attempt   int32
-	StartedAt *time.Time
+	ID          string
+	RunID       string
+	OrgID       string
+	NodeID      string
+	Attempt     int32
+	StartedAt   *time.Time
+	HeartbeatAt *time.Time
+	RunStatus   string
 }
 
 // A controlled drill must not sweep unrelated production work. The exact
@@ -462,6 +464,8 @@ func (q *Queries) FindScopedStalledRunningNodes(ctx context.Context, arg FindSco
 			&i.NodeID,
 			&i.Attempt,
 			&i.StartedAt,
+			&i.HeartbeatAt,
+			&i.RunStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -475,13 +479,13 @@ func (q *Queries) FindScopedStalledRunningNodes(ctx context.Context, arg FindSco
 
 const findStalledRunningNodes = `-- name: FindStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at
+       rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
-  AND rn.started_at < now() - make_interval(secs => $1::float8)
-  AND r.status IN ('running', 'failed')
-ORDER BY rn.started_at
+  AND COALESCE(rn.heartbeat_at, rn.started_at) < now() - make_interval(secs => $1::float8)
+  AND r.status IN ('running', 'failed', 'cancelled', 'timed_out')
+ORDER BY COALESCE(rn.heartbeat_at, rn.started_at)
 LIMIT $2
 `
 
@@ -491,12 +495,14 @@ type FindStalledRunningNodesParams struct {
 }
 
 type FindStalledRunningNodesRow struct {
-	ID        string
-	RunID     string
-	OrgID     string
-	NodeID    string
-	Attempt   int32
-	StartedAt *time.Time
+	ID          string
+	RunID       string
+	OrgID       string
+	NodeID      string
+	Attempt     int32
+	StartedAt   *time.Time
+	HeartbeatAt *time.Time
+	RunStatus   string
 }
 
 func (q *Queries) FindStalledRunningNodes(ctx context.Context, arg FindStalledRunningNodesParams) ([]FindStalledRunningNodesRow, error) {
@@ -515,6 +521,8 @@ func (q *Queries) FindStalledRunningNodes(ctx context.Context, arg FindStalledRu
 			&i.NodeID,
 			&i.Attempt,
 			&i.StartedAt,
+			&i.HeartbeatAt,
+			&i.RunStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -681,7 +689,7 @@ func (q *Queries) LockClaimableRunNodes(ctx context.Context, batchSize int32) ([
 
 const markLockedNodesRunning = `-- name: MarkLockedNodesRunning :many
 UPDATE run_nodes
-SET status = 'running', started_at = now(),
+SET status = 'running', started_at = now(), heartbeat_at = now(),
     queue_publication_repair_after = NULL
 WHERE id = ANY($1::text[])
   AND status = 'queued'
@@ -730,6 +738,15 @@ func (q *Queries) MarkLockedNodesRunning(ctx context.Context, ids []string) ([]M
 		return nil, err
 	}
 	return items, nil
+}
+
+const notifyRunCancel = `-- name: NotifyRunCancel :exec
+SELECT pg_notify('janusly_run_cancel', $1::text)
+`
+
+func (q *Queries) NotifyRunCancel(ctx context.Context, runID string) error {
+	_, err := q.db.Exec(ctx, notifyRunCancel, runID)
+	return err
 }
 
 const notifyRunEvents = `-- name: NotifyRunEvents :exec
@@ -879,6 +896,33 @@ func (q *Queries) SweepDueWakeups(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const touchRunningNodeHeartbeat = `-- name: TouchRunningNodeHeartbeat :one
+UPDATE run_nodes rn
+SET heartbeat_at = now()
+FROM runs r
+WHERE r.id = rn.run_id
+  AND rn.run_id = $1
+  AND rn.node_id = $2
+  AND COALESCE(rn.attempts, 1) = $3::int
+  AND rn.status = 'running'
+RETURNING r.status AS run_status
+`
+
+type TouchRunningNodeHeartbeatParams struct {
+	RunID   string
+	NodeID  string
+	Attempt int32
+}
+
+// Refreshes liveness for an actively executing claim and returns the parent
+// run status in one round trip so heartbeats also act as a cancellation fallback.
+func (q *Queries) TouchRunningNodeHeartbeat(ctx context.Context, arg TouchRunningNodeHeartbeatParams) (string, error) {
+	row := q.db.QueryRow(ctx, touchRunningNodeHeartbeat, arg.RunID, arg.NodeID, arg.Attempt)
+	var run_status string
+	err := row.Scan(&run_status)
+	return run_status, err
 }
 
 const upsertWakeup = `-- name: UpsertWakeup :exec

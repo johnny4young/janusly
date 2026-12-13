@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,6 +46,15 @@ type Engine struct {
 	// now and randFloat are seams for deterministic retry-scheduling tests.
 	now       func() time.Time
 	randFloat func() float64
+	// inFlight tracks active node executions so run cancellation can abort them
+	// cooperatively on this replica or via LISTEN janusly_run_cancel.
+	inFlightMu     sync.Mutex
+	inFlight       map[string]map[uint64]context.CancelCauseFunc
+	inFlightNextID uint64
+	// Test seams for fast deadline/heartbeat integration tests; zero uses defaults.
+	nodeHeartbeatInterval time.Duration
+	nodeExecutionDeadline time.Duration
+	onCancelListenReady   func()
 }
 
 // Option supplies immutable process settings when an engine is constructed.

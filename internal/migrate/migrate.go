@@ -173,7 +173,7 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		{"organizations", []string{"id", "owner_user_id", "name", "plan"}},
 		{"schedule_entries", []string{"next_fire_at", "claimed_due_at"}},
 		{"runs", []string{"workflow_id", "trigger_kind"}},
-		{"run_nodes", []string{"org_id"}},
+		{"run_nodes", []string{"org_id", "heartbeat_at"}},
 		{"run_events", []string{"org_id", "seq", "actor"}},
 		{"run_event_sequences", []string{"run_id", "last_seq"}},
 		{"trigger_resource_dedupes", []string{"org_id", "workflow_id", "node_id", "resource_key_hash", "trigger_event_id", "run_id", "claimed_at", "expires_at"}},

@@ -36,8 +36,17 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 		return fmt.Errorf("marshal retry payload: %w", err)
 	}
 	retriedAt := e.eventNow()
-	return e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
+	cancelledInTx := false
+	committed, err := e.inCompletionTxCommitted(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
 		events.scope(claim.OrgID)
+		header, err := q.GetRunHeader(ctx, claim.RunID)
+		if err != nil {
+			return fmt.Errorf("read run header: %w", err)
+		}
+		if header.Status == "cancelled" {
+			cancelledInTx = true
+			return e.cancelRunningNodeInTx(ctx, q, events, claim, retriedAt)
+		}
 		requeued, err := q.RequeueRunNodeForRetry(ctx, store.RequeueRunNodeForRetryParams{
 			RunID: claim.RunID, NodeID: claim.NodeID,
 			Attempt: pgtype.Int4{Int32: nextAttempt, Valid: true},
@@ -66,6 +75,10 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 		events.add(newEventID(), claim.RunID, claim.NodeID, "node.retry", eventJSON, retriedAt)
 		return nil
 	})
+	if err == nil && committed && cancelledInTx {
+		metricNodeCompletions.WithLabelValues("cancelled").Inc()
+	}
+	return err
 }
 
 // FailNode commits the terminal execution failure atomically: the node CAS
@@ -121,14 +134,19 @@ func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr erro
 	}
 
 	failedAt := e.eventNow()
+	cancelledInTx := false
 	committed, err = e.inCompletionTxCommitted(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
 		events.scope(claim.OrgID)
 		run, err := q.GetRunExecution(ctx, claim.RunID)
 		if err != nil {
 			return fmt.Errorf("read run: %w", err)
 		}
+		if run.Status == "cancelled" {
+			cancelledInTx = true
+			return e.cancelRunningNodeInTx(ctx, q, events, claim, failedAt)
+		}
 		if run.Status != "running" && run.Status != "failed" {
-			// Cancellation landed first; the node keeps its state elsewhere.
+			// Run already reached another terminal state.
 			return errSkipCommit
 		}
 		failed, err := q.FailRunNode(ctx, store.FailRunNodeParams{
@@ -193,6 +211,13 @@ func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr erro
 		return e.flipRunTerminal(ctx, q, events, claim.RunID, "failed",
 			map[string]any{"failedNodes": failedNodes}, failedAt, nil)
 	})
+	if cancelledInTx {
+		if err == nil && committed {
+			metricNodeCompletions.WithLabelValues("cancelled").Inc()
+		}
+		// Skip post-failure DLQ/breaker hooks because the node settled as cancelled.
+		return false, false, err
+	}
 	return committed, handled, err
 }
 
