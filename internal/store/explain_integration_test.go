@@ -84,6 +84,8 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 		{"deleteExpiredDeadLettersBatch", deleteExpiredDeadLettersBatch, []any{"org-x", now, int32(100)}},
 		{"deleteExpiredRunsBatch", deleteExpiredRunsBatch, []any{"org-x", now, false, now, int32(100)}},
 		{"deleteExpiredOrphanTriggerEventsBatch", deleteExpiredOrphanTriggerEventsBatch, []any{"org-x", now, int32(100)}},
+		{"sumUsageEventsForBilling", sumUsageEventsForBilling, []any{"org-x", now}},
+		{"aggregateUsageBreakdownForBilling", aggregateUsageBreakdownForBilling, []any{"org-x", int32(1001), now, true, true, false, true, false, true}},
 		{"listUsageCostModels", listUsageCostModels, []any{"org-x", now}},
 		{"listUsageCostSteps", listUsageCostSteps, []any{"org-x", now, "model-x", int32(10000)}},
 		{"listUsageCostRuns", listUsageCostRuns, []any{"org-x", []string{"run-x"}}},

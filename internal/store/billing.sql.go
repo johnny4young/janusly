@@ -7,11 +7,183 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const aggregateUsageBreakdownForBilling = `-- name: AggregateUsageBreakdownForBilling :many
+WITH parsed AS (
+  SELECT
+    quantity,
+    created_at,
+    metadata,
+    CASE
+      WHEN jsonb_typeof(metadata->'costUsd') = 'number'
+        AND abs((metadata->>'costUsd')::numeric) <= 1e300
+      THEN (metadata->>'costUsd')::numeric
+    END AS cost_num,
+    CASE
+      WHEN jsonb_typeof(metadata->'latencyMs') = 'number'
+        AND abs((metadata->>'latencyMs')::numeric) <= 1e300
+      THEN (metadata->>'latencyMs')::numeric
+    END AS latency_num
+  FROM usage_events
+  WHERE org_id = $1 AND created_at >= $3::timestamptz
+),
+grouped AS (
+  SELECT
+    (CASE WHEN $4::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'provider') = 'string' AND metadata->>'provider' <> ''
+        THEN metadata->>'provider' ELSE 'unknown' END
+    ELSE '' END)::text AS provider,
+    (CASE WHEN $5::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'model') = 'string' AND metadata->>'model' <> ''
+        THEN metadata->>'model' ELSE 'unknown' END
+    ELSE '' END)::text AS model,
+    (CASE WHEN $6::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'mode') = 'string' AND metadata->>'mode' <> ''
+        THEN metadata->>'mode' ELSE 'unknown' END
+    ELSE '' END)::text AS mode,
+    (CASE WHEN $7::boolean THEN
+      CASE WHEN created_at IS NOT NULL
+        THEN to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') ELSE 'unknown' END
+    ELSE '' END)::text AS day,
+    (CASE WHEN $8::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'nodeId') = 'string' AND metadata->>'nodeId' <> ''
+        THEN metadata->>'nodeId' ELSE 'unknown' END
+    ELSE '' END)::text AS node,
+    (CASE WHEN $9::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'workflowId') = 'string' AND metadata->>'workflowId' <> ''
+        THEN metadata->>'workflowId' ELSE 'unknown' END
+    ELSE '' END)::text AS workflow,
+    coalesce(sum(quantity), 0)::bigint AS quantity,
+    count(*)::bigint AS call_count,
+    count(*) FILTER (WHERE jsonb_typeof(metadata->'mode') = 'string' AND metadata->>'mode' = 'fallback')::bigint AS fallback_count,
+    count(cost_num)::bigint AS cost_count,
+    sum(cost_num) AS cost_sum,
+    count(latency_num)::bigint AS latency_count,
+    percentile_disc(ARRAY[0.50, 0.95]) WITHIN GROUP (ORDER BY latency_num) FILTER (WHERE latency_num IS NOT NULL) AS latency_pcts,
+    avg(latency_num) AS latency_avg
+  FROM parsed
+  GROUP BY 1, 2, 3, 4, 5, 6
+)
+SELECT
+  provider, model, mode, day, node, workflow,
+  quantity, call_count, fallback_count,
+  sum(call_count) OVER ()::bigint AS total_event_count,
+  cost_count,
+  CASE
+    WHEN cost_sum IS NULL OR abs(cost_sum) < 1e-307 OR abs(cost_sum) > 1e308 THEN 0::double precision
+    ELSE cost_sum::double precision
+  END AS cost_usd,
+  latency_count,
+  CASE
+    WHEN latency_pcts[1] IS NULL OR abs(latency_pcts[1]) < 1e-307 OR abs(latency_pcts[1]) > 1e308 THEN 0::double precision
+    ELSE latency_pcts[1]::double precision
+  END AS latency_p50_ms,
+  CASE
+    WHEN latency_pcts[2] IS NULL OR abs(latency_pcts[2]) < 1e-307 OR abs(latency_pcts[2]) > 1e308 THEN 0::double precision
+    ELSE latency_pcts[2]::double precision
+  END AS latency_p95_ms,
+  CASE
+    WHEN latency_avg IS NULL OR abs(latency_avg) < 1e-307 OR abs(latency_avg) > 1e308 THEN 0::double precision
+    ELSE latency_avg::double precision
+  END AS latency_avg_ms
+FROM grouped
+ORDER BY
+  (cost_count > 0) DESC,
+  cost_usd DESC,
+  quantity DESC,
+  call_count DESC,
+  provider COLLATE "C" ASC,
+  model COLLATE "C" ASC,
+  mode COLLATE "C" ASC,
+  day COLLATE "C" ASC,
+  node COLLATE "C" ASC,
+  workflow COLLATE "C" ASC
+LIMIT $2::int
+`
+
+type AggregateUsageBreakdownForBillingParams struct {
+	OrgID      string
+	GroupLimit int32
+	Since      time.Time
+	ByProvider bool
+	ByModel    bool
+	ByMode     bool
+	ByDay      bool
+	ByNode     bool
+	ByWorkflow bool
+}
+
+type AggregateUsageBreakdownForBillingRow struct {
+	Provider        string
+	Model           string
+	Mode            string
+	Day             string
+	Node            string
+	Workflow        string
+	Quantity        int64
+	CallCount       int64
+	FallbackCount   int64
+	TotalEventCount int64
+	CostCount       int64
+	CostUsd         float64
+	LatencyCount    int64
+	LatencyP50Ms    float64
+	LatencyP95Ms    float64
+	LatencyAvgMs    float64
+}
+
+// Deterministic dimensional breakdown over the full billing window, bounded by
+// group count (callers pass cap + 1 to detect group truncation).
+func (q *Queries) AggregateUsageBreakdownForBilling(ctx context.Context, arg AggregateUsageBreakdownForBillingParams) ([]AggregateUsageBreakdownForBillingRow, error) {
+	rows, err := q.db.Query(ctx, aggregateUsageBreakdownForBilling,
+		arg.OrgID,
+		arg.GroupLimit,
+		arg.Since,
+		arg.ByProvider,
+		arg.ByModel,
+		arg.ByMode,
+		arg.ByDay,
+		arg.ByNode,
+		arg.ByWorkflow,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AggregateUsageBreakdownForBillingRow
+	for rows.Next() {
+		var i AggregateUsageBreakdownForBillingRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Model,
+			&i.Mode,
+			&i.Day,
+			&i.Node,
+			&i.Workflow,
+			&i.Quantity,
+			&i.CallCount,
+			&i.FallbackCount,
+			&i.TotalEventCount,
+			&i.CostCount,
+			&i.CostUsd,
+			&i.LatencyCount,
+			&i.LatencyP50Ms,
+			&i.LatencyP95Ms,
+			&i.LatencyAvgMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const getRunWorkflowID = `-- name: GetRunWorkflowID :one
 SELECT coalesce(wv.workflow_id, r.workflow_version_id)
@@ -275,44 +447,43 @@ func (q *Queries) ListUsageCostSteps(ctx context.Context, arg ListUsageCostSteps
 	return items, nil
 }
 
-const listUsageEventsForBilling = `-- name: ListUsageEventsForBilling :many
+const sumUsageEventsForBilling = `-- name: SumUsageEventsForBilling :many
 
-SELECT metric, quantity, metadata, created_at
+SELECT
+  metric,
+  coalesce(sum(quantity), 0)::bigint AS total_quantity,
+  count(*)::bigint AS event_count
 FROM usage_events
 WHERE org_id = $1 AND created_at >= $2::timestamptz
-LIMIT 10000
+GROUP BY metric
+ORDER BY metric
 `
 
-type ListUsageEventsForBillingParams struct {
+type SumUsageEventsForBillingParams struct {
 	OrgID string
 	Since time.Time
 }
 
-type ListUsageEventsForBillingRow struct {
-	Metric    string
-	Quantity  int32
-	Metadata  json.RawMessage
-	CreatedAt *time.Time
+type SumUsageEventsForBillingRow struct {
+	Metric        string
+	TotalQuantity int64
+	EventCount    int64
 }
 
-// Billing reads/writes: bounded usage slices, the per-workflow
+// Billing reads/writes: SQL usage aggregations, the per-workflow
 // budget override, and the workflow-scope month spend for the composite
 // budget gate (workflow override -> org default -> none).
-func (q *Queries) ListUsageEventsForBilling(ctx context.Context, arg ListUsageEventsForBillingParams) ([]ListUsageEventsForBillingRow, error) {
-	rows, err := q.db.Query(ctx, listUsageEventsForBilling, arg.OrgID, arg.Since)
+// Exact per-metric totals and event counts across the billing window.
+func (q *Queries) SumUsageEventsForBilling(ctx context.Context, arg SumUsageEventsForBillingParams) ([]SumUsageEventsForBillingRow, error) {
+	rows, err := q.db.Query(ctx, sumUsageEventsForBilling, arg.OrgID, arg.Since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListUsageEventsForBillingRow
+	var items []SumUsageEventsForBillingRow
 	for rows.Next() {
-		var i ListUsageEventsForBillingRow
-		if err := rows.Scan(
-			&i.Metric,
-			&i.Quantity,
-			&i.Metadata,
-			&i.CreatedAt,
-		); err != nil {
+		var i SumUsageEventsForBillingRow
+		if err := rows.Scan(&i.Metric, &i.TotalQuantity, &i.EventCount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
