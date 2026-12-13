@@ -1344,6 +1344,12 @@ func TestAgentAuthorsAndStartsWithoutExternalDocs(t *testing.T) {
 	if first.IsError || second.IsError || firstView["runId"] != secondView["runId"] || secondView["replayed"] != true {
 		t.Fatalf("idempotent start by id: first=%+v second=%+v", firstView, secondView)
 	}
+	mismatch, mismatchView := callTool(t, session, "runs.start", map[string]any{
+		"workflowId": fixed["id"], "input": map[string]any{"name": "grace"}, "idempotencyKey": "retry-1",
+	})
+	if !mismatch.IsError || !strings.Contains(resultText(mismatch), "idempotency_mismatch") {
+		t.Fatalf("reusing idempotencyKey with different input must fail with idempotency_mismatch: %+v %q", mismatchView, resultText(mismatch))
+	}
 	pool, err := pgxpool.New(context.Background(), os.Getenv("JANUSLY_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)

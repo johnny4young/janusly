@@ -708,6 +708,118 @@ func TestStartIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestStartIdempotencyMismatch(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+
+	saveWorkflow := func(id, label string) string {
+		res := h.call("POST", "/v1/workflows/save", map[string]any{
+			"id": id, "name": label,
+			"nodes": []any{map[string]any{"id": "only", "type": "noop", "config": map[string]any{"label": label}}},
+			"edges": []any{},
+		}, "")
+		if res.status != http.StatusOK {
+			t.Fatalf("save %s: %d %+v", id, res.status, res.body)
+		}
+		return res.body["data"].(map[string]any)["versionId"].(string)
+	}
+
+	wfA := "wf-idem-a-" + h.org
+	wfB := "wf-idem-b-" + h.org
+	verA1 := saveWorkflow(wfA, "A v1")
+	verA2 := saveWorkflow(wfA, "A v2")
+	_ = saveWorkflow(wfB, "B v1")
+
+	callRaw := func(path, rawBody string, headers map[string]string) apiResponse {
+		t.Helper()
+		req, err := http.NewRequest("POST", h.server.URL+path, strings.NewReader(rawBody))
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		req.Header.Set("content-type", "application/json")
+		req.Header.Set("x-org-id", h.org)
+		req.Header.Set("x-user-id", "api-tester")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("call: %v", err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		var parsed map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&parsed)
+		return apiResponse{status: res.StatusCode, headers: res.Header, body: parsed}
+	}
+
+	key := fmt.Sprintf("idem-mismatch-%d", time.Now().UnixNano())
+	bodyA := fmt.Sprintf(`{"workflowId":%q,"workflowVersionId":%q,"input":{"b":2,"a":{"y":2,"x":1}}}`, wfA, verA1)
+	first := callRaw("/v1/start", bodyA, map[string]string{"Idempotency-Key": key})
+	if first.status != http.StatusOK {
+		t.Fatalf("first start failed: %d %+v", first.status, first.body)
+	}
+	runID := first.body["data"].(map[string]any)["runId"].(string)
+
+	// Reordered JSON keys in input normalize identically -> 200 replay.
+	bodyAReordered := fmt.Sprintf(`{"workflowId":%q,"workflowVersionId":%q,"input":{"a":{"x":1,"y":2},"b":2}}`, wfA, verA1)
+	replay := callRaw("/v1/start", bodyAReordered, map[string]string{"Idempotency-Key": key})
+	if replay.status != http.StatusOK || replay.body["data"].(map[string]any)["runId"] != runID {
+		t.Fatalf("canonical JSON replay failed: %d %+v", replay.status, replay.body)
+	}
+
+	wantMsg := "Idempotency-Key was already used with a different request"
+
+	// Different workflow -> 409 idempotency_mismatch.
+	diffWF := h.callWithHeaders("POST", "/v1/start", map[string]any{
+		"workflowId": wfB, "input": map[string]any{"a": map[string]any{"x": 1, "y": 2}, "b": 2},
+	}, "", map[string]string{"Idempotency-Key": key})
+	requireError(t, diffWF, http.StatusConflict, "idempotency_mismatch", wantMsg)
+
+	// Different version -> 409 idempotency_mismatch.
+	diffVer := h.callWithHeaders("POST", "/v1/start", map[string]any{
+		"workflowId": wfA, "workflowVersionId": verA2, "input": map[string]any{"a": map[string]any{"x": 1, "y": 2}, "b": 2},
+	}, "", map[string]string{"Idempotency-Key": key})
+	requireError(t, diffVer, http.StatusConflict, "idempotency_mismatch", wantMsg)
+
+	// Different input value -> 409 idempotency_mismatch.
+	diffInput := h.callWithHeaders("POST", "/v1/start", map[string]any{
+		"workflowId": wfA, "workflowVersionId": verA1, "input": map[string]any{"a": map[string]any{"x": 1, "y": 2}, "b": 99},
+	}, "", map[string]string{"Idempotency-Key": key})
+	requireError(t, diffInput, http.StatusConflict, "idempotency_mismatch", wantMsg)
+
+	// Different actor in the same org -> 409 idempotency_mismatch.
+	diffActor := callRaw("/v1/start", bodyA, map[string]string{"Idempotency-Key": key, "x-user-id": "other-user"})
+	requireError(t, diffActor, http.StatusConflict, "idempotency_mismatch", wantMsg)
+
+	// Unversioned POST /start also maps mismatch to 409 with code idempotency_mismatch.
+	unversioned := callRaw("/start", bodyA, map[string]string{"Idempotency-Key": key, "x-user-id": "other-user"})
+	if unversioned.status != http.StatusConflict || unversioned.body["code"] != "idempotency_mismatch" {
+		t.Fatalf("unversioned /start mismatch: %d %+v", unversioned.status, unversioned.body)
+	}
+
+	// None of the rejected requests created a second run.
+	var count int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM runs WHERE org_id = $1`, h.org).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 run after mismatches, got %d", count)
+	}
+
+	// Legacy row with NULL request_hash and actor replays as 200.
+	legacyKey := fmt.Sprintf("idem-legacy-%d", time.Now().UnixNano())
+	if _, err := pool.Exec(t.Context(), `INSERT INTO run_start_idempotency (org_id, idempotency_key, run_id) VALUES ($1, $2, $3)`,
+		h.org, legacyKey, runID); err != nil {
+		t.Fatal(err)
+	}
+	legacyReplay := h.callWithHeaders("POST", "/v1/start", map[string]any{
+		"workflowId": wfB, "input": map[string]any{"anything": true},
+	}, "", map[string]string{"Idempotency-Key": legacyKey, "x-user-id": "other-user"})
+	if legacyReplay.status != http.StatusOK || legacyReplay.body["data"].(map[string]any)["runId"] != runID {
+		t.Fatalf("legacy NULL hash row must still replay: %d %+v", legacyReplay.status, legacyReplay.body)
+	}
+}
+
 func (h *apiHarness) callWithHeaders(method, path string, body any, org string, headers map[string]string) apiResponse {
 	h.t.Helper()
 	if org == "" {

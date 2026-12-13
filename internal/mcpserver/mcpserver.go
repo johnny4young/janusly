@@ -349,13 +349,18 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 		Engine: d.Engine, Pool: d.Pool, NewID: d.NewID,
 	}).Start(ctx, runstart.Request{
 		OrgID: d.OrgID, CreatedBy: d.UserID, ServicePrincipal: d.UserID, Workflow: wf,
-		RequestedVersionID: requestedVersionID, Input: startInput, IdempotencyKey: idempotencyKey,
+		RequestedVersionID: requestedVersionID, ByWorkflowID: workflowID != "",
+		Input: startInput, IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		var rejection *runstart.Rejection
 		if errors.As(err, &rejection) {
 			if rejection.Code == runstart.CodeValidationFailed {
 				return expectedReport("workflow validation failed", d.validationReport(ctx, document))
+			}
+			if rejection.Code == runstart.CodeIdempotencyMismatch {
+				return gateError(runstart.CodeIdempotencyMismatch, rejection.Message, "/idempotencyKey",
+					"Reuse an idempotencyKey only with the same request, or pass a new key.")
 			}
 			return expected(rejection.Code + ": " + rejection.Message)
 		}
@@ -369,7 +374,7 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 		if d.agent() != nil && !d.startedBySelf(ctx, started.RunID) {
 			// Someone else claimed this key in the agent's namespace; never
 			// hand their run to the agent.
-			return expected("idempotencyKey was already used by another caller; choose a new key")
+			return gateError(runstart.CodeIdempotencyMismatch, "idempotencyKey was already used by another caller", "/idempotencyKey", "Choose a new idempotencyKey.")
 		}
 		return ok(map[string]any{"runId": started.RunID, "replayed": true})
 	}
