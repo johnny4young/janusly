@@ -1,11 +1,5 @@
-// Per-org data retention over run_events / audit_logs / usage_events —
-// the contract's batched-purge shape: each table sweeps one org at a
-// time with that org's catalog window, deleting in bounded batches
-// (subquery + LIMIT) so a huge backlog never holds a long transaction,
-// honoring per-row hold_until legal holds, and reporting the contract's
-// result shape {rowsDeleted, cutoffAt, runtimeMs, cappedByMaxBatches} —
-// a capped sweep means more rows remain and the next hourly fire
-// continues the drain.
+// Per-org batched data retention over catalog-configured history tables,
+// honoring per-row legal holds and bounded batch caps per sweep.
 package engine
 
 import (
@@ -97,6 +91,22 @@ var dataRetentionTables = []dataRetentionTable{
 		func(ctx context.Context, q *store.Queries, org string, _ time.Time, batch int32, _ orgRetention) (int64, error) {
 			return q.DeleteExpiredTriggerResourceDedupesBatch(ctx, store.DeleteExpiredTriggerResourceDedupesBatchParams{
 				TargetOrg: org, Cutoff: time.Now().UTC(), BatchSize: batch,
+			})
+		}},
+	// Raw recovery feedback ages out by created_at; historical
+	// recovery_feedback_health freshness aggregates persist.
+	{"recovery_feedback", "retention.recoveryFeedbackDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ orgRetention) (int64, error) {
+			return q.DeleteExpiredRecoveryFeedbackBatch(ctx, store.DeleteExpiredRecoveryFeedbackBatchParams{
+				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
+			})
+		}},
+	// Memory entries expire by whichever fires first: org age ceiling or
+	// per-kind retain_until, honoring per-row legal holds.
+	{"memory_entries", "retention.memoryEntriesDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ orgRetention) (int64, error) {
+			return q.DeleteExpiredMemoryEntriesBatch(ctx, store.DeleteExpiredMemoryEntriesBatchParams{
+				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 			})
 		}},
 }

@@ -240,6 +240,15 @@ Important consumer distinctions:
   `JANUSLY_DB_TOOL_RATE_LIMIT_PER_MIN`, not a generated `JANUSLY_DB_RATE_LIMIT_PER_MIN`.
 - Retention works per organization. Deleted workflow fallback helpers do not
   replace the bounded catalog resolution; open DLQ rows never expire merely by age.
+- `retention.recoveryFeedbackDays` (`JANUSLY_RETENTION_RECOVERY_FEEDBACK_DAYS`)
+  purges expired raw `recovery_feedback` rows by `created_at` while honoring
+  per-row `hold_until` legal holds; historical `recovery_feedback_health`
+  freshness aggregates persist after raw feedback rows are purged.
+- `retention.memoryEntriesDays` (`JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS`) sets
+  the org-level `created_at` ceiling on `memory_entries`; the retention sweep
+  deletes rows past either that ceiling or their frozen per-kind `retain_until`
+  deadline (whichever fires first), while exempting rows with an active
+  `hold_until` legal hold.
 
 ## Dynamic names and non-configuration literals
 

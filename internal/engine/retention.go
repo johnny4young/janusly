@@ -178,7 +178,7 @@ func (e *Engine) RunRetentionSweep(ctx context.Context, every time.Duration, ret
 				logger.Error("agent gate content retention failed", "error", err)
 			}
 		}
-		// Per-org data retention (run_events / audit_logs / usage_events).
+		// Per-org data retention across catalog-configured history tables.
 		e.runDataRetention(ctx, logger)
 		// Weekly digests ride the same cadence; the state-row claim keeps
 		// them weekly and single-sender regardless of replica count.

@@ -118,3 +118,248 @@ func TestDataRetentionSweepPerOrgBatched(t *testing.T) {
 		t.Fatalf("wide org must keep its rows inside the 60-day window: %d", got)
 	}
 }
+
+func TestRecoveryFeedbackRetentionSweep(t *testing.T) {
+	dsn := os.Getenv("JANUSLY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("JANUSLY_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+	eng := New(pool)
+
+	stamp := time.Now().UnixNano()
+	narrowOrg := fmt.Sprintf("org-rf-narrow-%d", stamp)
+	wideOrg := fmt.Sprintf("org-rf-wide-%d", stamp)
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -40)
+	fresh := now.AddDate(0, 0, -5)
+	activeHold := now.AddDate(0, 0, 30)
+	lapsedHold := now.Add(-time.Hour)
+
+	setWindow := func(org string, days int) {
+		if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+			VALUES ($1, $2, 'retention.recoveryFeedbackDays', $3, 'retention', 'test', 'number')`,
+			org+"-rf-days", org, fmt.Sprint(days)); err != nil {
+			t.Fatalf("set window: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, org := range []string{narrowOrg, wideOrg} {
+			_, _ = pool.Exec(ctx, `DELETE FROM recovery_feedback WHERE org_id = $1`, org)
+			_, _ = pool.Exec(ctx, `DELETE FROM recovery_feedback_health WHERE org_id = $1`, org)
+			_, _ = pool.Exec(ctx, `DELETE FROM org_configs WHERE org_id = $1`, org)
+		}
+	})
+	setWindow(narrowOrg, 30)
+	setWindow(wideOrg, 60)
+
+	seedFeedback := func(org, id string, at time.Time, hold *time.Time) {
+		if _, err := pool.Exec(ctx, `INSERT INTO recovery_feedback
+			(id, org_id, dead_letter_id, workflow_id, suggestion_mode, approach_label, accepted, created_at, hold_until)
+			VALUES ($1, $2, $3, 'wf-rf', 'heuristic', 'retry_step', true, $4, $5)`,
+			org+"-"+id, org, "dlq-"+id, at, hold); err != nil {
+			t.Fatalf("seed recovery_feedback %s: %v", id, err)
+		}
+	}
+	// Narrow org has ONLY recovery_feedback rows (no runs, audit, or usage rows)
+	// so the test also verifies ListOrgsWithRetainableData discovery.
+	for i := range 5 {
+		seedFeedback(narrowOrg, fmt.Sprintf("old-%d", i), old, nil)
+	}
+	seedFeedback(narrowOrg, "lapsed-hold", old, &lapsedHold)
+	seedFeedback(narrowOrg, "active-hold", old, &activeHold)
+	seedFeedback(narrowOrg, "fresh-0", fresh, nil)
+	seedFeedback(narrowOrg, "fresh-1", fresh, nil)
+	seedFeedback(wideOrg, "old-0", old, nil)
+
+	healthID := narrowOrg + "-health"
+	if _, err := pool.Exec(ctx, `INSERT INTO recovery_feedback_health
+		(id, org_id, workflow_id, approach_label, feedback_last_seen, accepted_fix_last_seen)
+		VALUES ($1, $2, 'wf-rf', 'retry_step', $3, $3)`,
+		healthID, narrowOrg, old); err != nil {
+		t.Fatalf("seed recovery_feedback_health: %v", err)
+	}
+
+	// 6 eligible rows with batchSize=2 and maxBatches=2: first pass deletes 4 and caps.
+	first, err := eng.ProcessDataRetentionSweep(ctx, 2, 2)
+	if err != nil {
+		t.Fatalf("capped sweep: %v", err)
+	}
+	if got := first[narrowOrg+"/recovery_feedback"]; got.RowsDeleted != 4 || !got.CappedByMaxBatches {
+		t.Fatalf("first feedback sweep = %+v, want RowsDeleted=4 CappedByMaxBatches=true", got)
+	}
+
+	second, err := eng.ProcessDataRetentionSweep(ctx, 2, 0)
+	if err != nil {
+		t.Fatalf("drain sweep: %v", err)
+	}
+	if got := second[narrowOrg+"/recovery_feedback"]; got.RowsDeleted != 2 || got.CappedByMaxBatches {
+		t.Fatalf("second feedback sweep = %+v, want RowsDeleted=2 CappedByMaxBatches=false", got)
+	}
+
+	remaining := map[string]bool{}
+	rows, err := pool.Query(ctx, `SELECT id FROM recovery_feedback WHERE org_id = $1`, narrowOrg)
+	if err != nil {
+		t.Fatalf("query remaining: %v", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatalf("scan remaining recovery_feedback: %v", err)
+		}
+		remaining[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatalf("iterate remaining recovery_feedback: %v", err)
+	}
+	rows.Close()
+	if len(remaining) != 3 || !remaining[narrowOrg+"-active-hold"] || !remaining[narrowOrg+"-fresh-0"] || !remaining[narrowOrg+"-fresh-1"] {
+		t.Fatalf("unexpected narrowOrg survivors: %v", remaining)
+	}
+
+	var healthCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM recovery_feedback_health WHERE id = $1`, healthID).Scan(&healthCount); err != nil {
+		t.Fatalf("query recovery_feedback_health: %v", err)
+	}
+	if healthCount != 1 {
+		t.Fatalf("recovery_feedback_health aggregate must persist after raw feedback purge, got %d", healthCount)
+	}
+
+	var wideCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM recovery_feedback WHERE org_id = $1`, wideOrg).Scan(&wideCount); err != nil {
+		t.Fatalf("query wideOrg: %v", err)
+	}
+	if wideCount != 1 {
+		t.Fatalf("wideOrg row inside 60-day window must be kept, got %d", wideCount)
+	}
+}
+
+func TestMemoryEntriesRetentionSweep(t *testing.T) {
+	dsn := os.Getenv("JANUSLY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("JANUSLY_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+	eng := New(pool)
+
+	stamp := time.Now().UnixNano()
+	mainOrg := fmt.Sprintf("org-mem-main-%d", stamp)
+	ttlOnlyOrg := fmt.Sprintf("org-mem-ttl-%d", stamp)
+	wideOrg := fmt.Sprintf("org-mem-wide-%d", stamp)
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -40)
+	fresh := now.AddDate(0, 0, -2)
+	recent := now.Add(-time.Hour)
+	futureTTL := now.AddDate(0, 0, 60)
+	expiredTTL := now.Add(-10 * time.Minute)
+	activeHold := now.AddDate(0, 0, 30)
+	lapsedHold := now.Add(-time.Hour)
+
+	setWindow := func(org string, days int) {
+		if _, err := pool.Exec(ctx, `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+			VALUES ($1, $2, 'retention.memoryEntriesDays', $3, 'retention', 'test', 'number')`,
+			org+"-mem-days", org, fmt.Sprint(days)); err != nil {
+			t.Fatalf("set window: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, org := range []string{mainOrg, ttlOnlyOrg, wideOrg} {
+			_, _ = pool.Exec(ctx, `DELETE FROM memory_entries WHERE org_id = $1`, org)
+			_, _ = pool.Exec(ctx, `DELETE FROM org_configs WHERE org_id = $1`, org)
+		}
+	})
+	setWindow(mainOrg, 30)
+	setWindow(wideOrg, 60)
+
+	seedMemory := func(org, id string, createdAt, retainUntil time.Time, hold *time.Time) {
+		if _, err := pool.Exec(ctx, `INSERT INTO memory_entries
+			(id, org_id, kind, content, embedding, embedding_provider, embedding_model, embedding_dimension, created_at, retain_until, hold_until)
+			VALUES ($1, $2, 'workflow_vector', 'entry',
+				(SELECT ('[1' || repeat(',0', 1023) || ']')::vector),
+				'ollama', 'bge-m3', 1024, $3, $4, $5)`,
+			org+"-"+id, org, createdAt, retainUntil, hold); err != nil {
+			t.Fatalf("seed memory_entries %s: %v", id, err)
+		}
+	}
+
+	// mainOrg has ONLY memory_entries rows: tests age cutoff, retain_until
+	// expiry on recent rows, lapsed holds, active holds on both paths, and
+	// fresh surviving rows.
+	seedMemory(mainOrg, "old-future-ttl", old, futureTTL, nil)
+	seedMemory(mainOrg, "recent-expired-ttl", recent, expiredTTL, nil)
+	seedMemory(mainOrg, "old-lapsed-hold", old, futureTTL, &lapsedHold)
+	seedMemory(mainOrg, "old-active-hold", old, futureTTL, &activeHold)
+	seedMemory(mainOrg, "expired-ttl-active-hold", recent, expiredTTL, &activeHold)
+	seedMemory(mainOrg, "fresh-future-ttl", fresh, futureTTL, nil)
+
+	// ttlOnlyOrg has ONLY a single 1-hour-old row whose retain_until elapsed,
+	// proving org discovery does not wait for the 7-day created_at floor.
+	seedMemory(ttlOnlyOrg, "recent-expired-ttl", recent, expiredTTL, nil)
+
+	// wideOrg keeps its 40-day-old row inside its 60-day window.
+	seedMemory(wideOrg, "in-window", old, futureTTL, nil)
+
+	results, err := eng.ProcessDataRetentionSweep(ctx, 2, 10)
+	if err != nil {
+		t.Fatalf("memory retention sweep: %v", err)
+	}
+	if got := results[mainOrg+"/memory_entries"]; got.RowsDeleted != 3 || got.CappedByMaxBatches {
+		t.Fatalf("mainOrg memory sweep = %+v, want RowsDeleted=3 CappedByMaxBatches=false", got)
+	}
+	if got := results[ttlOnlyOrg+"/memory_entries"]; got.RowsDeleted != 1 || got.CappedByMaxBatches {
+		t.Fatalf("ttlOnlyOrg memory sweep = %+v, want RowsDeleted=1 CappedByMaxBatches=false", got)
+	}
+
+	remaining := map[string]bool{}
+	rows, err := pool.Query(ctx, `SELECT id FROM memory_entries WHERE org_id = $1`, mainOrg)
+	if err != nil {
+		t.Fatalf("query mainOrg remaining: %v", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatalf("scan remaining memory_entries: %v", err)
+		}
+		remaining[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatalf("iterate remaining memory_entries: %v", err)
+	}
+	rows.Close()
+	if len(remaining) != 3 ||
+		!remaining[mainOrg+"-old-active-hold"] ||
+		!remaining[mainOrg+"-expired-ttl-active-hold"] ||
+		!remaining[mainOrg+"-fresh-future-ttl"] {
+		t.Fatalf("unexpected mainOrg memory survivors: %v", remaining)
+	}
+
+	var ttlOnlyCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM memory_entries WHERE org_id = $1`, ttlOnlyOrg).Scan(&ttlOnlyCount); err != nil {
+		t.Fatalf("query ttlOnlyOrg: %v", err)
+	}
+	if ttlOnlyCount != 0 {
+		t.Fatalf("ttlOnlyOrg expired memory entry must be purged, got %d remaining", ttlOnlyCount)
+	}
+
+	var wideCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM memory_entries WHERE org_id = $1`, wideOrg).Scan(&wideCount); err != nil {
+		t.Fatalf("query wideOrg: %v", err)
+	}
+	if wideCount != 1 {
+		t.Fatalf("wideOrg row inside 60-day window must be kept, got %d", wideCount)
+	}
+}

@@ -191,12 +191,13 @@ DELETE FROM audit_logs WHERE id IN (
   LIMIT sqlc.arg(batch_size));
 
 -- Orgs holding data old enough to POSSIBLY be expired — bounded by each
--- table's catalog FLOOR (run_events >= 7 days, audit/usage >= 30), so an
--- org with only fresh data never enters the sweep loop at all.
+-- table's catalog FLOOR (run_events/memory_entries >= 7 days or memory
+-- retain_until <= now(), audit/usage/runs/dead_letters/recovery_feedback >= 30),
+-- so an org with only fresh data never enters the sweep loop at all.
 -- One existence probe per org instead of a scan over every aged row: each
--- recursive step walks to the next distinct org through the table's
--- (org_id, created_at) index. Run events carry no org, so their probe walks
--- the org's runs oldest-first and stops at the first aged event.
+-- recursive step walks to the next distinct org through the table's index.
+-- Run events carry no org, so their probe walks the org's runs oldest-first
+-- and stops at the first aged event.
 -- name: ListOrgsWithRetainableData :many
 WITH RECURSIVE run_orgs AS (
   SELECT min(org_id) AS org_id FROM runs
@@ -233,6 +234,16 @@ WITH RECURSIVE run_orgs AS (
       AND dl.org_id > dead_letter_orgs.org_id
   )
   FROM dead_letter_orgs WHERE dead_letter_orgs.org_id IS NOT NULL
+), recovery_feedback_orgs AS (
+  SELECT min(org_id) AS org_id FROM recovery_feedback
+  UNION ALL
+  SELECT (SELECT min(rf.org_id) FROM recovery_feedback rf WHERE rf.org_id > recovery_feedback_orgs.org_id)
+  FROM recovery_feedback_orgs WHERE recovery_feedback_orgs.org_id IS NOT NULL
+), memory_orgs AS (
+  SELECT min(org_id) AS org_id FROM memory_entries
+  UNION ALL
+  SELECT (SELECT min(m.org_id) FROM memory_entries m WHERE m.org_id > memory_orgs.org_id)
+  FROM memory_orgs WHERE memory_orgs.org_id IS NOT NULL
 )
 SELECT org_id::text AS org_id FROM run_orgs
 WHERE org_id IS NOT NULL
@@ -275,7 +286,33 @@ WHERE org_id IS NOT NULL
 UNION
 SELECT org_id::text FROM usage_orgs
 WHERE org_id IS NOT NULL
-  AND EXISTS (SELECT 1 FROM usage_events u WHERE u.org_id = usage_orgs.org_id AND u.created_at < now() - interval '30 days');
+  AND EXISTS (SELECT 1 FROM usage_events u WHERE u.org_id = usage_orgs.org_id AND u.created_at < now() - interval '30 days')
+UNION
+SELECT org_id::text FROM recovery_feedback_orgs
+WHERE org_id IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM recovery_feedback rf
+    WHERE rf.org_id = recovery_feedback_orgs.org_id
+      AND rf.created_at < now() - interval '30 days'
+      AND (rf.hold_until IS NULL OR rf.hold_until <= now())
+  )
+UNION
+SELECT org_id::text FROM memory_orgs
+WHERE org_id IS NOT NULL
+  AND (
+    EXISTS (
+      SELECT 1 FROM memory_entries m
+      WHERE m.org_id = memory_orgs.org_id
+        AND m.created_at < now() - interval '7 days'
+        AND (m.hold_until IS NULL OR m.hold_until <= now())
+    )
+    OR EXISTS (
+      SELECT 1 FROM memory_entries m
+      WHERE m.org_id = memory_orgs.org_id
+        AND m.retain_until <= now()
+        AND (m.hold_until IS NULL OR m.hold_until <= now())
+    )
+  );
 
 -- One read for every org's retention windows — the sweep resolves the
 -- layer chain in memory instead of one config query per org/table.

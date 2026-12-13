@@ -633,6 +633,23 @@ DELETE FROM dead_letters WHERE id IN (
     AND created_at < sqlc.arg(cutoff)::timestamptz
   LIMIT sqlc.arg(batch_size));
 
+-- Raw recovery feedback ages out in bounded batches; historical
+-- recovery_feedback_health freshness aggregates intentionally persist.
+-- name: DeleteExpiredRecoveryFeedbackBatch :execrows
+WITH expired AS (
+  SELECT rf.id
+  FROM recovery_feedback rf
+  WHERE rf.org_id = sqlc.arg(target_org)::text
+    AND rf.created_at < sqlc.arg(cutoff)::timestamptz
+    AND (rf.hold_until IS NULL OR rf.hold_until <= now())
+  ORDER BY rf.created_at, rf.id
+  LIMIT sqlc.arg(batch_size)
+  FOR UPDATE SKIP LOCKED
+)
+DELETE FROM recovery_feedback rf
+USING expired
+WHERE rf.id = expired.id;
+
 -- name: MarkDeadLetterResolved :execrows
 UPDATE dead_letters SET status = 'resolved' WHERE org_id = $1 AND id = $2;
 
