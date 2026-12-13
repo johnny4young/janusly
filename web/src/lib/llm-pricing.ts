@@ -19,14 +19,10 @@
 import {
   GENERATED_MODEL_PRICES,
   GENERATED_MODEL_PRICING_SNAPSHOT_DATE,
+  type GeneratedModelPrice,
 } from './llm-pricing.generated'
 
-export type ModelPrice = {
-  /** USD per 1M input tokens. */
-  inputUsdPer1M: number;
-  /** USD per 1M output tokens. */
-  outputUsdPer1M: number;
-};
+export type ModelPrice = GeneratedModelPrice
 
 export const MODEL_PRICING_SNAPSHOT_DATE = GENERATED_MODEL_PRICING_SNAPSHOT_DATE
 export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = GENERATED_MODEL_PRICES
@@ -52,9 +48,40 @@ export function estimatePromptCostUsd(
   if (!price) return null;
   if (!Number.isFinite(estimatedInputTokens) || estimatedInputTokens < 0) return null;
   if (!Number.isFinite(estimatedOutputTokens) || estimatedOutputTokens < 0) return null;
-  const inUsd = (estimatedInputTokens * price.inputUsdPer1M) / 1_000_000;
-  const outUsd = (estimatedOutputTokens * price.outputUsdPer1M) / 1_000_000;
+  const tier =
+    price.longContext &&
+    price.longContext.thresholdTokens > 0 &&
+    estimatedInputTokens > price.longContext.thresholdTokens
+      ? price.longContext
+      : price;
+  const inUsd = (estimatedInputTokens * tier.inputUsdPer1M) / 1_000_000;
+  const outUsd = (estimatedOutputTokens * tier.outputUsdPer1M) / 1_000_000;
   return inUsd + outUsd;
+}
+
+/** Format a per-1M USD rate cleanly (e.g. 0.5 → "$0.50", 0.125 → "$0.125"). */
+export function formatUsdPer1M(usd: number): string {
+  const [w, f = ''] = usd.toFixed(4).replace(/0+$/, '').split('.');
+  return `$${w}.${f.padEnd(2, '0')}`;
+}
+
+/** Format a prompt-token threshold compactly (e.g. 100000 → "100K", 1500000 → "1.5M"). */
+export function formatTokenThreshold(tokens: number, locale?: string): string {
+  if (tokens >= 1e6 && tokens % 1e5 === 0) return `${tokens / 1e6}M`;
+  if (tokens >= 1e3 && tokens < 1e6 && tokens % 1e3 === 0) return `${tokens / 1e3}K`;
+  return tokens.toLocaleString(locale);
+}
+
+/** Return formatted i18n interpolation vars for a model's long-context tier, or null. */
+export function longContextTierVars(modelId: string): { threshold: string; rates: string; base: string } | null {
+  const p = lookupModelPrice(modelId);
+  const t = p?.longContext;
+  if (!p || !t || t.thresholdTokens <= 0) return null;
+  return {
+    threshold: formatTokenThreshold(t.thresholdTokens),
+    rates: `${formatUsdPer1M(t.inputUsdPer1M)} / ${formatUsdPer1M(t.outputUsdPer1M)}`,
+    base: `${formatUsdPer1M(p.inputUsdPer1M)} / ${formatUsdPer1M(p.outputUsdPer1M)}`,
+  };
 }
 
 /** Format an estimated cost as a short human label. Returns "(unknown)"

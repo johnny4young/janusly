@@ -1,6 +1,7 @@
 import { ChartNoAxesCombined } from 'lucide-react'
 
 import { getResolvedLocale, useT } from '../i18n'
+import { longContextTierVars } from '../lib/llm-pricing'
 import { EmptyView } from './panel-primitives'
 import { Button } from './ui/Button'
 
@@ -96,17 +97,34 @@ export function SettingsUsageSection({
             </tr>
           </thead>
           <tbody>
-            {providers.map((row) => (
+            {providers.map((row) => {
+              const tierVars = row.aggregated ? null : longContextTierVars(row.model)
+              return (
               <tr key={`${row.aggregated ? 'aggregate' : 'detail'}::${row.provider}::${row.model}`}>
                 <td>{row.aggregated ? t('operations.cost.otherProviderModel') : row.provider}</td>
-                <td>{row.aggregated ? '—' : <code>{row.model}</code>}</td>
+                <td>
+                  {row.aggregated ? '—' : tierVars ? (
+                    <div className="we-ops-cost-model">
+                      <code>{row.model}</code>
+                      <span
+                        className="we-pill"
+                        data-tone="neutral"
+                        data-testid="model-long-context-tier"
+                        title={t('operations.cost.longContextTierTitle', tierVars)}
+                      >
+                        {t('operations.cost.longContextTier', tierVars)}
+                      </span>
+                    </div>
+                  ) : <code>{row.model}</code>}
+                </td>
                 <td>${row.usd.toFixed(4)}</td>
                 <td>{row.tokens.toLocaleString(locale)}</td>
                 <td>{row.cachedInputTokens.toLocaleString(locale)}</td>
                 <td>{row.cacheCreationInputTokens.toLocaleString(locale)}</td>
                 <td>{row.calls.toLocaleString(locale)}</td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>

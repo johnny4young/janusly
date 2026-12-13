@@ -39,6 +39,17 @@ func TestStaticModelPricesPinsSupportedAnthropicCatalog(t *testing.T) {
 	if GetModelPrice("claude-sonnet-5") == nil {
 		t.Fatal("StaticModelPrices must return a defensive copy")
 	}
+	haiku := prices["claude-haiku-5-5"]
+	if haiku.LongContext == nil || haiku.LongContext.ThresholdTokens != 100_000 ||
+		haiku.LongContext.InputUsdPer1M != 0.50 || haiku.LongContext.OutputUsdPer1M != 2.50 ||
+		math.Abs(haiku.LongContext.CacheWrite5mUsdPer1M-0.625) > 1e-12 ||
+		math.Abs(haiku.LongContext.CacheReadUsdPer1M-0.05) > 1e-12 {
+		t.Fatalf("claude-haiku-5-5 long-context tier = %+v", haiku.LongContext)
+	}
+	haiku.LongContext.InputUsdPer1M = 999
+	if got := GetModelPrice("claude-haiku-5-5"); got == nil || got.LongContext == nil || got.LongContext.InputUsdPer1M != 0.50 {
+		t.Fatalf("StaticModelPrices must deep-copy LongContext: %+v", got)
+	}
 }
 
 func TestModelPricingSnapshotIsRecent(t *testing.T) {
@@ -145,5 +156,160 @@ func TestComputeCostUsdIncludesEveryPromptCacheTokenClass(t *testing.T) {
 	nonFinite.InputUsdPer1M = math.Inf(1)
 	if ComputeCostUsd(&nonFinite, Usage{InputTokens: 1}) != nil {
 		t.Fatal("non-finite price must not create non-finite recorded spend")
+	}
+}
+
+func TestComputeCostUsdHaikuLongContextTier(t *testing.T) {
+	price := GetModelPrice("claude-haiku-5-5")
+	if price == nil {
+		t.Fatal("missing claude-haiku-5-5 price")
+	}
+
+	tests := []struct {
+		name  string
+		usage Usage
+		want  float64
+	}{
+		{
+			name:  "99_999 prompt tokens stays in standard tier",
+			usage: Usage{InputTokens: 99_999, OutputTokens: 1_000},
+			want:  (99_999*0.10 + 1_000*0.50) / 1_000_000,
+		},
+		{
+			name:  "100_000 prompt tokens stays in standard tier even with output",
+			usage: Usage{InputTokens: 100_000, OutputTokens: 10_000},
+			want:  (100_000*0.10 + 10_000*0.50) / 1_000_000,
+		},
+		{
+			name:  "100_001 prompt tokens bills all classes at long-context tier",
+			usage: Usage{InputTokens: 100_001, OutputTokens: 1_000},
+			want:  (100_001*0.50 + 1_000*2.50) / 1_000_000,
+		},
+		{
+			name:  "150_000 prompt tokens bills at long-context tier",
+			usage: Usage{InputTokens: 150_000, OutputTokens: 4_000},
+			want:  (150_000*0.50 + 4_000*2.50) / 1_000_000,
+		},
+		{
+			name: "cache tokens totaling 100_000 stay in standard tier",
+			usage: Usage{
+				InputTokens:              40_000,
+				CacheCreationInputTokens: 30_000,
+				CachedInputTokens:        30_000,
+				OutputTokens:             2_000,
+			},
+			want: (40_000*0.10 + 30_000*0.125 + 30_000*0.01 + 2_000*0.50) / 1_000_000,
+		},
+		{
+			name: "cache tokens pushing prompt over 100_000 activate long-context tier",
+			usage: Usage{
+				InputTokens:              40_000,
+				CacheCreationInputTokens: 30_000,
+				CachedInputTokens:        30_001,
+				OutputTokens:             2_000,
+			},
+			want: (40_000*0.50 + 30_000*0.625 + 30_001*0.05 + 2_000*2.50) / 1_000_000,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := ComputeCostUsd(price, testCase.usage)
+			if got == nil || math.Abs(*got-testCase.want) > 1e-12 {
+				t.Fatalf("ComputeCostUsd(%+v) = %v, want %.12f", testCase.usage, got, testCase.want)
+			}
+		})
+	}
+
+	for name, badTier := range map[string]*ModelPriceTier{
+		"zero threshold":     {ThresholdTokens: 0, InputUsdPer1M: 0.5, OutputUsdPer1M: 2.5, CacheWrite5mUsdPer1M: 0.625, CacheReadUsdPer1M: 0.05},
+		"negative threshold": {ThresholdTokens: -1, InputUsdPer1M: 0.5, OutputUsdPer1M: 2.5, CacheWrite5mUsdPer1M: 0.625, CacheReadUsdPer1M: 0.05},
+		"negative rate":      {ThresholdTokens: 100_000, InputUsdPer1M: -0.5, OutputUsdPer1M: 2.5, CacheWrite5mUsdPer1M: 0.625, CacheReadUsdPer1M: 0.05},
+		"non-finite rate":    {ThresholdTokens: 100_000, InputUsdPer1M: 0.5, OutputUsdPer1M: math.NaN(), CacheWrite5mUsdPer1M: 0.625, CacheReadUsdPer1M: 0.05},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			bad := *price
+			bad.LongContext = badTier
+			if got := ComputeCostUsd(&bad, Usage{InputTokens: 10}); got != nil {
+				t.Fatalf("malformed long-context tier %s must return nil, got %v", name, *got)
+			}
+		})
+	}
+}
+
+func TestGetModelPriceLongContextOverrides(t *testing.T) {
+	const knownKey = "JANUSLY_LLM_PRICE_CLAUDE_HAIKU_5_5"
+
+	// Flat override replaces the static long-context tier.
+	t.Setenv(knownKey, "0.20,1.00")
+	flat := GetModelPrice("claude-haiku-5-5")
+	if flat == nil || flat.InputUsdPer1M != 0.20 || flat.OutputUsdPer1M != 1.00 || flat.LongContext != nil {
+		t.Fatalf("flat override on tiered model = %+v", flat)
+	}
+
+	// Known model with 2-rate long-context tier retains catalogued cache multipliers.
+	t.Setenv(knownKey, "0.20,1.00@120000:0.80,4.00")
+	twoRate := GetModelPrice("claude-haiku-5-5")
+	if twoRate == nil || twoRate.LongContext == nil ||
+		twoRate.LongContext.ThresholdTokens != 120_000 ||
+		twoRate.LongContext.InputUsdPer1M != 0.80 || twoRate.LongContext.OutputUsdPer1M != 4.00 ||
+		math.Abs(twoRate.LongContext.CacheWrite5mUsdPer1M-1.00) > 1e-12 ||
+		math.Abs(twoRate.LongContext.CacheReadUsdPer1M-0.08) > 1e-12 {
+		t.Fatalf("2-rate long-context override = %+v", twoRate)
+	}
+
+	// Known model with 4-rate long-context tier honors explicit cache rates.
+	t.Setenv(knownKey, "0.20,1.00,0.30,0.02@150000:0.90,4.50,1.20,0.09")
+	fourRate := GetModelPrice("claude-haiku-5-5")
+	if fourRate == nil || fourRate.LongContext == nil ||
+		*fourRate.LongContext != (ModelPriceTier{
+			ThresholdTokens: 150_000, InputUsdPer1M: 0.90, OutputUsdPer1M: 4.50,
+			CacheWrite5mUsdPer1M: 1.20, CacheReadUsdPer1M: 0.09,
+		}) {
+		t.Fatalf("4-rate long-context override = %+v", fourRate)
+	}
+
+	// Unknown model accepts complete 4-rate base + 4-rate long-context tier.
+	const unknownKey = "JANUSLY_LLM_PRICE_CLAUDE_NEW_TIERED"
+	t.Setenv(unknownKey, "0.10,0.50,0.125,0.01@100000:0.50,2.50,0.625,0.05")
+	unknown := GetModelPrice("claude-new-tiered")
+	if unknown == nil || unknown.LongContext == nil ||
+		*unknown.LongContext != (ModelPriceTier{
+			ThresholdTokens: 100_000, InputUsdPer1M: 0.50, OutputUsdPer1M: 2.50,
+			CacheWrite5mUsdPer1M: 0.625, CacheReadUsdPer1M: 0.05,
+		}) {
+		t.Fatalf("unknown model 4-rate tiered override = %+v", unknown)
+	}
+
+	// Unknown model with 2-rate long tier must fail closed.
+	t.Setenv(unknownKey, "0.10,0.50,0.125,0.01@100000:0.50,2.50")
+	if got := GetModelPrice("claude-new-tiered"); got != nil {
+		t.Fatalf("unknown model 2-rate long tier must fail closed: %+v", got)
+	}
+
+	// Malformed long-context suffixes fall back to static price on known models.
+	for _, invalid := range []string{
+		"0.20,1.00@",
+		"0.20,1.00@100000",
+		"0.20,1.00@0:0.50,2.50",
+		"0.20,1.00@-100:0.50,2.50",
+		"0.20,1.00@+100000:0.50,2.50",
+		"0.20,1.00@100.5:0.50,2.50",
+		"0.20,1.00@abc:0.50,2.50",
+		"0.20,1.00@100000:0.50",
+		"0.20,1.00@100000:-0.50,2.50",
+		"0.20,1.00@100000:0,2.50",
+		"0.20,1.00@100000:NaN,2.50",
+		"0.20,1.00@100000:0.50,Inf",
+		"0.20,1.00@100000:0.50,2.50@200000:1,5",
+		"0.20,1.00@100000:0.50:2.50",
+	} {
+		t.Run("invalid "+invalid, func(t *testing.T) {
+			t.Setenv(knownKey, invalid)
+			got := GetModelPrice("claude-haiku-5-5")
+			if got == nil || got.InputUsdPer1M != 0.10 || got.LongContext == nil || got.LongContext.ThresholdTokens != 100_000 {
+				t.Fatalf("malformed override %q must fall back to static price, got %+v", invalid, got)
+			}
+		})
 	}
 }

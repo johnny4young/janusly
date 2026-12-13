@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { changeAppLanguage } from '../i18n'
@@ -165,5 +165,33 @@ describe('CostDrillSection', () => {
     expect(screen.getByText('Costo estimado de IA')).toBeInTheDocument()
     expect(screen.getByTestId('cost-drill-open-run')).toHaveAccessibleName('Abrir ejecución 9a1e4b2c')
     await changeAppLanguage('en')
+  })
+
+  it('shows the long-context pricing tier only for tiered models in EN and ES', async () => {
+    try {
+      await act(async () => {
+        await changeAppLanguage('en')
+      })
+      renderSection(costs({
+        modelsTotal: 2,
+        models: [
+          { ...tally({ calls: 3, uncachedInputTokens: 150_000, outputTokens: 4_000, costUsd: 0.085 }), provider: 'anthropic', model: 'claude-haiku-5-5' },
+          { ...tally({ calls: 1, uncachedInputTokens: 5_000, outputTokens: 500, costUsd: 0.015 }), provider: 'anthropic', model: 'claude-sonnet-5' },
+        ],
+      }))
+      const tiers = screen.getAllByTestId('model-long-context-tier')
+      expect(tiers).toHaveLength(1)
+      expect(tiers[0]).toHaveTextContent('>100K prompt: $0.50 / $2.50 per 1M')
+      expect(tiers[0]).toHaveAttribute('title', '≤100K: $0.10 / $0.50 · >100K: $0.50 / $2.50 per 1M')
+
+      await act(async () => {
+        await changeAppLanguage('es')
+      })
+      expect(screen.getByTestId('model-long-context-tier')).toHaveTextContent('Prompt >100K: $0.50 / $2.50 por 1M')
+    } finally {
+      await act(async () => {
+        await changeAppLanguage('en')
+      })
+    }
   })
 })

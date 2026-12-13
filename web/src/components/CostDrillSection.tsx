@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 import { getResolvedLocale, useT } from '../i18n'
 import type { UsageCosts } from '../lib/api-types.generated'
+import { longContextTierVars } from '../lib/llm-pricing'
 import { EmptyState } from './EmptyState'
 import { Button } from './ui/Button'
 import './SettingsUsageSection.css'
@@ -190,9 +191,25 @@ export function CostDrillSection({
             </tr>
           </thead>
           <tbody>
-            {costs.models.map((row) => (
+            {costs.models.map((row) => {
+              const tierVars = longContextTierVars(row.model)
+              return (
               <tr key={`${row.provider}::${row.model}`}>
-                <td><code>{row.model}</code></td>
+                <td>
+                  {tierVars ? (
+                    <div className="we-ops-cost-model">
+                      <code>{row.model}</code>
+                      <span
+                        className="we-pill"
+                        data-tone="neutral"
+                        data-testid="model-long-context-tier"
+                        title={t('operations.cost.longContextTierTitle', tierVars)}
+                      >
+                        {t('operations.cost.longContextTier', tierVars)}
+                      </span>
+                    </div>
+                  ) : <code>{row.model}</code>}
+                </td>
                 {tokenCells(row)}
                 <td>
                   <Button
@@ -206,7 +223,8 @@ export function CostDrillSection({
                   </Button>
                 </td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>
