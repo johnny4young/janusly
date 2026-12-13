@@ -50,6 +50,12 @@ SET name = EXCLUDED.name,
     updated_at = now()
 RETURNING *;
 
+-- name: ListCatalogEntriesOwnedByOtherSources :many
+SELECT external_key, source FROM catalog_entries
+WHERE org_id = @org_id AND type_id = @type_id AND source <> @source
+  AND external_key = ANY(COALESCE(@keys::text[], ARRAY[]::text[]))
+ORDER BY external_key ASC;
+
 -- name: LockPrunableCatalogEntries :many
 -- Locks the source's omitted entries FOR UPDATE before counting inbound links
 -- so concurrent cross-type link inserts settle before the count snapshot.
@@ -60,14 +66,15 @@ ORDER BY id ASC
 FOR UPDATE;
 
 -- name: DeleteCatalogEntriesAndCountInboundLinks :one
--- Deletes already-locked entry IDs and counts links from surviving entries
--- that the FK cascade drops.
+-- Deletes already-locked entry IDs and counts the links the FK cascade drops
+-- from entries outside the batch; the batch replaces its own links anyway.
 WITH inbound AS (
     SELECT count(*)::bigint AS n
     FROM catalog_links l
     WHERE l.org_id = @org_id
       AND l.to_entry_id = ANY(@ids::text[])
       AND NOT (l.from_entry_id = ANY(@ids::text[]))
+      AND NOT (l.from_entry_id = ANY(COALESCE(@batch_ids::text[], ARRAY[]::text[])))
 ), deleted AS (
     DELETE FROM catalog_entries e
     WHERE e.org_id = @org_id AND e.id = ANY(@ids::text[])

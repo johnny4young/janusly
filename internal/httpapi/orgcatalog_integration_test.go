@@ -203,6 +203,15 @@ func TestOrgCatalogSyncHTTPNumbersPruneGuardAndInboundAudit(t *testing.T) {
 		t.Fatalf("sync services: %d %+v", res.status, res.body)
 	}
 
+	conflict := h.call("PUT", "/v1/catalog/types/service/entries/sync", map[string]any{
+		"source":  "cmdb",
+		"entries": []any{map[string]any{"externalKey": "api", "name": "API"}},
+	}, "")
+	errBody, _ := conflict.body["error"].(map[string]any)
+	if conflict.status != http.StatusConflict || errBody["code"] != "catalog_source_conflict" {
+		t.Fatalf("taking over git's entry must return 409 catalog_source_conflict, got %d %+v", conflict.status, conflict.body)
+	}
+
 	if res := h.call("PUT", "/v1/catalog/types/team/entries/sync", map[string]any{
 		"source": "hr", "pruneMissing": true, "entries": []any{},
 	}, ""); res.status != http.StatusBadRequest {

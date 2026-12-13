@@ -179,6 +179,7 @@ type syncCatalogEntriesRequest struct {
 	Source          string                      `json:"source"`
 	PruneMissing    bool                        `json:"pruneMissing"`
 	AllowEmptyPrune bool                        `json:"allowEmptyPrune"`
+	ReassignSource  bool                        `json:"reassignSource"`
 	Entries         []orgcatalog.SyncEntryInput `json:"entries"`
 }
 
@@ -195,40 +196,53 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 		return opError(http.StatusBadRequest, "catalog_sync_invalid", "entries is required", nil)
 	}
 	var result orgcatalog.SyncResult
-	err := s.audit.WithAuditTx(r.Context(), s.pool, rc.authContext, func(tx pgx.Tx, txAudit audit.TxAudit) error {
-		var txErr error
-		result, txErr = orgcatalog.SyncEntries(r.Context(), store.New(tx), rc.orgID, s.newID, orgcatalog.SyncInput{
-			TypeSlug:        slug,
-			Source:          body.Source,
-			PruneMissing:    body.PruneMissing,
-			AllowEmptyPrune: body.AllowEmptyPrune,
-			Entries:         body.Entries,
-		})
-		if txErr != nil {
-			return txErr
-		}
-		return txAudit(auditActionCatalogEntriesSynced, audit.Options{
-			TargetType: "catalog_type",
-			TargetID:   result.TypeSlug,
-			Metadata: map[string]any{
-				"slug":               result.TypeSlug,
-				"upserted":           result.Upserted,
-				"pruned":             result.Pruned,
-				"prunedInboundLinks": result.PrunedInboundLinks,
-				"links":              result.Links,
-				"source":             result.Source,
-				"pruneMissing":       body.PruneMissing,
-				"allowEmptyPrune":    body.AllowEmptyPrune,
-				"redactedFields":     result.RedactedFields,
-			},
+	// Each attempt is a fresh transaction, so a deadlock victim replays cleanly.
+	err := orgcatalog.RetryContended(r.Context(), func() error {
+		return s.audit.WithAuditTx(r.Context(), s.pool, rc.authContext, func(tx pgx.Tx, txAudit audit.TxAudit) error {
+			var txErr error
+			result, txErr = orgcatalog.SyncEntries(r.Context(), store.New(tx), rc.orgID, s.newID, orgcatalog.SyncInput{
+				TypeSlug:        slug,
+				Source:          body.Source,
+				PruneMissing:    body.PruneMissing,
+				AllowEmptyPrune: body.AllowEmptyPrune,
+				ReassignSource:  body.ReassignSource,
+				Entries:         body.Entries,
+			})
+			if txErr != nil {
+				return txErr
+			}
+			return txAudit(auditActionCatalogEntriesSynced, audit.Options{
+				TargetType: "catalog_type",
+				TargetID:   result.TypeSlug,
+				Metadata: map[string]any{
+					"slug":               result.TypeSlug,
+					"upserted":           result.Upserted,
+					"pruned":             result.Pruned,
+					"prunedInboundLinks": result.PrunedInboundLinks,
+					"reassigned":         result.Reassigned,
+					"links":              result.Links,
+					"source":             result.Source,
+					"pruneMissing":       body.PruneMissing,
+					"allowEmptyPrune":    body.AllowEmptyPrune,
+					"reassignSource":     body.ReassignSource,
+					"redactedFields":     result.RedactedFields,
+				},
+			})
 		})
 	})
 	if err != nil {
+		var conflict *orgcatalog.SourceConflictError
 		switch {
 		case errors.Is(err, orgcatalog.ErrTypeNotFound):
 			return opError(http.StatusNotFound, "catalog_type_not_found", "Catalog type not found", nil)
+		case errors.As(err, &conflict):
+			return opError(http.StatusConflict, "catalog_source_conflict", err.Error(), map[string]any{"owners": conflict.Owners, "total": conflict.Total})
 		case errors.Is(err, orgcatalog.ErrInvalidInput), errors.Is(err, orgcatalog.ErrUnknownLinkTarget):
 			return opError(http.StatusBadRequest, "catalog_sync_invalid", err.Error(), nil)
+		case orgcatalog.IsContended(err):
+			busy := opError(http.StatusServiceUnavailable, "catalog_sync_contended", "Catalog sync collided with a concurrent sync; retry", nil)
+			busy.retryAfterSec = 1
+			return busy
 		default:
 			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 		}
@@ -238,6 +252,7 @@ func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug st
 		"upserted":           result.Upserted,
 		"pruned":             result.Pruned,
 		"prunedInboundLinks": result.PrunedInboundLinks,
+		"reassigned":         result.Reassigned,
 		"links":              result.Links,
 		"redactedFields":     result.RedactedFields,
 	})

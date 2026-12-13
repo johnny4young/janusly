@@ -374,6 +374,43 @@ func TestOrgCatalogPruneOnlyRemovesEntriesOfTheSyncingSource(t *testing.T) {
 	}
 }
 
+func TestOrgCatalogSyncRefusesToTakeOverAnotherSourcesEntries(t *testing.T) {
+	pool := testPool(t)
+	q := store.New(pool)
+	orgID := "org-cat-owner-" + fmt.Sprint(time.Now().UnixNano())
+	seedTypes(t, q, orgID, "team")
+	team := func(keys ...string) []orgcatalog.SyncEntryInput {
+		out := make([]orgcatalog.SyncEntryInput, 0, len(keys))
+		for _, key := range keys {
+			out = append(out, orgcatalog.SyncEntryInput{ExternalKey: key, Name: key})
+		}
+		return out
+	}
+	if _, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "hr", Entries: team("sre", "web")}); err != nil {
+		t.Fatalf("hr sync: %v", err)
+	}
+	_, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "git", Entries: team("ops", "sre")})
+	var conflict *orgcatalog.SourceConflictError
+	if !errors.As(err, &conflict) || conflict.Total != 1 || conflict.Owners[0] != (orgcatalog.SourceOwner{ExternalKey: "sre", Source: "hr"}) {
+		t.Fatalf("taking over hr's entry must fail with its owner, got %v", err)
+	}
+	if got := entryKeys(t, q, orgID, "team"); got != "sre@hr,web@hr" {
+		t.Fatalf("a refused batch must leave the type untouched: %q", got)
+	}
+	res, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "git", ReassignSource: true, Entries: team("ops", "sre")})
+	if err != nil || res.Reassigned != 1 || res.Upserted != 2 {
+		t.Fatalf("confirmed takeover: res=%+v err=%v", res, err)
+	}
+	// hr no longer owns sre, so its prune leaves it alone.
+	res, err = syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "hr", PruneMissing: true, Entries: team("web")})
+	if err != nil || res.Pruned != 0 {
+		t.Fatalf("hr prune: res=%+v err=%v", res, err)
+	}
+	if got := entryKeys(t, q, orgID, "team"); got != "ops@git,sre@git,web@hr" {
+		t.Fatalf("after takeover and hr prune: %q", got)
+	}
+}
+
 func TestOrgCatalogPruneReportsInboundLinksItRemoves(t *testing.T) {
 	pool := testPool(t)
 	q := store.New(pool)
@@ -391,12 +428,13 @@ func TestOrgCatalogPruneReportsInboundLinksItRemoves(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("service sync: %v", err)
 	}
-	// Pruning sre and payments breaks keep→sre and api→payments; payments→sre leaves with its owner.
+	// Pruning sre and payments breaks api→payments. payments→sre leaves with its
+	// owner, and keep→sre goes because the batch redeclares keep without links.
 	res, err := syncTx(t, pool, orgID, orgcatalog.SyncInput{TypeSlug: "team", Source: "hr", PruneMissing: true, Entries: []orgcatalog.SyncEntryInput{
 		{ExternalKey: "keep", Name: "Keep"},
 	}})
-	if err != nil || res.Pruned != 2 || res.PrunedInboundLinks != 2 {
-		t.Fatalf("prune must report the 2 inbound links it removed: res=%+v err=%v", res, err)
+	if err != nil || res.Pruned != 2 || res.PrunedInboundLinks != 1 {
+		t.Fatalf("prune must report only the inbound link from outside the batch: res=%+v err=%v", res, err)
 	}
 	var remaining int
 	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM catalog_links WHERE org_id = $1`, orgID).Scan(&remaining); err != nil || remaining != 0 {

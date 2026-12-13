@@ -50,6 +50,7 @@ WITH inbound AS (
     WHERE l.org_id = $1
       AND l.to_entry_id = ANY($2::text[])
       AND NOT (l.from_entry_id = ANY($2::text[]))
+      AND NOT (l.from_entry_id = ANY(COALESCE($3::text[], ARRAY[]::text[])))
 ), deleted AS (
     DELETE FROM catalog_entries e
     WHERE e.org_id = $1 AND e.id = ANY($2::text[])
@@ -60,8 +61,9 @@ SELECT (SELECT count(*) FROM deleted)::bigint AS pruned,
 `
 
 type DeleteCatalogEntriesAndCountInboundLinksParams struct {
-	OrgID string
-	Ids   []string
+	OrgID    string
+	Ids      []string
+	BatchIds []string
 }
 
 type DeleteCatalogEntriesAndCountInboundLinksRow struct {
@@ -69,10 +71,10 @@ type DeleteCatalogEntriesAndCountInboundLinksRow struct {
 	InboundLinks int64
 }
 
-// Deletes already-locked entry IDs and counts links from surviving entries
-// that the FK cascade drops.
+// Deletes already-locked entry IDs and counts the links the FK cascade drops
+// from entries outside the batch; the batch replaces its own links anyway.
 func (q *Queries) DeleteCatalogEntriesAndCountInboundLinks(ctx context.Context, arg DeleteCatalogEntriesAndCountInboundLinksParams) (DeleteCatalogEntriesAndCountInboundLinksRow, error) {
-	row := q.db.QueryRow(ctx, deleteCatalogEntriesAndCountInboundLinks, arg.OrgID, arg.Ids)
+	row := q.db.QueryRow(ctx, deleteCatalogEntriesAndCountInboundLinks, arg.OrgID, arg.Ids, arg.BatchIds)
 	var i DeleteCatalogEntriesAndCountInboundLinksRow
 	err := row.Scan(&i.Pruned, &i.InboundLinks)
 	return i, err
@@ -226,6 +228,50 @@ func (q *Queries) ListCatalogEntriesByType(ctx context.Context, arg ListCatalogE
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCatalogEntriesOwnedByOtherSources = `-- name: ListCatalogEntriesOwnedByOtherSources :many
+SELECT external_key, source FROM catalog_entries
+WHERE org_id = $1 AND type_id = $2 AND source <> $3
+  AND external_key = ANY(COALESCE($4::text[], ARRAY[]::text[]))
+ORDER BY external_key ASC
+`
+
+type ListCatalogEntriesOwnedByOtherSourcesParams struct {
+	OrgID  string
+	TypeID string
+	Source string
+	Keys   []string
+}
+
+type ListCatalogEntriesOwnedByOtherSourcesRow struct {
+	ExternalKey string
+	Source      string
+}
+
+func (q *Queries) ListCatalogEntriesOwnedByOtherSources(ctx context.Context, arg ListCatalogEntriesOwnedByOtherSourcesParams) ([]ListCatalogEntriesOwnedByOtherSourcesRow, error) {
+	rows, err := q.db.Query(ctx, listCatalogEntriesOwnedByOtherSources,
+		arg.OrgID,
+		arg.TypeID,
+		arg.Source,
+		arg.Keys,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCatalogEntriesOwnedByOtherSourcesRow
+	for rows.Next() {
+		var i ListCatalogEntriesOwnedByOtherSourcesRow
+		if err := rows.Scan(&i.ExternalKey, &i.Source); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
