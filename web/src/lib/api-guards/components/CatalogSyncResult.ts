@@ -9,6 +9,7 @@ export function isCatalogSyncResult(value: unknown): value is Api.CatalogSyncRes
     links: isInteger,
     pruned: isInteger,
     prunedInboundLinks: isInteger,
+    reassigned: isInteger,
     redactedFields: isInteger,
     typeSlug: isString,
     upserted: isInteger,

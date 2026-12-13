@@ -353,6 +353,7 @@ export type CatalogSyncRequest = {
   "allowEmptyPrune"?: boolean
   "entries": CatalogSyncEntryInput[]
   "pruneMissing"?: boolean
+  "reassignSource"?: boolean
   "source"?: string
 }
 
@@ -360,6 +361,7 @@ export type CatalogSyncResult = {
   "links": number
   "pruned": number
   "prunedInboundLinks": number
+  "reassigned": number
   "redactedFields": number
   "typeSlug": string
   "upserted": number

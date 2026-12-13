@@ -305,13 +305,20 @@ targets without hardcoding IDs.
   `catalog.entries.synced` audit receipts. Links targeting unknown or cross-org
   entries reject and roll back the entire batch; composite `(org_id, …)` foreign
   keys enforce the same boundary in PostgreSQL.
-- **Prune scope.** Each entry belongs to the `source` that last upserted it, and
-  a prune only removes that source's omitted entries, so several feeds can share
-  a type. `pruneMissing` with `entries: []` is refused unless
-  `allowEmptyPrune: true` confirms that every entry of that source goes; that is
-  also how a renamed feed clears its old source. The audit receipt records the
-  source and `allowEmptyPrune`. `prunedInboundLinks` (response and audit)
-  counts the links from surviving entries that the prune cascaded away.
+- **Prune scope.** Each entry belongs to one `source`, and a prune only removes
+  that source's omitted entries, so several feeds can share a type. A batch that
+  names a key another source owns is refused with 409 `catalog_source_conflict`
+  (listing the owners) unless `reassignSource: true` moves those entries to the
+  batch's source; `reassigned` reports how many moved. A renamed feed adopts the
+  old entries it names this way and clears the rest with a confirmed empty
+  prune under its old source. `pruneMissing` with `entries: []` is
+  refused unless `allowEmptyPrune: true` confirms that every entry of that source
+  goes. The audit receipt records the source and both confirmations.
+  `prunedInboundLinks` (response and audit) counts the links the prune cascaded
+  away from entries outside the batch.
+- **Contention.** A sync that PostgreSQL aborts as a deadlock victim or
+  serialization failure runs as a fresh transaction up to 3 times in all, then
+  returns 503 `catalog_sync_contended` with `Retry-After`.
 - **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
   and MCP reads return every digit. Workflow steps receive JSON numbers as
   float64, like any other input, so integers above 2^53 round there.

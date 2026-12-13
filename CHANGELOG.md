@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A catalog sync no longer takes over entries another source owns. The batch is
+  refused with 409 `catalog_source_conflict`, which lists the owners, unless
+  `reassignSource: true` moves them; `reassigned` reports how many moved. A sync
+  that loses a deadlock with a concurrent sync is tried up to three times in all
+  before returning 503 with `Retry-After`, and `prunedInboundLinks` no longer
+  counts links the batch replaces itself.
+
 - Builds use Go 1.26.12 and golang.org/x/net v0.64.0, which fix five new
   advisories in net/http and mime/multipart (GO-2026-7037, 7039, 7049, 7051 and
   7052). The website pins css-what 8.1.0, which fixes three selector parser

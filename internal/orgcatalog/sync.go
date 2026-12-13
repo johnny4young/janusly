@@ -56,8 +56,38 @@ type SyncInput struct {
 	// AllowEmptyPrune confirms that an empty batch with PruneMissing removes
 	// every entry this source owns in the type.
 	AllowEmptyPrune bool
-	Entries         []SyncEntryInput
+	// ReassignSource lets the batch take over keys another source owns.
+	ReassignSource bool
+	Entries        []SyncEntryInput
 }
+
+// SourceOwner names an existing entry and the source that owns it.
+type SourceOwner struct {
+	ExternalKey string `json:"externalKey"`
+	Source      string `json:"source"`
+}
+
+// SourceConflictError lists batch keys that another source already owns.
+type SourceConflictError struct {
+	Source string
+	// Owners holds at most the first 10 conflicts; Total counts all of them.
+	Owners []SourceOwner
+	Total  int
+}
+
+func (e *SourceConflictError) Error() string {
+	parts := make([]string, len(e.Owners))
+	for i, owner := range e.Owners {
+		parts[i] = fmt.Sprintf("%s (%s)", owner.ExternalKey, owner.Source)
+	}
+	msg := "entries owned by another source: " + strings.Join(parts, ", ")
+	if extra := e.Total - len(e.Owners); extra > 0 {
+		msg += fmt.Sprintf(" and %d more", extra)
+	}
+	return msg + fmt.Sprintf("; set reassignSource to move them to %q", e.Source)
+}
+
+func (e *SourceConflictError) Unwrap() error { return ErrSourceConflict }
 
 // SyncResult summarizes an atomic sync operation.
 type SyncResult struct {
@@ -66,10 +96,12 @@ type SyncResult struct {
 	Source   string `json:"source"`
 	Upserted int    `json:"upserted"`
 	Pruned   int    `json:"pruned"`
-	// PrunedInboundLinks counts links from surviving entries that the prune cascaded away.
+	// PrunedInboundLinks counts links from entries outside the batch that the prune cascaded away.
 	PrunedInboundLinks int `json:"prunedInboundLinks"`
-	Links              int `json:"links"`
-	RedactedFields     int `json:"redactedFields"`
+	// Reassigned counts existing entries the batch took over from another source.
+	Reassigned     int `json:"reassigned"`
+	Links          int `json:"links"`
+	RedactedFields int `json:"redactedFields"`
 }
 
 // ListTypes returns all catalog types for orgID ordered by slug with entry counts.
@@ -327,8 +359,26 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 	// Key order keeps concurrent syncs that share entries from deadlocking.
 	slices.SortFunc(prepared, func(a, b validatedEntry) int { return strings.Compare(a.externalKey, b.externalKey) })
 
-	entryIDs := make([]string, len(prepared))
 	keys := make([]string, 0, len(prepared))
+	for _, item := range prepared {
+		keys = append(keys, item.externalKey)
+	}
+	// The type lock above keeps ownership stable until the upserts run.
+	owned, err := q.ListCatalogEntriesOwnedByOtherSources(ctx, store.ListCatalogEntriesOwnedByOtherSourcesParams{
+		OrgID: orgID, TypeID: catType.ID, Source: source, Keys: keys,
+	})
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if len(owned) > 0 && !in.ReassignSource {
+		owners := make([]SourceOwner, 0, min(len(owned), maxReportedOwners))
+		for _, row := range owned[:cap(owners)] {
+			owners = append(owners, SourceOwner{ExternalKey: row.ExternalKey, Source: row.Source})
+		}
+		return SyncResult{}, &SourceConflictError{Source: source, Owners: owners, Total: len(owned)}
+	}
+
+	entryIDs := make([]string, len(prepared))
 	for i, item := range prepared {
 		row, err := q.UpsertCatalogEntry(ctx, store.UpsertCatalogEntryParams{
 			ID:             newID(),
@@ -343,7 +393,6 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 			return SyncResult{}, err
 		}
 		entryIDs[i] = row.ID
-		keys = append(keys, item.externalKey)
 	}
 
 	var pruned store.DeleteCatalogEntriesAndCountInboundLinksRow
@@ -356,7 +405,7 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 		}
 		if len(doomedIDs) > 0 {
 			pruned, err = q.DeleteCatalogEntriesAndCountInboundLinks(ctx, store.DeleteCatalogEntriesAndCountInboundLinksParams{
-				OrgID: orgID, Ids: doomedIDs,
+				OrgID: orgID, Ids: doomedIDs, BatchIds: entryIDs,
 			})
 			if err != nil {
 				return SyncResult{}, err
@@ -420,6 +469,7 @@ func SyncEntries(ctx context.Context, q *store.Queries, orgID string, newID func
 		Upserted:           len(prepared),
 		Pruned:             int(pruned.Pruned),
 		PrunedInboundLinks: int(pruned.InboundLinks),
+		Reassigned:         len(owned),
 		Links:              totalLinks,
 		RedactedFields:     redactedFields,
 	}, nil

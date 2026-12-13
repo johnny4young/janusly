@@ -1567,6 +1567,9 @@
           "pruneMissing": {
             "type": "boolean"
           },
+          "reassignSource": {
+            "type": "boolean"
+          },
           "source": {
             "maxLength": 64,
             "type": "string"
@@ -1592,6 +1595,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "reassigned": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "redactedFields": {
             "minimum": 0,
             "type": "integer"
@@ -1609,6 +1616,7 @@
           "upserted",
           "pruned",
           "prunedInboundLinks",
+          "reassigned",
           "links",
           "redactedFields"
         ],

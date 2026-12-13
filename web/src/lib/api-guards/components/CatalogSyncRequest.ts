@@ -11,6 +11,7 @@ export function isCatalogSyncRequest(value: unknown): value is Api.CatalogSyncRe
   }, {
     allowEmptyPrune: isBoolean,
     pruneMissing: isBoolean,
+    reassignSource: isBoolean,
     source: isString,
   })
 }

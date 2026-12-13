@@ -28,6 +28,7 @@ const (
 	MaxCoalesceKeys    = 10
 	DefaultListLimit   = 100
 	MaxListLimit       = 500
+	maxReportedOwners  = 10
 )
 
 var (
@@ -35,6 +36,7 @@ var (
 	ErrTypeNotFound      = errors.New("catalog type not found")
 	ErrUnknownLinkTarget = errors.New("catalog link target not found")
 	ErrHopLimitExceeded  = errors.New("catalog lookup exceeds maximum 2 relation hops")
+	ErrSourceConflict    = errors.New("catalog entries owned by another source")
 )
 
 // Escalation metadata leaks secrets the shared key pattern lets through:
