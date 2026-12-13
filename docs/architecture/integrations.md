@@ -309,14 +309,15 @@ targets without hardcoding IDs.
   that source's omitted entries, so several feeds can share a type. A batch that
   names a key another source owns is refused with 409 `catalog_source_conflict`
   (listing the owners) unless `reassignSource: true` moves those entries to the
-  batch's source; `reassigned` reports how many moved, which is also how a
-  renamed feed adopts its old entries. `pruneMissing` with `entries: []` is
+  batch's source; `reassigned` reports how many moved. A renamed feed adopts the
+  old entries it names this way and clears the rest with a confirmed empty
+  prune under its old source. `pruneMissing` with `entries: []` is
   refused unless `allowEmptyPrune: true` confirms that every entry of that source
   goes. The audit receipt records the source and both confirmations.
   `prunedInboundLinks` (response and audit) counts the links the prune cascaded
   away from entries outside the batch.
 - **Contention.** A sync that PostgreSQL aborts as a deadlock victim or
-  serialization failure replays up to 3 times as a fresh transaction, then
+  serialization failure runs as a fresh transaction up to 3 times in all, then
   returns 503 `catalog_sync_contended` with `Retry-After`.
 - **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
   and MCP reads return every digit. Workflow steps receive JSON numbers as

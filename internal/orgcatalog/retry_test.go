@@ -11,7 +11,9 @@ import (
 )
 
 func TestRetryContendedReplaysOnlyDeadlocksAndSerializationFailures(t *testing.T) {
+	prev := syncRetryDelay
 	syncRetryDelay = 0
+	t.Cleanup(func() { syncRetryDelay = prev })
 	cases := map[string]struct {
 		errs      []error
 		wantCalls int
