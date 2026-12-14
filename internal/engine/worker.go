@@ -307,7 +307,10 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 			"runId", claim.RunID, "nodeId", claim.NodeID, "attempt", claim.Attempt)
 		return
 	}
-	if errors.Is(cause, errRunCancelled) && execErr != nil {
+	// AI and tool nodes turn an aborted call into a normal-looking output, so a
+	// nil error does not mean the node finished its work.
+	if errors.Is(cause, errRunCancelled) {
+		claim.cancelledOutput, claim.cancelledErr = output, execErr
 		e.cancelClaim(ctx, claim, logger)
 		return
 	}

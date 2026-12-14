@@ -621,8 +621,9 @@ SELECT count(*) AS total,
 FROM recovery_cases WHERE org_id = $1 AND run_id = $2;
 
 -- name: SetRunSemanticOutcome :exec
+-- A node that finishes after its run was cancelled must not reopen the run.
 UPDATE runs SET
-  status = CASE WHEN sqlc.arg(quarantine)::boolean THEN 'waiting' ELSE status END,
+  status = CASE WHEN sqlc.arg(quarantine)::boolean AND status <> 'cancelled' THEN 'waiting' ELSE status END,
   outcome_status = sqlc.arg(outcome_status),
   semantic_violation_count = sqlc.arg(violation_count)
 WHERE id = $1;

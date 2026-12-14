@@ -17,6 +17,9 @@ import (
 const (
 	defaultNodeHeartbeatInterval = 30 * time.Second
 	heartbeatTickTimeout         = 5 * time.Second
+	// Work whose length the workflow author decides gets no budget of its own:
+	// the reaper cap is its limit, so raising the threshold raises it too.
+	reaperBoundDeadline = 365 * 24 * time.Hour
 )
 
 var (
@@ -29,10 +32,8 @@ var (
 // type before capping against the reaper's effective stall threshold.
 func nodeTypeDeadline(nodeType string) time.Duration {
 	switch nodeType {
-	case "multi_agent":
-		return 30 * time.Minute
-	case "agent", "loop":
-		return 20 * time.Minute
+	case "multi_agent", "agent", "loop":
+		return reaperBoundDeadline
 	case "mcp_tool":
 		return 15 * time.Minute
 	case "http", "tool":
@@ -92,23 +93,22 @@ func (e *Engine) heartbeatInterval() time.Duration {
 	return max(interval, 10*time.Millisecond)
 }
 
-func nodeExecutionDeadlineError(deadline time.Duration, cause error) error {
-	writeSide := false
-	if cause != nil {
-		var existing *ExecError
-		if errors.As(cause, &existing) && existing.WriteSide {
-			writeSide = true
-		}
-		if flagged, ok := cause.(interface{ ErrorWriteSide() bool }); ok && flagged.ErrorWriteSide() {
-			writeSide = true
-		}
-		writeSide = writeSide || errorCarriesWriteSide(cause)
+// abortedAfterWrite reports whether an interrupted executor may have written.
+func abortedAfterWrite(cause error) bool {
+	var existing *ExecError
+	if errors.As(cause, &existing) && existing.WriteSide {
+		return true
 	}
+	flagged, ok := cause.(interface{ ErrorWriteSide() bool })
+	return ok && flagged.ErrorWriteSide() || errorCarriesWriteSide(cause)
+}
+
+func nodeExecutionDeadlineError(deadline time.Duration, cause error) error {
 	return &ExecError{
 		Message:   fmt.Sprintf("Node execution deadline exceeded after %s", deadline.Round(time.Millisecond)),
 		Name:      "NodeTimeoutError",
 		Code:      "NODE_TIMEOUT",
-		WriteSide: writeSide,
+		WriteSide: abortedAfterWrite(cause),
 	}
 }
 

@@ -405,3 +405,15 @@ func TestMcpDiscoveryAndExposure(t *testing.T) {
 		t.Fatalf("synthetic truncation entry expected: %+v", last)
 	}
 }
+
+func TestCancelledCallStillRecordsItsUsage(t *testing.T) {
+	pool := testPool(t)
+	org := "org-mcp-cancelled-" + uuid.NewString()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	(&Client{pool: pool}).fireUsage(ctx, Call{OrgID: org}, executors.McpEnvelope{ToolName: "create", WriteSide: true})
+	var rows int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM usage_events WHERE org_id = $1`, org).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("usage rows = %d err=%v, want 1", rows, err)
+	}
+}

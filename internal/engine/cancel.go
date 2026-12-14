@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -119,10 +120,19 @@ func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any,
 	return nil
 }
 
-var (
-	cancelledRunningNodeState        = json.RawMessage(`{"cancelled":{"reason":"run_cancelled"}}`)
-	cancelledRunningNodeEventPayload = json.RawMessage(`{"reason":"run_cancelled"}`)
-)
+// cancelledNodeFacts keeps what an aborted node already did: its partial output
+// and whether a write may have reached the outside world.
+func (e *Engine) cancelledNodeFacts(claim ClaimedNode) (stateJSON, eventJSON json.RawMessage) {
+	facts := map[string]any{"reason": "run_cancelled"}
+	if abortedAfterWrite(claim.cancelledErr) {
+		facts["writeSide"] = true
+	}
+	state := map[string]any{"cancelled": facts}
+	if _, waiting := claim.cancelledOutput.(executors.Waiting); !waiting && claim.cancelledOutput != nil {
+		state["output"] = claim.cancelledOutput
+	}
+	return safePersist(state, stateJSONMaxBytes), safePersist(facts, e.persistence.MaxBytes())
+}
 
 func (e *Engine) cancelClaim(ctx context.Context, claim ClaimedNode, logger *slog.Logger) {
 	if err := e.persistOutcome(ctx, logger, "cancel", claim, func() error {
@@ -162,11 +172,12 @@ func (e *Engine) cancelRunningNodeCommitted(ctx context.Context, claim ClaimedNo
 func (e *Engine) cancelRunningNodeInTx(
 	ctx context.Context, q *store.Queries, events *runEventBuffer, claim ClaimedNode, cancelledAt time.Time,
 ) error {
+	stateJSON, eventJSON := e.cancelledNodeFacts(claim)
 	cancelled, err := q.CancelRunningRunNode(ctx, store.CancelRunningRunNodeParams{
 		RunID:      claim.RunID,
 		NodeID:     claim.NodeID,
 		Attempt:    claim.Attempt,
-		StateJson:  cancelledRunningNodeState,
+		StateJson:  stateJSON,
 		FinishedAt: &cancelledAt,
 	})
 	if err != nil {
@@ -178,6 +189,6 @@ func (e *Engine) cancelRunningNodeInTx(
 	if err := q.DeleteWakeup(ctx, claim.RowID); err != nil {
 		return fmt.Errorf("clear wakeup: %w", err)
 	}
-	events.add(newEventID(), claim.RunID, claim.NodeID, "node.cancelled", cancelledRunningNodeEventPayload, cancelledAt)
+	events.add(newEventID(), claim.RunID, claim.NodeID, "node.cancelled", eventJSON, cancelledAt)
 	return nil
 }

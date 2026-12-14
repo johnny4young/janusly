@@ -15,7 +15,9 @@ import (
 
 	"github.com/johnny4young/janusly/internal/config"
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/store"
 )
 
 // A hanging node must terminate via its per-node execution deadline strictly
@@ -452,5 +454,77 @@ func TestReaperSettlesAbandonedRunningNodeOnCancelledRun(t *testing.T) {
 	}
 	if deadLetters != 0 {
 		t.Fatalf("reaped cancelled node must not dead-letter, got %d", deadLetters)
+	}
+}
+
+// AI and tool nodes answer an aborted call with a normal-looking envelope, and
+// a write may already have left; neither may settle the node as succeeded.
+func TestCancelledNodeKeepsItsOutputAndWriteEvidence(t *testing.T) {
+	ctx, pool, _, org := newHarness(t)
+	for _, tc := range []struct {
+		name      string
+		output    any
+		err       error
+		writeSide bool
+	}{
+		{name: "fallback envelope", output: map[string]any{"mode": "fallback", "aiError": "context canceled"}},
+		{name: "write in flight", err: &executors.ExecErrorShape{Message: "aborted", WriteSide: true}, writeSide: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := New(pool)
+			runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, linearDoc)})
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			claims, err := eng.claimBatch(ctx, 1)
+			if err != nil || len(claims) != 1 || claims[0].RunID != runID {
+				t.Fatalf("claim: %+v err=%v", claims, err)
+			}
+			eng.executeClaim(ctx, claims[0], func(execCtx context.Context, _ ClaimedNode, _ domain.Node, _ *domain.Workflow, _ map[string]any) (any, error) {
+				if err := eng.CancelRun(ctx, runID, "operator", nil); err != nil {
+					t.Errorf("cancel: %v", err)
+				}
+				<-execCtx.Done()
+				return tc.output, tc.err
+			}, quietLogger())
+
+			var nodeStatus, runStatus, stateJSON, payload string
+			if err := pool.QueryRow(ctx, `SELECT rn.status, r.status, rn.state_json::text, e.payload::text
+				FROM run_nodes rn JOIN runs r ON r.id = rn.run_id
+				JOIN run_events e ON e.run_id = rn.run_id AND e.node_id = rn.node_id AND e.type = 'node.cancelled'
+				WHERE rn.run_id = $1 AND rn.node_id = 'first'`, runID).Scan(&nodeStatus, &runStatus, &stateJSON, &payload); err != nil {
+				t.Fatalf("read settled node: %v", err)
+			}
+			if nodeStatus != "cancelled" || runStatus != "cancelled" {
+				t.Fatalf("node=%s run=%s, want both cancelled", nodeStatus, runStatus)
+			}
+			if tc.output != nil && !strings.Contains(stateJSON, "fallback") {
+				t.Fatalf("partial output lost: %s", stateJSON)
+			}
+			if strings.Contains(payload, "writeSide") != tc.writeSide {
+				t.Fatalf("write evidence = %s, want writeSide=%v", payload, tc.writeSide)
+			}
+		})
+	}
+}
+
+func TestQuarantineNeverReopensACancelledRun(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	q := store.New(pool)
+	for status, want := range map[string]string{"cancelled": "cancelled", "running": "waiting"} {
+		runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, linearDoc)})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE runs SET status = $2 WHERE id = $1`, runID, status); err != nil {
+			t.Fatalf("set status: %v", err)
+		}
+		if err := q.SetRunSemanticOutcome(ctx, store.SetRunSemanticOutcomeParams{ID: runID, Quarantine: true, ViolationCount: 1}); err != nil {
+			t.Fatalf("set outcome: %v", err)
+		}
+		var got string
+		if err := pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, runID).Scan(&got); err != nil || got != want {
+			t.Fatalf("quarantine on a %s run left it %s, want %s (err=%v)", status, got, want, err)
+		}
 	}
 }

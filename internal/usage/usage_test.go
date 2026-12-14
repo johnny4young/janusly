@@ -19,3 +19,18 @@ func TestDBRecorderRejectsInvalidBillingNumbersBeforePersistence(t *testing.T) {
 		t.Fatalf("non-finite cost was not rejected before DB access: %v", err)
 	}
 }
+
+func TestFireRecordsAChargedCallAfterItsRunIsCancelled(t *testing.T) {
+	recorded := false
+	SetRecorder(func(ctx context.Context, _ Record) error {
+		recorded = ctx.Err() == nil
+		return nil
+	})
+	t.Cleanup(func() { SetRecorder(nil) })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	Fire(ctx, Record{OrgID: "org-cancelled"})
+	if !recorded {
+		t.Fatal("usage of a cancelled call was written with a dead context")
+	}
+}

@@ -66,7 +66,7 @@ const DECISION_OUTCOME: Record<string, DecisionOutcome> = {
   'approval.auto_rejected': 'expired',
   'approval.timed_out': 'expired',
 }
-const WAIT_CLOSERS = new Set([...Object.keys(DECISION_OUTCOME), 'node.resumed', 'node.running', 'node.failed', 'node.succeeded', 'node.skipped'])
+const WAIT_CLOSERS = new Set([...Object.keys(DECISION_OUTCOME), 'node.resumed', 'node.running', 'node.failed', 'node.succeeded', 'node.skipped', 'node.cancelled'])
 const ACTS: Record<string, ActorAct> = { 'run.started': 'started', 'run.cancelled': 'cancelled', 'node.redriven': 'redrove' }
 const TICK_STEPS_MS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 15e3, 3e4, 6e4, 12e4, 3e5, 6e5, 9e5, 18e5, 36e5, 72e5, 216e5, 432e5, 864e5]
 

@@ -88,6 +88,7 @@ type RunUsageState =
 type LoadRunUsage = (runId: string, signal: AbortSignal) => Promise<unknown>
 
 const RUN_USAGE_REFRESH_EVENTS = new Set([
+  'node.cancelled',
   'node.completed',
   'node.failed',
   'node.skipped',

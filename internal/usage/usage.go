@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/johnny4young/janusly/internal/store"
 )
+
+const recordTimeout = 5 * time.Second
 
 // Record is the wire contract between the LLM client (producer) and the
 // data layer (writer) — the contract's UsageRecord.
@@ -84,6 +87,9 @@ func Fire(ctx context.Context, record Record) {
 			slog.Warn("usage recorder panicked (call unaffected)", "panic", recovered)
 		}
 	}()
+	// The provider already charged a call whose run was cancelled or timed out.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	if err := fn(ctx, record); err != nil {
 		slog.Warn("usage recorder failed (call unaffected)", "error", err)
 		return

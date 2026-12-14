@@ -95,6 +95,18 @@ describe('useRunEventStream', () => {
     })
   })
 
+  it('marks a cancelled step while polling is paused', async () => {
+    openRunEventStreamMock.mockResolvedValue(streamResponse([
+      `id: 1\nevent: run-event\ndata: ${JSON.stringify({ kind: 'event', id: 'evt-c', nodeId: 'n1', type: 'node.cancelled', payload: { reason: 'run_cancelled' }, createdAt: '2026-05-28T00:00:00.000Z' })}\n\n`,
+    ]))
+
+    render(<Harness runId="run-1" />)
+
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().runNodes.find((node) => node.nodeId === 'n1')?.status).toBe('cancelled')
+    })
+  })
+
   it('materializes streamed waiting-node metadata while polling is paused', async () => {
     const createdAt = '2026-05-28T00:00:02.000Z'
     const payload = {

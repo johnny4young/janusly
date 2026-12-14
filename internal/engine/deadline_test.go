@@ -40,8 +40,15 @@ func TestNodeDeadlinesStayStrictlyBelowReaperThreshold(t *testing.T) {
 	if eng.nodeDeadline("http") >= eng.nodeDeadline("agent") {
 		t.Fatalf("expected http deadline (%v) < agent deadline (%v)", eng.nodeDeadline("http"), eng.nodeDeadline("agent"))
 	}
-	if eng.nodeDeadline("agent") >= eng.nodeDeadline("multi_agent") {
-		t.Fatalf("expected agent deadline (%v) < multi_agent deadline (%v)", eng.nodeDeadline("agent"), eng.nodeDeadline("multi_agent"))
+	// A long agent or loop is limited only by the threshold the operator sets.
+	raised := New(nil, WithReaper(config.Reaper{Interval: time.Minute, Threshold: 3 * time.Hour, Floor: 15 * time.Minute}))
+	for _, nodeType := range []string{"agent", "multi_agent", "loop"} {
+		if got := eng.nodeDeadline(nodeType); got != 59*time.Minute {
+			t.Fatalf("%s deadline = %v, want 59m under the default threshold", nodeType, got)
+		}
+		if got := raised.nodeDeadline(nodeType); got != 179*time.Minute {
+			t.Fatalf("%s deadline = %v, want 2h59m under a 3h threshold", nodeType, got)
+		}
 	}
 }
 

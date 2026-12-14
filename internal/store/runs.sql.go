@@ -2757,7 +2757,7 @@ func (q *Queries) SetExternalRuntimeEventProjectionState(ctx context.Context, ar
 
 const setRunSemanticOutcome = `-- name: SetRunSemanticOutcome :exec
 UPDATE runs SET
-  status = CASE WHEN $2::boolean THEN 'waiting' ELSE status END,
+  status = CASE WHEN $2::boolean AND status <> 'cancelled' THEN 'waiting' ELSE status END,
   outcome_status = $3,
   semantic_violation_count = $4
 WHERE id = $1
@@ -2770,6 +2770,7 @@ type SetRunSemanticOutcomeParams struct {
 	ViolationCount int32
 }
 
+// A node that finishes after its run was cancelled must not reopen the run.
 func (q *Queries) SetRunSemanticOutcome(ctx context.Context, arg SetRunSemanticOutcomeParams) error {
 	_, err := q.db.Exec(ctx, setRunSemanticOutcome,
 		arg.ID,

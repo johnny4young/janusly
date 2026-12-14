@@ -104,6 +104,7 @@ function runNodeFromEvent(event: RunEvent): RunNode | null {
   if (event.type === 'approval.escalated') {
     return { nodeId: event.nodeId, status: 'waiting', stateJson: escalatedWaitingStateJson(event.payload) }
   }
+  if (event.type === 'node.cancelled') return { nodeId: event.nodeId, status: 'cancelled' }
   if (event.type === 'node.skipped') return { nodeId: event.nodeId, status: 'skipped', stateJson: skippedStateJson(event.payload) }
   return null
 }

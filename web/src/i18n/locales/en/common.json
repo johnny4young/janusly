@@ -3957,6 +3957,7 @@
   "runEvents.node.queued": "Step {{nodeId}} queued",
   "runEvents.node.waiting": "Step {{nodeId}} waiting",
   "runEvents.node.skipped": "Step {{nodeId}} skipped",
+  "runEvents.node.cancelled": "Step {{nodeId}} cancelled",
   "runEvents.node.dry_run.skipped": "Step {{nodeId}} skipped (dry run)",
   "runEvents.tool.dry_run.skipped": "Tool call skipped (dry run)",
   "runEvents.loop.dry_run.skipped": "Loop write calls skipped (dry run)",

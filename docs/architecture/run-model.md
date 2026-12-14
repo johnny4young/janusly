@@ -307,4 +307,5 @@ the parent run's status in one query; the reaper checks
 `COALESCE(heartbeat_at, started_at)` so a live worker is not reclaimed. Run
 cancellation signals workers via `janusly_run_cancel` (with the heartbeat read
 as fallback) so in-flight nodes abort cooperatively and settle as `cancelled`
-without scheduling downstream work.
+without scheduling downstream work. The node keeps any output it returned, and
+`writeSide` says that a write may have reached the outside world.
