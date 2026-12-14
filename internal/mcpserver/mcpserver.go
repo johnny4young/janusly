@@ -285,6 +285,7 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 	}
 	document, input := args.Workflow, args.Input
 	requestedVersionID := strings.TrimSpace(args.WorkflowVersionID)
+	versionRequested := requestedVersionID != ""
 	workflowID := strings.TrimSpace(args.WorkflowID)
 	idempotencyKey := strings.TrimSpace(args.IdempotencyKey)
 	if !validOptionalMCPIdentifier(requestedVersionID) || !validOptionalMCPIdentifier(workflowID) ||
@@ -350,7 +351,7 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 	}).Start(ctx, runstart.Request{
 		OrgID: d.OrgID, CreatedBy: d.UserID, ServicePrincipal: d.UserID, Workflow: wf,
 		RequestedVersionID: requestedVersionID, ByWorkflowID: workflowID != "",
-		Input: startInput, IdempotencyKey: idempotencyKey,
+		VersionRequested: versionRequested, Input: startInput, IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		var rejection *runstart.Rejection

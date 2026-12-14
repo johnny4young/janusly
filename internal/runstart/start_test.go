@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -75,18 +76,17 @@ func TestRequestHashCanonicalAndSensitive(t *testing.T) {
 	}
 
 	variants := map[string]Request{
-		"different workflow":      {OrgID: "org-1", CreatedBy: "alice", Workflow: wfB, Input: baseReq.Input},
-		"different version":       {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, RequestedVersionID: "v2", Input: baseReq.Input},
-		"different input":         {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: map[string]any{"b": 9, "a": map[string]any{"d": 4, "c": 3}}},
-		"different actor":         {OrgID: "org-1", CreatedBy: "bob", Workflow: wfA, Input: baseReq.Input},
-		"service principal":       {OrgID: "org-1", CreatedBy: "alice", ServicePrincipal: "service-token:abc", Workflow: wfA, Input: baseReq.Input},
-		"same id user vs service": {OrgID: "org-1", ServicePrincipal: "alice", Workflow: wfA, Input: baseReq.Input},
-		"service acting for bob":  {OrgID: "org-1", CreatedBy: "bob", ServicePrincipal: "service-token:abc", Workflow: wfA, Input: baseReq.Input},
-		"by workflow id":          {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, ByWorkflowID: true, Input: baseReq.Input},
-		"rerun different source":  {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, Rerun: &engine.RerunSeed{SourceRunID: "run-1"}},
-		"rerun other source":      {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, Rerun: &engine.RerunSeed{SourceRunID: "run-2"}},
-		"draft test step a":       {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, DraftTest: &engine.DraftTest{StepNodeID: "a"}},
-		"draft test step b":       {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, DraftTest: &engine.DraftTest{StepNodeID: "b"}},
+		"different workflow":     {OrgID: "org-1", CreatedBy: "alice", Workflow: wfB, Input: baseReq.Input},
+		"different version":      {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, RequestedVersionID: "v2", Input: baseReq.Input},
+		"different input":        {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: map[string]any{"b": 9, "a": map[string]any{"d": 4, "c": 3}}},
+		"different actor":        {OrgID: "org-1", CreatedBy: "bob", Workflow: wfA, Input: baseReq.Input},
+		"service principal":      {OrgID: "org-1", CreatedBy: "alice", ServicePrincipal: "service-token:abc", Workflow: wfA, Input: baseReq.Input},
+		"service acting for bob": {OrgID: "org-1", CreatedBy: "bob", ServicePrincipal: "service-token:abc", Workflow: wfA, Input: baseReq.Input},
+		"by workflow id":         {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, ByWorkflowID: true, Input: baseReq.Input},
+		"rerun different source": {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, Rerun: &engine.RerunSeed{SourceRunID: "run-1"}},
+		"rerun other source":     {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, Rerun: &engine.RerunSeed{SourceRunID: "run-2"}},
+		"draft test step a":      {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, DraftTest: &engine.DraftTest{StepNodeID: "a"}},
+		"draft test step b":      {OrgID: "org-1", CreatedBy: "alice", Workflow: wfA, Input: baseReq.Input, DraftTest: &engine.DraftTest{StepNodeID: "b"}},
 	}
 	seen := map[string]string{"base": baseHash}
 	for name, req := range variants {
@@ -131,6 +131,45 @@ func TestRequestHashCanonicalAndSensitive(t *testing.T) {
 		} else if h != wantEmptyHash {
 			t.Fatalf("nil input[%d] hash %s != empty hash %s", i, h, wantEmptyHash)
 		}
+	}
+
+	// Current state and token rotation are not part of the caller's request.
+	finished := time.Now()
+	same := map[string][2]Request{
+		"rotated service token": {
+			{CreatedBy: "ci", ServicePrincipal: "service-token:aaaa", Workflow: wfA},
+			{CreatedBy: "ci", ServicePrincipal: "service-token:bbbb", Workflow: wfA},
+		},
+		"rerun after the source moved": {
+			{CreatedBy: "alice", Workflow: wfA, RequestedVersionID: "v1", Rerun: &engine.RerunSeed{SourceRunID: "run-1", NodeID: "a",
+				Nodes: map[string]engine.NodeSeed{"b": {Status: "skipped"}}}},
+			{CreatedBy: "alice", Workflow: wfA, Rerun: &engine.RerunSeed{SourceRunID: "run-1", NodeID: "a",
+				Nodes: map[string]engine.NodeSeed{"b": {Status: "succeeded"}}, PlannedFinishedAt: &finished}},
+		},
+		"draft test pin resolved again": {
+			{CreatedBy: "alice", Workflow: wfA, DraftTest: &engine.DraftTest{StepNodeID: "a", Pins: map[string]engine.DraftData{"b": {Output: 1}}}},
+			{CreatedBy: "alice", Workflow: wfA, DraftTest: &engine.DraftTest{StepNodeID: "a", Pins: map[string]engine.DraftData{"b": {Output: 2}}}},
+		},
+	}
+	for name, pair := range same {
+		first, err := requestHash(pair[0], startActor(pair[0]))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		retry, err := requestHash(pair[1], startActor(pair[1]))
+		if err != nil || first != retry || startActor(pair[0]) != startActor(pair[1]) {
+			t.Fatalf("%s: an identical retry must match: %s vs %s (%v)", name, first, retry, err)
+		}
+	}
+
+	// A version the caller named separates requests even when it is not pinned.
+	namedV1 := Request{CreatedBy: "alice", Workflow: wfA, RequestedVersionID: "v1", ByWorkflowID: true, VersionRequested: true}
+	namedV2 := namedV1
+	namedV2.RequestedVersionID = "v2"
+	hN1, errN1 := requestHash(namedV1, startActor(namedV1))
+	hN2, errN2 := requestHash(namedV2, startActor(namedV2))
+	if errN1 != nil || errN2 != nil || hN1 == hN2 {
+		t.Fatalf("named versions must not share a fingerprint: %s vs %s (%v, %v)", hN1, hN2, errN1, errN2)
 	}
 
 	// Unpinned ByWorkflowID ignores version changes between retries.

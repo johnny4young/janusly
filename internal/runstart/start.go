@@ -77,9 +77,12 @@ type Request struct {
 	// PinVersion runs RequestedVersionID as asked even during a rollout. Only
 	// an explicit saved-version start sets it; the Builder and MCP send the
 	// version they hold and still take the assignment.
-	PinVersion     bool
-	Input          any
-	IdempotencyKey string
+	PinVersion bool
+	// VersionRequested marks a RequestedVersionID the caller named, not one the
+	// transport resolved, so a key reused for another version is refused.
+	VersionRequested bool
+	Input            any
+	IdempotencyKey   string
 	// Rerun seeds a rerun's node rows. It pins the source run's document, so no
 	// rollout may replace it.
 	Rerun *engine.RerunSeed
@@ -255,22 +258,22 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 
 type idempotencyFingerprint struct {
 	Actor             string          `json:"actor"`
-	CreatedBy         string          `json:"createdBy,omitempty"`
-	ServicePrincipal  string          `json:"servicePrincipal,omitempty"`
 	Mode              string          `json:"mode"`
 	ByWorkflowID      bool            `json:"byWorkflowId"`
 	WorkflowID        string          `json:"workflowId"`
 	WorkflowVersionID string          `json:"workflowVersionId,omitempty"`
 	PinVersion        bool            `json:"pinVersion"`
 	Workflow          json.RawMessage `json:"workflow,omitempty"`
-	Rerun             json.RawMessage `json:"rerun,omitempty"`
-	DraftTest         json.RawMessage `json:"draftTest,omitempty"`
+	RerunSourceRunID  string          `json:"rerunSourceRunId,omitempty"`
+	StepNodeID        string          `json:"stepNodeId,omitempty"`
 	Input             json.RawMessage `json:"input"`
 }
 
+// startActor names the caller. ServicePrincipal carries a suffix of the current
+// token, so a service start is named by who it acts for and survives rotation.
 func startActor(request Request) string {
 	if request.ServicePrincipal != "" {
-		return "service:" + request.ServicePrincipal
+		return "service:" + request.CreatedBy
 	}
 	if request.CreatedBy != "" {
 		return "user:" + request.CreatedBy
@@ -283,28 +286,32 @@ func requestHash(request Request, actor string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize input: %w", err)
 	}
-	mode := "start"
-	switch {
-	case request.Rerun != nil:
-		mode = "rerun"
-	case request.DraftTest != nil:
-		mode = "draft_test"
-	}
 	versionID := request.RequestedVersionID
-	if request.ByWorkflowID && !request.PinVersion {
+	if request.ByWorkflowID && !request.PinVersion && !request.VersionRequested {
 		// Unpinned workflowId starts follow the latest version, so retries after
 		// a new save still match regardless of the version resolved at start.
 		versionID = ""
 	}
+	// A rerun's seed and version and a draft test's pins are read from current
+	// rows. Only what the caller sent belongs here; their routes bind the rest
+	// of the body into the key.
+	mode, rerunSource, stepNodeID := "start", "", ""
+	switch {
+	case request.Rerun != nil:
+		mode, rerunSource, stepNodeID = "rerun", request.Rerun.SourceRunID, request.Rerun.NodeID
+		versionID = ""
+	case request.DraftTest != nil:
+		mode, stepNodeID = "draft_test", request.DraftTest.StepNodeID
+	}
 	fp := idempotencyFingerprint{
 		Actor:             actor,
-		CreatedBy:         request.CreatedBy,
-		ServicePrincipal:  request.ServicePrincipal,
 		Mode:              mode,
 		ByWorkflowID:      request.ByWorkflowID,
 		WorkflowID:        request.Workflow.ID,
 		WorkflowVersionID: versionID,
 		PinVersion:        request.PinVersion,
+		RerunSourceRunID:  rerunSource,
+		StepNodeID:        stepNodeID,
 		Input:             canonicalInput,
 	}
 	if !request.ByWorkflowID {
@@ -313,20 +320,6 @@ func requestHash(request Request, actor string) (string, error) {
 			return "", fmt.Errorf("canonicalize workflow: %w", err)
 		}
 		fp.Workflow = canonicalWorkflow
-	}
-	if request.Rerun != nil {
-		canonicalRerun, err := canonicalJSON(request.Rerun)
-		if err != nil {
-			return "", fmt.Errorf("canonicalize rerun: %w", err)
-		}
-		fp.Rerun = canonicalRerun
-	}
-	if request.DraftTest != nil {
-		canonicalDraft, err := canonicalJSON(request.DraftTest)
-		if err != nil {
-			return "", fmt.Errorf("canonicalize draft test: %w", err)
-		}
-		fp.DraftTest = canonicalDraft
 	}
 	raw, err := json.Marshal(fp)
 	if err != nil {

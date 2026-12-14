@@ -1369,6 +1369,22 @@ func TestAgentAuthorsAndStartsWithoutExternalDocs(t *testing.T) {
 			t.Fatalf("start must reject %+v", args)
 		}
 	}
+
+	// A key reused for a newer version the caller named never returns the old run.
+	named := map[string]any{"workflowId": fixed["id"], "workflowVersionId": savedView["versionId"],
+		"input": map[string]any{"name": "ada"}, "idempotencyKey": "retry-named"}
+	if result, _ := callTool(t, session, "runs.start", named); result.IsError {
+		t.Fatalf("start naming the latest version: %s", resultText(result))
+	}
+	fixed["name"] = "Authored again"
+	resaved, resavedView := callTool(t, session, "workflows.save", map[string]any{"workflow": fixed})
+	if resaved.IsError || resavedView["versionId"] == savedView["versionId"] {
+		t.Fatalf("second save must create a version: %+v", resavedView)
+	}
+	named["workflowVersionId"] = resavedView["versionId"]
+	if result, view := callTool(t, session, "runs.start", named); !result.IsError || !strings.Contains(resultText(result), "idempotency_mismatch") {
+		t.Fatalf("a key reused for another named version must be refused: %+v", view)
+	}
 }
 
 func TestAgentReadsAndManagesWorkflowLifecycle(t *testing.T) {
