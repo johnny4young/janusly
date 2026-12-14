@@ -15,6 +15,7 @@ package executors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -31,11 +32,33 @@ import (
 )
 
 const (
-	agentDefaultMaxSteps = domain.AgentDefaultMaxSteps
-	agentMaxSteps        = domain.AgentMaxSteps
-	agentMaxTimeoutMs    = domain.AgentMaxTimeoutMS
-	agentMaxOutputUnits  = 4_096
+	agentDefaultMaxSteps    = domain.AgentDefaultMaxSteps
+	agentMaxSteps           = domain.AgentMaxSteps
+	agentMaxTimeoutMs       = domain.AgentMaxTimeoutMS
+	agentDefaultToolTimeout = 30 * time.Second
+	agentMaxOutputUnits     = 4_096
 )
+
+func agentContextError(err error, writeBudget *agentWriteBudget, writeObserved ...bool) error {
+	writeSide := writeBudget != nil && writeBudget.used.Load()
+	for _, observed := range writeObserved {
+		writeSide = writeSide || observed
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ExecErrorShape{
+			Message:   "Agent execution deadline exceeded",
+			Name:      "NodeTimeoutError",
+			Code:      "NODE_TIMEOUT",
+			WriteSide: writeSide,
+		}
+	}
+	return &ExecErrorShape{
+		Message:   fmt.Sprintf("Agent execution cancelled: %v", err),
+		Name:      "NodeCancelledError",
+		Code:      "NODE_CANCELLED",
+		WriteSide: writeSide,
+	}
+}
 
 // agentWriteBudget is the execution-local lease for model-directed effects.
 // A single agent node gets one lease; every child in a multi_agent crew shares
@@ -214,12 +237,18 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 	completionReason := "maxSteps reached"
 
 	for i := range maxSteps {
+		if err := ctx.Err(); err != nil {
+			return nil, agentContextError(err, writeBudget)
+		}
 		emit(eventPrefix+".step.started", map[string]any{"agent": name, "iteration": i})
 		planningContext := map[string]any{"context": in.Context, "steps": steps, "lastReflection": lastReflection}
 
 		var plan AgentPlan
 		if planner == "ai" && in.AI != nil {
 			plan = planAgentToolWithLLM(ctx, in, agentConfig, planningContext, steps, registry, episodeBlock, writeBudget)
+			if err := ctx.Err(); err != nil {
+				return nil, agentContextError(err, writeBudget)
+			}
 		} else {
 			plan = planAgentTool(agentConfig, planningContext, in.RedactedValues)
 			plan.Mode = "rules"
@@ -262,6 +291,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 		})
 
 		if plan.Done {
+			if err := ctx.Err(); err != nil {
+				return nil, agentContextError(err, writeBudget)
+			}
 			emit(eventPrefix+".completed", map[string]any{
 				"agent": name, "iteration": i, "finalAnswer": plan.FinalAnswer, "steps": steps,
 			})
@@ -367,6 +399,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 			"agent": name, "iteration": i, "tool": plan.Tool, "input": plan.Input,
 		})
 		result := executeAgentTool(ctx, in, plan, agentConfig, registry, httpExec)
+		if err := ctx.Err(); err != nil {
+			return nil, agentContextError(err, writeBudget)
+		}
 		emit(eventPrefix+".tool.completed", map[string]any{
 			"agent": name, "iteration": i, "tool": plan.Tool, "result": result,
 		})
@@ -394,6 +429,9 @@ func runAgentLoop(ctx context.Context, in Input, agentConfig map[string]any, eve
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, agentContextError(err, writeBudget)
+	}
 	emit(eventPrefix+".completed", map[string]any{
 		"agent": name, "reason": completionReason, "steps": steps, "finalResult": lastResult,
 	})
@@ -419,6 +457,14 @@ func executeAgentTool(ctx context.Context, in Input, plan AgentPlan, agentConfig
 		var cancel context.CancelFunc
 		callCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()
+	} else if plan.Tool != "http.request" {
+		// Apply a fallback per-tool bound only when the parent context carries no
+		// execution deadline; engine-dispatched runs already enforce node deadlines.
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			callCtx, cancel = context.WithTimeout(ctx, agentDefaultToolTimeout)
+			defer cancel()
+		}
 	}
 	if plan.Tool == "http.request" {
 		trustedRequest, authorized := trustedAgentHTTPRequest(plan, in.AgentAllowedHTTPRequests)

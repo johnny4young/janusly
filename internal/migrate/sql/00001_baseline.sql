@@ -1091,6 +1091,7 @@ CREATE TABLE public.run_nodes (
     state_json jsonb,
     attempts integer DEFAULT 0,
     started_at timestamp with time zone,
+    heartbeat_at timestamp with time zone,
     finished_at timestamp with time zone,
     error_json jsonb,
     recovery_dead_letter_id text,

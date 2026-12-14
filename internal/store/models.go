@@ -975,6 +975,7 @@ type RunNode struct {
 	StateJson                   json.RawMessage
 	Attempts                    pgtype.Int4
 	StartedAt                   *time.Time
+	HeartbeatAt                 *time.Time
 	FinishedAt                  *time.Time
 	ErrorJson                   json.RawMessage
 	RecoveryDeadLetterID        pgtype.Text

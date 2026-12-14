@@ -1,8 +1,6 @@
-// Run cancellation, implements the contract: the run flips to cancelled,
-// every node still in a cancellable state (pending, queued, waiting) flips
-// with it — running nodes finish naturally and the post-success guard
-// absorbs their downstream scheduling — and one run.cancelled event records
-// the operator's reason.
+// Run cancellation flips the run and pending/queued/waiting nodes to cancelled,
+// signals workers via janusly_run_cancel (plus heartbeat fallback) to abort
+// in-flight nodes as cancelled, and appends one run.cancelled event.
 package engine
 
 import (
@@ -10,10 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -102,14 +103,92 @@ func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any,
 	}); err != nil {
 		return fmt.Errorf("insert run.cancelled: %w", err)
 	}
+	if err := q.NotifyRunCancel(ctx, runID); err != nil {
+		return fmt.Errorf("notify run cancel: %w", err)
+	}
 	if err := q.NotifyRunEvents(ctx, runID); err != nil {
 		return fmt.Errorf("notify run events: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	// Signal same-process workers immediately; peer replicas wake via LISTEN.
+	e.cancelInFlightRun(runID)
 	// A cancelled subworkflow child settles its waiting parent the same
 	// way any terminal child does; the reconciler is the durable backstop.
 	e.DeliverParentNotifications(ctx, runID)
+	return nil
+}
+
+// cancelledNodeFacts keeps what an aborted node already did: its partial output
+// and whether a write may have reached the outside world.
+func (e *Engine) cancelledNodeFacts(claim ClaimedNode) (stateJSON, eventJSON json.RawMessage) {
+	facts := map[string]any{"reason": "run_cancelled"}
+	if abortedAfterWrite(claim.cancelledErr) {
+		facts["writeSide"] = true
+	}
+	state := map[string]any{"cancelled": facts}
+	if _, waiting := claim.cancelledOutput.(executors.Waiting); !waiting && claim.cancelledOutput != nil {
+		state["output"] = claim.cancelledOutput
+	}
+	return safePersist(state, stateJSONMaxBytes), safePersist(facts, e.persistence.MaxBytes())
+}
+
+func (e *Engine) cancelClaim(ctx context.Context, claim ClaimedNode, logger *slog.Logger) {
+	if err := e.persistOutcome(ctx, logger, "cancel", claim, func() error {
+		return e.cancelRunningNode(ctx, claim)
+	}); err != nil {
+		logger.Error("cancel running node failed", "runId", claim.RunID, "nodeId", claim.NodeID, "error", err)
+	}
+}
+
+func (e *Engine) cancelRunningNode(ctx context.Context, claim ClaimedNode) error {
+	_, err := e.cancelRunningNodeCommitted(ctx, claim)
+	return err
+}
+
+func (e *Engine) cancelRunningNodeCommitted(ctx context.Context, claim ClaimedNode) (bool, error) {
+	cancelledAt := e.eventNow()
+	committed, err := e.inCompletionTxCommitted(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
+		events.scope(claim.OrgID)
+		header, err := q.GetRunHeader(ctx, claim.RunID)
+		if err != nil {
+			return fmt.Errorf("read run header: %w", err)
+		}
+		if header.Status != "cancelled" {
+			return errSkipCommit
+		}
+		return e.cancelRunningNodeInTx(ctx, q, events, claim, cancelledAt)
+	})
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		metricNodeCompletions.WithLabelValues("cancelled").Inc()
+	}
+	return committed, nil
+}
+
+func (e *Engine) cancelRunningNodeInTx(
+	ctx context.Context, q *store.Queries, events *runEventBuffer, claim ClaimedNode, cancelledAt time.Time,
+) error {
+	stateJSON, eventJSON := e.cancelledNodeFacts(claim)
+	cancelled, err := q.CancelRunningRunNode(ctx, store.CancelRunningRunNodeParams{
+		RunID:      claim.RunID,
+		NodeID:     claim.NodeID,
+		Attempt:    claim.Attempt,
+		StateJson:  stateJSON,
+		FinishedAt: &cancelledAt,
+	})
+	if err != nil {
+		return fmt.Errorf("cancel running node: %w", err)
+	}
+	if cancelled == 0 {
+		return errSkipCommit
+	}
+	if err := q.DeleteWakeup(ctx, claim.RowID); err != nil {
+		return fmt.Errorf("clear wakeup: %w", err)
+	}
+	events.add(newEventID(), claim.RunID, claim.NodeID, "node.cancelled", eventJSON, cancelledAt)
 	return nil
 }

@@ -38,11 +38,9 @@ func (q *Queries) CancelRun(ctx context.Context, id string) (int64, error) {
 }
 
 const cancelRunNodes = `-- name: CancelRunNodes :execrows
-
-
 UPDATE run_nodes
 SET status = 'cancelled', state_json = $1,
-    finished_at = $2
+    finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3
   AND status IN ('pending', 'queued', 'waiting')
 `
@@ -53,8 +51,9 @@ type CancelRunNodesParams struct {
 	RunID      string
 }
 
-// Running is deliberately excluded: an executing node finishes naturally
-// and the post-success guard absorbs its downstream scheduling.
+// Running nodes are signalled cooperatively via janusly_run_cancel and
+// heartbeat polling so an in-flight executor settles through CancelRunningRunNode
+// (or finishes naturally if it already returned before seeing cancellation).
 func (q *Queries) CancelRunNodes(ctx context.Context, arg CancelRunNodesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, cancelRunNodes, arg.StateJson, arg.FinishedAt, arg.RunID)
 	if err != nil {
@@ -115,6 +114,37 @@ func (q *Queries) CancelRunningReplayCampaign(ctx context.Context, arg CancelRun
 	return i, err
 }
 
+const cancelRunningRunNode = `-- name: CancelRunningRunNode :execrows
+UPDATE run_nodes
+SET status = 'cancelled', state_json = $1,
+    finished_at = $2, heartbeat_at = NULL
+WHERE run_id = $3 AND node_id = $4
+  AND status = 'running'
+  AND ($5::int <= 0 OR COALESCE(attempts, 1) = $5::int)
+`
+
+type CancelRunningRunNodeParams struct {
+	StateJson  json.RawMessage
+	FinishedAt *time.Time
+	RunID      string
+	NodeID     string
+	Attempt    int32
+}
+
+func (q *Queries) CancelRunningRunNode(ctx context.Context, arg CancelRunningRunNodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelRunningRunNode,
+		arg.StateJson,
+		arg.FinishedAt,
+		arg.RunID,
+		arg.NodeID,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimAutoHealingCandidate = `-- name: ClaimAutoHealingCandidate :execrows
 INSERT INTO auto_healing_runs (id, org_id, dead_letter_id, signature, status,
                                loop_attempt_count)
@@ -165,7 +195,7 @@ const completeRunNode = `-- name: CompleteRunNode :execrows
 
 UPDATE run_nodes
 SET status = 'succeeded', state_json = $1,
-    finished_at = $2
+    finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
 `
@@ -495,7 +525,7 @@ func (q *Queries) ExpireStaleAutoHealingClaims(ctx context.Context) (int64, erro
 const failRunNode = `-- name: FailRunNode :execrows
 UPDATE run_nodes
 SET status = 'failed', error_json = $1,
-    finished_at = $2
+    finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
 `
@@ -2403,7 +2433,7 @@ func (q *Queries) ListValidatingAutoHealingRuns(ctx context.Context) ([]ListVali
 }
 
 const markRunNodeWaiting = `-- name: MarkRunNodeWaiting :execrows
-UPDATE run_nodes SET status = 'waiting', state_json = $1
+UPDATE run_nodes SET status = 'waiting', state_json = $1, heartbeat_at = NULL
 WHERE run_id = $2 AND node_id = $3
   AND status = 'running'
 `
@@ -2484,6 +2514,7 @@ const redriveFailedRunNode = `-- name: RedriveFailedRunNode :one
 
 UPDATE run_nodes
 SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(),
+    heartbeat_at = NULL,
     queue_publication_repair_after = clock_timestamp(),
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = $1 AND node_id = $2
@@ -2516,6 +2547,7 @@ SET status = 'queued', attempts = $1,
     -- eligible work yet. Persist the due clock as the queue clock so wait
     -- latency remains correct even after the wake-up sweeper removes its row.
     enqueued_at = COALESCE($2, clock_timestamp()),
+    heartbeat_at = NULL,
     queue_publication_repair_after = $2,
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = $3 AND node_id = $4
@@ -2725,7 +2757,7 @@ func (q *Queries) SetExternalRuntimeEventProjectionState(ctx context.Context, ar
 
 const setRunSemanticOutcome = `-- name: SetRunSemanticOutcome :exec
 UPDATE runs SET
-  status = CASE WHEN $2::boolean THEN 'waiting' ELSE status END,
+  status = CASE WHEN $2::boolean AND status <> 'cancelled' THEN 'waiting' ELSE status END,
   outcome_status = $3,
   semantic_violation_count = $4
 WHERE id = $1
@@ -2738,6 +2770,7 @@ type SetRunSemanticOutcomeParams struct {
 	ViolationCount int32
 }
 
+// A node that finishes after its run was cancelled must not reopen the run.
 func (q *Queries) SetRunSemanticOutcome(ctx context.Context, arg SetRunSemanticOutcomeParams) error {
 	_, err := q.db.Exec(ctx, setRunSemanticOutcome,
 		arg.ID,

@@ -38,9 +38,14 @@ import (
 // failure, anything else commits as success.
 type ExecuteFunc func(ctx context.Context, claim ClaimedNode, node domain.Node, wf *domain.Workflow, runInput map[string]any) (any, error)
 
-// wakeChannel is the LISTEN/NOTIFY channel shared with run start and node
-// completion; the payload (a run id) is a hint only — claims are global.
-const wakeChannel = "janusly_wake"
+const (
+	// wakeChannel is the LISTEN/NOTIFY channel shared with run start and node
+	// completion; the payload (a run id) is a hint only — claims are global.
+	wakeChannel = "janusly_wake"
+	// cancelChannel delivers run IDs on cancellation commit so workers across
+	// replicas cancel in-flight node contexts without waiting for a heartbeat tick.
+	cancelChannel = "janusly_run_cancel"
+)
 
 const (
 	// idlePollBackoffSteps/Max bound how far an idle worker backs off.
@@ -236,6 +241,11 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 // budget (persistOutcome); a permanent one leaves the row in `running` for
 // the stalled-node reaper — logged loudly, never swallowed silently.
 func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute ExecuteFunc, logger *slog.Logger) {
+	execBaseCtx, cancelExec := context.WithCancelCause(ctx)
+	defer cancelExec(nil)
+	unregister := e.registerInFlight(claim.RunID, cancelExec)
+	defer unregister()
+
 	q := store.New(e.pool)
 	run, err := q.GetRunExecution(ctx, claim.RunID)
 	if err != nil {
@@ -243,6 +253,10 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 		return
 	}
 	claim.OrgID = run.OrgID
+	if run.Status == "cancelled" {
+		e.cancelClaim(ctx, claim, logger)
+		return
+	}
 	wf, runInput, err := workflowFromRunInput(run.InputJson)
 	if err != nil {
 		e.failClaim(ctx, claim, err, logger)
@@ -263,13 +277,45 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 		return
 	}
 
+	if errors.Is(context.Cause(execBaseCtx), errRunCancelled) {
+		e.cancelClaim(ctx, claim, logger)
+		return
+	}
+
 	// A pinned or mocked step completes with its stand-in and never reaches an executor.
 	output, standIn := draftTestOutput(run.ReplayMode.String, run.InputJson, node.ID, node.Type)
 	var execErr error
+	var cause error
+	deadline := e.nodeDeadline(node.Type)
 	if !standIn {
-		executionStart := time.Now()
-		output, execErr = runExecutor(ctx, claim, *node, wf, runInput, execute)
-		metricNodeExecution.WithLabelValues(node.Type).Observe(time.Since(executionStart).Seconds())
+		func() {
+			execCtx, cancelTimeout := context.WithTimeoutCause(execBaseCtx, deadline, errNodeExecutionDeadline)
+			defer cancelTimeout()
+			stopHeartbeat := e.startNodeHeartbeat(ctx, execCtx, claim, cancelExec, logger)
+			defer stopHeartbeat()
+			executionStart := time.Now()
+			output, execErr = runExecutor(execCtx, claim, *node, wf, runInput, execute)
+			metricNodeExecution.WithLabelValues(node.Type).Observe(time.Since(executionStart).Seconds())
+			// Snapshot the cause and disarm the deadline timer before stopHeartbeat
+			// waits on any in-flight DB tick.
+			cause = context.Cause(execCtx)
+			cancelTimeout()
+		}()
+	}
+	if errors.Is(cause, errClaimLost) {
+		logger.Warn("node claim lost while executing; skipping outcome persistence",
+			"runId", claim.RunID, "nodeId", claim.NodeID, "attempt", claim.Attempt)
+		return
+	}
+	// AI and tool nodes turn an aborted call into a normal-looking output, so a
+	// nil error does not mean the node finished its work.
+	if errors.Is(cause, errRunCancelled) {
+		claim.cancelledOutput, claim.cancelledErr = output, execErr
+		e.cancelClaim(ctx, claim, logger)
+		return
+	}
+	if errors.Is(cause, errNodeExecutionDeadline) && execErr != nil {
+		execErr = nodeExecutionDeadlineError(deadline, execErr)
 	}
 	if execErr != nil {
 		if err := e.persistOutcome(ctx, logger, "retry", claim, func() error {
@@ -391,7 +437,13 @@ func (e *Engine) listenOnce(ctx context.Context, wake func(int)) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 
 	if _, err := conn.Exec(ctx, "listen "+wakeChannel); err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return fmt.Errorf("listen %s: %w", wakeChannel, err)
+	}
+	if _, err := conn.Exec(ctx, "listen "+cancelChannel); err != nil {
+		return fmt.Errorf("listen %s: %w", cancelChannel, err)
+	}
+	if e.onCancelListenReady != nil {
+		e.onCancelListenReady()
 	}
 	for {
 		notification, err := conn.WaitForNotification(ctx)
@@ -401,7 +453,12 @@ func (e *Engine) listenOnce(ctx context.Context, wake func(int)) error {
 			}
 			return fmt.Errorf("wait for notification: %w", err)
 		}
-		wake(wakeCountFromPayload(notification.Payload))
+		switch notification.Channel {
+		case cancelChannel:
+			e.cancelInFlightRun(notification.Payload)
+		default:
+			wake(wakeCountFromPayload(notification.Payload))
+		}
 	}
 }
 

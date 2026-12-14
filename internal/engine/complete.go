@@ -42,6 +42,9 @@ type ClaimedNode struct {
 	// preloaded" — callers fall back to reading, so hand-built claims
 	// (drills, tests) keep working unchanged.
 	snapshot *claimSnapshot
+	// What the executor returned after its run was cancelled.
+	cancelledOutput any
+	cancelledErr    error
 }
 
 type claimSnapshot struct {

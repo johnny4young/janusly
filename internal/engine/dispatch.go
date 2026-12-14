@@ -35,6 +35,8 @@ import (
 	"github.com/johnny4young/janusly/internal/writegate"
 )
 
+const executorEventTimeout = 5 * time.Second
+
 // Dispatcher resolves and executes one claimed node at a time.
 type Dispatcher struct {
 	engine     *Engine
@@ -391,11 +393,14 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 				RedactedValues: redactedValues,
 			})
 			eventID := newEventID()
-			if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
+			// A tool call that ended because of a cancel or deadline stays on record.
+			eventCtx, cancelEvent := context.WithTimeout(context.WithoutCancel(ctx), executorEventTimeout)
+			defer cancelEvent()
+			if err := q.InsertRunEventAt(eventCtx, store.InsertRunEventAtParams{
 				ID: eventID, RunID: claim.RunID, OrgID: claim.OrgID,
 				NodeID: pgtype.Text{String: claim.NodeID, Valid: true},
 				Type:   eventType, Payload: raw, CreatedAt: &eventAt, Actor: stepActor,
-			}); err != nil && ctx.Err() == nil {
+			}); err != nil {
 				// Mirrors claimBatch: an executor timeline that silently
 				// stops recording is worse than a warning per lost event.
 				slog.Warn("executor event not recorded", "runId", claim.RunID, "nodeId", claim.NodeID, "type", eventType, "error", err)

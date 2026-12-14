@@ -161,14 +161,14 @@ ORDER BY run_id, metadata->>'nodeId';
 -- name: CompleteRunNode :execrows
 UPDATE run_nodes
 SET status = 'succeeded', state_json = sqlc.arg(state_json),
-    finished_at = sqlc.arg(finished_at)
+    finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'running';
 
 -- name: FailRunNode :execrows
 UPDATE run_nodes
 SET status = 'failed', error_json = sqlc.arg(error_json),
-    finished_at = sqlc.arg(finished_at)
+    finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'running';
 
@@ -196,6 +196,7 @@ SET status = 'queued', attempts = sqlc.arg(attempt),
     -- eligible work yet. Persist the due clock as the queue clock so wait
     -- latency remains correct even after the wake-up sweeper removes its row.
     enqueued_at = COALESCE(sqlc.arg(wake_at), clock_timestamp()),
+    heartbeat_at = NULL,
     queue_publication_repair_after = sqlc.arg(wake_at),
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
@@ -222,16 +223,23 @@ UPDATE runs SET status = 'cancelled',
 WHERE id = $1
   AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out');
 
--- Running is deliberately excluded: an executing node finishes naturally
-
--- and the post-success guard absorbs its downstream scheduling.
-
+-- Running nodes are signalled cooperatively via janusly_run_cancel and
+-- heartbeat polling so an in-flight executor settles through CancelRunningRunNode
+-- (or finishes naturally if it already returned before seeing cancellation).
 -- name: CancelRunNodes :execrows
 UPDATE run_nodes
 SET status = 'cancelled', state_json = sqlc.arg(state_json),
-    finished_at = sqlc.arg(finished_at)
+    finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id)
   AND status IN ('pending', 'queued', 'waiting');
+
+-- name: CancelRunningRunNode :execrows
+UPDATE run_nodes
+SET status = 'cancelled', state_json = sqlc.arg(state_json),
+    finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
+WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
+  AND status = 'running'
+  AND (sqlc.arg(attempt)::int <= 0 OR COALESCE(attempts, 1) = sqlc.arg(attempt)::int);
 
 -- name: MarkRunTerminalFromRunning :execrows
 UPDATE runs SET status = sqlc.arg(status), output_json = sqlc.arg(output_json),
@@ -243,7 +251,7 @@ UPDATE runs SET status = sqlc.arg(status), output_json = sqlc.arg(output_json),
 WHERE id = sqlc.arg(id) AND status = 'running';
 
 -- name: MarkRunNodeWaiting :execrows
-UPDATE run_nodes SET status = 'waiting', state_json = sqlc.arg(state_json)
+UPDATE run_nodes SET status = 'waiting', state_json = sqlc.arg(state_json), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'running';
 
@@ -400,6 +408,7 @@ LIMIT sqlc.arg(page_limit);
 -- name: RedriveFailedRunNode :one
 UPDATE run_nodes
 SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(),
+    heartbeat_at = NULL,
     queue_publication_repair_after = clock_timestamp(),
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
@@ -612,8 +621,9 @@ SELECT count(*) AS total,
 FROM recovery_cases WHERE org_id = $1 AND run_id = $2;
 
 -- name: SetRunSemanticOutcome :exec
+-- A node that finishes after its run was cancelled must not reopen the run.
 UPDATE runs SET
-  status = CASE WHEN sqlc.arg(quarantine)::boolean THEN 'waiting' ELSE status END,
+  status = CASE WHEN sqlc.arg(quarantine)::boolean AND status <> 'cancelled' THEN 'waiting' ELSE status END,
   outcome_status = sqlc.arg(outcome_status),
   semantic_violation_count = sqlc.arg(violation_count)
 WHERE id = $1;

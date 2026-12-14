@@ -22,12 +22,14 @@ import (
 )
 
 type stalledCandidate struct {
-	RowID     string
-	RunID     string
-	NodeID    string
-	Attempt   int32
-	StartedAt *time.Time
-	OrgID     string
+	RowID       string
+	RunID       string
+	NodeID      string
+	Attempt     int32
+	StartedAt   *time.Time
+	HeartbeatAt *time.Time
+	OrgID       string
+	RunStatus   string
 }
 
 type stalledReapResult struct {
@@ -58,7 +60,8 @@ func (e *Engine) ReapStalledNodes(ctx context.Context, threshold time.Duration, 
 	for _, row := range rows {
 		candidate := stalledCandidate{
 			RowID: row.ID, RunID: row.RunID, NodeID: row.NodeID, OrgID: row.OrgID,
-			Attempt: row.Attempt, StartedAt: row.StartedAt,
+			Attempt: row.Attempt, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
+			RunStatus: row.RunStatus,
 		}
 		if e.reapStalledCandidate(ctx, candidate, threshold, fields, logger) {
 			reaped++
@@ -82,7 +85,8 @@ func (e *Engine) reapScopedStalledNodes(ctx context.Context, orgID, runID string
 	for _, row := range rows {
 		candidate := stalledCandidate{
 			RowID: row.ID, RunID: row.RunID, NodeID: row.NodeID, OrgID: row.OrgID,
-			Attempt: row.Attempt, StartedAt: row.StartedAt,
+			Attempt: row.Attempt, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
+			RunStatus: row.RunStatus,
 		}
 		if e.reapStalledCandidate(ctx, candidate, threshold, fields, logger) {
 			result.Reaped++
@@ -92,10 +96,29 @@ func (e *Engine) reapScopedStalledNodes(ctx context.Context, orgID, runID string
 }
 
 func (e *Engine) reapStalledCandidate(ctx context.Context, row stalledCandidate, threshold time.Duration, fields map[string]any, logger *slog.Logger) bool {
-	minutes := int64(threshold.Round(time.Minute) / time.Minute)
 	claim := ClaimedNode{RowID: row.RowID, RunID: row.RunID, NodeID: row.NodeID, Attempt: row.Attempt, OrgID: row.OrgID}
+	if row.RunStatus == "cancelled" {
+		committed, err := e.cancelRunningNodeCommitted(ctx, claim)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("stalled-node cancel failed", "runId", row.RunID, "nodeId", row.NodeID, "error", err)
+			}
+			return false
+		}
+		if !committed {
+			return false
+		}
+		metricReapedNodes.Inc()
+		logger.Warn("stalled node on cancelled run settled as cancelled",
+			"runId", row.RunID, "nodeId", row.NodeID, "attempt", row.Attempt)
+		e.DeliverParentNotifications(ctx, row.RunID)
+		return true
+	}
+	minutes := int64(threshold.Round(time.Minute) / time.Minute)
 	since := "unknown"
-	if row.StartedAt != nil {
+	if row.HeartbeatAt != nil {
+		since = row.HeartbeatAt.UTC().Format(time.RFC3339Nano)
+	} else if row.StartedAt != nil {
 		since = row.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
 	err := e.failNodeWithEventFields(ctx, claim, &ExecError{

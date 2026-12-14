@@ -11,6 +11,7 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -102,6 +103,17 @@ func runMultiAgent(ctx context.Context, in Input, registry *tools.Registry, http
 			})
 		}
 		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			childWriteSide := false
+			for _, outcome := range outcomes {
+				var shape *ExecErrorShape
+				if errors.As(outcome.err, &shape) && shape.WriteSide {
+					childWriteSide = true
+					break
+				}
+			}
+			return nil, agentContextError(err, writeBudget, childWriteSide)
+		}
 		for index, outcome := range outcomes {
 			name, _ := configs[index]["name"].(string)
 			if outcome.err == nil {
@@ -123,6 +135,9 @@ func runMultiAgent(ctx context.Context, in Input, registry *tools.Registry, http
 		}
 	} else {
 		for index, raw := range agentsRaw {
+			if err := ctx.Err(); err != nil {
+				return nil, agentContextError(err, writeBudget)
+			}
 			// Sequential: the goal template binds NOW, with the completed
 			// agents so far — the deferred previousAgents root resolves at
 			// this exact lifecycle point.
@@ -133,6 +148,11 @@ func runMultiAgent(ctx context.Context, in Input, registry *tools.Registry, http
 			name, _ := config["name"].(string)
 			value, err := runOne(index, config, sharedContext)
 			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					var shape *ExecErrorShape
+					childWriteSide := errors.As(err, &shape) && shape.WriteSide
+					return nil, agentContextError(ctxErr, writeBudget, childWriteSide)
+				}
 				failed := map[string]any{
 					"index": index, "name": name, "status": "failed",
 					"error": map[string]any{"message": err.Error()},

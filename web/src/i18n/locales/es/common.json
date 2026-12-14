@@ -3966,6 +3966,7 @@
   "runEvents.node.queued": "Paso {{nodeId}} encolado",
   "runEvents.node.waiting": "Paso {{nodeId}} en espera",
   "runEvents.node.skipped": "Paso {{nodeId}} omitido",
+  "runEvents.node.cancelled": "Paso {{nodeId}} cancelado",
   "runEvents.node.dry_run.skipped": "Paso {{nodeId}} omitido (simulación)",
   "runEvents.tool.dry_run.skipped": "Llamada a herramienta omitida (simulación)",
   "runEvents.loop.dry_run.skipped": "Escrituras del ciclo omitidas (simulación)",
