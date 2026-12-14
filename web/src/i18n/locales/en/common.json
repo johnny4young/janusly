@@ -4084,6 +4084,8 @@
   "activity.reports.cost.runPurged": "This run is no longer retained.",
   "activity.reports.cost.wholeRun": "Whole run",
   "operations.cost.openSteps": "See most expensive steps",
+  "operations.cost.longContextTier": ">{{threshold}} prompt: {{rates}} per 1M",
+  "operations.cost.longContextTierTitle": "≤{{threshold}}: {{base}} · >{{threshold}}: {{rates}} per 1M",
   "operations.cost.empty.title": "No AI usage in the last {{days}} days",
   "operations.cost.empty.body": "Only AI calls are priced. Run a flow with an AI step to see tokens and estimated cost.",
   "operations.cost.unavailable": "Couldn't load usage totals.",

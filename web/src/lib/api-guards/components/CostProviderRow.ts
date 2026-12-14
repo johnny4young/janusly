@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isBoolean, isFiniteNumber, isShape, isString } from "../../guards"
+import { isBoolean, isFiniteNumber, isInteger, isShape, isString, shape } from "../../guards"
 
 export function isCostProviderRow(value: unknown): value is Api.CostProviderRow {
   return isShape(value, {
@@ -15,5 +15,13 @@ export function isCostProviderRow(value: unknown): value is Api.CostProviderRow 
     provider: isString,
     tokens: isFiniteNumber,
     usd: isFiniteNumber,
+  }, {
+    longContext: shape({
+      inputUsdPer1M: isFiniteNumber,
+      longInputUsdPer1M: isFiniteNumber,
+      longOutputUsdPer1M: isFiniteNumber,
+      outputUsdPer1M: isFiniteNumber,
+      thresholdTokens: isInteger,
+    }),
   })
 }
