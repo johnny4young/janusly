@@ -22,6 +22,7 @@ import type { WorkflowDefinition } from '../types'
 import { RollbackConfirmDialog } from './RollbackConfirmDialog'
 import { WorkflowDiffView } from './WorkflowDiffView'
 import { EmptyState } from './EmptyState'
+import { describeStopReasonAiError } from '../lib/ai-error'
 import { getResolvedLocale, useT } from '../i18n'
 import { t as runtimeT } from '../i18n/runtime'
 import { sessionCan } from '../identity-context'
@@ -435,7 +436,7 @@ function ScopedVersionHistory({ scope }: { scope: string }) {
       {improvement.kind === 'fallback' && (
         <div className="we-suggest-fallback" role="status" aria-live="polite">
           <span className="we-suggest-fallback__title">{t('versionHistory.aiUnavailable')}</span>
-          <span className="we-suggest-fallback__detail">{improvement.aiError}</span>
+          <span className="we-suggest-fallback__detail">{describeStopReasonAiError(t, improvement.aiError) ?? improvement.aiError}</span>
           <Button size="icon" variant="ghost"
             className="we-suggest-fallback__close"
             onClick={onResetImprovement}

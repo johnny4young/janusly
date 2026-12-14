@@ -639,6 +639,9 @@ Select exactly one tool whose exact name appears in availableTools, or return do
 	if result == nil {
 		return rulesFallback("LLM planner returned an empty result")
 	}
+	if truncErr := result.TruncatedError(agentMaxOutputUnits); truncErr != nil {
+		return rulesFallback(truncErr.Error())
+	}
 	if len(result.Text) > modelRawOutputMaxBytes {
 		return rulesFallback("LLM planner response exceeded the hard provider output limit")
 	}

@@ -228,6 +228,9 @@ func Generate(ctx context.Context, client ai.Client, input GenerateInput) (Resul
 			Provider: generated.Provider, Model: generated.Model, Usage: generated.Usage,
 			LatencyMs: generated.LatencyMs, CostUsd: generated.CostUsd,
 		})
+		if truncErr := generated.TruncatedError(MaxDiagnosisOutputUnits); truncErr != nil {
+			return "", truncErr
+		}
 		if len(generated.Text) > MaxDiagnosisOutputBytes {
 			return "", &ai.AIError{Class: "invalid_output", Message: "diagnosis output exceeded the bounded JSON envelope"}
 		}

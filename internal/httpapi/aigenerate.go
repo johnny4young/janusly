@@ -443,11 +443,23 @@ func (s *V1Server) generateFreeJsonWithSystemData(ctx context.Context, client ai
 		if aiErr == nil || (!aiErr.BeforeEgress && aiErr.Class != "budget_blocked") {
 			meta.modelCalls++
 		}
-		if result != nil && len(result.Text) > authoringMaxOutputBytes {
-			meta.failureStage = "output_limit"
-			return nil, &ai.AIError{Class: "invalid_output", Message: "model output exceeded the bounded workflow envelope"}
+		if aiErr != nil {
+			if aiErr.Class == "truncated" {
+				meta.failureStage = "output_limit"
+			}
+			return nil, aiErr
 		}
-		return result, aiErr
+		if result != nil {
+			if truncErr := result.TruncatedError(authoringMaxOutputUnits); truncErr != nil {
+				meta.failureStage = "output_limit"
+				return nil, truncErr
+			}
+			if len(result.Text) > authoringMaxOutputBytes {
+				meta.failureStage = "output_limit"
+				return nil, &ai.AIError{Class: "invalid_output", Message: "model output exceeded the bounded workflow envelope"}
+			}
+		}
+		return result, nil
 	}
 	generate := func(currentPrompt string) (string, *ai.AIError) {
 		result, aiErr := generateResult(currentPrompt)
@@ -833,13 +845,14 @@ func (s *V1Server) selectBestOfN(prompt string, n int, meta *generationMeta,
 			if !aiErr.BeforeEgress {
 				meta.candidateCount++
 			}
-			// A transport/provider failure is not an independent low-quality
-			// candidate. Preserve samples already obtained, but never multiply an
-			// auth, overload, network, provider-rate, or local-governance failure
-			// into blind Best-of-N calls.
+			// Stop sampling immediately on provider, refusal, truncation, or
+			// governance failures; preserve any valid samples already obtained.
 			if len(parsed) == 0 {
 				return nil, 0, aiErr
 			}
+			// Returning an earlier valid candidate succeeds; clear any failure
+			// stage stamped by the aborted sample.
+			meta.failureStage = ""
 			break
 		}
 		meta.candidateCount++
