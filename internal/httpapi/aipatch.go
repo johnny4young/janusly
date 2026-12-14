@@ -159,10 +159,13 @@ func (s *V1Server) patchWorkflowCore(r *http.Request, rc v1Request) opResult {
 		Context: ai.CallContext{OrgID: rc.orgID, UserID: rc.userID},
 	})
 	if aiErr != nil {
-		return fallback(aiErr.Error(), "", "")
+		return fallback(aiErr.Error(), aiErr.Model, aiErr.Provider)
 	}
 	if result == nil {
 		return fallback("provider returned an empty result", "", "")
+	}
+	if truncErr := result.TruncatedError(patchMaxOutputUnits); truncErr != nil {
+		return fallback(truncErr.Error(), result.Model, result.Provider)
 	}
 	if len(result.Text) > patchOutputMaxBytes {
 		return fallback("model output exceeded the bounded patch envelope", result.Model, result.Provider)

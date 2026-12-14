@@ -11,9 +11,11 @@ import (
 )
 
 type captureAIClient struct {
-	input ai.GenerateTextInput
-	reply string
-	calls int
+	input        ai.GenerateTextInput
+	reply        string
+	truncated    bool
+	appliedLimit int
+	calls        int
 }
 
 func (c *captureAIClient) Configured() bool { return true }
@@ -21,8 +23,14 @@ func (c *captureAIClient) Configured() bool { return true }
 func (c *captureAIClient) GenerateText(_ context.Context, input ai.GenerateTextInput) (*ai.GenerateTextResult, *ai.AIError) {
 	c.calls++
 	c.input = input
+	finishReason := "end_turn"
+	if c.truncated {
+		finishReason = "max_tokens"
+	}
 	return &ai.GenerateTextResult{
-		Text: inputOrDefault(c.reply, "ok"), Provider: "capture", Model: "capture-model",
+		Text: inputOrDefault(c.reply, "ok"), FinishReason: finishReason,
+		Truncated: c.truncated, AppliedMaxOutputUnits: c.appliedLimit,
+		Provider: "capture", Model: "capture-model",
 	}, nil
 }
 
@@ -520,6 +528,41 @@ func TestAgentPlannerScrubsBoundsAndStrictlyDecodesProviderPlan(t *testing.T) {
 	}, map[string]any{"goal": "inspect"}, map[string]any{}, nil, NewToolRegistry(), "", &agentWriteBudget{})
 	if plan.Mode != "fallback" || !strings.Contains(plan.AiError, "malformed plan shape") {
 		t.Fatalf("planner accepted an open-ended envelope: %+v", plan)
+	}
+
+	client.reply = `{"done":true,"finalAnswer":"cut`
+	client.truncated = true
+	client.appliedLimit = 512
+	plan = planAgentToolWithLLM(context.Background(), Input{
+		AI: &AIDeps{Client: client},
+	}, map[string]any{"goal": "inspect"}, map[string]any{}, nil, NewToolRegistry(), "", &agentWriteBudget{})
+	if plan.Mode != "fallback" || !strings.HasPrefix(plan.AiError, "truncated: ") || !strings.Contains(plan.AiError, "512") {
+		t.Fatalf("planner must classify truncated json: %+v", plan)
+	}
+
+	output, err := executeAiNode(context.Background(), Input{
+		Config: map[string]any{"prompt": "return json", "responseFormat": "json"},
+		AI:     &AIDeps{Client: client},
+	})
+	if err != nil || output.(map[string]any)["mode"] != "fallback" ||
+		!strings.HasPrefix(output.(map[string]any)["aiError"].(string), "truncated: ") {
+		t.Fatalf("json ai node must classify truncated output: output=%+v err=%v", output, err)
+	}
+	if cut := output.(map[string]any); cut["usage"] == nil || cut["model"] != "capture-model" {
+		t.Fatalf("a charged call must keep its usage in the fallback: %+v", cut)
+	}
+	billed := (&aiFallback{}).billed("m", "anthropic", ai.Usage{OutputTokens: 4096, TotalTokens: 4100}, new(0.02), 7)
+	if billed["costUsd"] != 0.02 || billed["latencyMs"] != int64(7) || billed["usage"].(map[string]any)["outputTokens"] != 4096 {
+		t.Fatalf("billed metadata: %+v", billed)
+	}
+
+	client.reply = "partial answer"
+	output, err = executeAiNode(context.Background(), Input{
+		Config: map[string]any{"prompt": "summarize"},
+		AI:     &AIDeps{Client: client},
+	})
+	if err != nil || output.(map[string]any)["mode"] != "ai" || output.(map[string]any)["responseTruncated"] != true {
+		t.Fatalf("free-form ai node must surface responseTruncated: output=%+v err=%v", output, err)
 	}
 }
 
