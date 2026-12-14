@@ -13,10 +13,6 @@ import (
 // Messages contain only catalog keys/ranges, never operator-supplied values.
 func ValidateHTTPEnvironment(getenv func(string) string) []string {
 	var problems []string
-	lookupEnv := func(k string) (string, bool) {
-		v := getenv(k)
-		return v, v != ""
-	}
 	for i := range Definitions {
 		def := &Definitions[i]
 		if def.Category != "http" {
@@ -27,7 +23,7 @@ func ValidateHTTPEnvironment(getenv func(string) string) []string {
 			if strings.TrimSpace(raw) == "" {
 				continue
 			}
-			if _, ok := parseEnv(def, raw, lookupEnv); !ok {
+			if _, ok := parseEnv(def, raw); !ok {
 				problems = append(problems, fmt.Sprintf("%s must be an integer in [%s, %s]", key, trimFloat(*def.Min), trimFloat(*def.Max)))
 			}
 		}

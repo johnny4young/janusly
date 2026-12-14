@@ -242,20 +242,3 @@ func TestPriceOverrideEnvKeyEdgeCases(t *testing.T) {
 		}
 	}
 }
-
-func TestGetModelPriceWithEnvUsesInjectedLookup(t *testing.T) {
-	t.Setenv("JANUSLY_LLM_PRICE_CLAUDE_CUSTOM_9_9", "1,2,3,4")
-	if got := GetModelPriceWithEnv("claude-custom-9-9", func(string) string { return "" }); got != nil {
-		t.Fatalf("empty lookup must ignore process env, got %+v", got)
-	}
-	lookup := func(key string) string {
-		if key == "JANUSLY_LLM_PRICE_CLAUDE_INJECTED_1_0" {
-			return "3,15,3.75,0.3"
-		}
-		return ""
-	}
-	got := GetModelPriceWithEnv("claude-injected-1-0", lookup)
-	if got == nil || got.InputUsdPer1M != 3 || got.OutputUsdPer1M != 15 || got.CacheWrite5mUsdPer1M != 3.75 || got.CacheReadUsdPer1M != 0.3 {
-		t.Fatalf("injected lookup price = %+v", got)
-	}
-}

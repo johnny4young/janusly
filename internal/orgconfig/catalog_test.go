@@ -33,10 +33,7 @@ func TestNormalizeCatalogValues(t *testing.T) {
 		{name: "HTTP body maximum", key: "http.maxResponseBytes", input: float64(httpcontract.MaxResponseBytes + 1), wantErr: "must be <= 67108864"},
 		{name: "HTTP redirect maximum", key: "http.maxRedirects", input: float64(httpcontract.MaxRedirects + 1), wantErr: "must be <= 20"},
 		{name: "AI model", key: "ai.anthropic.model", input: " claude-sonnet-5 ", want: "claude-sonnet-5"},
-		{name: "AI model sonnet 5.5", key: "ai.anthropic.model", input: "claude-sonnet-5-5", want: "claude-sonnet-5-5"},
-		{name: "AI model fable 5.2", key: "ai.anthropic.model", input: "claude-fable-5-2", want: "claude-fable-5-2"},
-		{name: "AI model mythos 5.2", key: "ai.anthropic.model", input: "claude-mythos-5-2", want: "claude-mythos-5-2"},
-		{name: "AI model unpriced", key: "ai.anthropic.model", input: "claude-unknown-9-9", wantErr: "JANUSLY_LLM_PRICE_CLAUDE_UNKNOWN_9_9"},
+		{name: "AI model without a price keeps resolving", key: "ai.anthropic.model", input: "claude-unknown-9-9", want: "claude-unknown-9-9"},
 		{name: "AI model uppercase", key: "ai.anthropic.model", input: "CLAUDE-SONNET-5", wantErr: "lowercase Anthropic model id"},
 		{name: "AI model oversize", key: "ai.anthropic.model", input: strings.Repeat("a", 129), wantErr: "at most 128 bytes"},
 		{name: "floor before minimum", key: "ai.maxRetries", input: -0.1, wantErr: "must be >= 0"},
@@ -107,27 +104,5 @@ func TestToolApprovalPolicyParsesToolNamesOnly(t *testing.T) {
 	}
 	if _, err := Normalize(Get(ToolApprovalPolicyKey), "not a tool"); err == nil {
 		t.Error("the catalog accepted a malformed policy")
-	}
-}
-
-func TestAnthropicModelAcceptsCompletePriceOverrideOnly(t *testing.T) {
-	def := Get("ai.anthropic.model")
-	if def == nil {
-		t.Fatal("missing ai.anthropic.model definition")
-	}
-	const model = "claude-custom-preview-1"
-	const envKey = "JANUSLY_LLM_PRICE_CLAUDE_CUSTOM_PREVIEW_1"
-
-	if _, err := Normalize(def, model); err == nil || !strings.Contains(err.Error(), envKey) {
-		t.Fatalf("unpriced custom model error = %v, want containing %s", err, envKey)
-	}
-	t.Setenv(envKey, "2,10")
-	if _, err := Normalize(def, model); err == nil || !strings.Contains(err.Error(), envKey) {
-		t.Fatalf("incomplete 2-rate override must still reject: %v", err)
-	}
-	t.Setenv(envKey, "2,10,2.5,0.1")
-	got, err := Normalize(def, " "+model+" ")
-	if err != nil || got != model {
-		t.Fatalf("complete 4-rate override = (%v, %v), want (%q, nil)", got, err, model)
 	}
 }

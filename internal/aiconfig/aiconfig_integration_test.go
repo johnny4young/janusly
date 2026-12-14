@@ -62,11 +62,11 @@ func TestResolveTenantAIConfig(t *testing.T) {
 			t.Fatalf("seed %s: %v", key, err)
 		}
 	}
-	seed("ai.anthropic.model", `"claude-sonnet-5-5"`, "string")
+	seed("ai.anthropic.model", `"claude-haiku-4-5-custom"`, "string")
 	seed("ai.promptMaxChars", "120", "number")
 	seed("ai.rateLimitPerMin", "7", "number")
 	_, settings = Resolve(ctx, pool, org)
-	if settings.Model != "claude-sonnet-5-5" || settings.PromptMaxChars != 120 || settings.RateLimitPerMin != 7 {
+	if settings.Model != "claude-haiku-4-5-custom" || settings.PromptMaxChars != 120 || settings.RateLimitPerMin != 7 {
 		t.Fatalf("org overrides must win: %+v", settings)
 	}
 

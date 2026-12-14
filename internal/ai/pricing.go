@@ -112,15 +112,6 @@ func PriceOverrideEnvKey(model string) string {
 // GetModelPrice resolves the price for a model id: the env override wins,
 // the static table follows, unknown models return nil.
 func GetModelPrice(model string) *ModelPrice {
-	return GetModelPriceWithEnv(model, os.Getenv)
-}
-
-// GetModelPriceWithEnv resolves the price for a model id using the caller's
-// environment lookup so layered resolvers stay isolated from process env.
-func GetModelPriceWithEnv(model string, getenv func(string) string) *ModelPrice {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
 	trimmed := strings.TrimSpace(model)
 	if len(trimmed) > MaxModelIDBytes {
 		return nil
@@ -131,7 +122,7 @@ func GetModelPriceWithEnv(model string, getenv func(string) string) *ModelPrice 
 	}
 	overrideKey := PriceOverrideEnvKey(normalizedModel)
 	staticPrice, knownModel := modelPrices[normalizedModel]
-	if raw := getenv(overrideKey); raw != "" {
+	if raw := os.Getenv(overrideKey); raw != "" {
 		if price, ok := parseModelPriceOverride(raw, staticPrice, knownModel); ok {
 			return &price
 		}

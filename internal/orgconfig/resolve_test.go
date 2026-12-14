@@ -62,9 +62,11 @@ func TestResolutionRejectsOutOfContract(t *testing.T) {
 	if value, source := ResolveValue("memory.allowedKinds", rows, noEnv); source != "default" || value != "" {
 		t.Fatalf("stored custom-validator violation must fall through: %v %q", value, source)
 	}
+	// A saved model that lost its price must fail at call time, never switch
+	// the tenant to a model nobody selected.
 	rows = map[string]json.RawMessage{"ai.anthropic.model": json.RawMessage(`"claude-unknown-9-9"`)}
-	if value, source := ResolveValue("ai.anthropic.model", rows, noEnv); source != "default" || value != "claude-haiku-5-5" {
-		t.Fatalf("unpriced stored model must fall through: %v %q", value, source)
+	if value, source := ResolveValue("ai.anthropic.model", rows, noEnv); source != "tenant" || value != "claude-unknown-9-9" {
+		t.Fatalf("unpriced stored model must keep resolving: %v %q", value, source)
 	}
 	rows = map[string]json.RawMessage{"email.provider": json.RawMessage(`" simulator "`)}
 	if value, source := ResolveValue("email.provider", rows, noEnv); source != "tenant" || value != "simulator" {
@@ -160,24 +162,5 @@ func TestExplicitEmptyTenantStringOverridesEnvironment(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-func TestResolveAnthropicModelUsesInjectedEnvForPriceOverride(t *testing.T) {
-	t.Setenv("JANUSLY_LLM_PRICE_CLAUDE_UNKNOWN_9_9", "1,5,1.25,0.1")
-	rows := map[string]json.RawMessage{"ai.anthropic.model": json.RawMessage(`"claude-unknown-9-9"`)}
-	if value, source := ResolveValue("ai.anthropic.model", rows, noEnv); source != "default" || value != "claude-haiku-5-5" {
-		t.Fatalf("noEnv must ignore process price override: %v %q", value, source)
-	}
-	injected := map[string]string{
-		"ANTHROPIC_MODEL":                       "claude-injected-9-9",
-		"JANUSLY_LLM_PRICE_CLAUDE_INJECTED_9_9": "2,10,2.5,0.2",
-	}
-	lookup := func(key string) (string, bool) {
-		v, ok := injected[key]
-		return v, ok
-	}
-	if value, source := ResolveValue("ai.anthropic.model", nil, lookup); source != "env" || value != "claude-injected-9-9" {
-		t.Fatalf("injected env price override must validate ANTHROPIC_MODEL: %v %q", value, source)
 	}
 }
