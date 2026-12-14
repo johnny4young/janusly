@@ -1,6 +1,7 @@
 package aiconfig
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/johnny4young/janusly/internal/ai"
@@ -62,5 +63,33 @@ func TestSimulatorNeverReceivesLiveAnthropicCredential(t *testing.T) {
 	applySimulatorConfig(&cfg)
 	if cfg.APIKey != "" || cfg.BaseURL != "" || cfg.ProviderSimulated {
 		t.Fatalf("invalid requested simulator must expose provider-free config: %+v", cfg)
+	}
+}
+
+func TestValidateModelForSaveRequiresPriceUnlessSimulated(t *testing.T) {
+	const model = "claude-custom-preview-1"
+	const envKey = "JANUSLY_LLM_PRICE_CLAUDE_CUSTOM_PREVIEW_1"
+	t.Setenv("JANUSLY_LOCAL_STACK", "")
+	if err := ValidateModelForSave("claude-sonnet-5-5"); err != nil {
+		t.Fatalf("catalogued model: %v", err)
+	}
+	for _, override := range []string{"", "2,10"} {
+		t.Setenv(envKey, override)
+		if err := ValidateModelForSave(model); err == nil || !strings.Contains(err.Error(), envKey) {
+			t.Fatalf("override %q error = %v, want containing %s", override, err, envKey)
+		}
+	}
+	t.Setenv(envKey, "2,10,2.5,0.1")
+	if err := ValidateModelForSave(model); err != nil {
+		t.Fatalf("complete override: %v", err)
+	}
+
+	t.Setenv(envKey, "")
+	t.Setenv("JANUSLY_LOCAL_STACK", "true")
+	t.Setenv("JANUSLY_LOCAL_INTEGRATION_SIMULATOR", "true")
+	t.Setenv("JANUSLY_LLM_SIMULATED_PROVIDERS", "anthropic")
+	t.Setenv("JANUSLY_LLM_SIMULATOR_BASE_URL", "http://127.0.0.1:4010")
+	if err := ValidateModelForSave(model); err != nil {
+		t.Fatalf("simulated provider needs no price: %v", err)
 	}
 }

@@ -10,8 +10,8 @@ import {
 
 describe("llm-pricing", () => {
   it("ships a frozen, non-empty MODEL_PRICES table", () => {
-    expect(MODEL_PRICING_SNAPSHOT_DATE).toBe("2026-10-13");
-    expect(Object.keys(MODEL_PRICES)).toHaveLength(16);
+    expect(MODEL_PRICING_SNAPSHOT_DATE).toBe("2026-12-13");
+    expect(Object.keys(MODEL_PRICES)).toHaveLength(20);
     expect(MODEL_PRICES["claude-haiku-4-5-20251001"]).toBeDefined();
     expect(MODEL_PRICES["claude-haiku-5-5"]).toEqual({
       inputUsdPer1M: 0.1, outputUsdPer1M: 0.5,
@@ -19,8 +19,20 @@ describe("llm-pricing", () => {
     expect(MODEL_PRICES["claude-sonnet-5"]).toEqual({
       inputUsdPer1M: 2, outputUsdPer1M: 10,
     });
+    expect(MODEL_PRICES["claude-sonnet-5-5"]).toEqual({
+      inputUsdPer1M: 2, outputUsdPer1M: 10,
+    });
     expect(MODEL_PRICES["claude-fable-5-1"]).toEqual({
       inputUsdPer1M: 10, outputUsdPer1M: 50,
+    });
+    expect(MODEL_PRICES["claude-fable-5-2"]).toEqual({
+      inputUsdPer1M: 8, outputUsdPer1M: 40,
+    });
+    expect(MODEL_PRICES["claude-mythos-5-1"]).toEqual({
+      inputUsdPer1M: 10, outputUsdPer1M: 50,
+    });
+    expect(MODEL_PRICES["claude-mythos-5-2"]).toEqual({
+      inputUsdPer1M: 8, outputUsdPer1M: 40,
     });
     expect(MODEL_PRICES["claude-opus-5-5"]).toEqual({
       inputUsdPer1M: 4, outputUsdPer1M: 20,
