@@ -225,7 +225,7 @@ func TestBillingUsageSQLAggregationAndTruncation(t *testing.T) {
 		}
 	})
 
-	t.Run("flags group truncation deterministically in JSON, CSV header, and audit", func(t *testing.T) {
+	t.Run("caps the page breakdown but exports every group", func(t *testing.T) {
 		h := newAPIHarness(t)
 		totalGroups := usageBreakdownGroupCap + 5
 		if _, err := pool.Exec(ctx, `
@@ -267,19 +267,19 @@ func TestBillingUsageSQLAggregationAndTruncation(t *testing.T) {
 				buckets[0].(map[string]any)["workflow"], buckets[len(buckets)-1].(map[string]any)["workflow"], wantFirst, wantLast)
 		}
 
-		// CSV export flags X-Janusly-Truncated: true and stays byte-identical across retries.
+		// The export holds the groups the page leaves out and stays byte-identical across retries.
 		s1, h1, b1 := fetchCSV(h, "?breakdown=workflow")
 		s2, h2, b2 := fetchCSV(h, "?breakdown=workflow")
-		if s1 != 200 || s2 != 200 || h1.Get("X-Janusly-Truncated") != "true" || h2.Get("X-Janusly-Truncated") != "true" {
-			t.Fatalf("expected X-Janusly-Truncated=true: %d/%d %q/%q", s1, s2, h1.Get("X-Janusly-Truncated"), h2.Get("X-Janusly-Truncated"))
+		if s1 != 200 || s2 != 200 || h1.Get("X-Janusly-Truncated") != "false" || h2.Get("X-Janusly-Truncated") != "false" {
+			t.Fatalf("expected X-Janusly-Truncated=false: %d/%d %q/%q", s1, s2, h1.Get("X-Janusly-Truncated"), h2.Get("X-Janusly-Truncated"))
 		}
 		if !bytes.Equal(b1, b2) {
-			t.Fatalf("truncated CSV exports differed across consecutive calls")
+			t.Fatalf("CSV exports differed across consecutive calls")
 		}
-		// Header + usageBreakdownGroupCap rows (+ trailing CRLF).
+		// Header + one row per group (+ trailing CRLF).
 		csvLines := strings.Split(strings.TrimSuffix(string(b1), "\r\n"), "\r\n")
-		if len(csvLines) != usageBreakdownGroupCap+1 {
-			t.Fatalf("expected %d CSV lines, got %d", usageBreakdownGroupCap+1, len(csvLines))
+		if len(csvLines) != totalGroups+1 {
+			t.Fatalf("expected %d CSV lines, got %d", totalGroups+1, len(csvLines))
 		}
 		// Verify rendered CSV cell values for the top row (wf-1005: qty=1005, calls=1, fallback=0, cost=10.05).
 		wantTopRow := fmt.Sprintf("%s,%d,1,0,%.2f,%d,%d,%d", wantFirst, totalGroups, float64(totalGroups)*0.01, totalGroups*10, totalGroups*10, totalGroups*10)
@@ -296,9 +296,33 @@ func TestBillingUsageSQLAggregationAndTruncation(t *testing.T) {
 		if err := json.Unmarshal(auditMetaRaw, &auditMeta); err != nil {
 			t.Fatalf("unmarshal audit: %v", err)
 		}
-		if auditMeta["eventCount"] != float64(totalGroups) || auditMeta["truncated"] != true ||
-			auditMeta["rowCount"] != float64(usageBreakdownGroupCap) {
-			t.Fatalf("truncated audit metadata: %+v", auditMeta)
+		if auditMeta["eventCount"] != float64(totalGroups) || auditMeta["truncated"] != false ||
+			auditMeta["rowCount"] != float64(totalGroups) {
+			t.Fatalf("export audit metadata: %+v", auditMeta)
+		}
+	})
+
+	t.Run("flags an export past its own cap in the header and the audit", func(t *testing.T) {
+		h := newAPIHarness(t)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO usage_events (id, org_id, metric, quantity, metadata, created_at)
+			SELECT $1 || '-export-' || i, $1, 'llm.completion', 1, jsonb_build_object('workflowId', 'wf-' || i),
+				now() - interval '1 hour'
+			FROM generate_series(1, $2::int) AS i`, h.org, usageExportGroupCap+1); err != nil {
+			t.Fatalf("insert export rows: %v", err)
+		}
+		status, header, body := fetchCSV(h, "?breakdown=workflow")
+		if status != 200 || header.Get("X-Janusly-Truncated") != "true" || bytes.Count(body, []byte("\r\n")) != usageExportGroupCap+1 {
+			t.Fatalf("export past the cap: %d truncated=%q lines=%d", status, header.Get("X-Janusly-Truncated"), bytes.Count(body, []byte("\r\n")))
+		}
+		var truncated bool
+		var rowCount, eventCount int
+		if err := pool.QueryRow(ctx, `SELECT (metadata->>'truncated')::bool, (metadata->>'rowCount')::int, (metadata->>'eventCount')::int
+			FROM audit_logs WHERE org_id = $1 AND action = 'billing.usage.exported'`, h.org).Scan(&truncated, &rowCount, &eventCount); err != nil {
+			t.Fatalf("audit lookup: %v", err)
+		}
+		if !truncated || rowCount != usageExportGroupCap || eventCount != usageExportGroupCap+1 {
+			t.Fatalf("audit: truncated=%v rows=%d events=%d", truncated, rowCount, eventCount)
 		}
 	})
 

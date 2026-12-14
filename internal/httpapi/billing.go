@@ -22,8 +22,11 @@ import (
 )
 
 const (
-	usageWindowDays          = 30
-	usageBreakdownGroupCap   = 1000
+	usageWindowDays        = 30
+	usageBreakdownGroupCap = 1000
+	// The export reconciles invoices, so it holds far more groups than the
+	// page: workflow x model x day passes 1,000 on an ordinary month.
+	usageExportGroupCap      = 50_000
 	billingUsageQueryTimeout = 30 * time.Second
 )
 
@@ -67,11 +70,11 @@ func summarizeBillingUsage(ctx context.Context, q *store.Queries, orgID string, 
 	return summary, eventCount, nil
 }
 
-func aggregateBillingBreakdown(ctx context.Context, q *store.Queries, orgID string, since time.Time, dimensions []string) ([]map[string]any, int64, bool, error) {
+func aggregateBillingBreakdown(ctx context.Context, q *store.Queries, orgID string, since time.Time, dimensions []string, groupCap int) ([]map[string]any, int64, bool, error) {
 	params := store.AggregateUsageBreakdownForBillingParams{
 		OrgID:      orgID,
 		Since:      since,
-		GroupLimit: usageBreakdownGroupCap + 1,
+		GroupLimit: int32(groupCap + 1), //nolint:gosec // both caps are small constants
 	}
 	for _, dim := range dimensions {
 		switch dim {
@@ -97,9 +100,9 @@ func aggregateBillingBreakdown(ctx context.Context, q *store.Queries, orgID stri
 	if len(rows) > 0 {
 		totalEventCount = rows[0].TotalEventCount
 	}
-	truncated := len(rows) > usageBreakdownGroupCap
+	truncated := len(rows) > groupCap
 	if truncated {
-		rows = rows[:usageBreakdownGroupCap]
+		rows = rows[:groupCap]
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
@@ -178,7 +181,7 @@ func (s *V1Server) billingUsageCore(r *http.Request, rc v1Request) opResult {
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	breakdown, _, truncated, err := aggregateBillingBreakdown(ctx, q, rc.orgID, since, dimensions)
+	breakdown, _, truncated, err := aggregateBillingBreakdown(ctx, q, rc.orgID, since, dimensions, usageBreakdownGroupCap)
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
@@ -221,7 +224,7 @@ func (s *V1Server) billingUsageExport(w http.ResponseWriter, r *http.Request, rc
 	ctx, cancel := context.WithTimeout(r.Context(), billingUsageQueryTimeout)
 	defer cancel()
 	since := time.Now().UTC().Add(-usageWindowDays * 24 * time.Hour)
-	breakdown, eventCount, truncated, err := aggregateBillingBreakdown(ctx, store.New(s.pool), rc.orgID, since, dimensions)
+	breakdown, eventCount, truncated, err := aggregateBillingBreakdown(ctx, store.New(s.pool), rc.orgID, since, dimensions, usageExportGroupCap)
 	if err != nil {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
