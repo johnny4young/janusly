@@ -266,6 +266,7 @@ func TestMemoryEntriesRetentionSweep(t *testing.T) {
 	mainOrg := fmt.Sprintf("org-mem-main-%d", stamp)
 	ttlOnlyOrg := fmt.Sprintf("org-mem-ttl-%d", stamp)
 	wideOrg := fmt.Sprintf("org-mem-wide-%d", stamp)
+	noCeilingOrg := fmt.Sprintf("org-mem-none-%d", stamp)
 	now := time.Now().UTC()
 	old := now.AddDate(0, 0, -40)
 	fresh := now.AddDate(0, 0, -2)
@@ -283,7 +284,7 @@ func TestMemoryEntriesRetentionSweep(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		for _, org := range []string{mainOrg, ttlOnlyOrg, wideOrg} {
+		for _, org := range []string{mainOrg, ttlOnlyOrg, wideOrg, noCeilingOrg} {
 			_, _ = pool.Exec(ctx, `DELETE FROM memory_entries WHERE org_id = $1`, org)
 			_, _ = pool.Exec(ctx, `DELETE FROM org_configs WHERE org_id = $1`, org)
 		}
@@ -319,6 +320,11 @@ func TestMemoryEntriesRetentionSweep(t *testing.T) {
 	// wideOrg keeps its 40-day-old row inside its 60-day window.
 	seedMemory(wideOrg, "in-window", old, futureTTL, nil)
 
+	// noCeilingOrg leaves the ceiling unset: age alone never deletes a row the
+	// per-kind policy still retains.
+	seedMemory(noCeilingOrg, "aged-future-ttl", now.AddDate(0, 0, -300), futureTTL, nil)
+	seedMemory(noCeilingOrg, "aged-expired-ttl", now.AddDate(0, 0, -300), expiredTTL, nil)
+
 	results, err := eng.ProcessDataRetentionSweep(ctx, 2, 10)
 	if err != nil {
 		t.Fatalf("memory retention sweep: %v", err)
@@ -334,6 +340,19 @@ func TestMemoryEntriesRetentionSweep(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT sum((metadata->>'entries')::int) FROM audit_logs
 		WHERE org_id = $1 AND action = 'memory.bulk.purged' AND metadata->>'reason' = 'retention'`, mainOrg).Scan(&audited); err != nil || audited != 3 {
 		t.Fatalf("retention purge audit: entries=%d err=%v, want 3", audited, err)
+	}
+
+	var kept string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(string_agg(id, ','), '') FROM memory_entries WHERE org_id = $1`, noCeilingOrg).Scan(&kept); err != nil {
+		t.Fatalf("query noCeilingOrg: %v", err)
+	}
+	if want := noCeilingOrg + "-aged-future-ttl"; kept != want {
+		t.Fatalf("without a ceiling, survivors = %q, want %q", kept, want)
+	}
+	var reportsCutoff bool
+	if err := pool.QueryRow(ctx, `SELECT metadata ? 'cutoffAt' FROM audit_logs
+		WHERE org_id = $1 AND action = 'memory.bulk.purged'`, noCeilingOrg).Scan(&reportsCutoff); err != nil || reportsCutoff {
+		t.Fatalf("audit without a ceiling: cutoffAt reported=%v err=%v", reportsCutoff, err)
 	}
 
 	remaining := map[string]bool{}

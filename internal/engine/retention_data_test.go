@@ -48,8 +48,11 @@ func TestRetentionCatalogKeysWiredToSweeps(t *testing.T) {
 		if def.Category != "retention" || def.ValueType != "number" {
 			t.Fatalf("dataRetentionTables entry %q key %q must be a numeric retention key", table.name, table.configKey)
 		}
-		if days, ok := resolveRetentionDays(table.configKey, nil); !ok || days < 1 {
-			t.Fatalf("resolveRetentionDays(%q) = (%d, %v), want positive default", table.configKey, days, ok)
+		// Only memory entries carry their own deadline, so only they may default
+		// to no age window.
+		days, ok := resolveRetentionDays(table.configKey, nil)
+		if !ok || (days == 0) != (table.name == "memory_entries") {
+			t.Fatalf("resolveRetentionDays(%q) = (%d, %v), want a positive default, or 0 for memory_entries", table.configKey, days, ok)
 		}
 		wired[table.configKey] = true
 	}

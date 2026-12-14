@@ -99,12 +99,12 @@ WHERE m.id = expired.id
 
 type DeleteExpiredMemoryEntriesBatchParams struct {
 	TargetOrg string
-	Cutoff    time.Time
+	Cutoff    *time.Time
 	BatchSize int32
 }
 
-// Removes rows past the org's age ceiling or per-kind retain_until deadline,
-// whichever fires first, while honoring active legal holds.
+// Removes rows past their per-kind retain_until deadline or the org's age
+// ceiling, while honoring active legal holds. A null cutoff means no ceiling.
 func (q *Queries) DeleteExpiredMemoryEntriesBatch(ctx context.Context, arg DeleteExpiredMemoryEntriesBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredMemoryEntriesBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
 	if err != nil {
