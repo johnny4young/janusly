@@ -32,6 +32,20 @@ type PutResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// Configured reports whether the active object store has every setting it
+// needs to store an object: noop and s3 without credentials do not.
+func Configured() bool {
+	switch resolveProvider("") {
+	case "s3":
+		_, problem := loadS3Config()
+		return problem == ""
+	case "local":
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveProvider ports getObjectStore's ladder.
 func resolveProvider(override string) string {
 	requested := strings.ToLower(override)
