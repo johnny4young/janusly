@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/aiconfig"
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/objectstore"
@@ -78,6 +79,11 @@ func (s *V1Server) updateOrgConfigCore(r *http.Request, rc v1Request) opResult {
 		if enabled, _ := normalized.(bool); enabled && !objectstore.Configured() {
 			return opError(http.StatusBadRequest, "org_config_invalid",
 				"retention.archiveRunEvents requires a configured object store (set JANUSLY_OBJECT_STORE_PROVIDER=local|s3 and its settings)", nil)
+		}
+	}
+	if model, ok := normalized.(string); ok && def.Key == "ai.anthropic.model" {
+		if err := aiconfig.ValidateModelForSave(model); err != nil {
+			return opError(http.StatusBadRequest, "org_config_invalid", err.Error(), nil)
 		}
 	}
 	valueJSON, err := json.Marshal(normalized)

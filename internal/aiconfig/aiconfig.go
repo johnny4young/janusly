@@ -10,6 +10,7 @@ package aiconfig
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -95,6 +96,17 @@ func applySimulatorConfig(cfg *ai.Config) {
 			cfg.APIKey, cfg.BaseURL, cfg.ProviderSimulated = localSimulatorAPIKey, baseURL, true
 		}
 	}
+}
+
+// ValidateModelForSave rejects a model the client would refuse for lack of a
+// price. Only writes check it: a saved model that loses its price must keep
+// failing closed at call time instead of resolving to a different model.
+func ValidateModelForSave(model string) error {
+	if _, _, simulated := simulatorEndpoint(); simulated || ai.GetModelPrice(model) != nil {
+		return nil
+	}
+	return fmt.Errorf("ai.anthropic.model %q has no complete configured price; choose a priced model or set %s=<input>,<output>,<cache-write-5m>,<cache-read>",
+		model, ai.PriceOverrideEnvKey(model))
 }
 
 // TruncatePrompt bounds a prompt to the tenant's ai.promptMaxChars —

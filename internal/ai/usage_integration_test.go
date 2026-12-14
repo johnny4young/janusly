@@ -36,7 +36,7 @@ func TestChokepointRecordsUsagePerAttempt(t *testing.T) {
 
 	ctx := context.Background()
 	org := fmt.Sprintf("org-ai-usage-%d", time.Now().UnixNano())
-	server := fakeProvider(t, 200, successBody, 0)
+	server := fakeProvider(t, successBody)
 	client := New(Config{APIKey: "k", BaseURL: server.URL})
 
 	result, aiErr := client.GenerateText(ctx, GenerateTextInput{
