@@ -156,6 +156,7 @@ var openSchemaAllowlist = map[string]string{
 	"dlqSnapshot#":                "dead-letter snapshots keep the failed run's workflow, node and error JSON verbatim",
 	"storedColumnJSON#":           "persisted jsonb columns (SLO, upstream sources, recovery comments) are echoed verbatim",
 	"recoveryEvidenceJSON#":       "recovery case details, artifact payloads and transition evidence are versioned engine evidence",
+	"recoveryEvidencePackage#":    "exported evidence packages are verified verbatim against their canonical JSON digest, including any added or modified fields",
 	"memoryMetadata#":             "memory metadata is redacted context recorded with each summary",
 	"replacementOutput#":          "replacement output is validated against the workflow's business outcome contract",
 	"catalogAttributes#":          "catalog entry attributes hold caller-defined non-secret operational metadata",
@@ -171,7 +172,8 @@ func namedFragments() map[uintptr]string {
 		"relayPayload": relayPayload, "humanInput": humanInput, "runInput": runInput,
 		"toolInputExample": toolInputExample, "runJSON": runJSON, "dlqSnapshot": dlqSnapshot,
 		"storedColumnJSON": storedColumnJSON, "recoveryEvidenceJSON": recoveryEvidenceJSON,
-		"memoryMetadata": memoryMetadata, "replacementOutput": replacementOutput,
+		"recoveryEvidencePackage": recoveryEvidencePackage,
+		"memoryMetadata":          memoryMetadata, "replacementOutput": replacementOutput,
 		"catalogAttributes": catalogAttributes, "catalogLookupValue": catalogLookupValue,
 	}
 	byIdentity := make(map[uintptr]string, len(fragments))

@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,17 +64,34 @@ func VerifyJSON(token string, out any) error {
 	return nil
 }
 
-// Digest keys data to this deployment's secret, so a stored or displayed
-// digest reveals nothing about low-entropy values it covers.
-func Digest(purpose string, data []byte) (string, error) {
+func digestBytes(purpose string, data []byte) ([]byte, error) {
 	key, err := secret()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte(purpose + "\x00"))
 	mac.Write(data)
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	return mac.Sum(nil), nil
+}
+
+// Digest keys data to this deployment's secret, so a stored or displayed
+// digest reveals nothing about low-entropy values it covers.
+func Digest(purpose string, data []byte) (string, error) {
+	sum, err := digestBytes(purpose, data)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(sum), nil
+}
+
+// DigestHex returns the domain-separated HMAC-SHA256 digest as lowercase hex.
+func DigestHex(purpose string, data []byte) (string, error) {
+	sum, err := digestBytes(purpose, data)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum), nil
 }
 
 func signPayload(encodedPayload string) (string, error) {

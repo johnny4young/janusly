@@ -233,6 +233,23 @@ func (q *Queries) CountAuditAICalls(ctx context.Context, arg CountAuditAICallsPa
 	return i, err
 }
 
+const countAuditRowsForTargets = `-- name: CountAuditRowsForTargets :one
+SELECT count(*)::int AS total FROM audit_logs
+WHERE org_id = $1 AND target_id = ANY($2::text[])
+`
+
+type CountAuditRowsForTargetsParams struct {
+	OrgID     string
+	TargetIds []string
+}
+
+func (q *Queries) CountAuditRowsForTargets(ctx context.Context, arg CountAuditRowsForTargetsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAuditRowsForTargets, arg.OrgID, arg.TargetIds)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
+}
+
 const countAuditToolCalls = `-- name: CountAuditToolCalls :one
 SELECT count(*)::int AS calls,
   count(*) FILTER (WHERE metadata->>'write' = 'true' AND metadata->>'allowed' = 'true')::int AS writes,
@@ -708,14 +725,25 @@ func (q *Queries) ListAlertPolicies(ctx context.Context, orgID string) ([]AlertP
 }
 
 const listAuditRowsForTargets = `-- name: ListAuditRowsForTargets :many
-SELECT id, action, target_type, target_id, user_id, created_at FROM audit_logs
-WHERE org_id = $1 AND target_id = ANY($2::text[])
-ORDER BY created_at DESC, id DESC LIMIT 50
+WITH earliest AS (
+  SELECT e.id FROM audit_logs e
+  WHERE e.org_id = $1 AND e.target_id = ANY($2::text[])
+  ORDER BY e.created_at ASC, e.id ASC LIMIT $3
+), latest AS (
+  SELECT l.id FROM audit_logs l
+  WHERE l.org_id = $1 AND l.target_id = ANY($2::text[])
+  ORDER BY l.created_at DESC, l.id DESC LIMIT $4
+)
+SELECT a.id, a.action, a.target_type, a.target_id, a.user_id, a.metadata, a.created_at FROM audit_logs a
+WHERE a.org_id = $1 AND a.id IN (SELECT id FROM earliest UNION SELECT id FROM latest)
+ORDER BY a.created_at ASC, a.id ASC
 `
 
 type ListAuditRowsForTargetsParams struct {
-	OrgID     string
-	TargetIds []string
+	OrgID        string
+	TargetIds    []string
+	EarliestRows int32
+	LatestRows   int32
 }
 
 type ListAuditRowsForTargetsRow struct {
@@ -724,11 +752,19 @@ type ListAuditRowsForTargetsRow struct {
 	TargetType pgtype.Text
 	TargetID   pgtype.Text
 	UserID     pgtype.Text
+	Metadata   json.RawMessage
 	CreatedAt  *time.Time
 }
 
+// Both ends of a long trail: the origin explains the incident and the newest
+// rows hold its acknowledgement and closure.
 func (q *Queries) ListAuditRowsForTargets(ctx context.Context, arg ListAuditRowsForTargetsParams) ([]ListAuditRowsForTargetsRow, error) {
-	rows, err := q.db.Query(ctx, listAuditRowsForTargets, arg.OrgID, arg.TargetIds)
+	rows, err := q.db.Query(ctx, listAuditRowsForTargets,
+		arg.OrgID,
+		arg.TargetIds,
+		arg.EarliestRows,
+		arg.LatestRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -742,6 +778,7 @@ func (q *Queries) ListAuditRowsForTargets(ctx context.Context, arg ListAuditRows
 			&i.TargetType,
 			&i.TargetID,
 			&i.UserID,
+			&i.Metadata,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
