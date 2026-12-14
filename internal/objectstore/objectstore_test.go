@@ -77,8 +77,15 @@ func TestConfigured(t *testing.T) {
 		t.Fatal("s3 without bucket must not be configured")
 	}
 	t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", "archive-bucket")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	if Configured() {
+		t.Fatal("s3 without credentials must not be configured")
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "test-access")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
 	if !Configured() {
-		t.Fatal("s3 with bucket must be configured")
+		t.Fatal("s3 with bucket and credentials must be configured")
 	}
 	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "local")
 	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", "")

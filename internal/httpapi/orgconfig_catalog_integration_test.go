@@ -161,12 +161,15 @@ func TestOrgConfigRejectsArchiveRunEventsWithoutObjectStore(t *testing.T) {
 		{name: "unset", provider: "", bucket: "", localDir: ""},
 		{name: "noop", provider: "noop", bucket: "", localDir: ""},
 		{name: "s3 without bucket", provider: "s3", bucket: "", localDir: ""},
+		{name: "s3 without credentials", provider: "s3", bucket: "archive-bucket", localDir: ""},
 		{name: "local without dir", provider: "local", bucket: "", localDir: ""},
 	} {
 		t.Run("rejects "+tc.name, func(t *testing.T) {
 			t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", tc.provider)
 			t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", tc.bucket)
 			t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", tc.localDir)
+			t.Setenv("AWS_ACCESS_KEY_ID", "")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
 
 			res := h.call("POST", "/org/config", map[string]any{
 				"key": "retention.archiveRunEvents", "value": true,
@@ -210,6 +213,8 @@ func TestOrgConfigRejectsArchiveRunEventsWithoutObjectStore(t *testing.T) {
 	t.Run("accepts s3 store", func(t *testing.T) {
 		t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "s3")
 		t.Setenv("JANUSLY_OBJECT_STORE_BUCKET", "archive-bucket")
+		t.Setenv("AWS_ACCESS_KEY_ID", "test-access")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
 		res := h.call("POST", "/org/config", map[string]any{
 			"key": "retention.archiveRunEvents", "value": true,
 		}, "")

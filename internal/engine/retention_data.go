@@ -285,14 +285,17 @@ func (e *Engine) runDataRetention(ctx context.Context, logger *slog.Logger) erro
 		logger.Warn("skipping run_events deletion for organizations with archival enabled while object store is noop",
 			"orgsSkipped", unconfiguredArchiveOrgs)
 	}
-	if err != nil {
-		// Top-level query errors (before per-table iteration) have no per-scope
-		// log entry yet; avoid duplicating already-logged table errors or firing
-		// Error logs for downgraded noop-archive skips.
-		if ctx.Err() == nil && !loggedTableError && unconfiguredArchiveOrgs == 0 {
-			logger.Error("data retention sweep failed", "error", err)
-		}
-		return err
+	if err == nil {
+		return nil
 	}
-	return nil
+	// A tenant setting waiting for an object store is reported by the Warn and
+	// the retention metrics; failing the pass would hold the sweep-stall alerts
+	// open although every other table drained.
+	if ctx.Err() == nil && !loggedTableError {
+		if unconfiguredArchiveOrgs > 0 {
+			return nil
+		}
+		logger.Error("data retention sweep failed", "error", err)
+	}
+	return err
 }

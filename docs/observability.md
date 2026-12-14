@@ -20,6 +20,11 @@ Important series include:
   `janusly_sweep_failures_total`, labeled from a closed catalog of the ten
   supervised maintenance loops (including the immediate-then-daily confidence
   calibration fit)
+- `janusly_retention_failures_total{table}` and
+  `janusly_retention_orgs_skipped`: data retention table failures and the
+  organizations with a failed or skipped table in the last pass. An
+  organization that archives run events without an object store shows up here
+  and in one Warn per pass, but does not fail the retention sweep
 - `janusly_http_requests_total{pattern,status}` and
   `janusly_http_request_seconds{pattern}`: the RED series of the public
   listener, labeled by the registered route pattern (requests outside the

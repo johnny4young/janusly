@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/johnny4young/janusly/internal/store"
 )
 
 // The per-org batched data retention: each table purges only its own
@@ -297,10 +300,10 @@ func TestDataRetentionSweepIsolatesPerOrgErrors(t *testing.T) {
 	}
 
 	// runDataRetention logs the unconfigured-object-store warning once per pass
-	// without emitting redundant Error-level logs for that downgraded condition.
+	// without Error logs or a failed pass, so the sweep-stall alerts stay quiet.
 	handler := &captureLogHandler{}
-	if err := eng.runDataRetention(ctx, slog.New(handler)); !errors.Is(err, errArchiveObjectStoreUnconfigured) {
-		t.Fatalf("runDataRetention must return sweep error, got %v", err)
+	if err := eng.runDataRetention(ctx, slog.New(handler)); err != nil {
+		t.Fatalf("an unconfigured archive alone must not fail the pass, got %v", err)
 	}
 	warnings := 0
 	errorLogs := 0
@@ -318,6 +321,21 @@ func TestDataRetentionSweepIsolatesPerOrgErrors(t *testing.T) {
 	if errorLogs != 0 {
 		t.Fatalf("expected 0 Error logs when only noop archival skipped, got %d", errorLogs)
 	}
+
+	// A real table failure still fails the pass next to the tolerated one.
+	originalTables := dataRetentionTables
+	t.Cleanup(func() { dataRetentionTables = originalTables })
+	boom := errors.New("boom")
+	dataRetentionTables = append(slices.Clone(originalTables), dataRetentionTable{
+		name: "usage_events", configKey: "retention.usageEventsDays",
+		deleteFn: func(context.Context, *store.Queries, string, time.Time, int32, orgRetention) (int64, error) {
+			return 0, boom
+		},
+	})
+	if err := eng.runDataRetention(ctx, slog.New(&captureLogHandler{})); !errors.Is(err, boom) {
+		t.Fatalf("a real table failure must fail the pass, got %v", err)
+	}
+	dataRetentionTables = originalTables
 
 	// Canceled context must propagate context.Canceled instead of returning nil.
 	canceledCtx, cancel := context.WithCancel(ctx)
