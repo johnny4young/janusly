@@ -1,0 +1,124 @@
+/* Styles for TriggerEventReplayPanel.tsx, shipped with the inspector chunk. */
+.trigger-events-panel {
+  border-top: 1px solid var(--we-line);
+  display: grid;
+  gap: var(--we-space-2);
+  padding-top: var(--we-space-3);
+}
+
+.trigger-events-panel__header {
+  align-items: center;
+  display: flex;
+  gap: var(--we-space-2);
+  justify-content: space-between;
+}
+
+.trigger-events-panel__title {
+  font-size: 13px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.trigger-events-panel__notice {
+  align-items: center;
+  background: var(--we-success-soft);
+  border: 1px solid var(--we-success-border-30);
+  border-radius: var(--we-radius-md);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--we-space-2);
+  justify-content: space-between;
+  padding: var(--we-space-2) var(--we-space-3);
+}
+
+.trigger-events-panel__notice-copy {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--we-space-2);
+  font-size: 12px;
+}
+
+.trigger-events-panel__error {
+  background: var(--we-danger-soft);
+  border: 1px solid var(--we-danger-border-30);
+  border-radius: var(--we-radius-md);
+  color: var(--we-danger-text);
+  font-size: 12px;
+  margin: 0;
+  padding: var(--we-space-2) var(--we-space-3);
+}
+
+.trigger-events-panel__list {
+  display: grid;
+  gap: var(--we-space-2);
+}
+
+.trigger-events-panel__row {
+  background: var(--we-surface);
+  border: 1px solid var(--we-line);
+  border-radius: var(--we-radius-md);
+  display: grid;
+  gap: var(--we-space-2);
+  padding: var(--we-space-2) var(--we-space-3);
+}
+
+.trigger-events-panel__row-top {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--we-space-2);
+  justify-content: space-between;
+}
+
+.trigger-events-panel__identity {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--we-space-1);
+  min-width: 0;
+}
+
+.trigger-events-panel__event-type {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.trigger-events-panel__meta {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--we-space-2);
+  justify-content: space-between;
+}
+
+.trigger-events-panel__time {
+  color: var(--we-muted);
+  font-size: 11px;
+}
+
+.trigger-events-panel__payload {
+  background: var(--we-surface-muted);
+  border: 1px solid var(--we-line);
+  border-radius: var(--we-radius-sm);
+  padding: var(--we-space-1) var(--we-space-2);
+}
+
+.trigger-events-panel__payload summary {
+  color: var(--we-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.trigger-events-panel__json {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin: var(--we-space-2) 0 0;
+  max-height: 11rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

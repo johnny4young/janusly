@@ -859,6 +859,93 @@ describe('<QuickConfigEditor /> inbound webhook trigger', () => {
       allowedEvents: ['pull_request.opened', 'issues.opened'],
     })
   })
+
+  it('authors dedupeKeyExpr with default 3600s window, validates integer bounds, and removes both keys when cleared', () => {
+    const onUpdate = vi.fn()
+    const view = render(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="on_github"
+        type="webhook_received"
+        config={{ provider: 'github', webhookCredential: 'gh-secret' }}
+        tools={[]}
+        onUpdate={onUpdate}
+      />,
+    )
+
+    const keyInput = screen.getByLabelText('Deduplication key')
+    const windowInput = screen.getByLabelText('Deduplication window (seconds)')
+    expect(keyInput).toHaveAttribute('placeholder', '{{trigger.pull_request.id}}')
+    expect(windowInput).toBeDisabled()
+
+    fireEvent.change(keyInput, { target: { value: '{{trigger.pull_request.id}}' } })
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      provider: 'github',
+      webhookCredential: 'gh-secret',
+      dedupeKeyExpr: '{{trigger.pull_request.id}}',
+      dedupeWindowSeconds: 3600,
+    })
+
+    view.rerender(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="on_github"
+        type="webhook_received"
+        config={{
+          provider: 'github',
+          webhookCredential: 'gh-secret',
+          dedupeKeyExpr: '{{trigger.pull_request.id}}',
+          dedupeWindowSeconds: 3600,
+        }}
+        tools={[]}
+        onUpdate={onUpdate}
+      />,
+    )
+
+    expect(windowInput).not.toBeDisabled()
+    expect(windowInput).toHaveValue(3600)
+
+    onUpdate.mockClear()
+    fireEvent.change(windowInput, { target: { value: '0' } })
+    expect(windowInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent('1 and 2,592,000')
+    expect(onUpdate).not.toHaveBeenCalled()
+
+    fireEvent.change(windowInput, { target: { value: '2592001' } })
+    expect(windowInput).toHaveAttribute('aria-invalid', 'true')
+    expect(onUpdate).not.toHaveBeenCalled()
+
+    fireEvent.change(windowInput, { target: { value: '900' } })
+    expect(windowInput).toHaveAttribute('aria-invalid', 'false')
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      provider: 'github',
+      webhookCredential: 'gh-secret',
+      dedupeKeyExpr: '{{trigger.pull_request.id}}',
+      dedupeWindowSeconds: 900,
+    })
+
+    view.rerender(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="on_github"
+        type="webhook_received"
+        config={{
+          provider: 'github',
+          webhookCredential: 'gh-secret',
+          dedupeKeyExpr: '{{trigger.pull_request.id}}',
+          dedupeWindowSeconds: 900,
+        }}
+        tools={[]}
+        onUpdate={onUpdate}
+      />,
+    )
+
+    fireEvent.change(keyInput, { target: { value: '' } })
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      provider: 'github',
+      webhookCredential: 'gh-secret',
+    })
+  })
 })
 
 describe('<QuickConfigEditor /> PagerDuty workflow trigger', () => {
