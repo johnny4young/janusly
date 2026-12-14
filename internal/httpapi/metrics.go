@@ -90,13 +90,17 @@ func (s *V1Server) recoveryMetricsValue(ctx context.Context, orgID string, windo
 			"calls":                    row.Calls, "aggregated": row.Aggregated,
 		}
 		legacyCostByProvider = append(legacyCostByProvider, legacyRow)
-		costByProvider = append(costByProvider, map[string]any{
+		costRow := map[string]any{
 			"provider": displayProvider(row.Provider), "model": row.Model,
 			"usd": row.Usd, "tokens": row.Tokens,
 			"inputTokens": row.InputTokens, "cachedInputTokens": row.CachedInputTokens,
 			"cacheCreationInputTokens": row.CacheCreationInputTokens,
 			"calls":                    row.Calls, "aggregated": row.Aggregated,
-		})
+		}
+		if tier := effectiveLongContext(row.Model); tier != nil && !row.Aggregated {
+			costRow["longContext"] = tier
+		}
+		costByProvider = append(costByProvider, costRow)
 	}
 	sort.SliceStable(costByProvider, func(i, j int) bool {
 		return costByProvider[i]["usd"].(float64) > costByProvider[j]["usd"].(float64)

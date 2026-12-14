@@ -175,7 +175,7 @@ describe('CostDrillSection', () => {
       renderSection(costs({
         modelsTotal: 2,
         models: [
-          { ...tally({ calls: 3, uncachedInputTokens: 150_000, outputTokens: 4_000, costUsd: 0.085 }), provider: 'anthropic', model: 'claude-haiku-5-5' },
+          { ...tally({ calls: 3, uncachedInputTokens: 150_000, outputTokens: 4_000, costUsd: 0.085 }), provider: 'anthropic', model: 'claude-haiku-5-5', longContext: { thresholdTokens: 100_000, inputUsdPer1M: 0.1, outputUsdPer1M: 0.5, longInputUsdPer1M: 0.5, longOutputUsdPer1M: 2.5 } },
           { ...tally({ calls: 1, uncachedInputTokens: 5_000, outputTokens: 500, costUsd: 0.015 }), provider: 'anthropic', model: 'claude-sonnet-5' },
         ],
       }))

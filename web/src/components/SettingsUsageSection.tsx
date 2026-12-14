@@ -98,7 +98,7 @@ export function SettingsUsageSection({
           </thead>
           <tbody>
             {providers.map((row) => {
-              const tierVars = row.aggregated ? null : longContextTierVars(row.model)
+              const tierVars = longContextTierVars(row.longContext)
               return (
               <tr key={`${row.aggregated ? 'aggregate' : 'detail'}::${row.provider}::${row.model}`}>
                 <td>{row.aggregated ? t('operations.cost.otherProviderModel') : row.provider}</td>

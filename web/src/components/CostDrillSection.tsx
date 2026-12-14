@@ -192,7 +192,7 @@ export function CostDrillSection({
           </thead>
           <tbody>
             {costs.models.map((row) => {
-              const tierVars = longContextTierVars(row.model)
+              const tierVars = longContextTierVars(row.longContext)
               return (
               <tr key={`${row.provider}::${row.model}`}>
                 <td>

@@ -107,7 +107,7 @@ var recoveryMetric = metricObjWith(nil)
 var costProviderRow = closedObj(map[string]any{
 	"provider": str(), "model": str(), "usd": num(), "tokens": num(),
 	"inputTokens": num(), "cachedInputTokens": num(), "cacheCreationInputTokens": num(),
-	"calls": num(), "aggregated": boolT(),
+	"calls": num(), "aggregated": boolT(), "longContext": longContextPrice,
 }, "provider", "model", "usd", "tokens", "inputTokens", "cachedInputTokens",
 	"cacheCreationInputTokens", "calls", "aggregated")
 
@@ -220,6 +220,18 @@ func usageCostRow(extra map[string]any) Schema {
 	return closedObj(props, slices.Sorted(maps.Keys(props))...)
 }
 
+// longContextPrice is present only for a model whose effective price has a tier.
+var longContextPrice = closedObj(map[string]any{
+	"thresholdTokens": countT(), "inputUsdPer1M": num(), "outputUsdPer1M": num(),
+	"longInputUsdPer1M": num(), "longOutputUsdPer1M": num(),
+}, "thresholdTokens", "inputUsdPer1M", "outputUsdPer1M", "longInputUsdPer1M", "longOutputUsdPer1M")
+
+func usageCostModelRow() Schema {
+	row := usageCostRow(map[string]any{"provider": str(), "model": str()})
+	row["properties"].(map[string]any)["longContext"] = longContextPrice
+	return row
+}
+
 var usageCosts = closedObj(map[string]any{
 	"windowDays": intT(), "retentionDays": countT(), "aiConfigured": boolT(),
 	"stepsTruncated": boolT(), "stepsCoveredSince": nullableString(), "rowCap": countT(),
@@ -230,7 +242,7 @@ var usageCosts = closedObj(map[string]any{
 		"runId": str(), "runAvailable": boolT(), "workflowName": str(),
 		"nodeId": nullableString(), "provider": str(), "model": str(),
 	})),
-	"models": arr(usageCostRow(map[string]any{"provider": str(), "model": str()})),
+	"models": arr(usageCostModelRow()),
 }, "windowDays", "retentionDays", "aiConfigured", "stepsTruncated", "stepsCoveredSince", "rowCap", "stepsTotal", "modelsTotal",
 	"totals", "withoutRun", "steps", "models")
 

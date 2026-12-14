@@ -1695,6 +1695,35 @@
           "inputTokens": {
             "type": "number"
           },
+          "longContext": {
+            "additionalProperties": false,
+            "properties": {
+              "inputUsdPer1M": {
+                "type": "number"
+              },
+              "longInputUsdPer1M": {
+                "type": "number"
+              },
+              "longOutputUsdPer1M": {
+                "type": "number"
+              },
+              "outputUsdPer1M": {
+                "type": "number"
+              },
+              "thresholdTokens": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "thresholdTokens",
+              "inputUsdPer1M",
+              "outputUsdPer1M",
+              "longInputUsdPer1M",
+              "longOutputUsdPer1M"
+            ],
+            "type": "object"
+          },
           "model": {
             "type": "string"
           },
@@ -6648,6 +6677,35 @@
                     "number",
                     "null"
                   ]
+                },
+                "longContext": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "inputUsdPer1M": {
+                      "type": "number"
+                    },
+                    "longInputUsdPer1M": {
+                      "type": "number"
+                    },
+                    "longOutputUsdPer1M": {
+                      "type": "number"
+                    },
+                    "outputUsdPer1M": {
+                      "type": "number"
+                    },
+                    "thresholdTokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "thresholdTokens",
+                    "inputUsdPer1M",
+                    "outputUsdPer1M",
+                    "longInputUsdPer1M",
+                    "longOutputUsdPer1M"
+                  ],
+                  "type": "object"
                 },
                 "model": {
                   "type": "string"

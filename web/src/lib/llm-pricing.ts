@@ -16,6 +16,7 @@
  * - No I/O. Synchronous pure functions.
  */
 
+import type { UsageCosts } from './api-types.generated'
 import {
   GENERATED_MODEL_PRICES,
   GENERATED_MODEL_PRICING_SNAPSHOT_DATE,
@@ -72,15 +73,15 @@ export function formatTokenThreshold(tokens: number, locale?: string): string {
   return tokens.toLocaleString(locale);
 }
 
-/** Return formatted i18n interpolation vars for a model's long-context tier, or null. */
-export function longContextTierVars(modelId: string): { threshold: string; rates: string; base: string } | null {
-  const p = lookupModelPrice(modelId);
-  const t = p?.longContext;
-  if (!p || !t || t.thresholdTokens <= 0) return null;
+export type LongContextPrice = NonNullable<UsageCosts['models'][number]['longContext']>
+
+/** i18n vars for the tier the server bills (env override included), or null. */
+export function longContextTierVars(tier: LongContextPrice | undefined): { threshold: string; rates: string; base: string } | null {
+  if (!tier || tier.thresholdTokens <= 0) return null;
   return {
-    threshold: formatTokenThreshold(t.thresholdTokens),
-    rates: `${formatUsdPer1M(t.inputUsdPer1M)} / ${formatUsdPer1M(t.outputUsdPer1M)}`,
-    base: `${formatUsdPer1M(p.inputUsdPer1M)} / ${formatUsdPer1M(p.outputUsdPer1M)}`,
+    threshold: formatTokenThreshold(tier.thresholdTokens),
+    rates: `${formatUsdPer1M(tier.longInputUsdPer1M)} / ${formatUsdPer1M(tier.longOutputUsdPer1M)}`,
+    base: `${formatUsdPer1M(tier.inputUsdPer1M)} / ${formatUsdPer1M(tier.outputUsdPer1M)}`,
   };
 }
 

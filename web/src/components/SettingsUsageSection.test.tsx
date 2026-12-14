@@ -25,6 +25,7 @@ describe('SettingsUsageSection', () => {
                 cachedInputTokens: 20_000,
                 cacheCreationInputTokens: 10_000,
                 calls: 2,
+                longContext: { thresholdTokens: 100_000, inputUsdPer1M: 0.1, outputUsdPer1M: 0.5, longInputUsdPer1M: 0.5, longOutputUsdPer1M: 2.5 },
               },
               {
                 provider: 'anthropic',

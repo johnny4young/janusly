@@ -9,6 +9,8 @@
 
 import type { FailureCluster as FailureClusterWire } from './api-types.generated'
 import { isRecord } from './guards'
+import type { LongContextPrice } from './llm-pricing'
+
 export type MetricSeverity = 'healthy' | 'warn' | 'unhealthy' | 'neutral'
 
 export type RecoveryMetric = {
@@ -140,6 +142,7 @@ export type CostProviderRow = {
   cacheCreationInputTokens: number
   calls: number
   aggregated?: boolean
+  longContext?: LongContextPrice
 }
 
 export type CacheEfficiency = {
@@ -179,6 +182,15 @@ function readProviderRow(value: unknown): CostProviderRow | null {
     calls: readNumber(value.calls),
   }
   if (typeof value.aggregated === 'boolean') row.aggregated = value.aggregated
+  if (isRecord(value.longContext)) {
+    row.longContext = {
+      thresholdTokens: readNumber(value.longContext.thresholdTokens),
+      inputUsdPer1M: readNumber(value.longContext.inputUsdPer1M),
+      outputUsdPer1M: readNumber(value.longContext.outputUsdPer1M),
+      longInputUsdPer1M: readNumber(value.longContext.longInputUsdPer1M),
+      longOutputUsdPer1M: readNumber(value.longContext.longOutputUsdPer1M),
+    }
+  }
   return row
 }
 

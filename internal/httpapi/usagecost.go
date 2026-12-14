@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/ai"
 	"github.com/johnny4young/janusly/internal/aiconfig"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
@@ -60,9 +61,32 @@ func (t *usageCostTally) add(row usageCostCounts) {
 	}
 }
 
+// longContextPrice is the price in effect for a tiered model, env override
+// included, so the page never shows catalog rates the server does not bill.
+type longContextPrice struct {
+	ThresholdTokens    int64   `json:"thresholdTokens"`
+	InputUsdPer1M      float64 `json:"inputUsdPer1M"`
+	OutputUsdPer1M     float64 `json:"outputUsdPer1M"`
+	LongInputUsdPer1M  float64 `json:"longInputUsdPer1M"`
+	LongOutputUsdPer1M float64 `json:"longOutputUsdPer1M"`
+}
+
+func effectiveLongContext(model string) *longContextPrice {
+	price := ai.GetModelPrice(model)
+	if price == nil || price.LongContext == nil {
+		return nil
+	}
+	return &longContextPrice{
+		ThresholdTokens: price.LongContext.ThresholdTokens,
+		InputUsdPer1M:   price.InputUsdPer1M, OutputUsdPer1M: price.OutputUsdPer1M,
+		LongInputUsdPer1M: price.LongContext.InputUsdPer1M, LongOutputUsdPer1M: price.LongContext.OutputUsdPer1M,
+	}
+}
+
 type usageCostModel struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
+	Provider    string            `json:"provider"`
+	Model       string            `json:"model"`
+	LongContext *longContextPrice `json:"longContext,omitempty"`
 	usageCostTally
 }
 
@@ -129,7 +153,7 @@ func (s *V1Server) usageCostsCore(r *http.Request, rc v1Request) opResult {
 		key := [2]string{row.Provider, row.Model}
 		model := modelsByKey[key]
 		if model == nil {
-			model = &usageCostModel{Provider: displayProvider(row.Provider), Model: row.Model}
+			model = &usageCostModel{Provider: displayProvider(row.Provider), Model: row.Model, LongContext: effectiveLongContext(row.Model)}
 			modelsByKey[key] = model
 			models = append(models, model)
 		}
