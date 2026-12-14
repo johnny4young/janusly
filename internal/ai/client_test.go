@@ -3,13 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/johnny4young/janusly/internal/ai/failcat"
@@ -22,14 +22,11 @@ func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error)
 	return fn(request)
 }
 
-func fakeProvider(t *testing.T, status int, body string, delay time.Duration) *httptest.Server {
+func fakeProvider(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if delay > 0 {
-			time.Sleep(delay)
-		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
@@ -50,7 +47,7 @@ func TestGenerateTextRejectsInvalidProviderUsageAccounting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := `{"id":"msg_bad","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001",` +
 				`"content":[{"type":"text","text":"bad"}],"stop_reason":"end_turn","usage":` + usage + `}`
-			server := fakeProvider(t, http.StatusOK, body, 0)
+			server := fakeProvider(t, body)
 			result, aiErr := New(Config{APIKey: "test-key", BaseURL: server.URL}).GenerateText(
 				context.Background(), GenerateTextInput{Prompt: "hello"},
 			)
@@ -78,7 +75,9 @@ func TestGenerateTextClassifiesEveryFailure(t *testing.T) {
 				baseURL = server.URL
 			}
 			client := New(Config{APIKey: "test-key", BaseURL: baseURL, TimeoutMs: 300})
-			result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{Prompt: "hi"})
+			result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{
+				Prompt: "hi", ResponseFormat: tc.ResponseFormat,
+			})
 			if result != nil || aiErr == nil {
 				t.Fatalf("must fail classified: %+v %v", result, aiErr)
 			}
@@ -206,7 +205,7 @@ func TestGenerateTextSendsLowEffortOnlyToModelsThatAcceptIt(t *testing.T) {
 // The success path surfaces text, usage (cache counts included), latency,
 // and the resolved provider/model — with model hints honored.
 func TestGenerateTextSuccessShape(t *testing.T) {
-	server := fakeProvider(t, 200, successBody, 0)
+	server := fakeProvider(t, successBody)
 	client := New(Config{APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true})
 	result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{
 		System: "eres breve", Prompt: "saluda", ModelHint: "anthropic/claude-haiku-4-5-20251001",
@@ -229,6 +228,65 @@ func TestGenerateTextSuccessShape(t *testing.T) {
 	}
 	if result.LatencyMs < 0 {
 		t.Fatalf("latency: %d", result.LatencyMs)
+	}
+}
+
+func TestGenerateTextAppliesLongContextTierToRecordedBudgetCost(t *testing.T) {
+	const longPromptBody = `{"id":"msg_long","type":"message","role":"assistant",` +
+		`"model":"claude-haiku-5-5","content":[{"type":"text","text":"ok"}],` +
+		`"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":50000,"output_tokens":2000,"cache_read_input_tokens":40000,"cache_creation_input_tokens":20000}}`
+
+	var records []usage.Record
+	usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+		records = append(records, record)
+		return nil
+	})
+	t.Cleanup(func() { usage.SetRecorder(nil) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(longPromptBody))
+	}))
+	t.Cleanup(server.Close)
+	client := New(Config{APIKey: "test-key", BaseURL: server.URL})
+	result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+		Prompt:  "long",
+		Context: CallContext{OrgID: "org-budget", WorkflowID: "wf-long"},
+	})
+	if aiErr != nil {
+		t.Fatalf("long prompt call failed: %v", aiErr)
+	}
+	// Prompt tokens = 50,000 + 20,000 + 40,000 = 110,000 (> 100,000): all token
+	// classes bill at Haiku 5.5's long-context rates ($0.50/$2.50/$0.625/$0.05).
+	wantCost := (50_000*0.50 + 20_000*0.625 + 40_000*0.05 + 2_000*2.50) / 1_000_000
+	if result.CostUsd == nil || math.Abs(*result.CostUsd-wantCost) > 1e-12 {
+		t.Fatalf("result cost = %v, want %.12f", result.CostUsd, wantCost)
+	}
+	if len(records) != 1 || records[0].CostUsd == nil || math.Abs(*records[0].CostUsd-wantCost) > 1e-12 {
+		t.Fatalf("recorded budget usage cost = %+v, want %.12f", records, wantCost)
+	}
+}
+
+func TestGenerateTextBillsSonnet55WithConfiguredPrice(t *testing.T) {
+	const sonnetBody = `{"id":"msg_s55","type":"message","role":"assistant",` +
+		`"model":"claude-sonnet-5-5",` +
+		`"content":[{"type":"text","text":"ok"}],` +
+		`"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":2000,"cache_read_input_tokens":4000}}`
+	server := fakeProvider(t, sonnetBody)
+	client := New(Config{APIKey: "test-key", Model: "claude-sonnet-5-5", BaseURL: server.URL})
+
+	result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{Prompt: "hello"})
+	if aiErr != nil || result == nil {
+		t.Fatalf("sonnet 5.5 call failed: result=%+v err=%+v", result, aiErr)
+	}
+	if result.Model != "claude-sonnet-5-5" || result.CostUsd == nil {
+		t.Fatalf("expected priced sonnet 5.5 result, got %+v", result)
+	}
+	// 1000×$2 + 2000×$2.50 + 4000×$0.10 + 500×$10, per million = $0.0124.
+	if math.Abs(*result.CostUsd-0.0124) > 1e-12 {
+		t.Fatalf("sonnet 5.5 CostUsd = %v, want 0.0124", *result.CostUsd)
 	}
 }
 
@@ -270,7 +328,7 @@ func TestGenerateTextCallOutputLimitCanOnlyNarrowTenantCeiling(t *testing.T) {
 }
 
 func TestGenerateTextRejectsProviderBodyBeforeUnboundedSDKDecode(t *testing.T) {
-	server := fakeProvider(t, http.StatusOK, strings.Repeat(" ", int(providerResponseMaxBytes)+1), 0)
+	server := fakeProvider(t, strings.Repeat(" ", int(providerResponseMaxBytes)+1))
 	result, aiErr := New(Config{
 		APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true,
 	}).GenerateText(t.Context(), GenerateTextInput{Prompt: "bounded"})
@@ -307,6 +365,133 @@ func TestGenerateTextRecordsRecoveredProviderPanicOnce(t *testing.T) {
 		record.WorkflowID != "wf-panic" || !strings.Contains(record.AiError, "transport exploded") {
 		t.Fatalf("panic usage record lost attribution: %+v", record)
 	}
+}
+
+func TestGenerateTextStopReasonRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		category    string
+		wantMessage string
+	}{
+		{name: "with stop_details category", category: "cyber", wantMessage: "provider refused the request (category: cyber)"},
+		{name: "without stop_details", category: "", wantMessage: "provider refused the request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []usage.Record
+			usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+				records = append(records, record)
+				return nil
+			})
+			t.Cleanup(func() { usage.SetRecorder(nil) })
+
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(failcat.RefusalEnvelope(tc.category)))
+			}))
+			t.Cleanup(server.Close)
+
+			client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2})
+			result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+				Prompt:  "trigger",
+				Context: CallContext{OrgID: "org-refusal"},
+			})
+			if result != nil || aiErr == nil || aiErr.Class != "refusal" || aiErr.Message != tc.wantMessage {
+				t.Fatalf("refusal classification: result=%+v err=%+v", result, aiErr)
+			}
+			if requests != 1 {
+				t.Fatalf("refusal must not be retried: requests=%d", requests)
+			}
+			if len(records) != 1 {
+				t.Fatalf("expected one usage record, got %d", len(records))
+			}
+			rec := records[0]
+			if rec.Mode != "fallback" || !strings.HasPrefix(rec.AiError, "refusal: ") ||
+				rec.InputTokens == nil || *rec.InputTokens != 12 ||
+				rec.OutputTokens == nil || *rec.OutputTokens != 3 ||
+				rec.CostUsd == nil || *rec.CostUsd <= 0 {
+				t.Fatalf("refusal usage must record fallback with tokens and cost: %+v", rec)
+			}
+		})
+	}
+}
+
+func TestGenerateTextStopReasonMaxTokens(t *testing.T) {
+	t.Run("free-form marks Truncated without retrying", func(t *testing.T) {
+		var records []usage.Record
+		usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+			records = append(records, record)
+			return nil
+		})
+		t.Cleanup(func() { usage.SetRecorder(nil) })
+
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.TruncatedEnvelope("partial prose")))
+		}))
+		t.Cleanup(server.Close)
+
+		client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2, MaxOutputTokens: 256})
+		result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+			Prompt:  "explain",
+			Context: CallContext{OrgID: "org-trunc-text"},
+		})
+		if aiErr != nil || result == nil || !result.Truncated || result.FinishReason != "max_tokens" ||
+			result.AppliedMaxOutputUnits != 256 || result.Text != "partial prose" {
+			t.Fatalf("free-form max_tokens result: result=%+v err=%+v", result, aiErr)
+		}
+		if requests != 1 {
+			t.Fatalf("max_tokens must not be retried: requests=%d", requests)
+		}
+		if len(records) != 1 || records[0].Mode != "ai" {
+			t.Fatalf("free-form max_tokens usage: %+v", records)
+		}
+	})
+
+	t.Run("json response returns classified truncated error and records fallback usage", func(t *testing.T) {
+		var records []usage.Record
+		usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+			records = append(records, record)
+			return nil
+		})
+		t.Cleanup(func() { usage.SetRecorder(nil) })
+
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.TruncatedEnvelope(`{"name":"cut`)))
+		}))
+		t.Cleanup(server.Close)
+
+		client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxRetries: 2, MaxOutputTokens: 512})
+		result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+			Prompt:         "generate",
+			ResponseFormat: "json",
+			MaxOutputUnits: 256,
+			Context:        CallContext{OrgID: "org-trunc-json"},
+		})
+		if result != nil || aiErr == nil || aiErr.Class != "truncated" ||
+			!strings.Contains(aiErr.Message, "256") || strings.Contains(aiErr.Message, "ai.maxOutputUnits") {
+			t.Fatalf("json max_tokens classification: result=%+v err=%+v", result, aiErr)
+		}
+		if requests != 1 {
+			t.Fatalf("max_tokens must not be retried: requests=%d", requests)
+		}
+		if len(records) != 1 {
+			t.Fatalf("expected one usage record, got %d", len(records))
+		}
+		rec := records[0]
+		if rec.Mode != "fallback" || !strings.HasPrefix(rec.AiError, "truncated: ") ||
+			rec.InputTokens == nil || *rec.InputTokens != 12 ||
+			rec.OutputTokens == nil || *rec.OutputTokens != 256 ||
+			rec.CostUsd == nil || *rec.CostUsd <= 0 {
+			t.Fatalf("truncated json usage must record fallback with tokens and cost: %+v", rec)
+		}
+	})
 }
 
 func TestCompactScrubsAndRuneBoundsProviderErrors(t *testing.T) {
@@ -359,5 +544,42 @@ func TestOnlyThisPackageImportsTheProviderSDK(t *testing.T) {
 	}
 	if len(offenders) > 0 {
 		t.Fatalf("the provider SDK may only be imported by internal/ai: %v", offenders)
+	}
+}
+
+func TestTruncatedErrorSuggestsOnlyTheLimitThatApplied(t *testing.T) {
+	contextWindow := strings.Replace(failcat.TruncatedEnvelope("cut"), `"max_tokens"`, `"model_context_window_exceeded"`, 1)
+	for name, tc := range map[string]struct {
+		body              string
+		setting, callCap  int
+		wants, mustNotSay string
+	}{
+		"setting below the call cap": {failcat.TruncatedEnvelope("cut"), 256, 2048, "raise ai.maxOutputUnits", "context window"},
+		"no call cap":                {failcat.TruncatedEnvelope("cut"), 256, 0, "raise ai.maxOutputUnits", "context window"},
+		"call cap below the setting": {failcat.TruncatedEnvelope("cut"), 4096, 2048, "2048-token output limit", "ai.maxOutputUnits"},
+		"call cap equal to setting":  {failcat.TruncatedEnvelope("cut"), 4096, 4096, "4096-token output limit", "ai.maxOutputUnits"},
+		"context window":             {contextWindow, 256, 0, "context window", "output limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxOutputTokens: tc.setting})
+			input := GenerateTextInput{Prompt: "hi", MaxOutputUnits: tc.callCap}
+			result, aiErr := client.GenerateText(t.Context(), input)
+			if aiErr != nil {
+				t.Fatalf("free-form call: %v", aiErr)
+			}
+			input.ResponseFormat = "json"
+			_, jsonErr := client.GenerateText(t.Context(), input)
+			for _, got := range []*AIError{result.TruncatedError(0), jsonErr} {
+				if got == nil || got.Class != "truncated" || !strings.Contains(got.Message, tc.wants) ||
+					strings.Contains(got.Message, tc.mustNotSay) {
+					t.Fatalf("message = %+v, want %q without %q", got, tc.wants, tc.mustNotSay)
+				}
+			}
+		})
 	}
 }

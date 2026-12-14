@@ -95,6 +95,30 @@ describe('<HomeOperatorField />', () => {
     expect(mode).toHaveTextContent('rate limit')
   })
 
+  it('surfaces localized refusal and truncation guidance in Recovery Center', async () => {
+    vi.mocked(api).mockResolvedValue({
+      mode: 'fallback',
+      aiError: 'truncated: provider response was truncated at the 2048-token output limit; raise ai.maxOutputUnits if needed',
+      explanation: 'report',
+      report,
+    })
+    await setup()
+    ask('What broke?')
+    const mode = await screen.findByTestId('home-operator-mode')
+    expect(mode).toHaveTextContent(/exceeded the output limit.*ai\.maxOutputUnits/i)
+
+    vi.mocked(api).mockResolvedValue({
+      mode: 'fallback',
+      aiError: 'refusal: provider refused the request (category: cyber)',
+      explanation: 'report',
+      report,
+    })
+    ask('Try again?')
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('home-operator-mode')).toHaveTextContent(/provider refused the request/i)
+    })
+  })
+
   it('treats the missing-key message as no provider, without echoing it', async () => {
     useWorkflowStore.setState({ nodes: draft as never })
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', aiError: 'AI provider not configured', explanation: 'Static answer' })

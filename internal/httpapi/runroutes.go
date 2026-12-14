@@ -158,6 +158,7 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 	}).Start(r.Context(), runstart.Request{
 		OrgID: rc.orgID, CreatedBy: rc.userID, ServicePrincipal: servicePrincipal(rc), Workflow: wf,
 		RequestedVersionID: body.WorkflowVersionID, Input: body.Input,
+		ByWorkflowID:   !hasInlineWorkflow && body.WorkflowID != "",
 		PinVersion:     !hasInlineWorkflow && body.WorkflowID != "" && body.WorkflowVersionID != "",
 		IdempotencyKey: idempotencyKey,
 	})
@@ -199,7 +200,7 @@ func runStartFailure(err error) opResult {
 		case runstart.CodeCircuitPaused, runstart.CodeUpstreamDegraded, runstart.CodeWorkflowPaused:
 			return opError(http.StatusConflict, rejection.Code, rejection.Message,
 				map[string]any{"status": rejection.WorkflowStatus})
-		case runstart.CodeVersionMismatch:
+		case runstart.CodeVersionMismatch, runstart.CodeIdempotencyMismatch:
 			return opError(http.StatusConflict, rejection.Code, rejection.Message, nil)
 		case runstart.CodeAdhocDisabled:
 			return opError(http.StatusForbidden, rejection.Code, rejection.Message, nil)
