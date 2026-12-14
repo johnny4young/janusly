@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseFailureClusters, readRecoveryMetric } from './recovery-metrics-model'
+import { parseFailureClusters, parseRecoveryMetrics, readRecoveryMetric } from './recovery-metrics-model'
 
 const malformed: unknown[] = [undefined, null, 'garbage', 42, [], {}, { clusters: null }, { clusters: 'nope' }]
 
@@ -49,6 +49,16 @@ describe('readRecoveryMetric', () => {
     for (const value of [undefined, null, 'x', 1, []]) {
       expect(readRecoveryMetric(value)).toEqual({ value: null, display: '—', severity: 'neutral', rationale: '' })
     }
+  })
+
+  it('keeps the long-context price the server bills for a cost row', () => {
+    const longContext = { thresholdTokens: 5000, inputUsdPer1M: 1, outputUsdPer1M: 2, longInputUsdPer1M: 3, longOutputUsdPer1M: 4 }
+    const metrics = parseRecoveryMetrics({
+      costThisWindow: {
+        providers: [{ provider: 'Anthropic', model: 'tiered', longContext }, { provider: 'Anthropic', model: 'flat' }],
+      },
+    })
+    expect(metrics?.costThisWindow.providers.map((row) => row.longContext)).toEqual([longContext, undefined])
   })
 
   it('keeps the severity vocabulary closed', () => {

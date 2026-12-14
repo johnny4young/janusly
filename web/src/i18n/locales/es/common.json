@@ -4088,6 +4088,8 @@
   "activity.reports.cost.runPurged": "Esta ejecución ya no se conserva.",
   "activity.reports.cost.wholeRun": "Toda la ejecución",
   "operations.cost.openSteps": "Ver los pasos más costosos",
+  "operations.cost.longContextTier": "Prompt >{{threshold}}: {{rates}} por 1M",
+  "operations.cost.longContextTierTitle": "≤{{threshold}}: {{base}} · >{{threshold}}: {{rates}} por 1M",
   "operations.cost.empty.title": "Sin uso de IA en los últimos {{days}} días",
   "operations.cost.empty.body": "Solo las llamadas de IA tienen precio. Ejecuta un flujo con un paso de IA para ver tokens y costo estimado.",
   "operations.cost.unavailable": "No se pudieron cargar los totales de uso.",
