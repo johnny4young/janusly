@@ -315,8 +315,8 @@ func (q *Queries) ClaimNextReplayCampaignItem(ctx context.Context, arg ClaimNext
 }
 
 const claimStartIdempotencyKey = `-- name: ClaimStartIdempotencyKey :execrows
-INSERT INTO run_start_idempotency (org_id, idempotency_key, run_id)
-VALUES ($1, $2, $3)
+INSERT INTO run_start_idempotency (org_id, idempotency_key, run_id, request_hash, actor)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (org_id, idempotency_key) DO NOTHING
 `
 
@@ -324,10 +324,18 @@ type ClaimStartIdempotencyKeyParams struct {
 	OrgID          string
 	IdempotencyKey string
 	RunID          string
+	RequestHash    pgtype.Text
+	Actor          pgtype.Text
 }
 
 func (q *Queries) ClaimStartIdempotencyKey(ctx context.Context, arg ClaimStartIdempotencyKeyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, claimStartIdempotencyKey, arg.OrgID, arg.IdempotencyKey, arg.RunID)
+	result, err := q.db.Exec(ctx, claimStartIdempotencyKey,
+		arg.OrgID,
+		arg.IdempotencyKey,
+		arg.RunID,
+		arg.RequestHash,
+		arg.Actor,
+	)
 	if err != nil {
 		return 0, err
 	}
