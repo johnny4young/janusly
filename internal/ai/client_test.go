@@ -3,13 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/johnny4young/janusly/internal/ai/failcat"
@@ -22,14 +22,11 @@ func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error)
 	return fn(request)
 }
 
-func fakeProvider(t *testing.T, status int, body string, delay time.Duration) *httptest.Server {
+func fakeProvider(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if delay > 0 {
-			time.Sleep(delay)
-		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
@@ -50,7 +47,7 @@ func TestGenerateTextRejectsInvalidProviderUsageAccounting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := `{"id":"msg_bad","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001",` +
 				`"content":[{"type":"text","text":"bad"}],"stop_reason":"end_turn","usage":` + usage + `}`
-			server := fakeProvider(t, http.StatusOK, body, 0)
+			server := fakeProvider(t, body)
 			result, aiErr := New(Config{APIKey: "test-key", BaseURL: server.URL}).GenerateText(
 				context.Background(), GenerateTextInput{Prompt: "hello"},
 			)
@@ -206,7 +203,7 @@ func TestGenerateTextSendsLowEffortOnlyToModelsThatAcceptIt(t *testing.T) {
 // The success path surfaces text, usage (cache counts included), latency,
 // and the resolved provider/model — with model hints honored.
 func TestGenerateTextSuccessShape(t *testing.T) {
-	server := fakeProvider(t, 200, successBody, 0)
+	server := fakeProvider(t, successBody)
 	client := New(Config{APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true})
 	result, aiErr := client.GenerateText(context.Background(), GenerateTextInput{
 		System: "eres breve", Prompt: "saluda", ModelHint: "anthropic/claude-haiku-4-5-20251001",
@@ -229,6 +226,28 @@ func TestGenerateTextSuccessShape(t *testing.T) {
 	}
 	if result.LatencyMs < 0 {
 		t.Fatalf("latency: %d", result.LatencyMs)
+	}
+}
+
+func TestGenerateTextBillsSonnet55WithConfiguredPrice(t *testing.T) {
+	const sonnetBody = `{"id":"msg_s55","type":"message","role":"assistant",` +
+		`"model":"claude-sonnet-5-5",` +
+		`"content":[{"type":"text","text":"ok"}],` +
+		`"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":2000,"cache_read_input_tokens":4000}}`
+	server := fakeProvider(t, sonnetBody)
+	client := New(Config{APIKey: "test-key", Model: "claude-sonnet-5-5", BaseURL: server.URL})
+
+	result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{Prompt: "hello"})
+	if aiErr != nil || result == nil {
+		t.Fatalf("sonnet 5.5 call failed: result=%+v err=%+v", result, aiErr)
+	}
+	if result.Model != "claude-sonnet-5-5" || result.CostUsd == nil {
+		t.Fatalf("expected priced sonnet 5.5 result, got %+v", result)
+	}
+	// 1000×$2 + 2000×$2.50 + 4000×$0.10 + 500×$10, per million = $0.0124.
+	if math.Abs(*result.CostUsd-0.0124) > 1e-12 {
+		t.Fatalf("sonnet 5.5 CostUsd = %v, want 0.0124", *result.CostUsd)
 	}
 }
 
@@ -270,7 +289,7 @@ func TestGenerateTextCallOutputLimitCanOnlyNarrowTenantCeiling(t *testing.T) {
 }
 
 func TestGenerateTextRejectsProviderBodyBeforeUnboundedSDKDecode(t *testing.T) {
-	server := fakeProvider(t, http.StatusOK, strings.Repeat(" ", int(providerResponseMaxBytes)+1), 0)
+	server := fakeProvider(t, strings.Repeat(" ", int(providerResponseMaxBytes)+1))
 	result, aiErr := New(Config{
 		APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true,
 	}).GenerateText(t.Context(), GenerateTextInput{Prompt: "bounded"})

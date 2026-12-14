@@ -1151,7 +1151,7 @@ const getStartIdempotencyRun = `-- name: GetStartIdempotencyRun :one
 
 
 
-SELECT run_id FROM run_start_idempotency
+SELECT run_id, request_hash, actor FROM run_start_idempotency
 WHERE org_id = $1 AND idempotency_key = $2
 `
 
@@ -1160,14 +1160,20 @@ type GetStartIdempotencyRunParams struct {
 	IdempotencyKey string
 }
 
+type GetStartIdempotencyRunRow struct {
+	RunID       string
+	RequestHash pgtype.Text
+	Actor       pgtype.Text
+}
+
 // The pump's dispatch claim: lease one due running campaign and push its
 // clock forward by its own pacing in the same statement, so concurrent
 // pumps can't double-dispatch a step.
-func (q *Queries) GetStartIdempotencyRun(ctx context.Context, arg GetStartIdempotencyRunParams) (string, error) {
+func (q *Queries) GetStartIdempotencyRun(ctx context.Context, arg GetStartIdempotencyRunParams) (GetStartIdempotencyRunRow, error) {
 	row := q.db.QueryRow(ctx, getStartIdempotencyRun, arg.OrgID, arg.IdempotencyKey)
-	var run_id string
-	err := row.Scan(&run_id)
-	return run_id, err
+	var i GetStartIdempotencyRunRow
+	err := row.Scan(&i.RunID, &i.RequestHash, &i.Actor)
+	return i, err
 }
 
 const insertExternalRuntimeConnection = `-- name: InsertExternalRuntimeConnection :one

@@ -1344,6 +1344,12 @@ func TestAgentAuthorsAndStartsWithoutExternalDocs(t *testing.T) {
 	if first.IsError || second.IsError || firstView["runId"] != secondView["runId"] || secondView["replayed"] != true {
 		t.Fatalf("idempotent start by id: first=%+v second=%+v", firstView, secondView)
 	}
+	mismatch, mismatchView := callTool(t, session, "runs.start", map[string]any{
+		"workflowId": fixed["id"], "input": map[string]any{"name": "grace"}, "idempotencyKey": "retry-1",
+	})
+	if !mismatch.IsError || !strings.Contains(resultText(mismatch), "idempotency_mismatch") {
+		t.Fatalf("reusing idempotencyKey with different input must fail with idempotency_mismatch: %+v %q", mismatchView, resultText(mismatch))
+	}
 	pool, err := pgxpool.New(context.Background(), os.Getenv("JANUSLY_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -1362,6 +1368,22 @@ func TestAgentAuthorsAndStartsWithoutExternalDocs(t *testing.T) {
 		if result, _ := callTool(t, session, "runs.start", args); !result.IsError {
 			t.Fatalf("start must reject %+v", args)
 		}
+	}
+
+	// A key reused for a newer version the caller named never returns the old run.
+	named := map[string]any{"workflowId": fixed["id"], "workflowVersionId": savedView["versionId"],
+		"input": map[string]any{"name": "ada"}, "idempotencyKey": "retry-named"}
+	if result, _ := callTool(t, session, "runs.start", named); result.IsError {
+		t.Fatalf("start naming the latest version: %s", resultText(result))
+	}
+	fixed["name"] = "Authored again"
+	resaved, resavedView := callTool(t, session, "workflows.save", map[string]any{"workflow": fixed})
+	if resaved.IsError || resavedView["versionId"] == savedView["versionId"] {
+		t.Fatalf("second save must create a version: %+v", resavedView)
+	}
+	named["workflowVersionId"] = resavedView["versionId"]
+	if result, view := callTool(t, session, "runs.start", named); !result.IsError || !strings.Contains(resultText(result), "idempotency_mismatch") {
+		t.Fatalf("a key reused for another named version must be refused: %+v", view)
 	}
 }
 

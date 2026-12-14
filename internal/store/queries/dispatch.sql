@@ -194,8 +194,8 @@ SET status = 'pending', claim_token = NULL, claimed_at = NULL, attempt_count = a
 WHERE id = $1 AND claim_token = $2;
 
 -- name: ClaimStartIdempotencyKey :execrows
-INSERT INTO run_start_idempotency (org_id, idempotency_key, run_id)
-VALUES ($1, $2, $3)
+INSERT INTO run_start_idempotency (org_id, idempotency_key, run_id, request_hash, actor)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (org_id, idempotency_key) DO NOTHING;
 
 -- name: QueryQueueHealth :one
