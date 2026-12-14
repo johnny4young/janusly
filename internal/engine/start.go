@@ -128,7 +128,9 @@ type StartInput struct {
 	// IdempotencyKey, when set, claims (org, key) inside the start
 	// transaction; a duplicate aborts the new run and the caller returns
 	// the original via ErrStartIdempotencyReplay.
-	IdempotencyKey string
+	IdempotencyKey         string
+	IdempotencyRequestHash string
+	IdempotencyActor       string
 	// Parent lineage: ParentLinkKind "replay" marks TRACE-ONLY lineage (a
 	// continuation/validation run points at the run it replays); depth and
 	// terminal delivery follow only executable ("subworkflow") edges.
@@ -157,8 +159,12 @@ type StartInput struct {
 }
 
 // ErrStartIdempotencyReplay reports a duplicate Idempotency-Key: the
-// original run id rides the error for the caller to return verbatim.
-type ErrStartIdempotencyReplay struct{ RunID string }
+// original run id and stored fingerprint ride the error for callers to verify.
+type ErrStartIdempotencyReplay struct {
+	RunID       string
+	RequestHash string
+	Actor       string
+}
 
 func (e *ErrStartIdempotencyReplay) Error() string {
 	return "idempotency key already used by run " + e.RunID
@@ -320,7 +326,11 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 
 	if in.IdempotencyKey != "" {
 		claimed, err := q.ClaimStartIdempotencyKey(ctx, store.ClaimStartIdempotencyKeyParams{
-			OrgID: in.OrgID, IdempotencyKey: in.IdempotencyKey, RunID: runID,
+			OrgID:          in.OrgID,
+			IdempotencyKey: in.IdempotencyKey,
+			RunID:          runID,
+			RequestHash:    pgtype.Text{String: in.IdempotencyRequestHash, Valid: in.IdempotencyRequestHash != ""},
+			Actor:          pgtype.Text{String: in.IdempotencyActor, Valid: in.IdempotencyActor != ""},
 		})
 		if err != nil {
 			return "", fmt.Errorf("claim idempotency key: %w", err)
@@ -332,7 +342,11 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("read idempotent run: %w", err)
 			}
-			return "", &ErrStartIdempotencyReplay{RunID: original}
+			return "", &ErrStartIdempotencyReplay{
+				RunID:       original.RunID,
+				RequestHash: original.RequestHash.String,
+				Actor:       original.Actor.String,
+			}
 		}
 	}
 

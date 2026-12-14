@@ -32,6 +32,9 @@ type WireCase struct {
 	Body string
 	// DelayMs delays the response; pair with a short client timeout.
 	DelayMs int
+	// ResponseFormat optionally narrows the case to structured-output requests
+	// (e.g. "json" for max_tokens truncation).
+	ResponseFormat string
 	// WantClass is the AIError class the chokepoint must produce.
 	WantClass string
 }
@@ -48,9 +51,7 @@ type ReplyCase struct {
 	Parseable bool
 }
 
-// SuccessEnvelope wraps assistant text in a minimal valid Anthropic
-// messages response.
-func SuccessEnvelope(text string) string {
+func escapeJSONText(text string) string {
 	var quoted strings.Builder
 	for _, r := range text {
 		switch r {
@@ -64,11 +65,41 @@ func SuccessEnvelope(text string) string {
 			quoted.WriteString(string(r))
 		}
 	}
+	return quoted.String()
+}
+
+// SuccessEnvelope wraps assistant text in a minimal valid Anthropic
+// messages response.
+func SuccessEnvelope(text string) string {
 	return `{"id":"msg_fx","type":"message","role":"assistant",` +
 		`"model":"claude-haiku-5-5",` +
-		`"content":[{"type":"text","text":"` + quoted.String() + `"}],` +
+		`"content":[{"type":"text","text":"` + escapeJSONText(text) + `"}],` +
 		`"stop_reason":"end_turn",` +
 		`"usage":{"input_tokens":12,"output_tokens":7}}`
+}
+
+// RefusalEnvelope builds a valid HTTP 200 Anthropic refusal response with an
+// optional stop_details category.
+func RefusalEnvelope(category string) string {
+	details := ""
+	if category != "" {
+		details = `"stop_details":{"type":"refusal","category":"` + escapeJSONText(category) + `"},`
+	}
+	return `{"id":"msg_refusal","type":"message","role":"assistant",` +
+		`"model":"claude-haiku-5-5",` +
+		`"content":[],` +
+		`"stop_reason":"refusal",` + details +
+		`"usage":{"input_tokens":12,"output_tokens":3}}`
+}
+
+// TruncatedEnvelope builds a valid HTTP 200 Anthropic response cut off at
+// max_tokens.
+func TruncatedEnvelope(text string) string {
+	return `{"id":"msg_trunc","type":"message","role":"assistant",` +
+		`"model":"claude-haiku-5-5",` +
+		`"content":[{"type":"text","text":"` + escapeJSONText(text) + `"}],` +
+		`"stop_reason":"max_tokens",` +
+		`"usage":{"input_tokens":12,"output_tokens":256}}`
 }
 
 // Wire returns the provider-failure catalog.
@@ -80,6 +111,8 @@ func Wire() []WireCase {
 		{Name: "overloaded_529", Status: 529, Body: `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`, WantClass: "overloaded"},
 		{Name: "server_500", Status: 500, Body: `{"type":"error","error":{"type":"api_error","message":"boom"}}`, WantClass: "overloaded"},
 		{Name: "invalid_request_400", Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`, WantClass: "invalid_request"},
+		{Name: "refusal_200", Status: 200, Body: RefusalEnvelope("cyber"), WantClass: "refusal"},
+		{Name: "truncated_max_tokens_200", Status: 200, Body: TruncatedEnvelope(`{"name":"flujo","nodes":[`), ResponseFormat: "json", WantClass: "truncated"},
 		// garbage_200 classifies as "network": the SDK surfaces a 200 body
 		// it cannot decode as a transport-level parse failure (a broken
 		// proxy in front of the provider), which is what it really is.

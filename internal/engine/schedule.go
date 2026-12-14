@@ -19,6 +19,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -201,10 +203,10 @@ func (e *Engine) fireScheduleEntry(ctx context.Context, entry store.ClaimDueSche
 		return false, nil
 	}
 	// A retried tick whose run already started only records it; nothing below may drop it.
-	if runID, err := q.GetStartIdempotencyRun(ctx, store.GetStartIdempotencyRunParams{
+	if existing, err := q.GetStartIdempotencyRun(ctx, store.GetStartIdempotencyRunParams{
 		OrgID: entry.OrgID, IdempotencyKey: idempotencyKey,
 	}); err == nil {
-		_, err := advance(runID)
+		_, err := advance(existing.RunID)
 		return false, err
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("read schedule tick run %s: %w", entry.ID, err)
@@ -230,10 +232,13 @@ func (e *Engine) fireScheduleEntry(ctx context.Context, entry store.ClaimDueSche
 		return false, nil
 	}
 
+	scheduleSum := sha256.Sum256([]byte(entry.ID + ":" + entry.WorkflowID + ":" + entry.WorkflowVersionID + ":" + tick))
 	start := StartInput{
 		OrgID: entry.OrgID, Workflow: wf, WorkflowVersionID: entry.WorkflowVersionID,
-		CreatedBy:      "system:scheduler",
-		IdempotencyKey: idempotencyKey,
+		CreatedBy:              "system:scheduler",
+		IdempotencyKey:         idempotencyKey,
+		IdempotencyActor:       "schedule:" + entry.ID,
+		IdempotencyRequestHash: "v1:" + hex.EncodeToString(scheduleSum[:]),
 		Input: map[string]any{
 			"triggeredBy": "schedule", "nodeId": entry.NodeID,
 			"scheduledAt": dueAt.Format(time.RFC3339),

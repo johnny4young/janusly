@@ -439,6 +439,8 @@ CREATE TABLE public.run_start_idempotency (
     org_id text NOT NULL,
     idempotency_key text NOT NULL,
     run_id text NOT NULL,
+    request_hash text,
+    actor text,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 

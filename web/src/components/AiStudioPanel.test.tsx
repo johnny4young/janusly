@@ -152,6 +152,27 @@ describe('<AiStudioPanel />', () => {
     expect(screen.getByRole('button', { name: /Apply to canvas/i })).toBeEnabled()
   })
 
+  it('explains provider refusals and output-limit truncations clearly', async () => {
+    const { unmount } = renderPanel({
+      onProposeWorkflow: vi.fn(async () => workflowProposal({
+        mode: 'fallback',
+        aiError: 'refusal: provider refused the request (category: cyber)',
+      })),
+    })
+    await compileAndPropose()
+    expect(screen.getByText('The provider refused the request.')).toBeInTheDocument()
+    unmount()
+
+    renderPanel({
+      onProposeWorkflow: vi.fn(async () => workflowProposal({
+        mode: 'fallback',
+        aiError: 'truncated: provider response reached the 4096-token output limit; raise ai.maxOutputUnits if needed',
+      })),
+    })
+    await compileAndPropose()
+    expect(screen.getByText(/exceeded the output limit.*ai\.maxOutputUnits/i)).toBeInTheDocument()
+  })
+
   it('reviews the request, the authority it changes and each change before Apply', async () => {
     const reviewed = workflowProposal()
     reviewed.proposal.authorityChange = { rows: [

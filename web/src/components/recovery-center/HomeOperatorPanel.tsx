@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../../api'
+import { describeStopReasonAiError } from '../../lib/ai-error'
 import { useT } from '../../i18n'
 import { isNonEmptyString, isRecord } from '../../lib/guards'
 import { useWorkflowStore } from '../../store'
@@ -150,6 +151,7 @@ export function HomeOperatorPanel({
   const evidence = answer?.evidence ?? null
   // The server reports a missing key with this fixed text, or with no error at all on run answers.
   const noProvider = !answer?.aiError || answer.aiError === 'AI provider not configured'
+  const stopReasonDetail = answer?.aiError ? describeStopReasonAiError(t, answer.aiError) : null
   const summarized = answer?.mode === 'fallback' && evidence !== null
   const facts = evidence ? [
     { label: t('home.operator.rootCause'), value: evidence.signature },
@@ -217,7 +219,9 @@ export function HomeOperatorPanel({
                 {answer.mode === 'fallback' && (
                   <span>{noProvider ? t('home.operator.noProvider') : t('home.operator.providerFailed')}</span>
                 )}
-                {answer.mode === 'fallback' && !noProvider && <code>{answer.aiError}</code>}
+                {answer.mode === 'fallback' && !noProvider && (
+                  stopReasonDetail ? <span>{stopReasonDetail}</span> : <code>{answer.aiError}</code>
+                )}
               </div>
               {!request?.runId && <small>{t('home.operator.aboutDraft', { name: draftName })}</small>}
               {summarized ? (

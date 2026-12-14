@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/johnny4young/janusly/internal/ai"
+	"github.com/johnny4young/janusly/internal/ai/failcat"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 )
@@ -141,8 +144,26 @@ func TestAuthoringBestOfNSamplesSequentially(t *testing.T) {
 	}
 }
 
+type truncatedAuthoringClient struct {
+	calls int
+}
+
+func (c *truncatedAuthoringClient) Configured() bool { return true }
+
+func (c *truncatedAuthoringClient) GenerateText(context.Context, ai.GenerateTextInput) (*ai.GenerateTextResult, *ai.AIError) {
+	c.calls++
+	return &ai.GenerateTextResult{
+		Text:                  `{"dslVersion":"1.0","id":"cut","nodes":[`,
+		FinishReason:          "max_tokens",
+		Truncated:             true,
+		AppliedMaxOutputUnits: 512,
+		Provider:              "simulator",
+		Model:                 "truncated",
+	}, nil
+}
+
 func TestAuthoringBestOfNDoesNotMultiplyProviderFailures(t *testing.T) {
-	for _, class := range []string{"auth", "rate_limit", "overloaded", "network", "invalid_request"} {
+	for _, class := range []string{"auth", "rate_limit", "overloaded", "network", "invalid_request", "refusal", "truncated"} {
 		t.Run(class, func(t *testing.T) {
 			client := &failingAuthoringClient{class: class}
 			raw, meta, aiErr := (&V1Server{}).generateFreeJsonWithSystemData(
@@ -154,6 +175,62 @@ func TestAuthoringBestOfNDoesNotMultiplyProviderFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthoringBestOfNStopsImmediatelyOnRefusalAndTruncation(t *testing.T) {
+	t.Run("refusal calls provider once across Best-of-N", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.RefusalEnvelope("cyber")))
+		}))
+		t.Cleanup(server.Close)
+
+		client := ai.New(ai.Config{APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true, MaxRetries: 2})
+		raw, meta, aiErr := (&V1Server{}).generateFreeJsonWithSystemData(
+			t.Context(), client, "one noop", "", v1Request{}, 3, "", 0,
+		)
+		if raw != nil || aiErr == nil || aiErr.Class != "refusal" || requests.Load() != 1 ||
+			meta.modelCalls != 1 || meta.candidateCount != 1 {
+			t.Fatalf("refusal must stop after one call: raw=%s meta=%+v err=%v requests=%d",
+				raw, meta, aiErr, requests.Load())
+		}
+	})
+
+	t.Run("max_tokens calls provider once across Best-of-N", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(failcat.TruncatedEnvelope(`{"dslVersion":"1.0","nodes":[`)))
+		}))
+		t.Cleanup(server.Close)
+
+		client := ai.New(ai.Config{APIKey: "test-key", BaseURL: server.URL, ProviderSimulated: true, MaxOutputTokens: 1024, MaxRetries: 2})
+		raw, meta, aiErr := (&V1Server{}).generateFreeJsonWithSystemData(
+			t.Context(), client, "one noop", "", v1Request{}, 3, "", 0,
+		)
+		if raw != nil || aiErr == nil || aiErr.Class != "truncated" ||
+			!strings.Contains(aiErr.Message, "1024") || requests.Load() != 1 ||
+			meta.modelCalls != 1 || meta.candidateCount != 1 || meta.failureStage != "output_limit" {
+			t.Fatalf("truncation must stop after one call: raw=%s meta=%+v err=%v requests=%d",
+				raw, meta, aiErr, requests.Load())
+		}
+	})
+
+	t.Run("truncated result from custom client translates to truncated without retry", func(t *testing.T) {
+		client := &truncatedAuthoringClient{}
+		raw, meta, aiErr := (&V1Server{}).generateFreeJsonWithSystemData(
+			t.Context(), client, "one noop", "", v1Request{}, 3, "", 0,
+		)
+		if raw != nil || aiErr == nil || aiErr.Class != "truncated" ||
+			!strings.Contains(aiErr.Message, "512") || client.calls != 1 ||
+			meta.modelCalls != 1 || meta.failureStage != "output_limit" {
+			t.Fatalf("custom truncated result must not retry: raw=%s meta=%+v err=%v calls=%d",
+				raw, meta, aiErr, client.calls)
+		}
+	})
 }
 
 func TestAuthoringTreatsNilProviderResultAsClassifiedFailure(t *testing.T) {
