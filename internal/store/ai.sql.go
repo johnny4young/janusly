@@ -81,6 +81,38 @@ func (q *Queries) DeleteEvalExamplesForDataset(ctx context.Context, arg DeleteEv
 	return err
 }
 
+const deleteExpiredMemoryEntriesBatch = `-- name: DeleteExpiredMemoryEntriesBatch :execrows
+WITH expired AS (
+  SELECT m.id
+  FROM memory_entries m
+  WHERE m.org_id = $1::text
+    AND (m.created_at < $2::timestamptz OR m.retain_until <= now())
+    AND (m.hold_until IS NULL OR m.hold_until <= now())
+  ORDER BY m.created_at, m.id
+  LIMIT $3
+  FOR UPDATE SKIP LOCKED
+)
+DELETE FROM memory_entries m
+USING expired
+WHERE m.id = expired.id
+`
+
+type DeleteExpiredMemoryEntriesBatchParams struct {
+	TargetOrg string
+	Cutoff    *time.Time
+	BatchSize int32
+}
+
+// Removes rows past their per-kind retain_until deadline or the org's age
+// ceiling, while honoring active legal holds. A null cutoff means no ceiling.
+func (q *Queries) DeleteExpiredMemoryEntriesBatch(ctx context.Context, arg DeleteExpiredMemoryEntriesBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredMemoryEntriesBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteExpiredUsageEventsBatch = `-- name: DeleteExpiredUsageEventsBatch :execrows
 
 DELETE FROM usage_events WHERE id IN (

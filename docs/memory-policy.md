@@ -56,10 +56,16 @@ row.
 
 Each committed entry resolves the active tenant override for its own kind and
 freezes the resulting `retain_until`; later configuration changes affect new
-entries, while the retention sweep continues to honor each existing deadline.
+entries. The per-org data retention sweep deletes rows in bounded batches once
+`retain_until` passes. An organization that needs a shorter limit across every
+kind can set an age ceiling by `created_at` (`retention.memoryEntriesDays` /
+`JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS`, 7..730 days); whichever fires first
+then wins, including for entries already stored. The default, `0`, sets no
+ceiling. Rows with an active legal hold (`hold_until > now()`) are exempt from
+the data retention sweep until the hold expires.
 
-See `internal/memory`, `internal/engine/memorypurge.go`, and
-`internal/httpapi` memory routes.
+See `internal/memory`, `internal/engine/memorypurge.go`,
+`internal/engine/retention_data.go`, and `internal/httpapi` memory routes.
 
 ## Explicit authoring experiences
 

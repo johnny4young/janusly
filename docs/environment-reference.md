@@ -208,7 +208,7 @@ silently promoted to valid tenant writes. Boolean fallbacks accept exact
 | `JANUSLY_RETENTION_DEAD_LETTERS_DAYS` | Tenant | `retention.deadLettersDays` | number | `180` | 30..730 |
 | `JANUSLY_RETENTION_RUNS_DAYS` | Tenant | `retention.runsDays` | number | `180` | 30..730 |
 | `JANUSLY_RETENTION_RECOVERY_FEEDBACK_DAYS` | Tenant | `retention.recoveryFeedbackDays` | number | `180` | 30..365 |
-| `JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS` | Tenant | `retention.memoryEntriesDays` | number | `90` | 7..730 |
+| `JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS` | Tenant | `retention.memoryEntriesDays` | number | `0` | 0..730 |
 | `JANUSLY_RETENTION_DELETED_WORKFLOWS_DAYS` | Tenant | `retention.deletedWorkflowsDays` | number | `30` | 1..365 |
 
 Important consumer distinctions:
@@ -240,6 +240,15 @@ Important consumer distinctions:
   `JANUSLY_DB_TOOL_RATE_LIMIT_PER_MIN`, not a generated `JANUSLY_DB_RATE_LIMIT_PER_MIN`.
 - Retention works per organization. Deleted workflow fallback helpers do not
   replace the bounded catalog resolution; open DLQ rows never expire merely by age.
+- `retention.recoveryFeedbackDays` (`JANUSLY_RETENTION_RECOVERY_FEEDBACK_DAYS`)
+  purges expired raw `recovery_feedback` rows by `created_at` while honoring
+  per-row `hold_until` legal holds; historical `recovery_feedback_health`
+  freshness aggregates persist after raw feedback rows are purged.
+- `retention.memoryEntriesDays` (`JANUSLY_RETENTION_MEMORY_ENTRIES_DAYS`) is an
+  optional org-level `created_at` ceiling on `memory_entries`: `0`, the default,
+  sets none, and `7..730` applies one. The retention sweep always deletes rows
+  past their frozen per-kind `retain_until`; with a ceiling, whichever fires
+  first wins. Rows with an active `hold_until` legal hold are exempt.
 
 ## Dynamic names and non-configuration literals
 

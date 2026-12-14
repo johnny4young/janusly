@@ -288,6 +288,38 @@ func (q *Queries) DeleteExpiredDeadLettersBatch(ctx context.Context, arg DeleteE
 	return result.RowsAffected(), nil
 }
 
+const deleteExpiredRecoveryFeedbackBatch = `-- name: DeleteExpiredRecoveryFeedbackBatch :execrows
+WITH expired AS (
+  SELECT rf.id
+  FROM recovery_feedback rf
+  WHERE rf.org_id = $1::text
+    AND rf.created_at < $2::timestamptz
+    AND (rf.hold_until IS NULL OR rf.hold_until <= now())
+  ORDER BY rf.created_at, rf.id
+  LIMIT $3
+  FOR UPDATE SKIP LOCKED
+)
+DELETE FROM recovery_feedback rf
+USING expired
+WHERE rf.id = expired.id
+`
+
+type DeleteExpiredRecoveryFeedbackBatchParams struct {
+	TargetOrg string
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Raw recovery feedback ages out in bounded batches; historical
+// recovery_feedback_health freshness aggregates intentionally persist.
+func (q *Queries) DeleteExpiredRecoveryFeedbackBatch(ctx context.Context, arg DeleteExpiredRecoveryFeedbackBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredRecoveryFeedbackBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const finalizeRunSemanticRecoveryOutcome = `-- name: FinalizeRunSemanticRecoveryOutcome :execrows
 UPDATE runs
 SET outcome_status = CASE

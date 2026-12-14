@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The retention sweep now deletes expired `recovery_feedback` and
+  `memory_entries`, which it never did before, so the first pass after an
+  upgrade may remove a large backlog. Memory goes once its per-kind deadline
+  passes, and each purge is audited. `retention.memoryEntriesDays` is an
+  optional age ceiling on top of that: its default is now `0` (none) instead of
+  `90`. A workspace that had set a value keeps it, and it now takes effect.
+
 - Opening a workflow from the list no longer shows an empty canvas now and then.
   The steps could be fitted while the canvas was still hidden, which left them
   tiny in a corner.

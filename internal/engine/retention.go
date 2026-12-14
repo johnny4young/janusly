@@ -197,7 +197,7 @@ func (e *Engine) RunRetentionSweep(ctx context.Context, every time.Duration, ret
 				logger.Error("agent gate content retention failed", "error", err)
 			}
 		}
-		// Per-org data retention (run_events / audit_logs / usage_events).
+		// Per-org data retention across catalog-configured history tables.
 		if err := e.runDataRetention(ctx, logger); err != nil {
 			passErr = errors.Join(passErr, err)
 		}

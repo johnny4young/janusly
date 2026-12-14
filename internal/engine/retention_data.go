@@ -1,11 +1,5 @@
-// Per-org data retention over run_events / audit_logs / usage_events —
-// the contract's batched-purge shape: each table sweeps one org at a
-// time with that org's catalog window, deleting in bounded batches
-// (subquery + LIMIT) so a huge backlog never holds a long transaction,
-// honoring per-row hold_until legal holds, and reporting the contract's
-// result shape {rowsDeleted, cutoffAt, runtimeMs, cappedByMaxBatches} —
-// a capped sweep means more rows remain and the next hourly fire
-// continues the drain.
+// Per-org batched data retention over catalog-configured history tables,
+// honoring per-row legal holds and bounded batch caps per sweep.
 package engine
 
 import (
@@ -17,6 +11,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/johnny4young/janusly/internal/audit"
+	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -103,12 +99,33 @@ var dataRetentionTables = []dataRetentionTable{
 				TargetOrg: org, Cutoff: time.Now().UTC(), BatchSize: batch,
 			})
 		}},
+	// Raw recovery feedback ages out by created_at; historical
+	// recovery_feedback_health freshness aggregates persist.
+	{"recovery_feedback", "retention.recoveryFeedbackDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ orgRetention) (int64, error) {
+			return q.DeleteExpiredRecoveryFeedbackBatch(ctx, store.DeleteExpiredRecoveryFeedbackBatchParams{
+				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
+			})
+		}},
+	// Memory entries expire by their per-kind retain_until, or earlier when the
+	// org sets an age ceiling, honoring per-row legal holds.
+	{"memory_entries", "retention.memoryEntriesDays",
+		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, _ orgRetention) (int64, error) {
+			params := store.DeleteExpiredMemoryEntriesBatchParams{TargetOrg: org, BatchSize: batch}
+			if !cutoff.IsZero() {
+				params.Cutoff = &cutoff
+			}
+			return q.DeleteExpiredMemoryEntriesBatch(ctx, params)
+		}},
 }
 
+// resolveRetentionDays returns 0 only for a key whose range allows it, where it
+// means the org sets no age window.
 func resolveRetentionDays(key string, tenant map[string]json.RawMessage) (int, bool) {
 	resolved, _ := orgconfig.ResolveValue(key, tenant, os.LookupEnv)
 	v, ok := resolved.(float64)
-	return int(v), ok && int(v) >= 1
+	def := orgconfig.Get(key)
+	return int(v), ok && def.Min != nil && v >= *def.Min
 }
 
 // ProcessDataRetentionSweep purges expired rows across every org and
@@ -196,6 +213,18 @@ func (e *Engine) sweepOrgDataRetention(
 			continue // resolution degraded; skip rather than purge with a wrong window
 		}
 		result, err := e.sweepOrgTableRetention(ctx, q, orgID, table, windowDays, batchSize, maxBatches, scope)
+		if table.name == "memory_entries" && result.RowsDeleted > 0 {
+			// The memory policy promises that every purge is auditable. The rows
+			// are gone even when a later batch failed, so this comes first.
+			metadata := map[string]any{"entries": result.RowsDeleted, "reason": "retention"}
+			if result.CutoffAt != "" {
+				metadata["cutoffAt"] = result.CutoffAt
+			}
+			e.audit.Write(context.WithoutCancel(ctx), e.pool, &auth.Context{OrgID: orgID, UserID: "system:memory-purge"},
+				"memory.bulk.purged", audit.Options{
+					TargetType: "org", TargetID: orgID, Metadata: metadata,
+				})
+		}
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				orgErr = errors.Join(orgErr, err)
@@ -225,9 +254,13 @@ func (e *Engine) sweepOrgTableRetention(
 	windowDays, batchSize, maxBatches int,
 	scope orgRetention,
 ) (PurgeResult, error) {
-	cutoff := e.now().UTC().AddDate(0, 0, -windowDays)
 	startedAt := time.Now()
-	result := PurgeResult{CutoffAt: cutoff.Format(time.RFC3339)}
+	var cutoff time.Time
+	var result PurgeResult
+	if windowDays > 0 {
+		cutoff = e.now().UTC().AddDate(0, 0, -windowDays)
+		result.CutoffAt = cutoff.Format(time.RFC3339)
+	}
 	// Archival replaces plain deletion for run_events when opted in; never
 	// fall back to plain deletion when export fails.
 	archive := table.name == "run_events" && scope.archiveRunEvents

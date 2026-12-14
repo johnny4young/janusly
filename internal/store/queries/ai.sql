@@ -60,6 +60,23 @@ WHERE key = 'memory.enabled' AND value_json = 'false'::jsonb AND updated_at <= $
 -- name: PurgeMemoryEntriesForOrg :execrows
 DELETE FROM memory_entries WHERE org_id = $1;
 
+-- Removes rows past their per-kind retain_until deadline or the org's age
+-- ceiling, while honoring active legal holds. A null cutoff means no ceiling.
+-- name: DeleteExpiredMemoryEntriesBatch :execrows
+WITH expired AS (
+  SELECT m.id
+  FROM memory_entries m
+  WHERE m.org_id = sqlc.arg(target_org)::text
+    AND (m.created_at < sqlc.narg(cutoff)::timestamptz OR m.retain_until <= now())
+    AND (m.hold_until IS NULL OR m.hold_until <= now())
+  ORDER BY m.created_at, m.id
+  LIMIT sqlc.arg(batch_size)
+  FOR UPDATE SKIP LOCKED
+)
+DELETE FROM memory_entries m
+USING expired
+WHERE m.id = expired.id;
+
 -- name: ListEvalDatasets :many
 SELECT * FROM eval_datasets WHERE org_id = $1 ORDER BY created_at DESC LIMIT 100;
 
