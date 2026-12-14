@@ -37,6 +37,7 @@ const WORKSPACE_PREFIXES = [
   'budget.',
   'canvas.',
   'comparison.',
+  'contextCatalog.',
   'credentialRotation.',
   'diff.',
   'dlq.',

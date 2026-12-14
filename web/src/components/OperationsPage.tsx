@@ -27,6 +27,7 @@ const AuditLogPanel = lazy(() => import('./AuditLogPanel').then(module => ({ def
 const OAuthConsentPanel = lazy(() => import('./OAuthConsentPanel'))
 const PermissionGrantsPanel = lazy(() => import('./PermissionGrantsPanel').then(module => ({ default: module.PermissionGrantsPanel })))
 const MemoryGovernancePanel = lazy(() => import('./MemoryGovernancePanel').then(module => ({ default: module.MemoryGovernancePanel })))
+const ContextCatalogPanel = lazy(() => import('./ContextCatalogPanel').then(module => ({ default: module.ContextCatalogPanel })))
 const AlertPoliciesPanel = lazy(() => import('./AlertPoliciesPanel').then(module => ({ default: module.AlertPoliciesPanel })))
 const UpstreamHealthPanel = lazy(() => import('./UpstreamHealthPanel').then(module => ({ default: module.UpstreamHealthPanel })))
 const RecentAlertsCard = lazy(() => import('./RecentAlertsCard').then(module => ({ default: module.RecentAlertsCard })))
@@ -174,6 +175,9 @@ function OrganizationSection({ permissions }: { permissions?: readonly string[] 
   return (
     <>
       {hasPermission(permissions, 'recovery.read') && <MemoryGovernancePanel />}
+      {hasPermission(permissions, 'workflows.read') && (
+        <ContextCatalogPanel canWrite={hasPermission(permissions, 'org.config.write')} />
+      )}
       {hasPermission(permissions, 'org.config.write') && <AuditLogPanel />}
     </>
   )

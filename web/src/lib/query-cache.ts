@@ -15,7 +15,7 @@ export type ResourceTag =
   | typeof PLATFORM_TAG
   | 'agent-clients' | 'authoring-experiences' | 'alert-policies' | 'auth-policy' | 'auto-healing' | 'billing' | 'campaigns'
   | 'credentials' | 'dlq' | 'experiments' | 'external-runtimes' | 'health'
-  | 'mcp' | 'members' | 'memory' | 'onboarding' | 'org-config' | 'packs'
+  | 'mcp' | 'members' | 'memory' | 'onboarding' | 'org-catalog' | 'org-config' | 'packs'
   | 'recovery' | 'roles' | 'rollouts' | 'runs' | 'schedules' | 'scim'
   | 'slack-interactions' | 'upstream' | 'usage' | 'versions' | 'workflows'
 
