@@ -185,11 +185,13 @@ func TestAiNodeFailureMatrix(t *testing.T) {
 			t.Setenv("JANUSLY_LLM_SIMULATED_PROVIDERS", "anthropic")
 			t.Setenv("JANUSLY_LLM_SIMULATOR_BASE_URL", server.URL)
 
+			nodeCfg := map[string]any{"prompt": "resume esto"}
+			if tc.ResponseFormat != "" {
+				nodeCfg["responseFormat"] = tc.ResponseFormat
+			}
 			wf := &domain.Workflow{
 				ID: "wf-aimx-" + tc.Name, Name: "AI", DSLVersion: "1.0",
-				Nodes: []domain.Node{{ID: "a", Type: "ai", Config: map[string]any{
-					"prompt": "resume esto",
-				}}},
+				Nodes: []domain.Node{{ID: "a", Type: "ai", Config: nodeCfg}},
 				Edges: []domain.Edge{},
 			}
 			runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: wf})

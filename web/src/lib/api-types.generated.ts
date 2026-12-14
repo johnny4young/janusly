@@ -388,6 +388,13 @@ export type CostProviderRow = {
   "cachedInputTokens": number
   "calls": number
   "inputTokens": number
+  "longContext"?: {
+    "inputUsdPer1M": number
+    "longInputUsdPer1M": number
+    "longOutputUsdPer1M": number
+    "outputUsdPer1M": number
+    "thresholdTokens": number
+  }
   "model": string
   "provider": string
   "tokens": number
@@ -1514,6 +1521,13 @@ export type UsageCosts = {
     "cachedInputTokens": number
     "calls": number
     "costUsd": number | null
+    "longContext"?: {
+      "inputUsdPer1M": number
+      "longInputUsdPer1M": number
+      "longOutputUsdPer1M": number
+      "outputUsdPer1M": number
+      "thresholdTokens": number
+    }
     "model": string
     "outputTokens": number
     "provider": string

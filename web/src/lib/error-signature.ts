@@ -298,7 +298,7 @@ export function normalizeErrorSignature(error: unknown, context: ErrorContext = 
   }
 
   // 4. AI provider — explicit aiError or message hint.
-  const aiReason = matchAiProviderReason(errorObj, message);
+  const aiReason = matchAiProviderReason(errorObj, message, aiContext);
   if (aiReason) {
     const provider = inferAiProvider(errorObj);
     return {
@@ -368,8 +368,14 @@ const TOOL_NOT_FOUND_PATTERN = /tool\s+['"]?([\w\-_.]+)['"]?\s+not\s+found/i;
 const AI_PROVIDER_REASONS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /\bcontext[_\s]?length(?:_exceeded)?\b|\bcontext\s+too\s+long\b/i, reason: "context too long" },
   { pattern: /\binsufficient_quota\b|\bquota\s+exceeded\b/i, reason: "quota exceeded" },
-  { pattern: /\brate[_\s]?limit(?:ed|s)?\b/i, reason: "rate limit" },
+  { pattern: /\brate[_\s-]?limit(?:ed|s)?\b/i, reason: "rate limit" },
   { pattern: /\bmodel\s+not\s+found\b|\bunknown\s+model\b/i, reason: "model not found" },
+];
+
+/** Wording other nodes also produce, so these need AI context. */
+const AI_STOP_REASONS: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /(?:^|:\s*)refusal(?::|\b)|\bprovider\s+refused\b/i, reason: "request refused" },
+  { pattern: /(?:^|:\s*)truncated(?::|\b)|stop_reason["'\s:=]+max_tokens|\boutput\s+(?:token\s+)?limit\b|\bmodel_context_window_exceeded\b/i, reason: "output truncated" },
 ];
 
 /** Resolver and connection wording or error codes. */
@@ -397,10 +403,10 @@ function matchHttpStatus(message: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function matchAiProviderReason(errorObj: Record<string, unknown> | null, message: string): string | null {
+function matchAiProviderReason(errorObj: Record<string, unknown> | null, message: string, aiContext: boolean): string | null {
   // An explicit `aiError` field is set when a provider call degrades.
   const haystack = typeof errorObj?.aiError === "string" ? `${errorObj.aiError} ${message}` : message;
-  for (const candidate of AI_PROVIDER_REASONS) {
+  for (const candidate of aiContext ? [...AI_PROVIDER_REASONS, ...AI_STOP_REASONS] : AI_PROVIDER_REASONS) {
     if (candidate.pattern.test(haystack)) return candidate.reason;
   }
   return null;

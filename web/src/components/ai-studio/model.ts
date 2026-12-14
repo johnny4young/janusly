@@ -122,12 +122,7 @@ export function formatWorkflowInputDefault(value: unknown): string {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
-export function describeAiError(t: Translate, message: string): string {
-  if (/quota|billing|insufficient_quota/i.test(message)) return t('aiStudio.aiError.quota')
-  if (/rate limit/i.test(message)) return t('aiStudio.aiError.rate')
-  if (/invalid api key|incorrect api key|unauthorized/i.test(message)) return t('aiStudio.aiError.auth')
-  return message
-}
+export { describeAiError } from '../../lib/ai-error'
 
 export function reviewSummary(t: Translate, reviewFindings: ReviewFindings, mode: AiMode): string {
   if (mode === 'error') return t('aiStudio.reviewError')

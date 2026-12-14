@@ -134,6 +134,32 @@ func TestParseIssueCodesStayClosed(t *testing.T) {
 	}
 }
 
+type truncatedDiagnosisClient struct {
+	calls int
+}
+
+func (c *truncatedDiagnosisClient) Configured() bool { return true }
+
+func (c *truncatedDiagnosisClient) GenerateText(context.Context, ai.GenerateTextInput) (*ai.GenerateTextResult, *ai.AIError) {
+	c.calls++
+	return &ai.GenerateTextResult{
+		Text:                  `{"summary":"cut`,
+		FinishReason:          "max_tokens",
+		Truncated:             true,
+		AppliedMaxOutputUnits: MaxDiagnosisOutputUnits,
+		Provider:              "simulator",
+		Model:                 "truncated",
+	}, nil
+}
+
+func TestGenerateRejectsTruncatedOutputWithoutRepairCall(t *testing.T) {
+	client := &truncatedDiagnosisClient{}
+	result, aiErr := Generate(context.Background(), client, GenerateInput{Evidence: Evidence{Message: "mismatch"}})
+	if aiErr == nil || aiErr.Class != "truncated" || client.calls != 1 || len(result.Calls) != 0 {
+		t.Fatalf("truncated diagnosis must stop before repair: result=%+v err=%v calls=%d", result, aiErr, client.calls)
+	}
+}
+
 func TestGenerateRejectsOversizedOutputWithoutRepairCall(t *testing.T) {
 	client := &scriptedClient{responses: []string{
 		strings.Repeat(" ", MaxDiagnosisOutputBytes) + validResponse("oversized"),

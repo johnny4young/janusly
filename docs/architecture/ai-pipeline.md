@@ -289,7 +289,11 @@ can temporarily override its positive finite `input,output` rates while
 retaining the catalogued cache multipliers. A newly released model absent from
 the catalog must provide all four billable rates explicitly as
 `JANUSLY_LLM_PRICE_<MODEL>=<input>,<output>,<cache-write-5m>,<cache-read>`;
-Janusly never guesses unknown cache pricing. Cache creation/read tokens are
+Janusly never guesses unknown cache pricing. Append `@<threshold-tokens>:<rates>`
+to declare a long-context tier applied to all token classes when prompt tokens
+(`input + cache_creation + cache_read`) exceed the threshold (for example,
+`claude-haiku-5-5` bills at `$0.10/$0.50` up to 100,000 prompt tokens and
+`$0.50/$2.50` above 100,000). Cache creation/read tokens are
 recorded at their distinct prices. Explicit simulator calls remain zero-cost
 and do not require a price entry.
 
@@ -317,6 +321,7 @@ Verification log:
 - 2026-09-24 — 14/14 catalog entries match the vendor page; Sonnet 5 keeps the USD 2/10 introductory rate as its standard rate.
 - 2026-09-26 — 15/15 catalog entries match the vendor page after adding Claude Opus 5.5 at USD 4/20; its cache reads cost USD 0.20 (0.05x base, not the standard 0.1x) and five-minute cache writes USD 5 (1.25x).
 - 2026-10-13 — 16/16 catalog entries match the vendor page after adding Claude Haiku 5.5 at USD 0.10/0.50. That is its rate for prompts of 100K tokens or fewer; longer prompts bill at USD 0.50/2.50, which the flat catalog row does not model.
+- 2026-12-13 — 20/20 catalog input/output entries verified by `scripts/pricing-check.sh` after adding Claude Sonnet 5.5 (USD 2/10, cache reads 0.05x checked against the vendor table), Claude Fable 5.2 (USD 8/40, cache reads 0.025x), Claude Mythos 5.1 (USD 10/50, cache reads 0.025x), and Claude Mythos 5.2 (USD 8/40, cache reads 0.025x).
 
 ## Qualification layers
 

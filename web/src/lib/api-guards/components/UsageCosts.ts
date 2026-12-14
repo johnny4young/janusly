@@ -18,6 +18,14 @@ export function isUsageCosts(value: unknown): value is Api.UsageCosts {
       simulatedCalls: isInteger,
       uncachedInputTokens: isInteger,
       unknownCostCalls: isInteger,
+    }, {
+      longContext: shape({
+        inputUsdPer1M: isFiniteNumber,
+        longInputUsdPer1M: isFiniteNumber,
+        longOutputUsdPer1M: isFiniteNumber,
+        outputUsdPer1M: isFiniteNumber,
+        thresholdTokens: isInteger,
+      }),
     })),
     modelsTotal: isInteger,
     retentionDays: isInteger,

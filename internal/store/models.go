@@ -992,6 +992,8 @@ type RunStartIdempotency struct {
 	OrgID          string
 	IdempotencyKey string
 	RunID          string
+	RequestHash    pgtype.Text
+	Actor          pgtype.Text
 	CreatedAt      time.Time
 }
 

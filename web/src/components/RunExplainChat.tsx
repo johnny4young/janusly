@@ -11,6 +11,7 @@ import { api } from '../api'
 import { formatAiModeLabel } from '../constants'
 import type { AiMode } from '../types'
 import { useT } from '../i18n'
+import { classifyAiError, type AiErrorKind } from '../lib/ai-error'
 import { Button } from '@/components/ui/Button'
 import { isRecord } from '../lib/guards'
 
@@ -59,11 +60,19 @@ export function RunExplainChat({ runId }: { runId?: string | null }) {
   const [messages, setMessages] = useState<Message[]>([])
   const [loading, setLoading] = useState(false)
 
+  const RUN_EXPLAIN_ERROR_KEYS: Record<AiErrorKind, string> = {
+    refusal: 'runExplain.errorRefusal',
+    contextWindow: 'runExplain.errorContextWindow',
+    truncated: 'runExplain.errorTruncated',
+    truncatedFixed: 'runExplain.errorTruncatedFixed',
+    quota: 'runExplain.errorQuota',
+    rate: 'runExplain.errorRate',
+    auth: 'runExplain.errorAuth',
+  }
+
   function describeAiError(message: string): string {
-    if (/quota|billing|insufficient_quota/i.test(message)) return t('runExplain.errorQuota')
-    if (/rate limit/i.test(message)) return t('runExplain.errorRate')
-    if (/invalid api key|incorrect api key|unauthorized/i.test(message)) return t('runExplain.errorAuth')
-    return message
+    const kind = classifyAiError(message)
+    return kind ? t(RUN_EXPLAIN_ERROR_KEYS[kind]) : message
   }
 
   const starterQuestions: string[] = [
