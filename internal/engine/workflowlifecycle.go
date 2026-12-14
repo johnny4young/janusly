@@ -193,8 +193,9 @@ func (e *Engine) ReactivateWorkflow(ctx context.Context, orgID, workflowID, user
 // explicit resume lifts it; automatic resumes match their own status.
 const WorkflowStatusPausedManual = "paused_manual"
 
-// MaxPauseReasonRunes bounds the operator's pause reason.
-const MaxPauseReasonRunes = 500
+// MaxOperatorReasonRunes bounds the reason a person gives for a pause or a
+// rollout decision.
+const MaxOperatorReasonRunes = 500
 
 // PauseOutcome is what a pause found and left.
 type PauseOutcome struct {
@@ -224,7 +225,7 @@ func (e *Engine) PauseWorkflow(ctx context.Context, orgID, workflowID, reason st
 	if status == WorkflowStatusPausedManual || status == recovery.WorkflowStatusPausedCircuitBreaker {
 		return PauseOutcome{Previous: status, Status: status}, nil
 	}
-	reason = sanitizePauseReason(reason)
+	reason = sanitizeOperatorReason(reason)
 	if err := q.SetWorkflowPauseState(ctx, store.SetWorkflowPauseStateParams{
 		OrgID: orgID, ID: workflowID, Status: WorkflowStatusPausedManual,
 		PausedReason: pgtype.Text{String: reason, Valid: reason != ""},
@@ -234,9 +235,9 @@ func (e *Engine) PauseWorkflow(ctx context.Context, orgID, workflowID, reason st
 	return PauseOutcome{Previous: status, Status: WorkflowStatusPausedManual, Reason: reason}, tx.Commit(ctx)
 }
 
-// sanitizePauseReason keeps the reason one bounded line without secret-shaped
-// literals; every viewer of the workflow list sees it.
-func sanitizePauseReason(reason string) string {
+// sanitizeOperatorReason keeps the reason one bounded line without secret-shaped
+// literals; every viewer of the workflow sees it.
+func sanitizeOperatorReason(reason string) string {
 	reason = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -244,8 +245,8 @@ func sanitizePauseReason(reason string) string {
 		return r
 	}, signature.ScrubSecretShapes(reason))
 	reason = strings.Join(strings.Fields(reason), " ")
-	if runes := []rune(reason); len(runes) > MaxPauseReasonRunes {
-		reason = string(runes[:MaxPauseReasonRunes])
+	if runes := []rune(reason); len(runes) > MaxOperatorReasonRunes {
+		reason = string(runes[:MaxOperatorReasonRunes])
 	}
 	return reason
 }

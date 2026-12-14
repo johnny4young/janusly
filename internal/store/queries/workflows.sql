@@ -279,20 +279,23 @@ WHERE wr.org_id = $1 AND wr.workflow_id = $2 AND w.deleted_at IS NULL
 ORDER BY CASE WHEN wr.status = 'active' THEN 0 ELSE 1 END, wr.created_at DESC, wr.id DESC
 LIMIT 1;
 
--- name: GetWorkflowRolloutRow :one
-SELECT * FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND workflow_id = $3;
+-- name: GetWorkflowRolloutRowForUpdate :one
+SELECT * FROM workflow_rollouts WHERE id = $1 AND org_id = $2 AND workflow_id = $3 FOR UPDATE;
 
 -- name: FinishWorkflowRolloutCAS :one
 UPDATE workflow_rollouts
 SET status = sqlc.arg(new_status),
-    rolled_back_reason = CASE WHEN sqlc.arg(new_status) = 'rolled_back' THEN sqlc.narg(reason) ELSE NULL END,
+    rolled_back_reason = CASE WHEN sqlc.arg(new_status) = 'rolled_back' THEN NULLIF(TRIM(sqlc.narg(reason)::text), '') ELSE NULL END,
+    decision_reason = NULLIF(TRIM(sqlc.narg(reason)::text), ''),
     ended_at = now(), updated_at = now()
 WHERE id = $1 AND org_id = $2 AND workflow_id = $3 AND status = 'active'
 RETURNING *;
 
 -- name: CancelActiveWorkflowRollout :execrows
 UPDATE workflow_rollouts
-SET status = 'cancelled', rolled_back_reason = sqlc.arg(reason),
+SET status = 'cancelled',
+    rolled_back_reason = NULLIF(TRIM(sqlc.narg(reason)::text), ''),
+    decision_reason = NULLIF(TRIM(sqlc.narg(reason)::text), ''),
     ended_at = now(), updated_at = now()
 WHERE org_id = $1 AND workflow_id = $2 AND status = 'active';
 
@@ -326,7 +329,10 @@ RETURNING *;
 
 -- name: AutoRollbackRollout :one
 UPDATE workflow_rollouts
-SET status = 'rolled_back', rolled_back_reason = sqlc.arg(reason), ended_at = now(), updated_at = now()
+SET status = 'rolled_back',
+    rolled_back_reason = NULLIF(TRIM(sqlc.narg(reason)::text), ''),
+    decision_reason = NULLIF(TRIM(sqlc.narg(reason)::text), ''),
+    ended_at = now(), updated_at = now()
 WHERE id = $1 AND status = 'active'
 RETURNING *;
 
@@ -335,6 +341,18 @@ SELECT r.id AS run_id, r.status FROM runs r
 JOIN workflow_rollouts wr ON wr.id = r.workflow_rollout_id AND wr.org_id = r.org_id AND wr.status = 'active'
 LEFT JOIN workflow_rollout_outcomes o ON o.run_id = r.id
 WHERE r.workflow_rollout_id IS NOT NULL AND r.replay_mode IS NULL
+  AND r.status IN ('succeeded','failed','cancelled') AND o.run_id IS NULL
+ORDER BY r.created_at ASC, r.id ASC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListUnrecordedRolloutOutcomesForRollout :many
+SELECT r.id AS run_id, r.status FROM runs r
+JOIN workflow_rollouts wr ON wr.id = r.workflow_rollout_id AND wr.org_id = r.org_id AND wr.status = 'active'
+LEFT JOIN workflow_rollout_outcomes o ON o.run_id = r.id
+WHERE wr.id = sqlc.arg(rollout_id)
+  AND wr.org_id = sqlc.arg(org_id)
+  AND wr.workflow_id = sqlc.arg(workflow_id)
+  AND r.replay_mode IS NULL
   AND r.status IN ('succeeded','failed','cancelled') AND o.run_id IS NULL
 ORDER BY r.created_at ASC, r.id ASC
 LIMIT sqlc.arg(page_limit);

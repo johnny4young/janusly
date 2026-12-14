@@ -108,7 +108,7 @@ describe('Rollout intent and form behavior in Chromium', () => {
         trafficPercent: 10, minimumSampleSize: 10, minimumSuccessRatePercent: 90, status: 'active',
         baselineSucceeded: 8, baselineFailed: 0, canarySucceeded: 4, canaryFailed: 0,
         createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
-        endedAt: null, lastOutcomeAt: null, rolledBackReason: null,
+        endedAt: null, lastOutcomeAt: null, rolledBackReason: null, decisionReason: null,
       } }
     })
     render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
@@ -120,5 +120,39 @@ describe('Rollout intent and form behavior in Chromium', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
     expect(useWorkflowStore.getState().toasts).toHaveLength(0)
+  })
+
+  it.each(['light', 'dark'] as const)('gates insufficient-evidence promotion behind force toggle and reason in %s mode', async theme => {
+    initI18n('en')
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      return { rollout: {
+        id: 'rollout-1', workflowId: 'workflow-1', baselineVersionId: 'version-1', canaryVersionId: 'version-2',
+        trafficPercent: 20, minimumSampleSize: 5, minimumSuccessRatePercent: 95, status: 'active',
+        baselineSucceeded: 8, baselineFailed: 0, canarySucceeded: 2, canaryFailed: 0,
+        createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
+        endedAt: null, lastOutcomeAt: '2026-09-01T00:05:00Z', rolledBackReason: null, decisionReason: null,
+      } }
+    })
+    let view: ReturnType<typeof render> | undefined
+    try {
+      document.documentElement.dataset.theme = theme
+      await page.viewport(440, 844)
+      view = render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+      const panel = await screen.findByTestId('workflow-rollout-panel')
+      expect(await screen.findByTestId('workflow-rollout-gate')).toHaveTextContent('Below threshold: 2/5, 100.0% (≥ 95%).')
+      expect(screen.getByRole('button', { name: 'Promote canary' })).toBeDisabled()
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Force promote' }))
+      expect(screen.getByRole('button', { name: 'Force promote' })).toBeDisabled()
+      await userEvent.fill(screen.getByLabelText('Reason'), 'Urgent security hotfix')
+      expect(screen.getByRole('button', { name: 'Force promote' })).toBeEnabled()
+      expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1)
+      await page.getByTestId('workflow-rollout-panel').screenshot({ path: `../../test-results/rollout-promote-gate-${theme}.png` })
+    } finally {
+      view?.unmount()
+      delete document.documentElement.dataset.theme
+      await page.viewport(1024, 768)
+    }
   })
 })

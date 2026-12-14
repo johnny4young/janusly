@@ -620,6 +620,31 @@
   font-size: 13px;
 }
 
+.we-rollout-panel__gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--we-warning-border-30);
+  border-radius: 8px;
+  background: var(--we-warning-soft);
+  font-size: 12px;
+}
+
+.we-rollout-panel__gate > p {
+  margin: 0;
+  color: var(--we-warning-text);
+  font-weight: 600;
+}
+
+.we-rollout-panel__gate > label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--we-text-1);
+  cursor: pointer;
+}
+
 .we-rollout-panel__decision {
   display: flex;
   align-items: center;

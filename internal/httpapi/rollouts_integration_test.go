@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -155,8 +156,11 @@ func TestWorkflowRolloutAssignment(t *testing.T) {
 
 	// Promote: every later start is the canary snapshot (v3), and the
 	// decision CAS refuses a second finish.
-	if res = h.call("POST", "/workflows/"+wfID+"/rollout/"+rolloutID+"/promote", map[string]any{}, ""); res.status != 200 ||
-		res.body["rollout"].(map[string]any)["status"] != "promoted" {
+	if res = h.call("POST", "/workflows/"+wfID+"/rollout/"+rolloutID+"/promote", map[string]any{
+		"force": true, "reason": "promote in assignment test",
+	}, ""); res.status != 200 ||
+		res.body["rollout"].(map[string]any)["status"] != "promoted" ||
+		res.body["rollout"].(map[string]any)["decisionReason"] != "promote in assignment test" {
 		t.Fatalf("promote: %d %+v", res.status, res.body)
 	}
 	res = h.call("POST", "/v1/start", map[string]any{"workflow": rolloutWorkflowDoc(wfID, "request")}, "")
@@ -241,14 +245,14 @@ func TestRolloutVersionWriteLocking(t *testing.T) {
 	if res = h.call("DELETE", "/workflows/"+wfID, nil, ""); res.status != 200 {
 		t.Fatalf("delete: %d %+v", res.status, res.body)
 	}
-	var status, reason string
-	if err := pool.QueryRow(ctx, `SELECT status, COALESCE(rolled_back_reason, '') FROM workflow_rollouts
+	var status, reason, decisionReason string
+	if err := pool.QueryRow(ctx, `SELECT status, COALESCE(rolled_back_reason, ''), COALESCE(decision_reason, '') FROM workflow_rollouts
 		WHERE org_id = $1 AND workflow_id = $2 ORDER BY created_at DESC LIMIT 1`,
-		h.org, wfID).Scan(&status, &reason); err != nil {
+		h.org, wfID).Scan(&status, &reason, &decisionReason); err != nil {
 		t.Fatalf("rollout row: %v", err)
 	}
-	if status != "cancelled" || reason != "workflow_deleted" {
-		t.Fatalf("delete must cancel the rollout: %s %s", status, reason)
+	if status != "cancelled" || reason != "workflow_deleted" || decisionReason != "workflow_deleted" {
+		t.Fatalf("delete must cancel the rollout: %s %s %s", status, reason, decisionReason)
 	}
 }
 
@@ -326,6 +330,10 @@ func TestRolloutAutoRollback(t *testing.T) {
 	status, reason, canaryFailed, receipts := rolloutStatus()
 	if status != "rolled_back" || reason != "canary_success_rate_breach" {
 		t.Fatalf("auto-rollback: %s %s", status, reason)
+	}
+	var autoDecisionReason string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(decision_reason, '') FROM workflow_rollouts WHERE id = $1`, rolloutID).Scan(&autoDecisionReason); err != nil || autoDecisionReason != "canary_success_rate_breach" {
+		t.Fatalf("auto-rollback decision_reason = %q (err=%v), want canary_success_rate_breach", autoDecisionReason, err)
 	}
 	if production, rollout := workflowListStage(t, h, wfID); production != 1 || rollout["status"] != "rolled_back" || rollout["trafficPercent"] != float64(0) {
 		t.Fatalf("rolled-back canary leaves the baseline in production: v%v %+v", production, rollout)
@@ -611,5 +619,194 @@ func TestTriggerIngestAssignedVersionMissingNode(t *testing.T) {
 	}
 	if !saw409 || !saw200 {
 		t.Fatalf("both arms expected at 50%%: 409=%v 200=%v", saw409, saw200)
+	}
+}
+
+// Canary promotion enforces minimumSampleSize and minimumSuccessRatePercent unless
+// force=true with a non-empty reason is provided, persists decision_reason on every
+// terminal outcome, and audits reason, forced, and the canary evidence snapshot.
+func TestRolloutPromotionGatesAndReasonAudit(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	ctx := t.Context()
+
+	startRollout := func(suffix string, minSample, minRate int) (string, string) {
+		t.Helper()
+		wfID := fmt.Sprintf("wf-promote-%s-%d", suffix, time.Now().UnixNano())
+		res := h.call("POST", "/workflows/save", rolloutWorkflowDoc(wfID, "baseline"), "")
+		if res.status != 200 {
+			t.Fatalf("save v1: %d %+v", res.status, res.body)
+		}
+		v1 := res.body["versionId"].(string)
+		res = h.call("POST", "/workflows/save", rolloutWorkflowDoc(wfID, "canary"), "")
+		if res.status != 200 {
+			t.Fatalf("save v2: %d %+v", res.status, res.body)
+		}
+		v2 := res.body["versionId"].(string)
+		res = h.call("POST", "/workflows/"+wfID+"/rollout", map[string]any{
+			"baselineVersionId": v1, "canaryVersionId": v2,
+			"trafficPercent": 50, "minimumSampleSize": minSample, "minimumSuccessRatePercent": minRate,
+		}, "")
+		if res.status != 200 {
+			t.Fatalf("create rollout: %d %+v", res.status, res.body)
+		}
+		return wfID, res.body["rollout"].(map[string]any)["id"].(string)
+	}
+
+	readAudit := func(rolloutID string) map[string]any {
+		t.Helper()
+		var raw string
+		if err := pool.QueryRow(ctx, `SELECT metadata::text FROM audit_logs
+			WHERE org_id = $1 AND action = 'workflow.rollout.promoted' AND target_id = $2
+			ORDER BY created_at DESC LIMIT 1`, h.org, rolloutID).Scan(&raw); err != nil {
+			t.Fatalf("read promote audit: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatalf("unmarshal audit metadata: %v", err)
+		}
+		return out
+	}
+
+	// 1. Sample size below minimum (0/5, then 2/5) rejects normal promote, requires
+	//    reason for force promote, and persists + audits reason and evidence on force.
+	wf1, r1 := startRollout("below-sample", 5, 95)
+
+	res := h.call("POST", "/workflows/"+wf1+"/rollout/"+r1+"/promote", map[string]any{}, "")
+	if res.status != http.StatusConflict || res.body["code"] != "rollout_evidence_insufficient" {
+		t.Fatalf("0/5 promote must 409 rollout_evidence_insufficient: %d %+v", res.status, res.body)
+	}
+	params := res.body["params"].(map[string]any)
+	if params["sampleSize"] != float64(0) || params["minimumSampleSize"] != float64(5) ||
+		params["successRatePercent"] != nil || params["minimumSuccessRatePercent"] != float64(95) {
+		t.Fatalf("0/5 params mismatch: %+v", params)
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE workflow_rollouts SET canary_succeeded = 2, canary_failed = 0 WHERE id = $1`, r1); err != nil {
+		t.Fatal(err)
+	}
+	res = h.call("POST", "/workflows/"+wf1+"/rollout/"+r1+"/promote", map[string]any{}, "")
+	if res.status != http.StatusConflict || res.body["code"] != "rollout_evidence_insufficient" {
+		t.Fatalf("2/5 promote must 409 rollout_evidence_insufficient: %d %+v", res.status, res.body)
+	}
+	params = res.body["params"].(map[string]any)
+	if params["sampleSize"] != float64(2) || params["minimumSampleSize"] != float64(5) ||
+		params["successRatePercent"] != float64(100) || params["minimumSuccessRatePercent"] != float64(95) {
+		t.Fatalf("2/5 params mismatch: %+v", params)
+	}
+
+	// Force without reason (empty or whitespace) must fail with 400 rollout_reason_required.
+	for _, blank := range []string{"", "   "} {
+		res = h.call("POST", "/workflows/"+wf1+"/rollout/"+r1+"/promote", map[string]any{
+			"force": true, "reason": blank,
+		}, "")
+		if res.status != http.StatusBadRequest || res.body["code"] != "rollout_reason_required" {
+			t.Fatalf("force with blank reason %q must 400 rollout_reason_required: %d %+v", blank, res.status, res.body)
+		}
+	}
+
+	// Force with non-empty reason succeeds, persists decision_reason, and audits forced+reason+evidence.
+	res = h.call("POST", "/workflows/"+wf1+"/rollout/"+r1+"/promote", map[string]any{
+		"force": true, "reason": "  Urgent security hotfix  ",
+	}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("force promote must 200: %d %+v", res.status, res.body)
+	}
+	r1View := res.body["rollout"].(map[string]any)
+	if r1View["status"] != "promoted" || r1View["decisionReason"] != "Urgent security hotfix" || r1View["rolledBackReason"] != nil {
+		t.Fatalf("force promote view: %+v", r1View)
+	}
+	var dbDecisionReason, dbRolledBackReason *string
+	if err := pool.QueryRow(ctx, `SELECT decision_reason, rolled_back_reason FROM workflow_rollouts WHERE id = $1`, r1).
+		Scan(&dbDecisionReason, &dbRolledBackReason); err != nil {
+		t.Fatal(err)
+	}
+	if dbDecisionReason == nil || *dbDecisionReason != "Urgent security hotfix" || dbRolledBackReason != nil {
+		t.Fatalf("db reasons: decision=%v rolled_back=%v", dbDecisionReason, dbRolledBackReason)
+	}
+	audit1 := readAudit(r1)
+	if audit1["forced"] != true || audit1["reason"] != "Urgent security hotfix" ||
+		audit1["sampleSize"] != float64(2) || audit1["minimumSampleSize"] != float64(5) ||
+		audit1["successRatePercent"] != float64(100) || audit1["minimumSuccessRatePercent"] != float64(95) {
+		t.Fatalf("force promote audit mismatch: %+v", audit1)
+	}
+
+	// 2. Threshold met (5/5 = 100% >= 95%): normal promote succeeds, persists optional reason, and audits.
+	wf2, r2 := startRollout("met-threshold", 5, 95)
+	if _, err := pool.Exec(ctx, `UPDATE workflow_rollouts SET canary_succeeded = 5, canary_failed = 0 WHERE id = $1`, r2); err != nil {
+		t.Fatal(err)
+	}
+	res = h.call("POST", "/workflows/"+wf2+"/rollout/"+r2+"/promote", map[string]any{
+		"reason": "Steady 5/5 canary runs",
+	}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("normal promote at threshold must 200: %d %+v", res.status, res.body)
+	}
+	if res.body["rollout"].(map[string]any)["decisionReason"] != "Steady 5/5 canary runs" {
+		t.Fatalf("normal promote decisionReason: %+v", res.body["rollout"])
+	}
+	audit2 := readAudit(r2)
+	if audit2["forced"] != false || audit2["reason"] != "Steady 5/5 canary runs" ||
+		audit2["sampleSize"] != float64(5) || audit2["minimumSampleSize"] != float64(5) ||
+		audit2["successRatePercent"] != float64(100) || audit2["minimumSuccessRatePercent"] != float64(95) {
+		t.Fatalf("normal promote audit mismatch: %+v", audit2)
+	}
+
+	// 3. Minimum sample met (5/5) but success rate below threshold (3/5 = 60% < 95%):
+	//    normal promote returns 409 rollout_evidence_insufficient on both unversioned and /v1 paths.
+	wf3, r3 := startRollout("below-rate", 5, 95)
+	if _, err := pool.Exec(ctx, `UPDATE workflow_rollouts SET canary_succeeded = 3, canary_failed = 2 WHERE id = $1`, r3); err != nil {
+		t.Fatal(err)
+	}
+	res = h.call("POST", "/v1/workflows/"+wf3+"/rollout/"+r3+"/promote", map[string]any{}, "")
+	if res.status != http.StatusConflict {
+		t.Fatalf("3/5 v1 promote must 409: %d %+v", res.status, res.body)
+	}
+	errObj := res.body["error"].(map[string]any)
+	if errObj["code"] != "rollout_evidence_insufficient" {
+		t.Fatalf("3/5 v1 error code: %+v", errObj)
+	}
+	errParams := errObj["params"].(map[string]any)
+	if errParams["sampleSize"] != float64(5) || errParams["minimumSampleSize"] != float64(5) ||
+		errParams["successRatePercent"] != float64(60) || errParams["minimumSuccessRatePercent"] != float64(95) {
+		t.Fatalf("3/5 v1 error params: %+v", errParams)
+	}
+	var stillActive string
+	if err := pool.QueryRow(ctx, `SELECT status FROM workflow_rollouts WHERE id = $1`, r3).Scan(&stillActive); err != nil || stillActive != "active" {
+		t.Fatalf("rejected promote must not mutate rollout: status=%q err=%v", stillActive, err)
+	}
+
+	// 4. Manual rollback with custom reason persists both rolled_back_reason and decision_reason.
+	res = h.call("POST", "/workflows/"+wf3+"/rollout/"+r3+"/rollback", map[string]any{
+		"reason": "Error budget spike",
+	}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("rollback with custom reason must 200: %d %+v", res.status, res.body)
+	}
+	r3View := res.body["rollout"].(map[string]any)
+	if r3View["status"] != "rolled_back" || r3View["decisionReason"] != "Error budget spike" || r3View["rolledBackReason"] != "Error budget spike" {
+		t.Fatalf("rollback custom reason view: %+v", r3View)
+	}
+
+	// 5. Normal promote without reason persists decisionReason=null; default rollback persists operator_rollback.
+	wf4, r4 := startRollout("reasonless-promote", 5, 95)
+	if _, err := pool.Exec(ctx, `UPDATE workflow_rollouts SET canary_succeeded = 5, canary_failed = 0 WHERE id = $1`, r4); err != nil {
+		t.Fatal(err)
+	}
+	res = h.call("POST", "/workflows/"+wf4+"/rollout/"+r4+"/promote", map[string]any{}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("reasonless promote must 200: %d %+v", res.status, res.body)
+	}
+	if res.body["rollout"].(map[string]any)["decisionReason"] != nil {
+		t.Fatalf("reasonless promote must persist nil decisionReason: %+v", res.body["rollout"])
+	}
+	wf5, r5 := startRollout("default-rollback", 5, 95)
+	res = h.call("POST", "/workflows/"+wf5+"/rollout/"+r5+"/rollback", map[string]any{}, "")
+	if res.status != http.StatusOK {
+		t.Fatalf("default rollback must 200: %d %+v", res.status, res.body)
+	}
+	r5View := res.body["rollout"].(map[string]any)
+	if r5View["decisionReason"] != "operator_rollback" || r5View["rolledBackReason"] != "operator_rollback" {
+		t.Fatalf("default rollback reasons: %+v", r5View)
 	}
 }

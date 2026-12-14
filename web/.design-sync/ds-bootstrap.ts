@@ -171,6 +171,7 @@ const workflowRollout = {
     canarySucceeded: 63,
     canaryFailed: 1,
     rolledBackReason: null,
+    decisionReason: null,
     createdAt: '2026-08-25T08:00:00.000Z',
     updatedAt: NOW_ISO,
     endedAt: null,

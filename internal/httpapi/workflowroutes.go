@@ -530,7 +530,7 @@ func (s *V1Server) pauseWorkflowCore(r *http.Request, rc v1Request, workflowID s
 			return opError(http.StatusBadRequest, "workflows_pause_reason_invalid", "reason must be a string", nil)
 		}
 	}
-	if len([]rune(reason)) > engine.MaxPauseReasonRunes {
+	if len([]rune(reason)) > engine.MaxOperatorReasonRunes {
 		return opError(http.StatusBadRequest, "workflows_pause_reason_invalid", "reason must be at most 500 characters", nil)
 	}
 	pause, err := s.engine.PauseWorkflow(r.Context(), rc.orgID, workflowID, reason)

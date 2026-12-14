@@ -1368,6 +1368,7 @@ type WorkflowRollout struct {
 	CanarySucceeded           int32
 	CanaryFailed              int32
 	RolledBackReason          pgtype.Text
+	DecisionReason            pgtype.Text
 	CreatedBy                 string
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time

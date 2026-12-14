@@ -11,13 +11,13 @@ var workflowRollout = closedObj(map[string]any{
 	"status":            strEnum(domain.WorkflowRolloutStatuses),
 	"baselineSucceeded": countT(), "baselineFailed": countT(),
 	"canarySucceeded": countT(), "canaryFailed": countT(),
-	"rolledBackReason": nullableString(),
-	"createdAt":        str(), "updatedAt": str(),
+	"rolledBackReason": nullableString(), "decisionReason": nullableString(),
+	"createdAt": str(), "updatedAt": str(),
 	"endedAt": nullableString(), "lastOutcomeAt": nullableString(),
 }, "id", "workflowId", "baselineVersionId", "canaryVersionId", "trafficPercent",
 	"minimumSampleSize", "minimumSuccessRatePercent", "status", "baselineSucceeded",
-	"baselineFailed", "canarySucceeded", "canaryFailed", "rolledBackReason", "createdAt",
-	"updatedAt", "endedAt", "lastOutcomeAt")
+	"baselineFailed", "canarySucceeded", "canaryFailed", "rolledBackReason", "decisionReason",
+	"createdAt", "updatedAt", "endedAt", "lastOutcomeAt")
 
 var rolloutEnvelope = closedObj(map[string]any{"rollout": workflowRollout}, "rollout")
 

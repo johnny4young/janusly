@@ -178,6 +178,7 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		{"run_event_sequences", []string{"run_id", "last_seq"}},
 		{"trigger_resource_dedupes", []string{"org_id", "workflow_id", "node_id", "resource_key_hash", "trigger_event_id", "run_id", "claimed_at", "expires_at"}},
 		{"workflow_versions", []string{"source"}},
+		{"workflow_rollouts", []string{"decision_reason"}},
 		{"catalog_types", []string{"id", "org_id", "slug", "name", "description", "created_at", "updated_at"}},
 		{"catalog_entries", []string{"id", "org_id", "type_id", "external_key", "name", "attributes_json", "source", "created_at", "updated_at"}},
 		{"catalog_links", []string{"id", "org_id", "from_entry_id", "relation", "to_entry_id", "created_at"}},
