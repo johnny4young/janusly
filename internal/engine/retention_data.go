@@ -11,6 +11,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/johnny4young/janusly/internal/audit"
+	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -206,6 +208,17 @@ func (e *Engine) sweepOrgDataRetention(
 			continue // resolution degraded; skip rather than purge with a wrong window
 		}
 		result, err := e.sweepOrgTableRetention(ctx, q, orgID, table, windowDays, batchSize, maxBatches, scope)
+		if table.name == "memory_entries" && result.RowsDeleted > 0 {
+			// The memory policy promises that every purge is auditable. The rows
+			// are gone even when a later batch failed, so this comes first.
+			e.audit.Write(context.WithoutCancel(ctx), e.pool, &auth.Context{OrgID: orgID, UserID: "system:memory-purge"},
+				"memory.bulk.purged", audit.Options{
+					TargetType: "org", TargetID: orgID,
+					Metadata: map[string]any{
+						"entries": result.RowsDeleted, "reason": "retention", "cutoffAt": result.CutoffAt,
+					},
+				})
+		}
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				orgErr = errors.Join(orgErr, err)
