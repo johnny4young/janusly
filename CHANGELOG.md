@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Opening a workflow from the list no longer shows an empty canvas now and then.
+  The steps could be fitted while the canvas was still hidden, which left them
+  tiny in a corner.
+
 - Usage totals, breakdowns and the usage CSV now cover every event of the last 30
   days. They used to read at most 10,000 events in no fixed order, so totals go
   up for organizations above that. The page shows the top 1,000 groups and says
