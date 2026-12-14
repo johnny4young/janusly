@@ -10,6 +10,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -44,7 +45,14 @@ func (e *Engine) ProcessRetentionSweep(ctx context.Context, retentionDays int) (
 		return 0, err
 	}
 	total := 0
+	var sweepErr error
 	for _, orgID := range orgs {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !errors.Is(sweepErr, ctxErr) {
+				sweepErr = errors.Join(sweepErr, ctxErr)
+			}
+			return total, sweepErr
+		}
 		windowDays := int(orgconfig.LoadNumber(ctx, e.pool, orgID, "retention.deletedWorkflowsDays"))
 		if windowDays < 1 {
 			windowDays = retentionDays
@@ -54,11 +62,19 @@ func (e *Engine) ProcessRetentionSweep(ctx context.Context, retentionDays int) (
 			TargetOrg: orgID, Cutoff: cutoff,
 		})
 		if err != nil {
-			return total, err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				sweepErr = errors.Join(sweepErr, err)
+				if !errors.Is(sweepErr, ctxErr) {
+					sweepErr = errors.Join(sweepErr, ctxErr)
+				}
+				return total, sweepErr
+			}
+			sweepErr = errors.Join(sweepErr, fmt.Errorf("%s/workflows: %w", orgID, err))
+			continue
 		}
 		total += int(deleted)
 	}
-	return total, nil
+	return total, sweepErr
 }
 
 const agentSessionPurgeBatch = 200
@@ -94,15 +110,18 @@ func (e *Engine) RunRetentionSweep(ctx context.Context, every time.Duration, ret
 		case <-ticker.C:
 		}
 		started := time.Now()
+		var passErr error
 		deleted, err := e.ProcessRetentionSweep(ctx, retentionDays)
 		if err != nil {
-			observability.ObserveSweepPass(observability.SweepRetention, started, err)
-			if ctx.Err() == nil {
-				logger.Error("retention sweep failed", "error", err)
+			if ctx.Err() != nil {
+				return
 			}
-			continue
+			passErr = errors.Join(passErr, err)
+			logger.Error("retention sweep failed", "error", err)
 		}
-		var passErr error
+		if ctx.Err() != nil {
+			return
+		}
 		if deleted > 0 {
 			logger.Info("retention sweep purged tombstoned workflows", "count", deleted, "windowDays", retentionDays)
 		}
@@ -179,7 +198,9 @@ func (e *Engine) RunRetentionSweep(ctx context.Context, every time.Duration, ret
 			}
 		}
 		// Per-org data retention across catalog-configured history tables.
-		e.runDataRetention(ctx, logger)
+		if err := e.runDataRetention(ctx, logger); err != nil {
+			passErr = errors.Join(passErr, err)
+		}
 		// Weekly digests ride the same cadence; the state-row claim keeps
 		// them weekly and single-sender regardless of replica count.
 		e.processWeeklyDigests(ctx, logger)

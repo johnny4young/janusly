@@ -19,6 +19,7 @@ import (
 	"github.com/johnny4young/janusly/internal/aiconfig"
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/objectstore"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -73,6 +74,12 @@ func (s *V1Server) updateOrgConfigCore(r *http.Request, rc v1Request) opResult {
 	if def.Key == orgconfig.ToolApprovalPolicyKey {
 		return opError(http.StatusConflict, "tool_approval_policy_path",
 			"Change tools.approvalRequired one tool at a time with POST /org/tool-approval-policy", nil)
+	}
+	if def.Key == orgconfig.RetentionArchiveRunEventsKey {
+		if enabled, _ := normalized.(bool); enabled && !objectstore.Configured() {
+			return opError(http.StatusBadRequest, "org_config_invalid",
+				"retention.archiveRunEvents requires a configured object store (set JANUSLY_OBJECT_STORE_PROVIDER=local|s3 and its settings)", nil)
+		}
 	}
 	if model, ok := normalized.(string); ok && def.Key == "ai.anthropic.model" {
 		if err := aiconfig.ValidateModelForSave(model); err != nil {

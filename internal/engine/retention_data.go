@@ -5,6 +5,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -25,6 +27,8 @@ type PurgeResult struct {
 	CutoffAt           string `json:"cutoffAt"`
 	RuntimeMs          int64  `json:"runtimeMs"`
 	CappedByMaxBatches bool   `json:"cappedByMaxBatches"`
+	Error              string `json:"error,omitempty"`
+	err                error
 }
 
 // dataRetentionTable binds one table's catalog window to its batch delete.
@@ -144,68 +148,164 @@ func (e *Engine) ProcessDataRetentionSweep(ctx context.Context, batchSize, maxBa
 		tenantRows[row.OrgID][row.Key] = row.ValueJson
 	}
 	results := map[string]PurgeResult{}
+	var sweepErr error
+	orgsSkipped := 0
+	defer func() {
+		metricRetentionOrgsSkipped.Set(float64(orgsSkipped))
+	}()
 	for _, orgID := range orgs {
-		archivedVal, _ := orgconfig.ResolveValue("retention.archiveRunEvents", tenantRows[orgID], os.LookupEnv)
-		archiveRunEvents, _ := archivedVal.(bool)
-		scope := orgRetention{archiveRunEvents: archiveRunEvents}
-		if v, ok := resolveRetentionDays("retention.runEventsDays", tenantRows[orgID]); ok {
-			scope.eventsCutoff = e.now().UTC().AddDate(0, 0, -v)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !errors.Is(sweepErr, ctxErr) {
+				sweepErr = errors.Join(sweepErr, ctxErr)
+			}
+			return results, sweepErr
 		}
-		for _, table := range dataRetentionTables {
-			windowDays, ok := resolveRetentionDays(table.configKey, tenantRows[orgID])
-			if !ok {
-				continue // resolution degraded; skip rather than purge with a wrong window
+		skipped, orgErr := e.sweepOrgDataRetention(ctx, q, orgID, tenantRows[orgID], batchSize, maxBatches, results)
+		if skipped {
+			orgsSkipped++
+		}
+		if orgErr != nil {
+			sweepErr = errors.Join(sweepErr, orgErr)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !errors.Is(sweepErr, ctxErr) {
+				sweepErr = errors.Join(sweepErr, ctxErr)
 			}
-			cutoff := e.now().UTC().AddDate(0, 0, -windowDays)
-			startedAt := time.Now()
-			result := PurgeResult{CutoffAt: cutoff.Format(time.RFC3339)}
-			// Archival replaces the plain delete for run events when the
-			// tenant opted in: export first, delete exactly what was
-			// exported, and stop the table's drain if the store refuses.
-			archive := table.name == "run_events" && archiveRunEvents
-			for batch := 0; batch < maxBatches; batch++ {
-				var deleted int64
-				var err error
-				if archive {
-					var archivedRows int
-					archivedRows, err = e.archiveExpiredRunEvents(ctx, q, orgID, cutoff, int32(batchSize))
-					deleted = int64(archivedRows)
-				} else {
-					deleted, err = table.deleteFn(ctx, q, orgID, cutoff, int32(batchSize), scope)
-				}
-				if err != nil {
-					return results, err
-				}
-				result.RowsDeleted += int(deleted)
-				if int(deleted) < batchSize {
-					break
-				}
-				if batch == maxBatches-1 {
-					result.CappedByMaxBatches = true
-				}
-			}
-			result.RuntimeMs = time.Since(startedAt).Milliseconds()
-			if result.RowsDeleted > 0 {
-				results[orgID+"/"+table.name] = result
-			}
+			return results, sweepErr
 		}
 	}
-	return results, nil
+	return results, sweepErr
+}
+
+func (e *Engine) sweepOrgDataRetention(
+	ctx context.Context,
+	q *store.Queries,
+	orgID string,
+	tenantConfig map[string]json.RawMessage,
+	batchSize, maxBatches int,
+	results map[string]PurgeResult,
+) (bool, error) {
+	archivedVal, _ := orgconfig.ResolveValue(orgconfig.RetentionArchiveRunEventsKey, tenantConfig, os.LookupEnv)
+	archiveRunEvents, _ := archivedVal.(bool)
+	scope := orgRetention{archiveRunEvents: archiveRunEvents}
+	if v, ok := resolveRetentionDays("retention.runEventsDays", tenantConfig); ok {
+		scope.eventsCutoff = e.now().UTC().AddDate(0, 0, -v)
+	}
+	var orgErr error
+	skipped := false
+	for _, table := range dataRetentionTables {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !errors.Is(orgErr, ctxErr) {
+				orgErr = errors.Join(orgErr, ctxErr)
+			}
+			return skipped, orgErr
+		}
+		windowDays, ok := resolveRetentionDays(table.configKey, tenantConfig)
+		if !ok {
+			skipped = true
+			continue // resolution degraded; skip rather than purge with a wrong window
+		}
+		result, err := e.sweepOrgTableRetention(ctx, q, orgID, table, windowDays, batchSize, maxBatches, scope)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				orgErr = errors.Join(orgErr, err)
+				if !errors.Is(orgErr, ctxErr) {
+					orgErr = errors.Join(orgErr, ctxErr)
+				}
+				return skipped, orgErr
+			}
+			skipped = true
+			result.Error = err.Error()
+			result.err = err
+			metricRetentionFailures.WithLabelValues(table.name).Inc()
+			orgErr = errors.Join(orgErr, fmt.Errorf("%s/%s: %w", orgID, table.name, err))
+		}
+		if result.RowsDeleted > 0 || result.Error != "" {
+			results[orgID+"/"+table.name] = result
+		}
+	}
+	return skipped, orgErr
+}
+
+func (e *Engine) sweepOrgTableRetention(
+	ctx context.Context,
+	q *store.Queries,
+	orgID string,
+	table dataRetentionTable,
+	windowDays, batchSize, maxBatches int,
+	scope orgRetention,
+) (PurgeResult, error) {
+	cutoff := e.now().UTC().AddDate(0, 0, -windowDays)
+	startedAt := time.Now()
+	result := PurgeResult{CutoffAt: cutoff.Format(time.RFC3339)}
+	// Archival replaces plain deletion for run_events when opted in; never
+	// fall back to plain deletion when export fails.
+	archive := table.name == "run_events" && scope.archiveRunEvents
+	for batch := range maxBatches {
+		var deleted int64
+		var err error
+		if archive {
+			var archivedRows int
+			archivedRows, err = e.archiveExpiredRunEvents(ctx, q, orgID, cutoff, int32(batchSize))
+			deleted = int64(archivedRows)
+		} else {
+			deleted, err = table.deleteFn(ctx, q, orgID, cutoff, int32(batchSize), scope)
+		}
+		if err != nil {
+			result.RuntimeMs = time.Since(startedAt).Milliseconds()
+			return result, err
+		}
+		result.RowsDeleted += int(deleted)
+		if int(deleted) < batchSize {
+			break
+		}
+		if batch == maxBatches-1 {
+			result.CappedByMaxBatches = true
+		}
+	}
+	result.RuntimeMs = time.Since(startedAt).Milliseconds()
+	return result, nil
 }
 
 // runDataRetention is the hourly runner's tail step: log each non-empty
 // per-org/table result so an operator can follow the drain.
-func (e *Engine) runDataRetention(ctx context.Context, logger *slog.Logger) {
+func (e *Engine) runDataRetention(ctx context.Context, logger *slog.Logger) error {
 	results, err := e.ProcessDataRetentionSweep(ctx, 0, 0)
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Error("data retention sweep failed", "error", err)
-		}
-		return
-	}
+	unconfiguredArchiveOrgs := 0
+	loggedTableError := false
 	for scope, result := range results {
+		if result.Error != "" {
+			if errors.Is(result.err, errArchiveObjectStoreUnconfigured) {
+				unconfiguredArchiveOrgs++
+				continue
+			}
+			if ctx.Err() == nil {
+				loggedTableError = true
+				logger.Error("retention table sweep failed", "scope", scope,
+					"rows", result.RowsDeleted, "cutoff", result.CutoffAt,
+					"runtimeMs", result.RuntimeMs, "error", result.Error)
+			}
+			continue
+		}
 		logger.Info("retention purged expired rows", "scope", scope,
 			"rows", result.RowsDeleted, "cutoff", result.CutoffAt,
 			"runtimeMs", result.RuntimeMs, "capped", result.CappedByMaxBatches)
 	}
+	if unconfiguredArchiveOrgs > 0 && ctx.Err() == nil {
+		logger.Warn("skipping run_events deletion for organizations with archival enabled while object store is noop",
+			"orgsSkipped", unconfiguredArchiveOrgs)
+	}
+	if err == nil {
+		return nil
+	}
+	// A tenant setting waiting for an object store is reported by the Warn and
+	// the retention metrics; failing the pass would hold the sweep-stall alerts
+	// open although every other table drained.
+	if ctx.Err() == nil && !loggedTableError {
+		if unconfiguredArchiveOrgs > 0 {
+			return nil
+		}
+		logger.Error("data retention sweep failed", "error", err)
+	}
+	return err
 }
