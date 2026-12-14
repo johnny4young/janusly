@@ -110,6 +110,11 @@ export function CanvasWorkspace({ tools, ...props }: ComponentProps<typeof Workf
   const catalog = useStepCatalog(tools, active)
   const authors = useStepAuthors(props.nodes, active)
   const facts = useMemo(() => ({ catalog, authors }), [authors, catalog])
+  // A workflow can open while this pane is still hidden. React Flow cannot measure
+  // itself there and would fit the steps to an empty viewport, so wait to be shown.
+  const [shownOnce, setShownOnce] = useState(active)
+  if (active && !shownOnce) setShownOnce(true)
+  if (!shownOnce) return null
   return (
     <ReactFlowProvider>
       <CanvasStepFactsContext.Provider value={facts}>

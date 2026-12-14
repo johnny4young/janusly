@@ -96,6 +96,44 @@ describe('workflow step anatomy on the canvas', () => {
     vi.mocked(api).mockReset()
   })
 
+  it('fits a workflow that was opened while the canvas was hidden', async () => {
+    useWorkflowStore.getState().hydrateWorkflow(v2, { version: { id: 'v2-id', version: 2 } })
+    const { nodes, edges } = useWorkflowStore.getState()
+    const canvas = (active: boolean) => (
+      <ConfirmProvider>
+        <div style={{ width: 1600, height: 900, position: 'relative', display: active ? undefined : 'none' }}>
+          <CanvasWorkspace
+            active={active}
+            nodes={projectVisibleNodes(nodes, new Map(), [], null)}
+            edges={projectVisibleEdges(edges, null)}
+            onNodesChange={vi.fn()}
+            onEdgesChange={vi.fn()}
+            onConnect={vi.fn()}
+            onNodeClick={vi.fn()}
+            onEdgeClick={vi.fn()}
+            tools={tools}
+          />
+        </div>
+      </ConfirmProvider>
+    )
+    const view = render(canvas(false))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    view.rerender(canvas(true))
+
+    const frame = (await screen.findByTestId('workflow-canvas')).getBoundingClientRect()
+    await waitFor(() => {
+      const boxes = [...document.querySelectorAll('.react-flow__node')].map(node => node.getBoundingClientRect())
+      expect(boxes).toHaveLength(6)
+      for (const box of boxes) {
+        expect(box.width).toBeGreaterThan(0)
+        expect(box.left).toBeGreaterThanOrEqual(frame.left)
+        expect(box.right).toBeLessThanOrEqual(frame.right)
+        expect(box.top).toBeGreaterThanOrEqual(frame.top)
+        expect(box.bottom).toBeLessThanOrEqual(frame.bottom)
+      }
+    })
+  })
+
   it('names what each step does, the exact call and who last changed it, with no status on healthy steps', async () => {
     const { container } = mount()
     await waitFor(() => expect(within(step('Refund')).getByTestId('workflow-node-author')).toHaveTextContent('Marco D. · v2'))
