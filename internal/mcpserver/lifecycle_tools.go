@@ -275,7 +275,7 @@ func (d Deps) pauseWorkflow(ctx context.Context, args workflowPauseArgs) (*mcp.C
 	if visible, err := d.workflowVisible(ctx, args.WorkflowID); err != nil || !visible {
 		return hiddenResult(err, "workflow not found")
 	}
-	if utf8.RuneCountInString(args.Reason) > engine.MaxPauseReasonRunes {
+	if utf8.RuneCountInString(args.Reason) > engine.MaxOperatorReasonRunes {
 		return gateError("invalid_argument", "reason must be at most 500 characters", "/reason", "Shorten the reason to 500 characters or fewer.")
 	}
 	pause, err := d.Engine.PauseWorkflow(ctx, d.OrgID, args.WorkflowID, args.Reason)

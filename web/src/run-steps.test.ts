@@ -59,6 +59,15 @@ describe('projectRunSteps', () => {
     ])
   })
 
+  it('closes the attempt of a step whose run was cancelled', () => {
+    const { steps } = projectRunSteps([
+      event('node.running', 4, { attempt: 1 }, 'call'),
+      event('node.cancelled', 9, { reason: 'run_cancelled' }, 'call'),
+    ], [])
+
+    expect(steps[0]?.attempts).toMatchObject([{ outcome: 'cancelled', finishedAt: Date.parse(at(9)) }])
+  })
+
   it('reports a live wait as waiting, not running', () => {
     const { steps } = projectRunSteps([
       event('node.running', 4, { attempt: 1 }, 'gate'),

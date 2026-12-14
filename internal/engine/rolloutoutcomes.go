@@ -32,8 +32,11 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 	q := store.New(e.wrapTx(tx))
 
 	run, err := q.GetRunForRolloutOutcome(ctx, runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "ignored", nil // a missing run is not an outcome
+	}
 	if err != nil {
-		return "ignored", nil //nolint:nilerr // a missing run is not an outcome
+		return "", err
 	}
 	status := run.Status
 	if !run.WorkflowRolloutID.Valid || !run.WorkflowRolloutVariant.Valid || run.ReplayMode.Valid {
@@ -45,8 +48,11 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 	rollout, err := q.GetActiveRolloutForOutcome(ctx, store.GetActiveRolloutForOutcomeParams{
 		ID: run.WorkflowRolloutID.String, OrgID: run.OrgID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "ignored", nil // finished rollouts keep frozen evidence
+	}
 	if err != nil {
-		return "ignored", nil //nolint:nilerr // finished rollouts keep frozen evidence
+		return "", err
 	}
 	variant := run.WorkflowRolloutVariant.String
 	expectedVersion := rollout.BaselineVersionID
@@ -87,19 +93,18 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 		return "", err
 	}
 
-	canarySample := updated.CanarySucceeded + updated.CanaryFailed
-	canarySuccessRate := 100.0
-	if canarySample > 0 {
-		canarySuccessRate = float64(updated.CanarySucceeded) / float64(canarySample) * 100
-	}
+	evidence := EvaluateRolloutEvidence(updated)
 	shouldRollback := variant == "canary" && status != "cancelled" &&
-		canarySample >= updated.MinimumSampleSize &&
-		canarySuccessRate < float64(updated.MinimumSuccessRatePercent)
+		evidence.SampleSize >= evidence.MinimumSampleSize &&
+		!evidence.meetsSuccessRate()
 	if shouldRollback {
 		reason := "canary_success_rate_breach"
 		rolledBack, err := q.AutoRollbackRollout(ctx, store.AutoRollbackRolloutParams{
 			ID: rollout.ID, Reason: pgtype.Text{String: reason, Valid: true},
 		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 		if err == nil {
 			metadata, _ := json.Marshal(map[string]any{
 				"workflowId":        rolledBack.WorkflowID,
@@ -108,7 +113,7 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 				"canarySucceeded":   rolledBack.CanarySucceeded, "canaryFailed": rolledBack.CanaryFailed,
 				"minimumSampleSize":          rolledBack.MinimumSampleSize,
 				"minimumSuccessRatePercent":  rolledBack.MinimumSuccessRatePercent,
-				"observedSuccessRatePercent": canarySuccessRate,
+				"observedSuccessRatePercent": *evidence.SuccessRatePercent,
 				"reason":                     reason,
 			})
 			if err := q.InsertAuditLogRow(ctx, store.InsertAuditLogRowParams{
@@ -155,4 +160,35 @@ func (e *Engine) RepairWorkflowRolloutOutcomes(ctx context.Context, limit int) i
 		}
 	}
 	return repaired
+}
+
+// RepairWorkflowRolloutOutcomesForRollout drains unrecorded terminal receipts
+// strictly for one active rollout, failing closed on any database error.
+func (e *Engine) RepairWorkflowRolloutOutcomesForRollout(ctx context.Context, orgID, workflowID, rolloutID string) error {
+	const batchLimit = 200
+	q := store.New(e.pool)
+	for {
+		rows, err := q.ListUnrecordedRolloutOutcomesForRollout(ctx, store.ListUnrecordedRolloutOutcomesForRolloutParams{
+			RolloutID: rolloutID, OrgID: orgID, WorkflowID: workflowID, PageLimit: batchLimit,
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		progressed := false
+		for _, row := range rows {
+			outcome, err := e.RecordWorkflowRolloutOutcome(ctx, row.RunID)
+			if err != nil {
+				return err
+			}
+			if outcome == "recorded" {
+				progressed = true
+			}
+		}
+		if len(rows) < batchLimit || !progressed {
+			return nil
+		}
+	}
 }

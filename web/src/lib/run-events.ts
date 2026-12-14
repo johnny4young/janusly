@@ -31,6 +31,7 @@ export const WORKFLOW_EVENT_TYPES = [
   "node.succeeded",
   "node.failed",
   "node.skipped",
+  "node.cancelled",
   "node.subworkflow.started",
   "node.subworkflow.completed",
   "node.subworkflow.failed",

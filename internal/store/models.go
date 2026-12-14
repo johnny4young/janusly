@@ -975,6 +975,7 @@ type RunNode struct {
 	StateJson                   json.RawMessage
 	Attempts                    pgtype.Int4
 	StartedAt                   *time.Time
+	HeartbeatAt                 *time.Time
 	FinishedAt                  *time.Time
 	ErrorJson                   json.RawMessage
 	RecoveryDeadLetterID        pgtype.Text
@@ -1367,6 +1368,7 @@ type WorkflowRollout struct {
 	CanarySucceeded           int32
 	CanaryFailed              int32
 	RolledBackReason          pgtype.Text
+	DecisionReason            pgtype.Text
 	CreatedBy                 string
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time

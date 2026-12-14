@@ -44,7 +44,7 @@ func TestPreflightAnswers204WithTheFullDict(t *testing.T) {
 		"Content-Type, Authorization, x-org-id, x-user-id, x-janusly-csrf, x-request-id, Accept-Language, Last-Event-ID" {
 		t.Fatalf("headers list consistency: %q", h.Get("Access-Control-Allow-Headers"))
 	}
-	if h.Get("Access-Control-Expose-Headers") != "Content-Disposition, X-Request-Id" ||
+	if h.Get("Access-Control-Expose-Headers") != "Content-Disposition, X-Request-Id, X-Janusly-Truncated" ||
 		h.Get("Vary") != "Origin" {
 		t.Fatalf("expose/vary consistency: %v", h)
 	}

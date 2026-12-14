@@ -39,6 +39,15 @@ resolving their assignment: a start in flight at that moment can still take
 the previous arm. The window is one start's resolution and applies equally to
 HTTP starts and schedule ticks.
 
+Promoting a canary needs the evidence the rollout declared: at least its minimum
+sample, at or above its minimum success rate. Below that the decision returns a
+409 `rollout_evidence_insufficient` with the current sample and rate.
+`{"force": true, "reason": "..."}` promotes anyway; a blank reason returns a 400
+`rollout_reason_required`. Every decision keeps its reason in `decisionReason`
+and commits together with its audit row, which records whether the gate was
+bypassed and the evidence at that moment. Reasons are one line of at most 500
+characters with secret-shaped literals removed.
+
 ## Promotion
 
 Saving a version makes it the latest, and the latest version takes production

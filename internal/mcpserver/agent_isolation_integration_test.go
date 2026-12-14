@@ -652,7 +652,7 @@ func TestAgentPauseReasonMatchesHTTPRules(t *testing.T) {
 	session := agentSession(t, pool, eng, operator.Token)
 
 	res, _ := callTool(t, session, "workflows.pause", map[string]any{
-		"workflowId": tenant.workflowID, "reason": strings.Repeat("r", engine.MaxPauseReasonRunes+1),
+		"workflowId": tenant.workflowID, "reason": strings.Repeat("r", engine.MaxOperatorReasonRunes+1),
 	})
 	if !res.IsError || !strings.Contains(resultText(res), `"invalid_argument"`) || !strings.Contains(resultText(res), `"/reason"`) {
 		t.Fatalf("over-long reason: %q", resultText(res))

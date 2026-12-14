@@ -28,6 +28,7 @@ const CLOSING_OUTCOME: Record<string, string> = {
   'node.failed': 'failed',
   'node.succeeded': 'succeeded',
   'node.completed': 'succeeded',
+  'node.cancelled': 'cancelled',
 }
 
 export function toMs(value: string | null | undefined): number | null {

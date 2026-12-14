@@ -64,6 +64,7 @@ const (
 	defaultClientRatePerMin = 60
 	stderrTailChars         = 1024
 	rateLimitWindow         = time.Minute
+	usageWriteTimeout       = 5 * time.Second
 )
 
 // Client executes MCP tool calls for workflow runs.
@@ -684,6 +685,9 @@ func (c *Client) fireUsage(ctx context.Context, call Call, envelope executors.Mc
 	if err != nil {
 		return
 	}
+	// The call happened even when its run was cancelled meanwhile.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageWriteTimeout)
+	defer cancel()
 	_, _ = c.pool.Exec(ctx, `INSERT INTO usage_events (id, org_id, run_id, metric, quantity, metadata)
 		VALUES ($1, $2, NULLIF($3,''), 'mcp.tool_call', 1, $4)`, uuid.NewString(), call.OrgID, call.RunID, raw)
 }

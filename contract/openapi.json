@@ -8407,6 +8407,12 @@
           "createdAt": {
             "type": "string"
           },
+          "decisionReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "endedAt": {
             "type": [
               "string",
@@ -8470,6 +8476,7 @@
           "canarySucceeded",
           "canaryFailed",
           "rolledBackReason",
+          "decisionReason",
           "createdAt",
           "updatedAt",
           "endedAt",
@@ -16704,6 +16711,9 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "force": {
+                    "type": "boolean"
+                  },
                   "reason": {
                     "type": "string"
                   }

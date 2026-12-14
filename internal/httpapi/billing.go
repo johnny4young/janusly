@@ -1,21 +1,18 @@
-// Billing surfaces (reference the API contract
-// + the source contract): bounded usage reporting (flat summary
-// + closed-enum dimensional breakdown + CSV export) and the budget
-// surfaces (composite read envelope + the per-workflow override write).
-// Both usage paths read the same 30-day / 10k-row slice — the
-// unbounded-scan invariant stays intact.
+// Billing surfaces: SQL-aggregated usage reporting (exact flat summary +
+// deterministic dimensional breakdown + CSV export) and budget surfaces.
 package httpapi
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/aibudget"
@@ -24,7 +21,14 @@ import (
 	"github.com/johnny4young/janusly/internal/store"
 )
 
-const usageWindowDays = 30
+const (
+	usageWindowDays        = 30
+	usageBreakdownGroupCap = 1000
+	// The export reconciles invoices, so it holds far more groups than the
+	// page: workflow x model x day passes 1,000 on an ordinary month.
+	usageExportGroupCap      = 50_000
+	billingUsageQueryTimeout = 30 * time.Second
+)
 
 var usageBreakdownDimensions = map[string]bool{
 	"provider": true, "model": true, "mode": true, "day": true, "node": true, "workflow": true,
@@ -32,131 +36,104 @@ var usageBreakdownDimensions = map[string]bool{
 
 /* ------------------------------ aggregation ------------------------------ */
 
-type usageBucketState struct {
-	bucket            map[string]any
-	costSum           float64
-	costRowsWithValue int
-	latencies         []float64
-}
-
-func usageDimensionValue(row store.ListUsageEventsForBillingRow, metadata map[string]any, dim string) string {
-	str := func(key string) string {
-		if value, ok := metadata[key].(string); ok && value != "" {
-			return value
-		}
-		return "unknown"
-	}
+func breakdownRowDimValue(row store.AggregateUsageBreakdownForBillingRow, dim string) string {
 	switch dim {
 	case "provider":
-		return str("provider")
+		return row.Provider
 	case "model":
-		return str("model")
+		return row.Model
 	case "mode":
-		return str("mode")
+		return row.Mode
 	case "day":
-		if row.CreatedAt != nil {
-			return row.CreatedAt.UTC().Format("2006-01-02")
-		}
-		return "unknown"
+		return row.Day
 	case "node":
-		return str("nodeId")
+		return row.Node
 	case "workflow":
-		return str("workflowId")
+		return row.Workflow
 	}
 	return "unknown"
 }
 
-func usagePercentile(sorted []float64, p float64) any {
-	if len(sorted) == 0 {
-		return nil
-	}
-	idx := max(int(float64(len(sorted))*p+0.999999)-1, 0)
-	idx = min(idx, len(sorted)-1)
-	return sorted[idx]
-}
-
-// aggregateUsageBreakdown is the contract's pure aggregator: buckets keyed
-// `dim=value|…`, per-bucket token/call/fallback totals, cost null when NO
-// row carries a cost (never coerce-to-zero), latency p50/p95/avg.
-func aggregateUsageBreakdown(rows []store.ListUsageEventsForBillingRow, dimensions []string) []map[string]any {
-	dims := make([]string, 0, len(dimensions))
-	seen := map[string]bool{}
-	for _, dim := range dimensions {
-		if !seen[dim] {
-			seen[dim] = true
-			dims = append(dims, dim)
-		}
-	}
-	if len(dims) == 0 {
-		return []map[string]any{}
-	}
-	states := map[string]*usageBucketState{}
-	order := []string{}
-	for _, row := range rows {
-		metadata := map[string]any{}
-		if len(row.Metadata) > 0 {
-			_ = json.Unmarshal(row.Metadata, &metadata)
-		}
-		keyParts := make([]string, len(dims))
-		for i, dim := range dims {
-			keyParts[i] = dim + "=" + usageDimensionValue(row, metadata, dim)
-		}
-		key := strings.Join(keyParts, "|")
-		state, ok := states[key]
-		if !ok {
-			bucket := map[string]any{
-				"key": key, "quantity": 0.0, "callCount": 0.0, "fallbackCount": 0.0,
-				"costUsd": nil,
-				"latency": map[string]any{"p50Ms": nil, "p95Ms": nil, "avgMs": nil},
-			}
-			for _, dim := range dims {
-				bucket[dim] = usageDimensionValue(row, metadata, dim)
-			}
-			state = &usageBucketState{bucket: bucket}
-			states[key] = state
-			order = append(order, key)
-		}
-		state.bucket["callCount"] = state.bucket["callCount"].(float64) + 1
-		state.bucket["quantity"] = state.bucket["quantity"].(float64) + float64(row.Quantity)
-		if metadata["mode"] == "fallback" {
-			state.bucket["fallbackCount"] = state.bucket["fallbackCount"].(float64) + 1
-		}
-		if cost, ok := metadata["costUsd"].(float64); ok {
-			state.costSum += cost
-			state.costRowsWithValue++
-		}
-		if latency, ok := metadata["latencyMs"].(float64); ok {
-			state.latencies = append(state.latencies, latency)
-		}
-	}
-	out := make([]map[string]any, 0, len(order))
-	for _, key := range order {
-		state := states[key]
-		if state.costRowsWithValue > 0 {
-			state.bucket["costUsd"] = state.costSum
-		}
-		if len(state.latencies) > 0 {
-			sort.Float64s(state.latencies)
-			sum := 0.0
-			for _, v := range state.latencies {
-				sum += v
-			}
-			state.bucket["latency"] = map[string]any{
-				"p50Ms": usagePercentile(state.latencies, 0.5),
-				"p95Ms": usagePercentile(state.latencies, 0.95),
-				"avgMs": sum / float64(len(state.latencies)),
-			}
-		}
-		out = append(out, state.bucket)
-	}
-	return out
-}
-
-func (s *V1Server) usageSlice(r *http.Request, rc v1Request) ([]store.ListUsageEventsForBillingRow, error) {
-	since := time.Now().Add(-usageWindowDays * 24 * time.Hour)
-	return store.New(s.pool).ListUsageEventsForBilling(r.Context(), store.ListUsageEventsForBillingParams{
-		OrgID: rc.orgID, Since: since,
+func summarizeBillingUsage(ctx context.Context, q *store.Queries, orgID string, since time.Time) (map[string]any, int64, error) {
+	rows, err := q.SumUsageEventsForBilling(ctx, store.SumUsageEventsForBillingParams{
+		OrgID: orgID, Since: since,
 	})
+	if err != nil {
+		return nil, 0, err
+	}
+	summary := make(map[string]any, len(rows))
+	var eventCount int64
+	for _, row := range rows {
+		summary[row.Metric] = row.TotalQuantity
+		eventCount += row.EventCount
+	}
+	return summary, eventCount, nil
+}
+
+func aggregateBillingBreakdown(ctx context.Context, q *store.Queries, orgID string, since time.Time, dimensions []string, groupCap int) ([]map[string]any, int64, bool, error) {
+	params := store.AggregateUsageBreakdownForBillingParams{
+		OrgID:      orgID,
+		Since:      since,
+		GroupLimit: int32(groupCap + 1), //nolint:gosec // both caps are small constants
+	}
+	for _, dim := range dimensions {
+		switch dim {
+		case "provider":
+			params.ByProvider = true
+		case "model":
+			params.ByModel = true
+		case "mode":
+			params.ByMode = true
+		case "day":
+			params.ByDay = true
+		case "node":
+			params.ByNode = true
+		case "workflow":
+			params.ByWorkflow = true
+		}
+	}
+	rows, err := q.AggregateUsageBreakdownForBilling(ctx, params)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	var totalEventCount int64
+	if len(rows) > 0 {
+		totalEventCount = rows[0].TotalEventCount
+	}
+	truncated := len(rows) > groupCap
+	if truncated {
+		rows = rows[:groupCap]
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		keyParts := make([]string, len(dimensions))
+		for i, dim := range dimensions {
+			keyParts[i] = dim + "=" + breakdownRowDimValue(row, dim)
+		}
+		var costUsd any
+		if row.CostCount > 0 {
+			costUsd = row.CostUsd
+		}
+		latency := map[string]any{"p50Ms": nil, "p95Ms": nil, "avgMs": nil}
+		if row.LatencyCount > 0 {
+			latency["p50Ms"] = row.LatencyP50Ms
+			latency["p95Ms"] = row.LatencyP95Ms
+			latency["avgMs"] = row.LatencyAvgMs
+		}
+		bucket := map[string]any{
+			"key":           strings.Join(keyParts, "|"),
+			"quantity":      row.Quantity,
+			"callCount":     row.CallCount,
+			"fallbackCount": row.FallbackCount,
+			"costUsd":       costUsd,
+			"latency":       latency,
+		}
+		for _, dim := range dimensions {
+			bucket[dim] = breakdownRowDimValue(row, dim)
+		}
+		out = append(out, bucket)
+	}
+	return out, totalEventCount, truncated, nil
 }
 
 func parseBreakdownDimensions(raw string) ([]string, string) {
@@ -184,21 +161,36 @@ func (s *V1Server) billingUsageCore(r *http.Request, rc v1Request) opResult {
 		return opError(http.StatusBadRequest, "billing_unknown_breakdown_dimension",
 			"Unknown breakdown dimension: {{dimension}}", map[string]any{"dimension": unknown})
 	}
-	rows, err := s.usageSlice(r, rc)
+	ctx, cancel := context.WithTimeout(r.Context(), billingUsageQueryTimeout)
+	defer cancel()
+	since := time.Now().UTC().Add(-usageWindowDays * 24 * time.Hour)
+	if len(dimensions) == 0 {
+		summary, _, err := summarizeBillingUsage(ctx, store.New(s.pool), rc.orgID, since)
+		if err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+		return opOK(summary)
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	summary := map[string]any{}
-	for _, row := range rows {
-		current, _ := summary[row.Metric].(float64)
-		summary[row.Metric] = current + float64(row.Quantity)
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := store.New(tx)
+	summary, eventCount, err := summarizeBillingUsage(ctx, q, rc.orgID, since)
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	if len(dimensions) == 0 {
-		return opOK(summary)
+	breakdown, _, truncated, err := aggregateBillingBreakdown(ctx, q, rc.orgID, since, dimensions, usageBreakdownGroupCap)
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	return opOK(map[string]any{
-		"summary": summary, "breakdown": aggregateUsageBreakdown(rows, dimensions),
+		"summary":    summary,
+		"breakdown":  breakdown,
 		"windowDays": usageWindowDays,
+		"eventCount": eventCount,
+		"truncated":  truncated,
 	})
 }
 
@@ -229,12 +221,14 @@ func (s *V1Server) billingUsageExport(w http.ResponseWriter, r *http.Request, rc
 	if len(dimensions) == 0 {
 		dimensions = []string{"workflow", "model", "day"}
 	}
-	rows, err := s.usageSlice(r, rc)
+	ctx, cancel := context.WithTimeout(r.Context(), billingUsageQueryTimeout)
+	defer cancel()
+	since := time.Now().UTC().Add(-usageWindowDays * 24 * time.Hour)
+	breakdown, eventCount, truncated, err := aggregateBillingBreakdown(ctx, store.New(s.pool), rc.orgID, since, dimensions, usageExportGroupCap)
 	if err != nil {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	}
-	breakdown := aggregateUsageBreakdown(rows, dimensions)
 	var lines []string
 	header := append(append([]string{}, dimensions...),
 		"quantity", "callCount", "fallbackCount", "costUsd", "latencyP50Ms", "latencyP95Ms", "latencyAvgMs")
@@ -260,13 +254,17 @@ func (s *V1Server) billingUsageExport(w http.ResponseWriter, r *http.Request, rc
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "billing.usage.exported", audit.Options{
 		Metadata: map[string]any{
 			"dimensions": strings.Join(dimensions, ","),
-			"rowCount":   len(breakdown), "windowDays": usageWindowDays,
+			"rowCount":   len(breakdown),
+			"eventCount": eventCount,
+			"truncated":  truncated,
+			"windowDays": usageWindowDays,
 		},
 	})
 	filename := "janusly-usage-" + time.Now().UTC().Format("2006-01-02") + ".csv"
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Janusly-Truncated", strconv.FormatBool(truncated))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(strings.Join(lines, "\r\n") + "\r\n"))
 }

@@ -229,11 +229,33 @@ describe('<UsageSummaryCard />', () => {
   })
 
   it('shows "No buckets in this window." when the API returns an empty breakdown', async () => {
-    vi.mocked(api).mockResolvedValue({ summary: sampleUsage, breakdown: [], windowDays: 30 })
+    vi.mocked(api).mockResolvedValue({ summary: sampleUsage, breakdown: [], windowDays: 30, eventCount: 0, truncated: false })
 
     render(<UsageSummaryCard usage={sampleUsage} onRefreshPlatform={() => undefined} />)
     fireEvent.click(screen.getByRole('button', { name: 'Provider', pressed: false }))
 
     expect(await screen.findByText(/No buckets in this window/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('usage-breakdown-truncated')).not.toBeInTheDocument()
+  })
+
+  it('shows a truncation notice when the API reports truncated groups and clears it when deselected', async () => {
+    vi.mocked(api).mockResolvedValue({
+      summary: sampleUsage,
+      breakdown: sampleBreakdown,
+      windowDays: 30,
+      eventCount: 15000,
+      truncated: true,
+    })
+
+    render(<UsageSummaryCard usage={sampleUsage} onRefreshPlatform={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Provider', pressed: false }))
+
+    const notice = await screen.findByTestId('usage-breakdown-truncated')
+    expect(notice).toHaveTextContent('Breakdown capped at top 2 groups. Totals cover all events.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Provider', pressed: true }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('usage-breakdown-truncated')).not.toBeInTheDocument()
+    })
   })
 })

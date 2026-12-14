@@ -1,12 +1,111 @@
--- Billing reads/writes: bounded usage slices, the per-workflow
+-- Billing reads/writes: SQL usage aggregations, the per-workflow
 -- budget override, and the workflow-scope month spend for the composite
 -- budget gate (workflow override -> org default -> none).
 
--- name: ListUsageEventsForBilling :many
-SELECT metric, quantity, metadata, created_at
+-- Exact per-metric totals and event counts across the billing window.
+-- name: SumUsageEventsForBilling :many
+SELECT
+  metric,
+  coalesce(sum(quantity), 0)::bigint AS total_quantity,
+  count(*)::bigint AS event_count
 FROM usage_events
 WHERE org_id = $1 AND created_at >= sqlc.arg(since)::timestamptz
-LIMIT 10000;
+GROUP BY metric
+ORDER BY metric;
+
+-- Deterministic dimensional breakdown over the full billing window, bounded by
+-- group count (callers pass cap + 1 to detect group truncation).
+-- name: AggregateUsageBreakdownForBilling :many
+WITH parsed AS (
+  SELECT
+    quantity,
+    created_at,
+    metadata,
+    CASE
+      WHEN jsonb_typeof(metadata->'costUsd') = 'number'
+        AND abs((metadata->>'costUsd')::numeric) <= 1e300
+      THEN (metadata->>'costUsd')::numeric
+    END AS cost_num,
+    CASE
+      WHEN jsonb_typeof(metadata->'latencyMs') = 'number'
+        AND abs((metadata->>'latencyMs')::numeric) <= 1e300
+      THEN (metadata->>'latencyMs')::numeric
+    END AS latency_num
+  FROM usage_events
+  WHERE org_id = $1 AND created_at >= sqlc.arg(since)::timestamptz
+),
+grouped AS (
+  SELECT
+    (CASE WHEN sqlc.arg(by_provider)::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'provider') = 'string' AND metadata->>'provider' <> ''
+        THEN metadata->>'provider' ELSE 'unknown' END
+    ELSE '' END)::text AS provider,
+    (CASE WHEN sqlc.arg(by_model)::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'model') = 'string' AND metadata->>'model' <> ''
+        THEN metadata->>'model' ELSE 'unknown' END
+    ELSE '' END)::text AS model,
+    (CASE WHEN sqlc.arg(by_mode)::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'mode') = 'string' AND metadata->>'mode' <> ''
+        THEN metadata->>'mode' ELSE 'unknown' END
+    ELSE '' END)::text AS mode,
+    (CASE WHEN sqlc.arg(by_day)::boolean THEN
+      CASE WHEN created_at IS NOT NULL
+        THEN to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') ELSE 'unknown' END
+    ELSE '' END)::text AS day,
+    (CASE WHEN sqlc.arg(by_node)::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'nodeId') = 'string' AND metadata->>'nodeId' <> ''
+        THEN metadata->>'nodeId' ELSE 'unknown' END
+    ELSE '' END)::text AS node,
+    (CASE WHEN sqlc.arg(by_workflow)::boolean THEN
+      CASE WHEN jsonb_typeof(metadata->'workflowId') = 'string' AND metadata->>'workflowId' <> ''
+        THEN metadata->>'workflowId' ELSE 'unknown' END
+    ELSE '' END)::text AS workflow,
+    coalesce(sum(quantity), 0)::bigint AS quantity,
+    count(*)::bigint AS call_count,
+    count(*) FILTER (WHERE jsonb_typeof(metadata->'mode') = 'string' AND metadata->>'mode' = 'fallback')::bigint AS fallback_count,
+    count(cost_num)::bigint AS cost_count,
+    sum(cost_num) AS cost_sum,
+    count(latency_num)::bigint AS latency_count,
+    percentile_disc(ARRAY[0.50, 0.95]) WITHIN GROUP (ORDER BY latency_num) FILTER (WHERE latency_num IS NOT NULL) AS latency_pcts,
+    avg(latency_num) AS latency_avg
+  FROM parsed
+  GROUP BY 1, 2, 3, 4, 5, 6
+)
+SELECT
+  provider, model, mode, day, node, workflow,
+  quantity, call_count, fallback_count,
+  sum(call_count) OVER ()::bigint AS total_event_count,
+  cost_count,
+  CASE
+    WHEN cost_sum IS NULL OR abs(cost_sum) < 1e-307 OR abs(cost_sum) > 1e308 THEN 0::double precision
+    ELSE cost_sum::double precision
+  END AS cost_usd,
+  latency_count,
+  CASE
+    WHEN latency_pcts[1] IS NULL OR abs(latency_pcts[1]) < 1e-307 OR abs(latency_pcts[1]) > 1e308 THEN 0::double precision
+    ELSE latency_pcts[1]::double precision
+  END AS latency_p50_ms,
+  CASE
+    WHEN latency_pcts[2] IS NULL OR abs(latency_pcts[2]) < 1e-307 OR abs(latency_pcts[2]) > 1e308 THEN 0::double precision
+    ELSE latency_pcts[2]::double precision
+  END AS latency_p95_ms,
+  CASE
+    WHEN latency_avg IS NULL OR abs(latency_avg) < 1e-307 OR abs(latency_avg) > 1e308 THEN 0::double precision
+    ELSE latency_avg::double precision
+  END AS latency_avg_ms
+FROM grouped
+ORDER BY
+  (cost_count > 0) DESC,
+  cost_usd DESC,
+  quantity DESC,
+  call_count DESC,
+  provider COLLATE "C" ASC,
+  model COLLATE "C" ASC,
+  mode COLLATE "C" ASC,
+  day COLLATE "C" ASC,
+  node COLLATE "C" ASC,
+  workflow COLLATE "C" ASC
+LIMIT sqlc.arg(group_limit)::int;
 
 -- Exact totals of a window per model, split by whether the call ran inside a run.
 -- Simulated calls count as calls but add no cost and no tokens.

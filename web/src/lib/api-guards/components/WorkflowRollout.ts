@@ -13,6 +13,7 @@ export function isWorkflowRollout(value: unknown): value is Api.WorkflowRollout 
     canarySucceeded: isInteger,
     canaryVersionId: isString,
     createdAt: isString,
+    decisionReason: nullable(isString),
     endedAt: nullable(isString),
     id: isString,
     lastOutcomeAt: nullable(isString),

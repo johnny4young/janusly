@@ -43,15 +43,14 @@ and post-commit effects belong to the transaction that won its compare-and-set.
 
 ## Stalled-node reaping
 
-A node still `running` past the reaper threshold (`JANUSLY_REAPER_THRESHOLD_MS`,
-default one hour, floor fifteen minutes) is failed into the dead-letter queue.
-The posture is deliberate — a node is never re-executed behind an operator's
-back — but it has an operational consequence worth stating: a legitimately slow
-node that exceeds the threshold is dead-lettered **while it is still running**,
-and its late completion loses the compare-and-set, so the real output is
-discarded and the run stays failed. Set node `timeoutMs` below the reaper
-threshold for steps that can legitimately run long, or raise the threshold for
-that deployment.
+A `running` node whose worker has sent no heartbeat for the reaper threshold
+(`JANUSLY_REAPER_THRESHOLD_MS`, default one hour, floor fifteen minutes) is failed
+into the dead-letter queue. A node is never re-executed behind an operator's back.
+
+A live node has its own limit. Agent, multi-agent and loop nodes may run until one
+minute before the threshold; other types have shorter fixed budgets. A node that
+reaches its limit fails with `NODE_TIMEOUT`. Raise the threshold for a deployment
+whose agents or loops legitimately run longer.
 
 The reaper cadence, requested threshold and floor are validated once at boot and
 injected into the engine. Scoped stalled-node drills use the identical effective

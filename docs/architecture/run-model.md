@@ -291,10 +291,21 @@ transaction per worker. The claim itself is a semi-join over the FIFO
 partial index, so a grown `runs` table cannot steer the planner into
 walking running runs first.
 
-Outcome transactions (complete, fail, retry, waiting) are compare-and-swap
+Outcome transactions (complete, fail, retry, waiting, cancel) are compare-and-swap
 guarded, so a worker replays one that a lock wait cancelled, a deadlock or
 serialization decision lost, or a dropped connection interrupted — up to six
 attempts over roughly eight seconds, each counted in
 `janusly_outcome_persist_retries_total{op}`. A permanent error still leaves
 the node `running` for the stalled-node reaper; a transient one no longer
 does.
+
+Every claimed node executes under a per-type wall-clock deadline capped strictly
+below the reaper's effective stall threshold so a hung node fails with
+`NODE_TIMEOUT` before a stalled-node sweep mistakes it for a dead worker. While
+a node runs, a supervised heartbeat refreshes `run_nodes.heartbeat_at` and reads
+the parent run's status in one query; the reaper checks
+`COALESCE(heartbeat_at, started_at)` so a live worker is not reclaimed. Run
+cancellation signals workers via `janusly_run_cancel` (with the heartbeat read
+as fallback) so in-flight nodes abort cooperatively and settle as `cancelled`
+without scheduling downstream work. The node keeps any output it returned, and
+`writeSide` says that a write may have reached the outside world.

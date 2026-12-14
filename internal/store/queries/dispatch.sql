@@ -15,7 +15,7 @@ WHERE run_id = $1 AND node_id = $2 AND status = 'pending';
 -- by the runs join on every claim. They go back to pending; a redrive
 -- re-queues them through the ordinary readiness pass.
 -- name: DemoteQueuedRunNodes :execrows
-UPDATE run_nodes SET status = 'pending', attempts = 0
+UPDATE run_nodes SET status = 'pending', attempts = 0, heartbeat_at = NULL
 WHERE run_id = $1 AND status = 'queued';
 
 -- The runs check must never become the driver: once runs has grown, the
@@ -43,7 +43,7 @@ FOR UPDATE OF rn SKIP LOCKED;
 -- A successful Go claim consumes this generation's rollback marker.
 -- name: MarkLockedNodesRunning :many
 UPDATE run_nodes
-SET status = 'running', started_at = now(),
+SET status = 'running', started_at = now(), heartbeat_at = now(),
     queue_publication_repair_after = NULL
 WHERE id = ANY(sqlc.arg(ids)::text[])
   AND status = 'queued'
@@ -56,18 +56,31 @@ RETURNING id, run_id, org_id, node_id, COALESCE(attempts, 1)::int AS attempt,
   GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - enqueued_at), 0)::float8
     AS queue_wait_seconds;
 
+-- Refreshes liveness for an actively executing claim and returns the parent
+-- run status in one round trip so heartbeats also act as a cancellation fallback.
+-- name: TouchRunningNodeHeartbeat :one
+UPDATE run_nodes rn
+SET heartbeat_at = now()
+FROM runs r
+WHERE r.id = rn.run_id
+  AND rn.run_id = sqlc.arg(run_id)
+  AND rn.node_id = sqlc.arg(node_id)
+  AND COALESCE(rn.attempts, 1) = sqlc.arg(attempt)::int
+  AND rn.status = 'running'
+RETURNING r.status AS run_status;
+
 -- name: AcquireRunCompletionLock :exec
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(run_id)::text, 0));
 
 -- name: FindStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at
+       rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
-  AND rn.started_at < now() - make_interval(secs => sqlc.arg(threshold_seconds)::float8)
-  AND r.status IN ('running', 'failed')
-ORDER BY rn.started_at
+  AND COALESCE(rn.heartbeat_at, rn.started_at) < now() - make_interval(secs => sqlc.arg(threshold_seconds)::float8)
+  AND r.status IN ('running', 'failed', 'cancelled', 'timed_out')
+ORDER BY COALESCE(rn.heartbeat_at, rn.started_at)
 LIMIT sqlc.arg(batch_size);
 
 -- A controlled drill must not sweep unrelated production work. The exact
@@ -75,15 +88,15 @@ LIMIT sqlc.arg(batch_size);
 -- the ordinary reaper after this bounded selection.
 -- name: FindScopedStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at
+       rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
-  AND rn.started_at < now() - make_interval(secs => sqlc.arg(threshold_seconds)::float8)
-  AND r.status IN ('running', 'failed')
+  AND COALESCE(rn.heartbeat_at, rn.started_at) < now() - make_interval(secs => sqlc.arg(threshold_seconds)::float8)
+  AND r.status IN ('running', 'failed', 'cancelled', 'timed_out')
   AND r.org_id = sqlc.arg(org_id)
   AND r.id = sqlc.arg(run_id)
-ORDER BY rn.started_at
+ORDER BY COALESCE(rn.heartbeat_at, rn.started_at)
 LIMIT sqlc.arg(batch_size);
 
 -- name: ClaimDeadLetterReplay :execrows
@@ -131,6 +144,9 @@ LIMIT sqlc.arg(batch_size);
 
 -- name: NotifyRunEvents :exec
 SELECT pg_notify('janusly_run_events', sqlc.arg(run_id)::text);
+
+-- name: NotifyRunCancel :exec
+SELECT pg_notify('janusly_run_cancel', sqlc.arg(run_id)::text);
 
 -- name: ClaimTriggerEventStart :execrows
 -- Accepts 'received' (the ordinary ingest path) AND 'buffered' (the
