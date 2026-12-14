@@ -289,7 +289,11 @@ can temporarily override its positive finite `input,output` rates while
 retaining the catalogued cache multipliers. A newly released model absent from
 the catalog must provide all four billable rates explicitly as
 `JANUSLY_LLM_PRICE_<MODEL>=<input>,<output>,<cache-write-5m>,<cache-read>`;
-Janusly never guesses unknown cache pricing. Cache creation/read tokens are
+Janusly never guesses unknown cache pricing. Append `@<threshold-tokens>:<rates>`
+to declare a long-context tier applied to all token classes when prompt tokens
+(`input + cache_creation + cache_read`) exceed the threshold (for example,
+`claude-haiku-5-5` bills at `$0.10/$0.50` up to 100,000 prompt tokens and
+`$0.50/$2.50` above 100,000). Cache creation/read tokens are
 recorded at their distinct prices. Explicit simulator calls remain zero-cost
 and do not require a price entry.
 

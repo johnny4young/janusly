@@ -5,6 +5,8 @@ import {
   MODEL_PRICING_SNAPSHOT_DATE,
   estimatePromptCostUsd,
   formatEstimateLabel,
+  formatTokenThreshold,
+  formatUsdPer1M,
   lookupModelPrice,
 } from "./llm-pricing";
 
@@ -14,7 +16,9 @@ describe("llm-pricing", () => {
     expect(Object.keys(MODEL_PRICES)).toHaveLength(20);
     expect(MODEL_PRICES["claude-haiku-4-5-20251001"]).toBeDefined();
     expect(MODEL_PRICES["claude-haiku-5-5"]).toEqual({
-      inputUsdPer1M: 0.1, outputUsdPer1M: 0.5,
+      inputUsdPer1M: 0.1,
+      outputUsdPer1M: 0.5,
+      longContext: { thresholdTokens: 100_000, inputUsdPer1M: 0.5, outputUsdPer1M: 2.5 },
     });
     expect(MODEL_PRICES["claude-sonnet-5"]).toEqual({
       inputUsdPer1M: 2, outputUsdPer1M: 10,
@@ -47,6 +51,10 @@ describe("llm-pricing", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (MODEL_PRICES as any)["fake-model"] = { inputUsdPer1M: 1, outputUsdPer1M: 1 };
     }).toThrow();
+    expect(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (MODEL_PRICES["claude-haiku-5-5"] as any).longContext.inputUsdPer1M = 999;
+    }).toThrow();
   });
 
   it("lookupModelPrice returns null for unknown ids", () => {
@@ -60,6 +68,35 @@ describe("llm-pricing", () => {
     // claude-haiku: $1/M input, $5/M output. 1000 in + 500 out = 0.001 + 0.0025 = 0.0035
     const cost = estimatePromptCostUsd("claude-haiku-4-5-20251001", 1000, 500);
     expect(cost).toBeCloseTo(0.0035, 6);
+  });
+
+  it("estimatePromptCostUsd switches Haiku 5.5 to long-context rates above 100K input tokens", () => {
+    expect(estimatePromptCostUsd("claude-haiku-5-5", 99_999, 1_000)).toBeCloseTo(
+      (99_999 * 0.1 + 1_000 * 0.5) / 1_000_000,
+      10,
+    );
+    expect(estimatePromptCostUsd("claude-haiku-5-5", 100_000, 1_000)).toBeCloseTo(
+      (100_000 * 0.1 + 1_000 * 0.5) / 1_000_000,
+      10,
+    );
+    expect(estimatePromptCostUsd("claude-haiku-5-5", 100_001, 1_000)).toBeCloseTo(
+      (100_001 * 0.5 + 1_000 * 2.5) / 1_000_000,
+      10,
+    );
+    expect(estimatePromptCostUsd("claude-haiku-5-5", 150_000, 4_000)).toBeCloseTo(
+      (150_000 * 0.5 + 4_000 * 2.5) / 1_000_000,
+      10,
+    );
+  });
+
+  it("formats per-1M rates and token thresholds cleanly", () => {
+    expect(formatUsdPer1M(0.1)).toBe("$0.10");
+    expect(formatUsdPer1M(0.5)).toBe("$0.50");
+    expect(formatUsdPer1M(2.5)).toBe("$2.50");
+    expect(formatUsdPer1M(0.125)).toBe("$0.125");
+    expect(formatTokenThreshold(100_000, "en-US")).toBe("100K");
+    expect(formatTokenThreshold(1_000_000, "en-US")).toBe("1M");
+    expect(formatTokenThreshold(128_500, "en-US")).toBe("128,500");
   });
 
   it("estimatePromptCostUsd returns null for unknown models", () => {

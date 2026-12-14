@@ -1,16 +1,9 @@
-// Server-side cost computation, implements the contract's pricing
-// modules: the static MODEL_PRICES snapshot overlaid by the server-only
-// JANUSLY_LLM_PRICE_<MODEL> env override. Known models accept the compatible
-// <input>,<output> form and retain their catalogued cache multipliers. Unknown
-// models require all four billable rates:
-// <input>,<output>,<cache-write-5m>,<cache-read>. An unknown or incomplete
-// price yields nil; the real-provider chokepoint rejects it before egress so
-// budget accounting cannot silently miss paid usage. Simulated calls always
-// cost zero regardless of price.
+// Server-side cost computation from the static model catalog overlaid by
+// JANUSLY_LLM_PRICE_<MODEL> (<rates>[@<threshold>:<rates>]). Unknown or
+// incomplete paid prices yield nil so egress fails closed; simulators cost 0.
 package ai
 
 import (
-	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -18,12 +11,23 @@ import (
 	"strings"
 )
 
+// ModelPriceTier holds USD per one million tokens applied to every token class
+// in a call whose prompt tokens exceed ThresholdTokens.
+type ModelPriceTier struct {
+	ThresholdTokens      int64
+	InputUsdPer1M        float64
+	OutputUsdPer1M       float64
+	CacheWrite5mUsdPer1M float64
+	CacheReadUsdPer1M    float64
+}
+
 // ModelPrice is USD per one million tokens.
 type ModelPrice struct {
 	InputUsdPer1M        float64
 	OutputUsdPer1M       float64
 	CacheWrite5mUsdPer1M float64
 	CacheReadUsdPer1M    float64
+	LongContext          *ModelPriceTier
 }
 
 // ModelPricingSnapshotDate is the date the static Anthropic price catalog was
@@ -36,8 +40,10 @@ const ModelPricingSnapshotDate = "2026-12-13"
 var modelPrices = map[string]ModelPrice{
 	"claude-haiku-4-5-20251001": anthropicModelPrice("claude-haiku-4-5-20251001", 1.0, 5.0),
 	"claude-haiku-4-5":          anthropicModelPrice("claude-haiku-4-5", 1.0, 5.0),
-	// Haiku 5.5 ≤100K-token tier; usage above 100K bills at $0.50/$2.50.
-	"claude-haiku-5-5":           anthropicModelPrice("claude-haiku-5-5", 0.10, 0.50),
+	"claude-haiku-5-5": withLongContext(
+		anthropicModelPrice("claude-haiku-5-5", 0.10, 0.50),
+		"claude-haiku-5-5", 100_000, 0.50, 2.50,
+	),
 	"claude-sonnet-4-5-20250929": anthropicModelPrice("claude-sonnet-4-5-20250929", 3.0, 15.0),
 	"claude-sonnet-4-5":          anthropicModelPrice("claude-sonnet-4-5", 3.0, 15.0),
 	"claude-sonnet-4-6":          anthropicModelPrice("claude-sonnet-4-6", 3.0, 15.0),
@@ -69,6 +75,26 @@ func anthropicModelPrice(model string, input, output float64) ModelPrice {
 	}
 }
 
+func withLongContext(price ModelPrice, model string, thresholdTokens int64, input, output float64) ModelPrice {
+	long := anthropicModelPrice(model, input, output)
+	price.LongContext = &ModelPriceTier{
+		ThresholdTokens:      thresholdTokens,
+		InputUsdPer1M:        long.InputUsdPer1M,
+		OutputUsdPer1M:       long.OutputUsdPer1M,
+		CacheWrite5mUsdPer1M: long.CacheWrite5mUsdPer1M,
+		CacheReadUsdPer1M:    long.CacheReadUsdPer1M,
+	}
+	return price
+}
+
+func cloneModelPrice(price ModelPrice) ModelPrice {
+	if price.LongContext != nil {
+		tier := *price.LongContext
+		price.LongContext = &tier
+	}
+	return price
+}
+
 func cacheReadMultiplier(model string) float64 {
 	normalized := strings.ToLower(strings.TrimSpace(model))
 	for _, family := range []struct {
@@ -92,7 +118,11 @@ var priceOverrideKeyPattern = regexp.MustCompile(`[^A-Z0-9]+`)
 // StaticModelPrices returns a defensive copy for deterministic build-time
 // consumers such as the browser-table generator.
 func StaticModelPrices() map[string]ModelPrice {
-	return maps.Clone(modelPrices)
+	copied := make(map[string]ModelPrice, len(modelPrices))
+	for model, price := range modelPrices {
+		copied[model] = cloneModelPrice(price)
+	}
+	return copied
 }
 
 // PriceOverrideEnvKey returns the JANUSLY_LLM_PRICE_* environment variable
@@ -128,57 +158,111 @@ func GetModelPrice(model string) *ModelPrice {
 		}
 	}
 	if knownModel {
-		copied := staticPrice
+		copied := cloneModelPrice(staticPrice)
 		return &copied
 	}
 	return nil
 }
 
 func parseModelPriceOverride(raw string, staticPrice ModelPrice, knownModel bool) (ModelPrice, bool) {
+	baseRaw, tierRaw, hasTier := strings.Cut(raw, "@")
+	if hasTier && strings.Contains(tierRaw, "@") {
+		return ModelPrice{}, false
+	}
+	inRate, outRate, writeRate, readRate, ok := parseRateQuad(baseRaw, staticPrice, knownModel)
+	if !ok {
+		return ModelPrice{}, false
+	}
+	price := ModelPrice{
+		InputUsdPer1M:        inRate,
+		OutputUsdPer1M:       outRate,
+		CacheWrite5mUsdPer1M: writeRate,
+		CacheReadUsdPer1M:    readRate,
+	}
+	if !hasTier {
+		return price, true
+	}
+	thresholdRaw, longRatesRaw, ok := strings.Cut(tierRaw, ":")
+	if !ok || strings.Contains(longRatesRaw, ":") {
+		return ModelPrice{}, false
+	}
+	trimmedThreshold := strings.TrimSpace(thresholdRaw)
+	if strings.HasPrefix(trimmedThreshold, "+") {
+		return ModelPrice{}, false
+	}
+	threshold, err := strconv.ParseInt(trimmedThreshold, 10, 64)
+	if err != nil || threshold <= 0 {
+		return ModelPrice{}, false
+	}
+	longIn, longOut, longWrite, longRead, ok := parseRateQuad(longRatesRaw, staticPrice, knownModel)
+	if !ok {
+		return ModelPrice{}, false
+	}
+	price.LongContext = &ModelPriceTier{
+		ThresholdTokens:      threshold,
+		InputUsdPer1M:        longIn,
+		OutputUsdPer1M:       longOut,
+		CacheWrite5mUsdPer1M: longWrite,
+		CacheReadUsdPer1M:    longRead,
+	}
+	return price, true
+}
+
+func parseRateQuad(raw string, staticPrice ModelPrice, knownModel bool) (input, output, cacheWrite, cacheRead float64, ok bool) {
 	parts := strings.Split(raw, ",")
 	if len(parts) != 2 && len(parts) != 4 {
-		return ModelPrice{}, false
+		return 0, 0, 0, 0, false
 	}
 	rates := make([]float64, len(parts))
 	for index, part := range parts {
 		rate, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
 		if err != nil || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
-			return ModelPrice{}, false
+			return 0, 0, 0, 0, false
 		}
 		rates[index] = rate
 	}
 	if len(rates) == 4 {
-		return ModelPrice{
-			InputUsdPer1M: rates[0], OutputUsdPer1M: rates[1],
-			CacheWrite5mUsdPer1M: rates[2], CacheReadUsdPer1M: rates[3],
-		}, true
+		return rates[0], rates[1], rates[2], rates[3], true
 	}
 	if !knownModel || staticPrice.InputUsdPer1M <= 0 {
 		// An unknown model may have different cache tiers or multipliers. Do not
 		// guess them from its name: incomplete paid pricing must fail closed.
-		return ModelPrice{}, false
+		return 0, 0, 0, 0, false
 	}
-	return ModelPrice{
-		InputUsdPer1M: rates[0], OutputUsdPer1M: rates[1],
-		CacheWrite5mUsdPer1M: rates[0] * staticPrice.CacheWrite5mUsdPer1M / staticPrice.InputUsdPer1M,
-		CacheReadUsdPer1M:    rates[0] * staticPrice.CacheReadUsdPer1M / staticPrice.InputUsdPer1M,
-	}, true
+	cacheWrite = rates[0] * (staticPrice.CacheWrite5mUsdPer1M / staticPrice.InputUsdPer1M)
+	cacheRead = rates[0] * (staticPrice.CacheReadUsdPer1M / staticPrice.InputUsdPer1M)
+	if cacheWrite <= 0 || math.IsNaN(cacheWrite) || math.IsInf(cacheWrite, 0) ||
+		cacheRead <= 0 || math.IsNaN(cacheRead) || math.IsInf(cacheRead, 0) {
+		return 0, 0, 0, 0, false
+	}
+	return rates[0], rates[1], cacheWrite, cacheRead, true
+}
+
+func validRateQuad(input, output, cacheWrite, cacheRead float64) bool {
+	for _, rate := range [...]float64{input, output, cacheWrite, cacheRead} {
+		if rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // ComputeCostUsd multiplies every measured billable token class by its exact
 // rate; nil price = nil cost (unknown stays unknown). InputTokens is the
 // provider's uncached input count, while cache creation and read counts are
-// reported separately.
+// reported separately. When prompt tokens exceed LongContext.ThresholdTokens,
+// the long-context tier applies to all token classes in the call.
 func ComputeCostUsd(price *ModelPrice, usage Usage) *float64 {
 	if price == nil {
 		return nil
 	}
-	rates := [...]float64{
-		price.InputUsdPer1M, price.OutputUsdPer1M,
-		price.CacheWrite5mUsdPer1M, price.CacheReadUsdPer1M,
+	if !validRateQuad(price.InputUsdPer1M, price.OutputUsdPer1M, price.CacheWrite5mUsdPer1M, price.CacheReadUsdPer1M) {
+		return nil
 	}
-	for _, rate := range rates {
-		if rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+	if price.LongContext != nil {
+		tier := price.LongContext
+		if tier.ThresholdTokens <= 0 ||
+			!validRateQuad(tier.InputUsdPer1M, tier.OutputUsdPer1M, tier.CacheWrite5mUsdPer1M, tier.CacheReadUsdPer1M) {
 			return nil
 		}
 	}
@@ -186,10 +270,30 @@ func ComputeCostUsd(price *ModelPrice, usage Usage) *float64 {
 		usage.CacheCreationInputTokens < 0 {
 		return nil
 	}
-	cost := (float64(usage.InputTokens)*price.InputUsdPer1M +
-		float64(usage.CacheCreationInputTokens)*price.CacheWrite5mUsdPer1M +
-		float64(usage.CachedInputTokens)*price.CacheReadUsdPer1M +
-		float64(usage.OutputTokens)*price.OutputUsdPer1M) / 1_000_000
+	promptTokens := int64(usage.InputTokens)
+	if int64(usage.CacheCreationInputTokens) > math.MaxInt64-promptTokens {
+		return nil
+	}
+	promptTokens += int64(usage.CacheCreationInputTokens)
+	if int64(usage.CachedInputTokens) > math.MaxInt64-promptTokens {
+		return nil
+	}
+	promptTokens += int64(usage.CachedInputTokens)
+
+	inputRate := price.InputUsdPer1M
+	outputRate := price.OutputUsdPer1M
+	cacheWriteRate := price.CacheWrite5mUsdPer1M
+	cacheReadRate := price.CacheReadUsdPer1M
+	if price.LongContext != nil && promptTokens > price.LongContext.ThresholdTokens {
+		inputRate = price.LongContext.InputUsdPer1M
+		outputRate = price.LongContext.OutputUsdPer1M
+		cacheWriteRate = price.LongContext.CacheWrite5mUsdPer1M
+		cacheReadRate = price.LongContext.CacheReadUsdPer1M
+	}
+	cost := (float64(usage.InputTokens)*inputRate +
+		float64(usage.CacheCreationInputTokens)*cacheWriteRate +
+		float64(usage.CachedInputTokens)*cacheReadRate +
+		float64(usage.OutputTokens)*outputRate) / 1_000_000
 	if math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
 		return nil
 	}

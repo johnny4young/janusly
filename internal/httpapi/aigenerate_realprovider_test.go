@@ -155,9 +155,16 @@ func (c *boundedProductClient) generateForCase(
 	// All input might be charged at the cache-write tier, which can exceed
 	// ordinary input pricing. Count every UTF-8 byte as one token plus a
 	// 4096-token framing allowance; unused reserves are not refunded.
+	projectedPromptTokens := int64(len(input.System) + len(input.Prompt) + 4096)
 	inputRate := math.Max(price.InputUsdPer1M, math.Max(price.CacheWrite5mUsdPer1M, price.CacheReadUsdPer1M))
-	projectedUSD := (float64(len(input.System)+len(input.Prompt)+4096)*inputRate +
-		float64(maxOutput)*price.OutputUsdPer1M) / 1_000_000
+	outputRate := price.OutputUsdPer1M
+	if price.LongContext != nil && projectedPromptTokens > price.LongContext.ThresholdTokens {
+		tier := price.LongContext
+		inputRate = math.Max(tier.InputUsdPer1M, math.Max(tier.CacheWrite5mUsdPer1M, tier.CacheReadUsdPer1M))
+		outputRate = tier.OutputUsdPer1M
+	}
+	projectedUSD := (float64(projectedPromptTokens)*inputRate +
+		float64(maxOutput)*outputRate) / 1_000_000
 	c.mu.Lock()
 	if c.calls >= c.maxCalls {
 		c.mu.Unlock()

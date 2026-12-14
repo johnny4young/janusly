@@ -231,6 +231,43 @@ func TestGenerateTextSuccessShape(t *testing.T) {
 	}
 }
 
+func TestGenerateTextAppliesLongContextTierToRecordedBudgetCost(t *testing.T) {
+	const longPromptBody = `{"id":"msg_long","type":"message","role":"assistant",` +
+		`"model":"claude-haiku-5-5","content":[{"type":"text","text":"ok"}],` +
+		`"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":50000,"output_tokens":2000,"cache_read_input_tokens":40000,"cache_creation_input_tokens":20000}}`
+
+	var records []usage.Record
+	usage.SetRecorder(func(_ context.Context, record usage.Record) error {
+		records = append(records, record)
+		return nil
+	})
+	t.Cleanup(func() { usage.SetRecorder(nil) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(longPromptBody))
+	}))
+	t.Cleanup(server.Close)
+	client := New(Config{APIKey: "test-key", BaseURL: server.URL})
+	result, aiErr := client.GenerateText(t.Context(), GenerateTextInput{
+		Prompt:  "long",
+		Context: CallContext{OrgID: "org-budget", WorkflowID: "wf-long"},
+	})
+	if aiErr != nil {
+		t.Fatalf("long prompt call failed: %v", aiErr)
+	}
+	// Prompt tokens = 50,000 + 20,000 + 40,000 = 110,000 (> 100,000): all token
+	// classes bill at Haiku 5.5's long-context rates ($0.50/$2.50/$0.625/$0.05).
+	wantCost := (50_000*0.50 + 20_000*0.625 + 40_000*0.05 + 2_000*2.50) / 1_000_000
+	if result.CostUsd == nil || math.Abs(*result.CostUsd-wantCost) > 1e-12 {
+		t.Fatalf("result cost = %v, want %.12f", result.CostUsd, wantCost)
+	}
+	if len(records) != 1 || records[0].CostUsd == nil || math.Abs(*records[0].CostUsd-wantCost) > 1e-12 {
+		t.Fatalf("recorded budget usage cost = %+v, want %.12f", records, wantCost)
+	}
+}
+
 func TestGenerateTextBillsSonnet55WithConfiguredPrice(t *testing.T) {
 	const sonnetBody = `{"id":"msg_s55","type":"message","role":"assistant",` +
 		`"model":"claude-sonnet-5-5",` +

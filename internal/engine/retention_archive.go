@@ -12,12 +12,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/objectstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
+
+var errArchiveObjectStoreUnconfigured = errors.New(
+	"run_events archival requires a configured object store (set JANUSLY_OBJECT_STORE_PROVIDER=local|s3 and its settings)")
 
 // archiveObjectKey names one exported batch. Callers pass the batch's
 // first event id so two batches in the same second cannot collide.
@@ -32,6 +36,18 @@ func archiveObjectKey(orgID, cutoffDay, firstEventID string) string {
 func (e *Engine) archiveExpiredRunEvents(
 	ctx context.Context, q *store.Queries, orgID string, cutoff time.Time, batchSize int32,
 ) (int, error) {
+	if !objectstore.Configured() {
+		rows, err := q.SelectExpiredRunEventsBatch(ctx, store.SelectExpiredRunEventsBatchParams{
+			TargetOrg: orgID, Cutoff: cutoff, BatchSize: 1,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("read archivable run events: %w", err)
+		}
+		if len(rows) == 0 {
+			return 0, nil
+		}
+		return 0, errArchiveObjectStoreUnconfigured
+	}
 	rows, err := q.SelectExpiredRunEventsBatch(ctx, store.SelectExpiredRunEventsBatchParams{
 		TargetOrg: orgID, Cutoff: cutoff, BatchSize: batchSize,
 	})
