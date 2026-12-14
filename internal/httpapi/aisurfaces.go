@@ -333,8 +333,8 @@ func (s *V1Server) explainRunCore(r *http.Request, rc v1Request) opResult {
 	ctx := r.Context()
 	// The deterministic run-explain is BOTH the fallback answer
 	// and the AI prompt's grounding context.
-	report, markdown, ok := s.resolveRunExplain(ctx, rc.orgID, body.RunID)
-	if !ok {
+	report, markdown, err := s.resolveRunExplain(ctx, rc.orgID, body.RunID)
+	if err != nil {
 		return opError(http.StatusNotFound, "ai_run_not_found", "Run not found", nil)
 	}
 

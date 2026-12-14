@@ -253,6 +253,59 @@ func TestScrubEvidenceMetadataRecursive(t *testing.T) {
 	}
 }
 
+func TestScrubEvidenceHidesURLCredentialsAndKeepsCounters(t *testing.T) {
+	raw := json.RawMessage(`{
+		"callback": "GET https://hooks.example.com/a?api_key=plainvalue1&page=2 failed",
+		"signed": "https://cdn.example.com/f?X-Amz-Signature=plainvalue2",
+		"proxy": "https://user:plainvalue3@proxy.example.com/x",
+		"dsn": "postgres://app:plainvalue4@db/janusly",
+		"password": 123456,
+		"inputTokens": 1200,
+		"tokenRevoked": true,
+		"actor": {"serviceTokenSuffix": "9f3a"}
+	}`)
+	scrubbed := scrubEvidenceMetadata(raw).(map[string]any)
+	text, err := json.Marshal(scrubbed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"plainvalue", "123456"} {
+		if strings.Contains(string(text), leaked) {
+			t.Fatalf("%q survived scrubbing: %s", leaked, text)
+		}
+	}
+	if scrubbed["inputTokens"] != json.Number("1200") || scrubbed["tokenRevoked"] != true ||
+		scrubbed["actor"].(map[string]any)["serviceTokenSuffix"] != "9f3a" ||
+		!strings.Contains(scrubbed["callback"].(string), "page=2 failed") {
+		t.Fatalf("audit facts must stay readable: %s", text)
+	}
+}
+
+func TestFitEvidenceTrailKeepsBothEnds(t *testing.T) {
+	trail := make([]map[string]any, 100)
+	for i := range trail {
+		trail[i] = map[string]any{"seq": i, "metadata": strings.Repeat("x", 100)}
+	}
+	if got := fitEvidenceTrail(trail, 1<<20); len(got) != 100 {
+		t.Fatalf("a trail that fits must stay whole: %d", len(got))
+	}
+	got := fitEvidenceTrail(trail, 4000)
+	if len(got) != 25 || got[0]["seq"] != 0 || got[12]["seq"] != 12 || got[13]["seq"] != 88 || got[24]["seq"] != 99 {
+		t.Fatalf("trimmed trail must keep both ends: %v", got)
+	}
+}
+
+func TestDecodeStrictJSONValueBoundsValueCount(t *testing.T) {
+	budget := 3
+	if _, err := decodeStrictJSONValue(json.NewDecoder(strings.NewReader(`[1,2]`)), 0, &budget); err != nil {
+		t.Fatalf("three values fit: %v", err)
+	}
+	budget = 3
+	if _, err := decodeStrictJSONValue(json.NewDecoder(strings.NewReader(`[1,2,3]`)), 0, &budget); err == nil {
+		t.Fatal("a fourth value must be refused")
+	}
+}
+
 func TestRenderEvidenceMarkdownTruncationAndDigest(t *testing.T) {
 	base := map[string]any{
 		"generatedAt": "2026-12-13T18:00:00.000Z",

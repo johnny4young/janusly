@@ -402,10 +402,20 @@ ORDER BY dispatched_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListAuditRowsForTargets :many
-SELECT id, action, target_type, target_id, user_id, metadata, created_at FROM audit_logs
-WHERE org_id = $1 AND target_id = ANY(sqlc.arg(target_ids)::text[])
-ORDER BY created_at ASC, id ASC
-LIMIT sqlc.arg(row_limit);
+-- Both ends of a long trail: the origin explains the incident and the newest
+-- rows hold its acknowledgement and closure.
+WITH earliest AS (
+  SELECT e.id FROM audit_logs e
+  WHERE e.org_id = sqlc.arg(org_id) AND e.target_id = ANY(sqlc.arg(target_ids)::text[])
+  ORDER BY e.created_at ASC, e.id ASC LIMIT sqlc.arg(earliest_rows)
+), latest AS (
+  SELECT l.id FROM audit_logs l
+  WHERE l.org_id = sqlc.arg(org_id) AND l.target_id = ANY(sqlc.arg(target_ids)::text[])
+  ORDER BY l.created_at DESC, l.id DESC LIMIT sqlc.arg(latest_rows)
+)
+SELECT a.id, a.action, a.target_type, a.target_id, a.user_id, a.metadata, a.created_at FROM audit_logs a
+WHERE a.org_id = sqlc.arg(org_id) AND a.id IN (SELECT id FROM earliest UNION SELECT id FROM latest)
+ORDER BY a.created_at ASC, a.id ASC;
 
 -- name: CountAuditRowsForTargets :one
 SELECT count(*)::int AS total FROM audit_logs

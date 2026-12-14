@@ -725,16 +725,25 @@ func (q *Queries) ListAlertPolicies(ctx context.Context, orgID string) ([]AlertP
 }
 
 const listAuditRowsForTargets = `-- name: ListAuditRowsForTargets :many
-SELECT id, action, target_type, target_id, user_id, metadata, created_at FROM audit_logs
-WHERE org_id = $1 AND target_id = ANY($2::text[])
-ORDER BY created_at ASC, id ASC
-LIMIT $3
+WITH earliest AS (
+  SELECT e.id FROM audit_logs e
+  WHERE e.org_id = $1 AND e.target_id = ANY($2::text[])
+  ORDER BY e.created_at ASC, e.id ASC LIMIT $3
+), latest AS (
+  SELECT l.id FROM audit_logs l
+  WHERE l.org_id = $1 AND l.target_id = ANY($2::text[])
+  ORDER BY l.created_at DESC, l.id DESC LIMIT $4
+)
+SELECT a.id, a.action, a.target_type, a.target_id, a.user_id, a.metadata, a.created_at FROM audit_logs a
+WHERE a.org_id = $1 AND a.id IN (SELECT id FROM earliest UNION SELECT id FROM latest)
+ORDER BY a.created_at ASC, a.id ASC
 `
 
 type ListAuditRowsForTargetsParams struct {
-	OrgID     string
-	TargetIds []string
-	RowLimit  int32
+	OrgID        string
+	TargetIds    []string
+	EarliestRows int32
+	LatestRows   int32
 }
 
 type ListAuditRowsForTargetsRow struct {
@@ -747,8 +756,15 @@ type ListAuditRowsForTargetsRow struct {
 	CreatedAt  *time.Time
 }
 
+// Both ends of a long trail: the origin explains the incident and the newest
+// rows hold its acknowledgement and closure.
 func (q *Queries) ListAuditRowsForTargets(ctx context.Context, arg ListAuditRowsForTargetsParams) ([]ListAuditRowsForTargetsRow, error) {
-	rows, err := q.db.Query(ctx, listAuditRowsForTargets, arg.OrgID, arg.TargetIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listAuditRowsForTargets,
+		arg.OrgID,
+		arg.TargetIds,
+		arg.EarliestRows,
+		arg.LatestRows,
+	)
 	if err != nil {
 		return nil, err
 	}

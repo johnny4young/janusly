@@ -8,6 +8,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/audit"
@@ -24,7 +26,6 @@ import (
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/recovery"
-	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -126,15 +127,15 @@ func buildRunExplainGitHubTitle(workflowName, runStatus, runID string) string {
 }
 
 // resolveRunExplain loads the org-gated snapshots and builds the report.
-func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (map[string]any, string, bool) {
+func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (map[string]any, string, error) {
 	q := store.New(s.pool)
 	run, err := q.GetRun(ctx, store.GetRunParams{ID: runID, OrgID: orgID})
 	if err != nil {
-		return nil, "", false
+		return nil, "", err
 	}
 	nodeRows, err := q.ListRunNodesByRunForOrg(ctx, store.ListRunNodesByRunForOrgParams{RunID: runID, OrgID: orgID})
 	if err != nil {
-		return nil, "", false
+		return nil, "", err
 	}
 	nodes := make([]recovery.RunExplainNode, 0, len(nodeRows))
 	for _, row := range nodeRows {
@@ -154,7 +155,7 @@ func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (
 		RunID: runID, OrgID: orgID, BeforeCreatedAt: farFuture, BeforeID: "￿", PageLimit: 200,
 	})
 	if err != nil {
-		return nil, "", false
+		return nil, "", err
 	}
 	events := make([]recovery.RunExplainEvent, 0, len(eventRows))
 	for _, row := range eventRows {
@@ -167,6 +168,8 @@ func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (
 		OrgID: orgID, RunID: runID,
 	}); err == nil {
 		auditSnapshot = &recovery.RunExplainAudit{CreatedAt: auditRow.CreatedAt, Metadata: auditRow.Metadata}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", err
 	}
 	report, markdown := recovery.BuildRunExplainReport(recovery.RunExplainRun{
 		ID: run.ID, Status: run.Status,
@@ -176,7 +179,7 @@ func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (
 		ValidationEvidenceLevel: run.ValidationEvidenceLevel.String,
 		CreatedAt:               run.CreatedAt,
 	}, nodes, events, auditSnapshot, time.Now())
-	return report, markdown, true
+	return report, markdown, nil
 }
 
 func reportAttachmentName(prefix, id, status, format string) string {
@@ -280,8 +283,8 @@ func (s *V1Server) runExplainHandler(w http.ResponseWriter, r *http.Request, rc 
 			"Unknown format. Use \"markdown\" or \"json\".", map[string]any{"format": format}))
 		return
 	}
-	report, markdown, ok := s.resolveRunExplain(r.Context(), rc.orgID, runID)
-	if !ok {
+	report, markdown, err := s.resolveRunExplain(r.Context(), rc.orgID, runID)
+	if err != nil {
 		writeUnversioned(w, opError(http.StatusNotFound, "reports_run_not_found", "Run not found", nil))
 		return
 	}
@@ -342,8 +345,8 @@ func (s *V1Server) runExplainDeliveryHandler(w http.ResponseWriter, r *http.Requ
 		writeUnversioned(w, opError(http.StatusNotFound, "reports_run_not_found", "Run not found", nil))
 		return
 	}
-	report, markdown, ok := s.resolveRunExplain(r.Context(), rc.orgID, body.RunID)
-	if !ok {
+	report, markdown, err := s.resolveRunExplain(r.Context(), rc.orgID, body.RunID)
+	if err != nil {
 		writeUnversioned(w, opError(http.StatusNotFound, "reports_run_not_found", "Run not found", nil))
 		return
 	}
@@ -449,18 +452,34 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 	}
 	q := store.New(s.pool)
 	item, err := q.GetRecoveryItemByID(r.Context(), store.GetRecoveryItemByIDParams{OrgID: rc.orgID, ID: id})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeUnversioned(w, opError(http.StatusNotFound, "recovery_item_not_found", "not found", nil))
 		return
 	}
+	// A package that silently lacks a section reads as proof that nothing
+	// happened, so only a missing row may leave one out.
+	unavailable := func() {
+		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+	}
+	if err != nil {
+		unavailable()
+		return
+	}
 	incident := recoveryItemView(item)
+	incident["comments"] = scrubEvidenceMetadata(item.Comments)
+	incident["resolutionReason"] = scrubEvidenceValue(incident["resolutionReason"])
 	targets := []string{id, item.DeadLetterID}
 
 	var deadLetterBlock map[string]any
 	runID := ""
-	if deadLetter, err := q.GetDeadLetter(r.Context(), store.GetDeadLetterParams{
+	deadLetter, err := q.GetDeadLetter(r.Context(), store.GetDeadLetterParams{
 		ID: item.DeadLetterID, OrgID: rc.orgID,
-	}); err == nil {
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		unavailable()
+		return
+	}
+	if err == nil {
 		runID = deadLetter.RunID
 		targets = append(targets, deadLetter.RunID)
 		var payload struct {
@@ -470,7 +489,7 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 		deadLetterBlock = map[string]any{
 			"id": deadLetter.ID, "runId": deadLetter.RunID, "nodeId": deadLetter.NodeID,
 			"attempt": deadLetter.Attempt, "status": deadLetter.Status,
-			"errorSummary": signature.ScrubSecretShapes(payload.Message),
+			"errorSummary": scrubEvidenceText(payload.Message),
 			"signature":    engine.DeadLetterSignature(deadLetter),
 			"createdAt":    timeOrNull(deadLetter.CreatedAt),
 		}
@@ -478,15 +497,25 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 
 	var runReport any
 	if runID != "" {
-		if report, _, ok := s.resolveRunExplain(r.Context(), rc.orgID, runID); ok {
+		report, _, err := s.resolveRunExplain(r.Context(), rc.orgID, runID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			unavailable()
+			return
+		}
+		if err == nil {
 			runReport = report
 		}
 	}
 	var validationBlock map[string]any
 	if runID != "" {
-		if validation, err := q.FindLatestValidationRunForParent(r.Context(), store.FindLatestValidationRunForParentParams{
+		validation, err := q.FindLatestValidationRunForParent(r.Context(), store.FindLatestValidationRunForParentParams{
 			OrgID: rc.orgID, ParentRunID: pgtype.Text{String: runID, Valid: true},
-		}); err == nil {
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			unavailable()
+			return
+		}
+		if err == nil {
 			validationBlock = map[string]any{
 				"runId": validation.ID, "status": validation.Status,
 				"evidenceLevel": validation.ValidationEvidenceLevel.String,
@@ -509,7 +538,12 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	totalCount := max(int(auditTotal), len(trail))
+	trail = fitEvidenceTrail(trail, maxEvidenceTrailBytes)
 	truncated := len(trail) < totalCount
+	var gapAfter any
+	if truncated {
+		gapAfter = int(earliestEvidenceRows(int32(len(trail))))
+	}
 	report := map[string]any{
 		"generatedAt":         time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		"incident":            incident,
@@ -519,6 +553,7 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 		"auditTrail":          trail,
 		"auditTrailTotal":     totalCount,
 		"auditTrailTruncated": truncated,
+		"auditTrailGapAfter":  gapAfter,
 	}
 	seal, err := sealRecoveryEvidence(rc.orgID, report)
 	if err != nil {
@@ -591,10 +626,15 @@ func renderEvidenceMarkdown(report map[string]any) string {
 		push("## Audit trail")
 		if truncated, _ := report["auditTrailTruncated"].(bool); truncated {
 			total, _ := report["auditTrailTotal"].(int)
-			push(fmt.Sprintf("> Warning: Audit trail truncated — showing %d of %d entries (earliest entries retained).", len(trail), total))
+			push(fmt.Sprintf("> Warning: Audit trail truncated — showing %d of %d entries (earliest and latest entries retained).", len(trail), total))
 			push("")
 		}
-		for _, row := range trail {
+		gapAfter, hasGap := report["auditTrailGapAfter"].(int)
+		for index, row := range trail {
+			if hasGap && index == gapAfter {
+				total, _ := report["auditTrailTotal"].(int)
+				push(fmt.Sprintf("- … %d entries omitted …", total-len(trail)))
+			}
 			push(fmt.Sprintf("- %v — **%v** %v `%v`", row["at"], row["action"], row["targetType"], row["targetId"]))
 		}
 		push("")

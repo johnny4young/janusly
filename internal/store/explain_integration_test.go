@@ -74,7 +74,7 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 		{"sumWorkflowSpendThisMonth", sumWorkflowSpendThisMonth, []any{"org-x", "wf-x"}},
 		{"countDeadLettersByStatus", countDeadLettersByStatus, []any{"org-x"}},
 		{"listOpenDeadLettersForHealing", listOpenDeadLettersForHealing, []any{"org-x", now}},
-		{"listAuditRowsForTargets", listAuditRowsForTargets, []any{"org-x", []string{"target-x"}, int32(1000)}},
+		{"listAuditRowsForTargets", listAuditRowsForTargets, []any{"org-x", []string{"target-x"}, int32(500), int32(500)}},
 		{"countAuditRowsForTargets", countAuditRowsForTargets, []any{"org-x", []string{"target-x"}}},
 		{"listRunSummariesByWorkflow", listRunSummaries, []any{"org-x", now, "id-x", "wf-x", nil, int32(50)}},
 		{"listValidatingAutoHealingRuns", listValidatingAutoHealingRuns, []any{}},

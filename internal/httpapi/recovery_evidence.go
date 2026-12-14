@@ -11,13 +11,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/johnny4young/janusly/internal/aiguidance"
+	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/orgconfig"
-	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/tokenhmac"
 )
@@ -28,6 +31,10 @@ const (
 	recoveryEvidenceHMACPurposePrefix       = "janusly.recovery-evidence.v1:"
 	recoveryEvidenceVerifyMaxBytes    int64 = 10 << 20
 	maxEvidenceJSONDepth                    = 64
+	// Far above a full export; it bounds the memory of many tiny values.
+	maxEvidenceJSONValues = 500_000
+	// Leaves the rest of a package room under the verification body limit.
+	maxEvidenceTrailBytes = 8 << 20
 )
 
 type evidenceAuditQueryFn func(ctx context.Context, orgID string, targets []string, limit int32) ([]store.ListAuditRowsForTargetsRow, int32, error)
@@ -75,12 +82,54 @@ func (s *V1Server) loadEvidenceAuditTrail(ctx context.Context, orgID string, tar
 		return nil, 0, err
 	}
 	rows, err := q.ListAuditRowsForTargets(ctx, store.ListAuditRowsForTargetsParams{
-		OrgID: orgID, TargetIds: targets, RowLimit: limit,
+		OrgID: orgID, TargetIds: targets, EarliestRows: earliestEvidenceRows(limit), LatestRows: limit / 2,
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// earliestEvidenceRows is how many rows a truncated trail keeps before its gap.
+func earliestEvidenceRows(limit int32) int32 { return limit - limit/2 }
+
+// fitEvidenceTrail drops rows from the middle until the trail fits, so every
+// exported package can be sent back for verification.
+func fitEvidenceTrail(trail []map[string]any, maxBytes int) []map[string]any {
+	for len(trail) > 2 {
+		raw, err := json.Marshal(trail)
+		if err != nil || len(raw) <= maxBytes {
+			break
+		}
+		keep := len(trail) / 2
+		first := int(earliestEvidenceRows(int32(keep)))
+		trail = slices.Concat(trail[:first], trail[len(trail)-(keep-first):])
+	}
+	return trail
+}
+
+// urlSecretParamPattern matches a credential carried in a URL query string.
+var urlSecretParamPattern = regexp.MustCompile(
+	`(?i)([?&][a-z0-9_.-]*(?:api[_-]?key|token|secret|password|signature|credential)[a-z0-9_.-]*=|[?&](?:key|sig|code|auth)=)[^&#\s"'<>]+`)
+
+func scrubEvidenceText(value string) string {
+	return urlSecretParamPattern.ReplaceAllString(aiguidance.ScrubGuidanceSecrets(value), "${1}[redacted]")
+}
+
+// redactEvidenceField hides a value stored under a credential-shaped name.
+// Counters such as inputTokens and the audit actor's token suffix stay
+// readable: neither is a credential and both explain who did what.
+func redactEvidenceField(key string, value any) bool {
+	if key == "serviceTokenSuffix" || !orgconfig.ForbiddenNamePattern.MatchString(key) {
+		return false
+	}
+	switch value.(type) {
+	case nil, bool:
+		return false
+	case json.Number, float64:
+		return grammar.IsSensitiveKey(key)
+	}
+	return true
 }
 
 func scrubEvidenceMetadata(raw json.RawMessage) any {
@@ -99,7 +148,7 @@ func scrubEvidenceMetadata(raw json.RawMessage) any {
 func scrubEvidenceValue(value any) any {
 	switch typed := value.(type) {
 	case string:
-		return signature.ScrubSecretShapes(typed)
+		return scrubEvidenceText(typed)
 	case []any:
 		out := make([]any, len(typed))
 		for index, item := range typed {
@@ -109,8 +158,8 @@ func scrubEvidenceValue(value any) any {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
-			cleanKey := signature.ScrubSecretShapes(key)
-			if orgconfig.ForbiddenNamePattern.MatchString(key) {
+			cleanKey := scrubEvidenceText(key)
+			if redactEvidenceField(key, item) {
 				out[cleanKey] = "[redacted]"
 				continue
 			}
@@ -163,6 +212,22 @@ func canonicalEvidenceNumber(n json.Number) json.Number {
 // canonicalEvidenceJSON serializes an evidence payload without its top-level
 // integrity block into deterministic, key-sorted compact JSON.
 func canonicalEvidenceJSON(payload map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var decoded map[string]any
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, err
+	}
+	return canonicalDecodedEvidence(decoded)
+}
+
+// canonicalDecodedEvidence takes a payload already decoded with UseNumber, so
+// verifying a package never holds a second copy of it.
+func canonicalDecodedEvidence(payload map[string]any) ([]byte, error) {
 	withoutIntegrity := make(map[string]any, len(payload))
 	for key, value := range payload {
 		if key == "integrity" {
@@ -170,21 +235,10 @@ func canonicalEvidenceJSON(payload map[string]any) ([]byte, error) {
 		}
 		withoutIntegrity[key] = value
 	}
-	raw, err := json.Marshal(withoutIntegrity)
-	if err != nil {
-		return nil, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var normalized any
-	if err := decoder.Decode(&normalized); err != nil {
-		return nil, err
-	}
-	normalized = normalizeEvidenceValue(normalized)
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(normalized); err != nil {
+	if err := encoder.Encode(normalizeEvidenceValue(withoutIntegrity)); err != nil {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
@@ -223,7 +277,7 @@ func verifyRecoveryEvidence(orgID string, payload map[string]any) (map[string]an
 	if strings.TrimSpace(orgID) == "" {
 		return nil, fmt.Errorf("recovery evidence verification requires orgID")
 	}
-	canonical, err := canonicalEvidenceJSON(payload)
+	canonical, err := canonicalDecodedEvidence(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +313,10 @@ func verifyRecoveryEvidence(orgID string, payload map[string]any) (map[string]an
 
 var errDuplicateEvidenceJSONKey = errors.New("duplicate JSON object key")
 
-func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
+func decodeStrictJSONValue(dec *json.Decoder, depth int, budget *int) (any, error) {
+	if *budget--; *budget < 0 {
+		return nil, fmt.Errorf("JSON value count exceeded")
+	}
 	if depth > maxEvidenceJSONDepth {
 		return nil, fmt.Errorf("JSON nesting depth exceeded")
 	}
@@ -286,7 +343,7 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 			if _, exists := obj[key]; exists {
 				return nil, errDuplicateEvidenceJSONKey
 			}
-			val, err := decodeStrictJSONValue(dec, depth+1)
+			val, err := decodeStrictJSONValue(dec, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -299,7 +356,7 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 	case '[':
 		items := make([]any, 0)
 		for dec.More() {
-			val, err := decodeStrictJSONValue(dec, depth+1)
+			val, err := decodeStrictJSONValue(dec, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -317,7 +374,8 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 func decodeEvidencePackageBody(w http.ResponseWriter, r *http.Request) (map[string]any, *opResult) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, recoveryEvidenceVerifyMaxBytes))
 	decoder.UseNumber()
-	parsed, err := decodeStrictJSONValue(decoder, 0)
+	budget := maxEvidenceJSONValues
+	parsed, err := decodeStrictJSONValue(decoder, 0, &budget)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
