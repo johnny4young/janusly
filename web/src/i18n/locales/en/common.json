@@ -218,6 +218,7 @@
   "apiErrors.prompts_variables_invalid": "variables: {{message}}",
   "apiErrors.prompts_version_invalid": "version must be a positive integer",
   "apiErrors.prompts_version_not_found": "version not found",
+  "apiErrors.recovery_evidence_audit_unavailable": "Failed to load incident audit trail.",
   "apiErrors.recovery_evidence_invalid_body": "Invalid request: {{path}}: {{message}}",
   "apiErrors.recovery_evidence_rate_limited": "Rate limited",
   "apiErrors.recovery_evidence_unknown_format": "Unknown format: {{format}}. Use \"markdown\" or \"json\".",

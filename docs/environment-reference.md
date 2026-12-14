@@ -105,7 +105,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_SHEET_RATE_LIMIT_PER_MIN` | Process | positive integer; `60`; invalid → default; no catalog tenant override | `engine/integrationdeps.go; tools/sheet.go` |
 | `JANUSLY_PAGERDUTY_RATE_LIMIT_PER_MIN` | Process | positive integer; `120`; invalid → default; no catalog tenant override | `engine/integrationdeps.go; tools/pagerduty.go` |
 | `JANUSLY_DATABASE_URL` | Secret | PostgreSQL18 DSN; local janusly DB on 127.0.0.1:15473; boot connects/probes; may contain a password | `internal/config/config.go; boot/boot.go` |
-| `JANUSLY_RESUME_TOKEN_SECRET` | Secret | opaque signing secret; required in production; development fallback only; rotation invalidates old tokens | `internal/tokenhmac/tokenhmac.go` |
+| `JANUSLY_RESUME_TOKEN_SECRET` | Secret | opaque signing secret; required in production; development fallback only; rotation invalidates old tokens, and incident evidence packages exported before it then fail `hmacMatch` (their SHA-256 still checks) | `internal/tokenhmac/tokenhmac.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY` | Secret | 32-byte key encoded as base64 or 64 hex digits; empty; inline wins over file; loaded key is cached | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY_FILE` | Secret | path to encoded 32-byte key; empty; only used without inline key; back up separately from database | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | Secret | comma/whitespace-separated previous 32-byte master keys (base64 or 64 hex) accepted for decryption during zero-downtime key rotation; empty; new writes always use `JANUSLY_CREDENTIAL_MASTER_KEY` | `internal/secretstore/secretstore.go` |
