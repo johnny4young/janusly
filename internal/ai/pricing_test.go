@@ -2,23 +2,28 @@ package ai
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestStaticModelPricesPinsSupportedAnthropicCatalog(t *testing.T) {
 	prices := StaticModelPrices()
-	if len(prices) != 16 {
-		t.Fatalf("static model price count = %d, want 16", len(prices))
+	if len(prices) != 20 {
+		t.Fatalf("static model price count = %d, want 20", len(prices))
 	}
 	tests := map[string]ModelPrice{
 		"claude-haiku-5-5":           {InputUsdPer1M: 0.10, OutputUsdPer1M: 0.50, CacheWrite5mUsdPer1M: 0.125, CacheReadUsdPer1M: 0.01},
 		"claude-sonnet-5":            {InputUsdPer1M: 2, OutputUsdPer1M: 10, CacheWrite5mUsdPer1M: 2.5, CacheReadUsdPer1M: 0.2},
+		"claude-sonnet-5-5":          {InputUsdPer1M: 2, OutputUsdPer1M: 10, CacheWrite5mUsdPer1M: 2.5, CacheReadUsdPer1M: 0.1},
 		"claude-opus-5":              {InputUsdPer1M: 5, OutputUsdPer1M: 25, CacheWrite5mUsdPer1M: 6.25, CacheReadUsdPer1M: 0.5},
 		"claude-opus-5-5":            {InputUsdPer1M: 4, OutputUsdPer1M: 20, CacheWrite5mUsdPer1M: 5, CacheReadUsdPer1M: 0.2},
 		"claude-opus-4-5-20251101":   {InputUsdPer1M: 5, OutputUsdPer1M: 25, CacheWrite5mUsdPer1M: 6.25, CacheReadUsdPer1M: 0.5},
 		"claude-sonnet-4-5-20250929": {InputUsdPer1M: 3, OutputUsdPer1M: 15, CacheWrite5mUsdPer1M: 3.75, CacheReadUsdPer1M: 0.3},
 		"claude-fable-5-1":           {InputUsdPer1M: 10, OutputUsdPer1M: 50, CacheWrite5mUsdPer1M: 12.5, CacheReadUsdPer1M: 0.25},
+		"claude-fable-5-2":           {InputUsdPer1M: 8, OutputUsdPer1M: 40, CacheWrite5mUsdPer1M: 10, CacheReadUsdPer1M: 0.2},
+		"claude-mythos-5-1":          {InputUsdPer1M: 10, OutputUsdPer1M: 50, CacheWrite5mUsdPer1M: 12.5, CacheReadUsdPer1M: 0.25},
+		"claude-mythos-5-2":          {InputUsdPer1M: 8, OutputUsdPer1M: 40, CacheWrite5mUsdPer1M: 10, CacheReadUsdPer1M: 0.2},
 	}
 	for model, want := range tests {
 		got := prices[model]
@@ -156,6 +161,96 @@ func TestComputeCostUsdIncludesEveryPromptCacheTokenClass(t *testing.T) {
 	nonFinite.InputUsdPer1M = math.Inf(1)
 	if ComputeCostUsd(&nonFinite, Usage{InputTokens: 1}) != nil {
 		t.Fatal("non-finite price must not create non-finite recorded spend")
+	}
+
+	// Verify input, output, cache write, and cache read billing for newer families.
+	usage := Usage{
+		InputTokens: 1_000, OutputTokens: 500,
+		CacheCreationInputTokens: 2_000, CachedInputTokens: 4_000,
+	}
+	for _, tc := range []struct {
+		model string
+		want  float64
+	}{
+		// 1000×$2 + 2000×$2.50 + 4000×$0.10 + 500×$10 = 12,400 / 1e6.
+		{model: "claude-sonnet-5-5", want: 0.0124},
+		// 1000×$8 + 2000×$10 + 4000×$0.20 + 500×$40 = 48,800 / 1e6.
+		{model: "claude-fable-5-2", want: 0.0488},
+		{model: "claude-mythos-5-2", want: 0.0488},
+		// 1000×$10 + 2000×$12.50 + 4000×$0.25 + 500×$50 = 61,000 / 1e6.
+		{model: "claude-mythos-5-1", want: 0.061},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			got := ComputeCostUsd(GetModelPrice(tc.model), usage)
+			if got == nil || math.Abs(*got-tc.want) > 1e-12 {
+				t.Fatalf("%s cost = %v, want %v", tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCacheReadMultiplierCoversDatedSnapshotsAndTwoValueOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  float64
+	}{
+		{model: "claude-sonnet-5-5", want: 0.05},
+		{model: "claude-sonnet-5-5-20261201", want: 0.05},
+		{model: "claude-fable-5-2", want: 0.025},
+		{model: "claude-fable-5-2-20261201", want: 0.025},
+		{model: "claude-mythos-5-1-20261201", want: 0.025},
+		{model: "claude-mythos-5-2", want: 0.025},
+		{model: "claude-mythos-5-2-20261201", want: 0.025},
+		{model: "claude-sonnet-5", want: 0.1},
+	} {
+		if got := cacheReadMultiplier(tc.model); math.Abs(got-tc.want) > 1e-12 {
+			t.Errorf("cacheReadMultiplier(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+	}
+
+	// Two-value overrides on catalogued models retain their family's cache multipliers.
+	t.Setenv(PriceOverrideEnvKey("claude-sonnet-5-5"), "4,20")
+	sonnet := GetModelPrice("claude-sonnet-5-5")
+	if sonnet == nil || sonnet.InputUsdPer1M != 4 || sonnet.OutputUsdPer1M != 20 ||
+		math.Abs(sonnet.CacheWrite5mUsdPer1M-5) > 1e-12 ||
+		math.Abs(sonnet.CacheReadUsdPer1M-0.2) > 1e-12 {
+		t.Fatalf("sonnet 5.5 two-value override = %+v", sonnet)
+	}
+
+	t.Setenv(PriceOverrideEnvKey("claude-fable-5-2"), "12,60")
+	fable := GetModelPrice("claude-fable-5-2")
+	if fable == nil || fable.InputUsdPer1M != 12 || fable.OutputUsdPer1M != 60 ||
+		math.Abs(fable.CacheWrite5mUsdPer1M-15) > 1e-12 ||
+		math.Abs(fable.CacheReadUsdPer1M-0.3) > 1e-12 {
+		t.Fatalf("fable 5.2 two-value override = %+v", fable)
+	}
+
+	t.Setenv(PriceOverrideEnvKey("claude-mythos-5-2"), "16,80")
+	mythos := GetModelPrice("claude-mythos-5-2")
+	if mythos == nil || mythos.InputUsdPer1M != 16 || mythos.OutputUsdPer1M != 80 ||
+		math.Abs(mythos.CacheWrite5mUsdPer1M-20) > 1e-12 ||
+		math.Abs(mythos.CacheReadUsdPer1M-0.4) > 1e-12 {
+		t.Fatalf("mythos 5.2 two-value override = %+v", mythos)
+	}
+}
+
+func TestPriceOverrideEnvKeyEdgeCases(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"claude-sonnet-5-5", "JANUSLY_LLM_PRICE_CLAUDE_SONNET_5_5"},
+		{"  Claude-Mythos-5-2  ", "JANUSLY_LLM_PRICE_CLAUDE_MYTHOS_5_2"},
+		{"claude-mythos-5.2", ""},
+		{"", ""},
+		{"   ", ""},
+		{"bad model id!", ""},
+		{strings.Repeat("a", MaxModelIDBytes+1), ""},
+	}
+	for _, tc := range cases {
+		if got := PriceOverrideEnvKey(tc.in); got != tc.want {
+			t.Fatalf("PriceOverrideEnvKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

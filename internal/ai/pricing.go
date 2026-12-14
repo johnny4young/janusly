@@ -33,7 +33,7 @@ type ModelPrice struct {
 // ModelPricingSnapshotDate is the date the static Anthropic price catalog was
 // checked against the vendor's published pricing. Runtime env overrides remain
 // available for changes between source updates.
-const ModelPricingSnapshotDate = "2026-10-13"
+const ModelPricingSnapshotDate = "2026-12-13"
 
 // modelPrices is the completion runtime's single pricing source. Keys are
 // lowercase; cmd/pricing generates the browser copy from this map.
@@ -50,6 +50,7 @@ var modelPrices = map[string]ModelPrice{
 	// Anthropic retained Sonnet 5's $2/$10 introductory rate as its standard
 	// rate instead of the previously announced September increase.
 	"claude-sonnet-5":          anthropicModelPrice("claude-sonnet-5", 2.0, 10.0),
+	"claude-sonnet-5-5":        anthropicModelPrice("claude-sonnet-5-5", 2.0, 10.0),
 	"claude-opus-4-5-20251101": anthropicModelPrice("claude-opus-4-5-20251101", 5.0, 25.0),
 	"claude-opus-4-5":          anthropicModelPrice("claude-opus-4-5", 5.0, 25.0),
 	"claude-opus-4-6":          anthropicModelPrice("claude-opus-4-6", 5.0, 25.0),
@@ -59,6 +60,9 @@ var modelPrices = map[string]ModelPrice{
 	"claude-opus-5-5":          anthropicModelPrice("claude-opus-5-5", 4.0, 20.0),
 	"claude-fable-5":           anthropicModelPrice("claude-fable-5", 10.0, 50.0),
 	"claude-fable-5-1":         anthropicModelPrice("claude-fable-5-1", 10.0, 50.0),
+	"claude-fable-5-2":         anthropicModelPrice("claude-fable-5-2", 8.0, 40.0),
+	"claude-mythos-5-1":        anthropicModelPrice("claude-mythos-5-1", 10.0, 50.0),
+	"claude-mythos-5-2":        anthropicModelPrice("claude-mythos-5-2", 8.0, 40.0),
 }
 
 func anthropicModelPrice(model string, input, output float64) ModelPrice {
@@ -98,8 +102,9 @@ func cacheReadMultiplier(model string) float64 {
 		multiplier float64
 	}{
 		{"claude-fable-5-1", 0.025}, {"claude-mythos-5-1", 0.025},
-		// Opus 5.5 reads cache at $0.20 on a $4 base, half the standard 0.1x.
-		{"claude-opus-5-5", 0.05},
+		{"claude-fable-5-2", 0.025}, {"claude-mythos-5-2", 0.025},
+		// Opus 5.5 and Sonnet 5.5 read cache at 0.05x base, half the standard 0.1x.
+		{"claude-opus-5-5", 0.05}, {"claude-sonnet-5-5", 0.05},
 	} {
 		if normalized == family.prefix || strings.HasPrefix(normalized, family.prefix+"-") {
 			return family.multiplier
@@ -120,6 +125,20 @@ func StaticModelPrices() map[string]ModelPrice {
 	return copied
 }
 
+// PriceOverrideEnvKey returns the JANUSLY_LLM_PRICE_* environment variable
+// name for a valid model id, or "" when the id is invalid.
+func PriceOverrideEnvKey(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if len(trimmed) > MaxModelIDBytes {
+		return ""
+	}
+	normalized, valid := NormalizeModelID(strings.ToLower(trimmed))
+	if !valid {
+		return ""
+	}
+	return "JANUSLY_LLM_PRICE_" + priceOverrideKeyPattern.ReplaceAllString(strings.ToUpper(normalized), "_")
+}
+
 // GetModelPrice resolves the price for a model id: the env override wins,
 // the static table follows, unknown models return nil.
 func GetModelPrice(model string) *ModelPrice {
@@ -131,7 +150,7 @@ func GetModelPrice(model string) *ModelPrice {
 	if !valid {
 		return nil
 	}
-	overrideKey := "JANUSLY_LLM_PRICE_" + priceOverrideKeyPattern.ReplaceAllString(strings.ToUpper(normalizedModel), "_")
+	overrideKey := PriceOverrideEnvKey(normalizedModel)
 	staticPrice, knownModel := modelPrices[normalizedModel]
 	if raw := os.Getenv(overrideKey); raw != "" {
 		if price, ok := parseModelPriceOverride(raw, staticPrice, knownModel); ok {

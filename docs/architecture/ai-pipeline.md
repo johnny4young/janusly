@@ -321,6 +321,7 @@ Verification log:
 - 2026-09-24 — 14/14 catalog entries match the vendor page; Sonnet 5 keeps the USD 2/10 introductory rate as its standard rate.
 - 2026-09-26 — 15/15 catalog entries match the vendor page after adding Claude Opus 5.5 at USD 4/20; its cache reads cost USD 0.20 (0.05x base, not the standard 0.1x) and five-minute cache writes USD 5 (1.25x).
 - 2026-10-13 — 16/16 catalog entries match the vendor page after adding Claude Haiku 5.5 at USD 0.10/0.50. That is its rate for prompts of 100K tokens or fewer; longer prompts bill at USD 0.50/2.50, which the flat catalog row does not model.
+- 2026-12-13 — 20/20 catalog input/output entries verified by `scripts/pricing-check.sh` after adding Claude Sonnet 5.5 (USD 2/10, cache reads 0.05x checked against the vendor table), Claude Fable 5.2 (USD 8/40, cache reads 0.025x), Claude Mythos 5.1 (USD 10/50, cache reads 0.025x), and Claude Mythos 5.2 (USD 8/40, cache reads 0.025x).
 
 ## Qualification layers
 
