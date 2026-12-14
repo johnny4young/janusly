@@ -143,7 +143,7 @@ func WithBrowserHeaders(next http.Handler) http.Handler {
 		headers.Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 		headers.Set("Access-Control-Allow-Headers",
 			"Content-Type, Authorization, x-org-id, x-user-id, x-janusly-csrf, x-request-id, Accept-Language, Last-Event-ID")
-		headers.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Request-Id")
+		headers.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Request-Id, X-Janusly-Truncated")
 		headers.Set("X-Request-Id", requestID)
 		headers.Set("Vary", "Origin")
 		headers.Set("X-Content-Type-Options", "nosniff")

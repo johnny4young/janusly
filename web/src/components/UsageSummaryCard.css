@@ -84,3 +84,13 @@
   display: flex;
   justify-content: center;
 }
+
+.we-usage-breakdown-truncated {
+  margin: 8px 0 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--we-line);
+  border-radius: 6px;
+  background: var(--we-surface);
+  color: var(--we-text-2);
+  font-size: 11px;
+}

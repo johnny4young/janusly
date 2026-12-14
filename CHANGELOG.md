@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Usage totals, breakdowns and the usage CSV now cover every event of the last 30
+  days. They used to read at most 10,000 events in no fixed order, so totals go
+  up for organizations above that. The page shows the top 1,000 groups and says
+  when it leaves some out; the CSV holds up to 50,000 and reports a cut in
+  `X-Janusly-Truncated` and in its audit row.
+
 - A catalog sync no longer takes over entries another source owns. The batch is
   refused with 409 `catalog_source_conflict`, which lists the owners, unless
   `reassignSource: true` moves them; `reassigned` reports how many moved. A sync

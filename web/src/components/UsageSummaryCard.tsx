@@ -131,6 +131,7 @@ export function UsageSummaryCard({
   const addToast = useWorkflowStore(state => state.addToast)
   const [activeDims, setActiveDims] = useState<UsageBreakdownDimension[]>([])
   const [breakdown, setBreakdown] = useState<UsageBreakdownBucket[] | null>(null)
+  const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [refreshNonce, setRefreshNonce] = useState(0)
@@ -156,6 +157,7 @@ export function UsageSummaryCard({
   useEffect(() => {
     if (activeDims.length === 0) {
       setBreakdown(null)
+      setTruncated(false)
       setLoading(false)
       return
     }
@@ -165,13 +167,15 @@ export function UsageSummaryCard({
     void api(`/billing/usage?breakdown=${encodeURIComponent(query)}`)
       .then((data) => {
         if (cancelled) return
-        const buckets = (data as { breakdown?: UsageBreakdownBucket[] }).breakdown
-        setBreakdown(Array.isArray(buckets) ? buckets : [])
+        const payload = data as { breakdown?: UsageBreakdownBucket[]; truncated?: boolean }
+        setBreakdown(Array.isArray(payload.breakdown) ? payload.breakdown : [])
+        setTruncated(Boolean(payload.truncated))
       })
       .catch((error) => {
         if (cancelled) return
         addToast(error instanceof Error ? error.message : (t('rightPanel.usage.breakdownLoadFailed')), 'error')
         setBreakdown([])
+        setTruncated(false)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -262,6 +266,12 @@ export function UsageSummaryCard({
             </li>
           )}
         </ul>
+      )}
+
+      {!loading && truncated && visibleBuckets.length > 0 && (
+        <p className="we-usage-breakdown-truncated" role="status" data-testid="usage-breakdown-truncated">
+          {t('rightPanel.usage.truncated', { count: breakdown?.length ?? 0 })}
+        </p>
       )}
     </section>
   )

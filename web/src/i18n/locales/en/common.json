@@ -3391,6 +3391,7 @@
   "rightPanel.usage.p95Prefix": "p95",
   "rightPanel.usage.fallbackSuffix": "{{count}} fallback",
   "rightPanel.usage.moreCount": "+ {{count}} more",
+  "rightPanel.usage.truncated": "Breakdown capped at top {{count}} groups. Totals cover all events.",
   "rightPanel.usage.legacy": "Legacy",
   "rightPanel.usage.unknown": "unknown",
   "rightPanel.usage.breakdownLoadFailed": "Usage breakdown failed to load",
