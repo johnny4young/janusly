@@ -2225,6 +2225,8 @@ export interface ApiRequests {
   "POST /recovery/cases/{caseId}/diagnose": RecoveryRevisionRequest
   /** Validate one immutable recovery candidate */
   "POST /recovery/cases/{caseId}/validate": RecoveryCandidateBindingRequest
+  /** Verify canonical SHA-256 and deployment HMAC integrity of an exported incident evidence package */
+  "POST /recovery/evidence/verify": Record<string, unknown>
   /** Offer an active Recovery Playbook's validated source for one dead letter */
   "POST /recovery/playbooks/{id}/use": {
     "deadLetterId": string
@@ -3061,6 +3063,14 @@ export interface ApiResponses {
     "passed": boolean
     "validation": RecoveryArtifact
   }
+  /** Verify canonical SHA-256 and deployment HMAC integrity of an exported incident evidence package */
+  "POST /recovery/evidence/verify": {
+    "actualSha256": string
+    "expectedSha256": string
+    "hmacMatch": boolean
+    "sha256Match": boolean
+    "valid": boolean
+  }
   /** Offer an active Recovery Playbook's validated source for one dead letter */
   "POST /recovery/playbooks/{id}/use": PlaybookUseResponse
   /** Resume one waiting node */
@@ -3287,6 +3297,8 @@ export interface ApiSuccessStatuses {
   "POST /recovery/cases/{caseId}/diagnose": 200
   /** Validate one immutable recovery candidate */
   "POST /recovery/cases/{caseId}/validate": 200
+  /** Verify canonical SHA-256 and deployment HMAC integrity of an exported incident evidence package */
+  "POST /recovery/evidence/verify": 200
   /** Offer an active Recovery Playbook's validated source for one dead letter */
   "POST /recovery/playbooks/{id}/use": 200
   /** Resume one waiting node */

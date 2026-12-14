@@ -104,6 +104,8 @@ type V1Server struct {
 	oauthIssuer                string
 	serverDone                 <-chan struct{}
 	streamShutdownDone         <-chan struct{}
+	evidenceAuditLimit         int
+	evidenceAuditQuery         evidenceAuditQueryFn
 }
 
 // V1ServerOptions describes process-owned audit policy and feedback-memory work.

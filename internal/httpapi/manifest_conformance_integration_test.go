@@ -522,6 +522,9 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	}
 	rec.record("GET /v1/recovery/ledger", h.call("GET", "/v1/recovery/ledger", nil, ""), http.StatusOK)
 	rec.record("GET /v1/recovery/my-wins", h.call("GET", "/v1/recovery/my-wins", nil, ""), http.StatusOK)
+	rec.record("POST /v1/recovery/evidence/verify", h.call("POST", "/v1/recovery/evidence/verify", map[string]any{
+		"generatedAt": "2026-09-21T12:00:00.000Z",
+	}, ""), http.StatusOK)
 
 	// Exercise the explicit registry separately from legacy authoring defaults.
 	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
