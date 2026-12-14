@@ -33,6 +33,7 @@ func TestNormalizeCatalogValues(t *testing.T) {
 		{name: "HTTP body maximum", key: "http.maxResponseBytes", input: float64(httpcontract.MaxResponseBytes + 1), wantErr: "must be <= 67108864"},
 		{name: "HTTP redirect maximum", key: "http.maxRedirects", input: float64(httpcontract.MaxRedirects + 1), wantErr: "must be <= 20"},
 		{name: "AI model", key: "ai.anthropic.model", input: " claude-sonnet-5 ", want: "claude-sonnet-5"},
+		{name: "AI model without a price keeps resolving", key: "ai.anthropic.model", input: "claude-unknown-9-9", want: "claude-unknown-9-9"},
 		{name: "AI model uppercase", key: "ai.anthropic.model", input: "CLAUDE-SONNET-5", wantErr: "lowercase Anthropic model id"},
 		{name: "AI model oversize", key: "ai.anthropic.model", input: strings.Repeat("a", 129), wantErr: "at most 128 bytes"},
 		{name: "floor before minimum", key: "ai.maxRetries", input: -0.1, wantErr: "must be >= 0"},

@@ -62,6 +62,12 @@ func TestResolutionRejectsOutOfContract(t *testing.T) {
 	if value, source := ResolveValue("memory.allowedKinds", rows, noEnv); source != "default" || value != "" {
 		t.Fatalf("stored custom-validator violation must fall through: %v %q", value, source)
 	}
+	// A saved model that lost its price must fail at call time, never switch
+	// the tenant to a model nobody selected.
+	rows = map[string]json.RawMessage{"ai.anthropic.model": json.RawMessage(`"claude-unknown-9-9"`)}
+	if value, source := ResolveValue("ai.anthropic.model", rows, noEnv); source != "tenant" || value != "claude-unknown-9-9" {
+		t.Fatalf("unpriced stored model must keep resolving: %v %q", value, source)
+	}
 	rows = map[string]json.RawMessage{"email.provider": json.RawMessage(`" simulator "`)}
 	if value, source := ResolveValue("email.provider", rows, noEnv); source != "tenant" || value != "simulator" {
 		t.Fatalf("stored strings must normalize: %v %q", value, source)

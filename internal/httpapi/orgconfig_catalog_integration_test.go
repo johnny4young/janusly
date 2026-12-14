@@ -95,6 +95,18 @@ func TestOrgConfigCatalogSurface(t *testing.T) {
 	reject(map[string]any{"key": "email.provider", "value": "grok"}, "must be one of")
 	reject(map[string]any{"key": "email.from", "value": "sk-ant-secret123"}, "must not contain secret-like values")
 	reject(map[string]any{"key": "email.provider", "value": "   "}, "non-empty")
+	reject(map[string]any{"key": "ai.anthropic.model", "value": "claude-unknown-9-9"}, "JANUSLY_LLM_PRICE_CLAUDE_UNKNOWN_9_9")
+
+	// Priced catalog models and models backed by a complete env price override succeed.
+	sonnet := h.call("POST", "/org/config", map[string]any{"key": "ai.anthropic.model", "value": "claude-sonnet-5-5"}, "")
+	if sonnet.status != 200 || sonnet.body["source"] != "tenant" || sonnet.body["value"] != "claude-sonnet-5-5" {
+		t.Fatalf("priced catalog model must be accepted: %d %+v", sonnet.status, sonnet.body)
+	}
+	t.Setenv("JANUSLY_LLM_PRICE_CLAUDE_CUSTOM_PREVIEW", "2,10,2.5,0.1")
+	custom := h.call("POST", "/org/config", map[string]any{"key": "ai.anthropic.model", "value": "claude-custom-preview"}, "")
+	if custom.status != 200 || custom.body["source"] != "tenant" || custom.body["value"] != "claude-custom-preview" {
+		t.Fatalf("custom model with complete env price override must be accepted: %d %+v", custom.status, custom.body)
+	}
 
 	// A valid write lands as the tenant layer and audits.
 	ok := h.call("POST", "/org/config", map[string]any{"key": "http.timeoutMs", "value": float64(5000)}, "")
