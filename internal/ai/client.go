@@ -137,9 +137,11 @@ type GenerateTextResult struct {
 	Truncated bool
 	// AppliedMaxOutputUnits is the effective max_tokens cap sent to the provider.
 	AppliedMaxOutputUnits int
-	Usage                 Usage
-	Provider              string
-	Model                 string
+	// TenantLimited is true when that cap was ai.maxOutputUnits, not the call's own.
+	TenantLimited bool
+	Usage         Usage
+	Provider      string
+	Model         string
 	// ProviderSimulated is true only for an explicitly declared
 	// provider-compatible simulator (never billed).
 	ProviderSimulated bool
@@ -149,8 +151,10 @@ type GenerateTextResult struct {
 	CostUsd *float64
 }
 
+const stopReasonContextWindow = "model_context_window_exceeded"
+
 func isTruncatedStopReason(reason string) bool {
-	return reason == string(anthropic.StopReasonMaxTokens) || reason == "model_context_window_exceeded"
+	return reason == string(anthropic.StopReasonMaxTokens) || reason == stopReasonContextWindow
 }
 
 // IsTruncated reports whether the provider stopped because it reached the
@@ -159,8 +163,8 @@ func (r *GenerateTextResult) IsTruncated() bool {
 	return r != nil && (r.Truncated || isTruncatedStopReason(r.FinishReason))
 }
 
-// TruncatedError translates a max_tokens result into a classified *AIError
-// naming the applied output token limit, or returns nil when not truncated.
+// TruncatedError translates a cut-off result into a classified *AIError naming
+// the limit that was reached, or returns nil when not truncated.
 func (r *GenerateTextResult) TruncatedError(fallbackLimit int) *AIError {
 	if !r.IsTruncated() {
 		return nil
@@ -169,20 +173,22 @@ func (r *GenerateTextResult) TruncatedError(fallbackLimit int) *AIError {
 	if limit <= 0 {
 		limit = fallbackLimit
 	}
-	return truncatedAIError(limit)
+	return truncatedAIError(r.FinishReason, limit, r.TenantLimited)
 }
 
-func truncatedAIError(limit int) *AIError {
-	if limit > 0 {
+// truncatedAIError suggests ai.maxOutputUnits only when raising it would help.
+func truncatedAIError(reason string, limit int, tenantLimited bool) *AIError {
+	if reason == stopReasonContextWindow {
 		return &AIError{
 			Class:   "truncated",
-			Message: fmt.Sprintf("provider response was truncated at the %d-token output limit; raise ai.maxOutputUnits if needed", limit),
+			Message: "the request filled the model's context window; shorten the input or use a model with a larger one",
 		}
 	}
-	return &AIError{
-		Class:   "truncated",
-		Message: "provider response was truncated at the configured output token limit; raise ai.maxOutputUnits if needed",
+	message := fmt.Sprintf("provider response was truncated at the %d-token output limit", limit)
+	if tenantLimited {
+		message += "; raise ai.maxOutputUnits if needed"
 	}
+	return &AIError{Class: "truncated", Message: message}
 }
 
 func refusalAIError(details anthropic.RefusalStopDetails) *AIError {
@@ -401,6 +407,7 @@ func (c *anthropicClient) GenerateText(ctx context.Context, input GenerateTextIn
 		return nil, classified
 	}
 	maxOutput := c.cfg.MaxOutputTokens
+	tenantLimited := input.MaxOutputUnits <= 0 || maxOutput < input.MaxOutputUnits
 	if input.MaxOutputUnits > 0 && input.MaxOutputUnits < maxOutput {
 		// A call site may narrow the tenant's output ceiling (for example the
 		// experiment judge), but it may never expand it. Treating the
@@ -509,7 +516,7 @@ func (c *anthropicClient) GenerateText(ctx context.Context, input GenerateTextIn
 
 	truncated := isTruncatedStopReason(string(message.StopReason))
 	if truncated && (strings.EqualFold(strings.TrimSpace(input.ResponseFormat), "json") || strings.TrimSpace(textStr) == "") {
-		classified := attachBilling(truncatedAIError(maxOutput))
+		classified := attachBilling(truncatedAIError(string(message.StopReason), maxOutput, tenantLimited))
 		usageRecorded = true
 		fireUsage(ctx, input.Context, usageRecord{
 			provider: "anthropic", model: model, latencyMs: latency,
@@ -524,6 +531,7 @@ func (c *anthropicClient) GenerateText(ctx context.Context, input GenerateTextIn
 		FinishReason:          string(message.StopReason),
 		Truncated:             truncated,
 		AppliedMaxOutputUnits: maxOutput,
+		TenantLimited:         tenantLimited,
 		Provider:              "anthropic",
 		Model:                 model,
 		ProviderSimulated:     c.cfg.ProviderSimulated,

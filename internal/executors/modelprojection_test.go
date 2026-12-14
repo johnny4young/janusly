@@ -548,6 +548,13 @@ func TestAgentPlannerScrubsBoundsAndStrictlyDecodesProviderPlan(t *testing.T) {
 		!strings.HasPrefix(output.(map[string]any)["aiError"].(string), "truncated: ") {
 		t.Fatalf("json ai node must classify truncated output: output=%+v err=%v", output, err)
 	}
+	if cut := output.(map[string]any); cut["usage"] == nil || cut["model"] != "capture-model" {
+		t.Fatalf("a charged call must keep its usage in the fallback: %+v", cut)
+	}
+	billed := (&aiFallback{}).billed("m", "anthropic", ai.Usage{OutputTokens: 4096, TotalTokens: 4100}, new(0.02), 7)
+	if billed["costUsd"] != 0.02 || billed["latencyMs"] != int64(7) || billed["usage"].(map[string]any)["outputTokens"] != 4096 {
+		t.Fatalf("billed metadata: %+v", billed)
+	}
 
 	client.reply = "partial answer"
 	output, err = executeAiNode(context.Background(), Input{

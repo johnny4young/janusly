@@ -17,8 +17,25 @@ describe('describeAiError', () => {
 
     expect(describeAiError(tEn, 'truncated: provider response reached the 4096-token output limit; raise ai.maxOutputUnits if needed'))
       .toContain('ai.maxOutputUnits')
-    expect(describeAiError(tEs, 'truncated: provider response reached the 4096-token output limit'))
+    expect(describeAiError(tEs, 'truncated: provider response was truncated at the 2048-token output limit; raise ai.maxOutputUnits if needed'))
       .toContain('ai.maxOutputUnits')
+  })
+
+  it.each([
+    ['en', en],
+    ['es', es],
+  ] as const)('suggests the output setting only when it was the limit (%s)', (_, dict) => {
+    const t = makeT(dict)
+    const fixedCap = 'truncated: provider response was truncated at the 2048-token output limit'
+    const contextWindow = "truncated: the request filled the model's context window; shorten the input or use a model with a larger one"
+    expect(describeAiError(t, fixedCap)).toBe(dict['aiStudio.aiError.truncatedFixed'])
+    expect(describeAiError(t, contextWindow)).toBe(dict['aiStudio.aiError.contextWindow'])
+    expect(describeStopReasonAiError(t, contextWindow)).toBe(dict['aiStudio.aiError.contextWindow'])
+  })
+
+  it('keeps the provider text when a valid key lacks permission', () => {
+    const forbidden = 'auth: POST "https://api.anthropic.com/v1/messages": 403 Forbidden {"type":"permission_error"}'
+    expect(describeAiError(makeT(en), forbidden)).toBe(forbidden)
   })
 
   it('returns null from describeStopReasonAiError for non-stop-reason messages', () => {

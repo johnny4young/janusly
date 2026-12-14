@@ -258,17 +258,18 @@ func TestExperimentHandlesTruncatedArmAndJudge(t *testing.T) {
 		{text: "ok", costUsd: new(0.01), latencyMs: 10},
 		{text: "cut", truncated: true, costUsd: new(0.02), latencyMs: 20},
 		{text: "0", truncated: true, costUsd: new(0.005), latencyMs: 5},
+		{text: "0.5", costUsd: new(0.005), latencyMs: 5},
 	}}
 	var recorded []Call
 	summary := Run(context.Background(), client, "llm_judge", Arm{}, Arm{},
 		[]Example{{Input: "case", Expected: "ok"}}, ai.CallContext{}, func(c Call) {
 			recorded = append(recorded, c)
 		})
-	if summary.Candidate.ErrorCount != 1 || summary.Control.ScoringFallbackCount != 1 ||
-		summary.Recommendation != "inconclusive" {
-		t.Fatalf("truncated arm and judge handling: %+v", summary)
+	if summary.Candidate.ErrorCount != 0 || summary.Candidate.JudgedByLlmCount != 1 ||
+		summary.Control.ScoringFallbackCount != 1 || summary.Recommendation != "inconclusive" {
+		t.Fatalf("a cut arm is still scored and a cut judge falls back: %+v", summary)
 	}
-	if len(recorded) != 2 || !strings.HasPrefix(recorded[1].AiError, "truncated: ") {
-		t.Fatalf("truncated candidate arm must record truncated aiError: %+v", recorded)
+	if len(recorded) != 2 || recorded[1].AiError != "" {
+		t.Fatalf("a cut candidate arm is not a provider failure: %+v", recorded)
 	}
 }

@@ -419,7 +419,7 @@ func TestGenerateTextStopReasonMaxTokens(t *testing.T) {
 			Context:        CallContext{OrgID: "org-trunc-json"},
 		})
 		if result != nil || aiErr == nil || aiErr.Class != "truncated" ||
-			!strings.Contains(aiErr.Message, "256") || !strings.Contains(aiErr.Message, "ai.maxOutputUnits") {
+			!strings.Contains(aiErr.Message, "256") || strings.Contains(aiErr.Message, "ai.maxOutputUnits") {
 			t.Fatalf("json max_tokens classification: result=%+v err=%+v", result, aiErr)
 		}
 		if requests != 1 {
@@ -488,5 +488,42 @@ func TestOnlyThisPackageImportsTheProviderSDK(t *testing.T) {
 	}
 	if len(offenders) > 0 {
 		t.Fatalf("the provider SDK may only be imported by internal/ai: %v", offenders)
+	}
+}
+
+func TestTruncatedErrorSuggestsOnlyTheLimitThatApplied(t *testing.T) {
+	contextWindow := strings.Replace(failcat.TruncatedEnvelope("cut"), `"max_tokens"`, `"model_context_window_exceeded"`, 1)
+	for name, tc := range map[string]struct {
+		body              string
+		setting, callCap  int
+		wants, mustNotSay string
+	}{
+		"setting below the call cap": {failcat.TruncatedEnvelope("cut"), 256, 2048, "raise ai.maxOutputUnits", "context window"},
+		"no call cap":                {failcat.TruncatedEnvelope("cut"), 256, 0, "raise ai.maxOutputUnits", "context window"},
+		"call cap below the setting": {failcat.TruncatedEnvelope("cut"), 4096, 2048, "2048-token output limit", "ai.maxOutputUnits"},
+		"call cap equal to setting":  {failcat.TruncatedEnvelope("cut"), 4096, 4096, "4096-token output limit", "ai.maxOutputUnits"},
+		"context window":             {contextWindow, 256, 0, "context window", "output limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			client := New(Config{APIKey: "test-key", BaseURL: server.URL, MaxOutputTokens: tc.setting})
+			input := GenerateTextInput{Prompt: "hi", MaxOutputUnits: tc.callCap}
+			result, aiErr := client.GenerateText(t.Context(), input)
+			if aiErr != nil {
+				t.Fatalf("free-form call: %v", aiErr)
+			}
+			input.ResponseFormat = "json"
+			_, jsonErr := client.GenerateText(t.Context(), input)
+			for _, got := range []*AIError{result.TruncatedError(0), jsonErr} {
+				if got == nil || got.Class != "truncated" || !strings.Contains(got.Message, tc.wants) ||
+					strings.Contains(got.Message, tc.mustNotSay) {
+					t.Fatalf("message = %+v, want %q without %q", got, tc.wants, tc.mustNotSay)
+				}
+			}
+		})
 	}
 }

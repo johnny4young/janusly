@@ -124,6 +124,10 @@ describe("normalizeErrorSignature — ai_provider", () => {
     expect(result.signature).toBe("Anthropic rate limit");
   });
 
+  it("keeps truncation wording from other nodes out of the AI cluster", () => {
+    expect(normalizeErrorSignature("decode body: truncated input", { nodeType: "http" }).category).toBe("unknown");
+  });
+
   it("recognises refusal and truncated AI errors", () => {
     expect(normalizeErrorSignature({ aiError: "refusal: provider refused the request", provider: "anthropic" }, { nodeType: "ai" }))
       .toEqual({ signature: "Anthropic request refused", category: "ai_provider", suggestedOwner: "platform" });

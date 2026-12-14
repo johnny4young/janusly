@@ -85,6 +85,8 @@ func TestNormalizeRules(t *testing.T) {
 			Result{"Anthropic request refused", "ai_provider", "platform"}},
 		{"truncated WITH ai context goes to provider rule", map[string]any{"aiError": "truncated: provider response reached the 4096-token output limit", "provider": "anthropic"}, Context{NodeType: "ai"},
 			Result{"Anthropic output truncated", "ai_provider", "platform"}},
+		{"truncated without ai context stays with the node", "decode body: truncated input", Context{NodeType: "http"},
+			Result{"decode body: truncated input", "unknown", "workflow_author"}},
 		{"http guard", "HTTP response exceeds maxResponseBytes after 2048 bytes (cap 1024)", Context{NodeType: "http"},
 			Result{"HTTP guard failed on http node", "http_error", "workflow_author"}},
 		{"parse error", "Unexpected token < in JSON at position 0", Context{NodeType: "transform"},

@@ -66,6 +66,19 @@ func (f *aiFallback) output(aiError string, extra map[string]any) map[string]any
 	return out
 }
 
+// billed carries what a rejected but charged call cost into its fallback output.
+func (f *aiFallback) billed(model, provider string, usage ai.Usage, costUsd *float64, latencyMs int64) map[string]any {
+	safeModel, _ := modelSafeOutputText(model, f.in.RedactedValues, 256)
+	safeProvider, _ := modelSafeOutputText(provider, f.in.RedactedValues, 128)
+	return map[string]any{
+		"model": safeModel, "provider": safeProvider,
+		"usage": map[string]any{
+			"inputTokens": usage.InputTokens, "outputTokens": usage.OutputTokens, "totalTokens": usage.TotalTokens,
+		},
+		"costUsd": costOrNull(costUsd), "latencyMs": latencyMs,
+	}
+}
+
 // initialAiPrompt is the prompt before any template resolves: the bounded
 // reference name when a promptRef is set, else the inline prompt or the
 // deterministic default. It never silently reverts to inline text.
@@ -297,7 +310,10 @@ func executeAiNode(ctx context.Context, in Input) (any, error) {
 		if in.Emit != nil {
 			in.Emit("ai.fallback", map[string]any{"error": safeError, "modelHint": safeModelHint})
 		}
-		return fb.output(safeError, nil), nil
+		if aiErr.Usage == nil {
+			return fb.output(safeError, nil), nil
+		}
+		return fb.output(safeError, fb.billed(aiErr.Model, aiErr.Provider, *aiErr.Usage, aiErr.CostUsd, aiErr.LatencyMs)), nil
 	}
 	if result == nil {
 		return fb.output("provider_returned_empty_result", nil), nil
@@ -308,7 +324,7 @@ func executeAiNode(ctx context.Context, in Input) (any, error) {
 		if in.Emit != nil {
 			in.Emit("ai.fallback", map[string]any{"error": safeError, "modelHint": safeModelHint})
 		}
-		return fb.output(safeError, nil), nil
+		return fb.output(safeError, fb.billed(result.Model, result.Provider, result.Usage, result.CostUsd, result.LatencyMs)), nil
 	}
 	if len(result.Text) > modelRawOutputMaxBytes {
 		return fb.output("output_exceeded_limit", map[string]any{

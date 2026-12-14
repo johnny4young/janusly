@@ -62,7 +62,9 @@ export function RunExplainChat({ runId }: { runId?: string | null }) {
 
   const RUN_EXPLAIN_ERROR_KEYS: Record<AiErrorKind, string> = {
     refusal: 'runExplain.errorRefusal',
+    contextWindow: 'runExplain.errorContextWindow',
     truncated: 'runExplain.errorTruncated',
+    truncatedFixed: 'runExplain.errorTruncatedFixed',
     quota: 'runExplain.errorQuota',
     rate: 'runExplain.errorRate',
     auth: 'runExplain.errorAuth',

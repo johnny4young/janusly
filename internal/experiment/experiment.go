@@ -329,13 +329,8 @@ func runArm(ctx context.Context, client ai.Client, arm Arm, input string, callCo
 		}
 		return armOutcome{provider: provider, model: model, costUsd: costUsd, latencyMs: latencyMs, aiError: message}
 	}
-	if truncErr := result.TruncatedError(MaxArmOutputUnits); truncErr != nil {
-		return armOutcome{
-			provider: safeExperimentMeta(result.Provider), model: safeExperimentMeta(result.Model),
-			costUsd: result.CostUsd, latencyMs: result.LatencyMs,
-			aiError: safeExperimentMeta(truncErr.Error()),
-		}
-	}
+	// An arm cut at MaxArmOutputUnits is still scored: both sides share the cap,
+	// and ordinary prose answers reach it.
 	output, outputTruncated := boundedExperimentText(result.Text, MaxArmOutputBytes)
 	if outputTruncated {
 		return armOutcome{
