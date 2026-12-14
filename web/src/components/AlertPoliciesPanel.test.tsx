@@ -175,6 +175,142 @@ describe('<AlertPoliciesPanel />', () => {
     expect(interaction).toHaveValue(slackInteractionId)
     expect(within(interaction).getByRole('option', { name: 'Recovery operations (disabled)' })).toBeDisabled()
   })
+
+  it('creates a tool_approval.requested policy with workflowIds and a slack_webhook credential', async () => {
+    const postCalls: Array<{ path: string; body: Record<string, unknown> }> = []
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        postCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+        return { policy: { id: 'p-new' } }
+      }
+      if (path === '/alerts/policies') return { policies: [] }
+      if (path === '/credentials') {
+        return [
+          { id: 'c1', name: 'ops-slack-hook', kind: 'slack_webhook' },
+          { id: 'c2', name: 'gh-prod', kind: 'github_token' },
+        ]
+      }
+      if (path === '/integrations/slack/interactions') return { connections: [] }
+      return null
+    })
+
+    render(<AlertPoliciesPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /New policy/i }))
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Tool approvals to Slack' } })
+    fireEvent.change(screen.getByLabelText('Trigger'), { target: { value: 'tool_approval.requested' } })
+    fireEvent.change(screen.getByLabelText(/Workflow ids/i), { target: { value: 'wf_deploy, wf_billing' } })
+
+    const credSelect = screen.getByLabelText('Slack webhook credential')
+    expect(within(credSelect).getByRole('option', { name: 'ops-slack-hook' })).toBeInTheDocument()
+    expect(within(credSelect).queryByRole('option', { name: 'gh-prod' })).not.toBeInTheDocument()
+    fireEvent.change(credSelect, { target: { value: 'ops-slack-hook' } })
+
+    fireEvent.click(within(screen.getByTestId('alert-policy-form')).getByRole('button', { name: /Save policy/i }))
+
+    await waitFor(() => {
+      expect(postCalls).toHaveLength(1)
+    })
+    expect(postCalls[0]).toEqual({
+      path: '/alerts/policies',
+      body: {
+        name: 'Tool approvals to Slack',
+        trigger: 'tool_approval.requested',
+        parameters: { workflowIds: ['wf_deploy', 'wf_billing'] },
+        channels: [
+          {
+            type: 'slack',
+            destination: 'slack',
+            credentialName: 'ops-slack-hook',
+            params: { credential: 'ops-slack-hook' },
+          },
+        ],
+        cooldownSeconds: 900,
+        enabled: true,
+      },
+    })
+  })
+
+  it('hydrates and edits agent_gate.opened Slack policies while preserving existing channel params', async () => {
+    const postCalls: Array<{ path: string; body: Record<string, unknown> }> = []
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        postCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+        return { policy: { id: 'p-gate' } }
+      }
+      if (path === '/alerts/policies') {
+        return {
+          policies: [
+            {
+              id: 'p-gate',
+              name: 'Agent gates',
+              trigger: 'agent_gate.opened',
+              parameters: {},
+              channels: [
+                {
+                  type: 'slack',
+                  params: {
+                    credential: 'ops-slack-hook',
+                    channel: '#agent-approvals',
+                    interactionConnectionId: slackInteractionId,
+                  },
+                },
+              ],
+              cooldownSeconds: 300,
+              enabled: true,
+            },
+          ],
+        }
+      }
+      if (path === '/credentials') {
+        return [
+          { id: 'c1', name: 'ops-slack-hook', kind: 'slack_webhook' },
+          { id: 'c2', name: 'sec-slack-hook', kind: 'slack_webhook' },
+        ]
+      }
+      if (path === '/integrations/slack/interactions') {
+        return { connections: [{ id: slackInteractionId, name: 'Decisions', enabled: true }] }
+      }
+      return null
+    })
+
+    render(<AlertPoliciesPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    expect(screen.getByLabelText('Trigger')).toHaveValue('agent_gate.opened')
+    expect(screen.queryByLabelText(/Workflow ids/i)).toBeNull()
+    const credSelect = screen.getByLabelText('Slack webhook credential')
+    expect(credSelect).toHaveValue('ops-slack-hook')
+
+    fireEvent.change(credSelect, { target: { value: 'sec-slack-hook' } })
+    fireEvent.click(within(screen.getByTestId('alert-policy-form')).getByRole('button', { name: /Save changes/i }))
+
+    await waitFor(() => {
+      expect(postCalls).toHaveLength(1)
+    })
+    expect(postCalls[0]).toEqual({
+      path: '/alerts/policies/p-gate',
+      body: {
+        name: 'Agent gates',
+        trigger: 'agent_gate.opened',
+        parameters: {},
+        channels: [
+          {
+            type: 'slack',
+            destination: 'slack',
+            credentialName: 'sec-slack-hook',
+            params: {
+              credential: 'sec-slack-hook',
+              channel: '#agent-approvals',
+              interactionConnectionId: slackInteractionId,
+            },
+          },
+        ],
+        cooldownSeconds: 300,
+        enabled: true,
+      },
+    })
+  })
 })
 
 describe('<RecentAlertsCard />', () => {

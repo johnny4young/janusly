@@ -25,6 +25,7 @@ import { useWorkflowStore } from '../store'
 import { tApiError, useT } from '../i18n'
 import { useConfirm } from './ConfirmDialog'
 import { Button } from '@/components/ui/Button'
+import { SwitchField } from '@/components/ui/SwitchField'
 import type { Credential as CredentialRecord } from '../types'
 import { PLATFORM_TAG, useInvalidationNonce } from '@/lib/query-cache'
 import './AlertPoliciesPanel.css'
@@ -32,8 +33,9 @@ import './AlertPoliciesPanel.css'
 const ALERT_POLICY_MUTATION_TAGS = ['alert-policies'] as const
 
 type Channel = {
-  destination: AlertDestination
-  credentialName: string
+  type?: AlertDestination
+  destination?: AlertDestination
+  credentialName?: string
   params?: Record<string, unknown>
 }
 
@@ -61,8 +63,49 @@ type SlackInteractionConnection = {
  * removed (the indices shift, so React reuses the wrong row's inputs); `_key`
  * stays attached to its row so removal reconciles correctly. Stripped before save.
  */
-type FormChannel = Channel & { _key: string }
+type FormChannel = {
+  destination: AlertDestination
+  credentialName: string
+  params: Record<string, unknown>
+  _key: string
+}
 const newChannelKey = (): string => crypto.randomUUID()
+
+function normalizeChannel(channel: Channel): FormChannel {
+  const destination: AlertDestination = channel.destination ?? channel.type ?? 'slack'
+  const params: Record<string, unknown> =
+    channel.params && typeof channel.params === 'object' ? { ...channel.params } : {}
+  const paramCredential =
+    destination === 'slack' && typeof params.credential === 'string' ? params.credential : ''
+  const credentialName =
+    typeof channel.credentialName === 'string' && channel.credentialName.length > 0
+      ? channel.credentialName
+      : paramCredential
+  if (destination === 'slack' && credentialName && !params.credential) {
+    params.credential = credentialName
+  }
+  return { destination, credentialName, params, _key: newChannelKey() }
+}
+
+function serializeChannel(channel: FormChannel): Record<string, unknown> {
+  const params: Record<string, unknown> = { ...channel.params }
+  if (channel.destination === 'slack') {
+    const cred = (
+      typeof params.credential === 'string' ? params.credential : channel.credentialName
+    ).trim()
+    if (cred) params.credential = cred
+    else delete params.credential
+  }
+  const credentialName =
+    channel.credentialName.trim()
+    || (channel.destination === 'slack' && typeof params.credential === 'string' ? params.credential : '')
+  return {
+    type: channel.destination,
+    destination: channel.destination,
+    ...(credentialName ? { credentialName } : {}),
+    params,
+  }
+}
 
 const KIND_FOR_DESTINATION: Record<AlertDestination, string> = {
   slack: 'slack_webhook',
@@ -123,7 +166,7 @@ function policyToForm(policy: AlertPolicy): typeof EMPTY_FORM {
       params.scope === 'org' || params.scope === 'workflow' ? params.scope : '',
     channels:
       policy.channels.length > 0
-        ? policy.channels.map((c) => ({ ...c, _key: newChannelKey() }))
+        ? policy.channels.map(normalizeChannel)
         : EMPTY_FORM.channels,
     cooldownSeconds: policy.cooldownSeconds,
     enabled: policy.enabled,
@@ -159,10 +202,14 @@ function buildParameters(form: typeof EMPTY_FORM): Record<string, unknown> {
         stalledMinutes: form.stalledMinutes,
         ...(workflowIds.length ? { workflowIds } : {}),
       }
+    case 'tool_approval.requested':
+    case 'publish_request.created':
     case 'workflow.schedule_anomaly':
       return {
         ...(workflowIds.length ? { workflowIds } : {}),
       }
+    case 'agent_gate.opened':
+      return {}
     case 'credential.expiring': {
       const credentialKinds = form.credentialKinds.split(',').map((s) => s.trim()).filter(Boolean)
       const credentialNames = form.credentialNames.split(',').map((s) => s.trim()).filter(Boolean)
@@ -275,8 +322,17 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
         trigger: form.trigger,
         parameters: buildParameters(form),
         channels: form.channels
-          .filter((c) => c.credentialName.trim().length > 0)
-          .map(({ _key, ...rest }) => rest),
+          .filter((c) => {
+            if (c.credentialName.trim().length > 0) return true
+            if (c.destination === 'slack') {
+              return typeof c.params.credential === 'string' && c.params.credential.trim().length > 0
+            }
+            if (c.destination === 'webhook') {
+              return typeof c.params.url === 'string' && c.params.url.trim().length > 0
+            }
+            return false
+          })
+          .map(serializeChannel),
         cooldownSeconds: form.cooldownSeconds,
         enabled: form.enabled,
       }
@@ -454,7 +510,9 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               </select>
             </label>
           )}
-          {form.trigger === 'workflow.schedule_anomaly' && (
+          {(form.trigger === 'workflow.schedule_anomaly'
+            || form.trigger === 'tool_approval.requested'
+            || form.trigger === 'publish_request.created') && (
             <label>
               {t('alerts.form.workflowIds')}
               <input
@@ -513,7 +571,11 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               const available = wantedKind
                 ? availableCredentialsByDestination[dest]
                 : credentials
-              const params = channel.params ?? {}
+              const params = channel.params
+              const selectedCredential =
+                dest === 'slack' && typeof params.credential === 'string' && params.credential.length > 0
+                  ? params.credential
+                  : channel.credentialName
               return (
                 <div key={channel._key} className="we-alert-policies__channel">
                   <select
@@ -537,15 +599,32 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                     ))}
                   </select>
                   <select
-                    aria-label={t('alerts.form.channelCredential')}
-                    value={channel.credentialName}
+                    aria-label={
+                      dest === 'slack'
+                        ? t('alerts.form.slackWebhookCredential')
+                        : t('alerts.form.channelCredential')
+                    }
+                    value={selectedCredential}
                     onChange={(e) => {
+                      const value = e.target.value
                       const newChannels = [...form.channels]
-                      newChannels[idx] = { ...channel, credentialName: e.target.value }
+                      if (dest === 'slack') {
+                        const nextParams = { ...params }
+                        if (value) nextParams.credential = value
+                        else delete nextParams.credential
+                        newChannels[idx] = { ...channel, credentialName: value, params: nextParams }
+                      } else {
+                        newChannels[idx] = { ...channel, credentialName: value }
+                      }
                       setForm({ ...form, channels: newChannels })
                     }}
                   >
-                    <option value="">{t('alerts.form.pickCredential')}</option>
+                    <option value="">
+                      {dest === 'slack' ? t('alerts.form.pickSlackWebhook') : t('alerts.form.pickCredential')}
+                    </option>
+                    {selectedCredential && !available.some((cred) => cred.name === selectedCredential) && (
+                      <option value={selectedCredential}>{selectedCredential}</option>
+                    )}
                     {available.map((cred) => (
                       <option key={cred.id} value={cred.name}>
                         {cred.name}
@@ -577,10 +656,10 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                         onChange={(e) => {
                           const newChannels = [...form.channels]
                           const interactionConnectionId = e.target.value
-                          newChannels[idx] = {
-                            ...channel,
-                            params: interactionConnectionId ? { interactionConnectionId } : {},
-                          }
+                          const nextParams = { ...params }
+                          if (interactionConnectionId) nextParams.interactionConnectionId = interactionConnectionId
+                          else delete nextParams.interactionConnectionId
+                          newChannels[idx] = { ...channel, params: nextParams }
                           setForm({ ...form, channels: newChannels })
                         }}
                       >
@@ -694,14 +773,11 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               </span>
             )}
           </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={form.enabled}
-              onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-            />{' '}
-            {t('alerts.form.enabled')}
-          </label>
+          <SwitchField
+            checked={form.enabled}
+            label={t('alerts.form.enabled')}
+            onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+          />
 
           <div className="we-alert-policies__form-actions">
             <Button variant="primary" size="sm"
