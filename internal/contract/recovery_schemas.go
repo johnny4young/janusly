@@ -329,3 +329,13 @@ var recoveryHome = closedObj(map[string]any{
 		"validation": homeSection(recoveryValidationReport),
 	}, "ledger", "wins", "queue"),
 }, "scope", "generatedAt", "sections")
+
+var recoveryEvidencePackage = map[string]any{"type": "object"}
+
+var recoveryEvidenceVerifyResponse = closedObj(map[string]any{
+	"valid":          boolT(),
+	"sha256Match":    boolT(),
+	"hmacMatch":      boolT(),
+	"expectedSha256": str(),
+	"actualSha256":   str(),
+}, "valid", "sha256Match", "hmacMatch", "expectedSha256", "actualSha256")

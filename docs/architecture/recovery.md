@@ -80,6 +80,13 @@ impact attribution, and feedback.
   `web/src/lib/error-signature.ts`. The failure detail derives its summary, cause
   chip and retryable fact from that same classification, stays silent about
   retry when a failure is unclassified, and collapses the raw error JSON.
+- An incident evidence package is complete or it is an error: only a row that
+  does not exist leaves a section empty. A trail over 1,000 rows, or too large
+  to verify, keeps its earliest and latest rows; `auditTrailTruncated`,
+  `auditTrailTotal` and `auditTrailGapAfter` say what is missing and where.
+  `POST /v1/recovery/evidence/verify` checks the JSON package against its
+  SHA-256 and an HMAC keyed by `JANUSLY_RESUME_TOKEN_SECRET` and scoped to the
+  organization.
 - Recovery Contract V1 describes technical failure, evidence, effect, repair,
   approval, autonomy, verification, and recurrence boundaries. V1 semantic
   detection is always disabled.
