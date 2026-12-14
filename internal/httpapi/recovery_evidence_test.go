@@ -1,0 +1,334 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCanonicalEvidenceJSONDeterminism(t *testing.T) {
+	first := map[string]any{
+		"generatedAt": "2026-12-13T18:00:00.000Z",
+		"incident": map[string]any{
+			"z":         1,
+			"a":         "hello <world> & friends",
+			"integrity": "nested-value-must-stay",
+			"latency":   json.Number("12.50"),
+			"ratio":     json.Number("1.0"),
+			"negZero":   json.Number("-0"),
+			"bigInt":    json.Number("9007199254740993"),
+			"comments":  json.RawMessage(` [ { "b": 2 , "a": 1 } ] `),
+		},
+		"auditTrail":          []map[string]any{{"action": "a", "metadata": map[string]any{"k2": true, "k1": 42}}},
+		"auditTrailTotal":     1,
+		"auditTrailTruncated": false,
+		"integrity":           map[string]any{"algorithm": "sha256", "sha256": "ignored", "hmacSha256": "ignored"},
+	}
+	second := map[string]any{
+		"auditTrailTruncated": false,
+		"auditTrailTotal":     1,
+		"auditTrail":          []any{map[string]any{"metadata": map[string]any{"k1": json.Number("42"), "k2": true}, "action": "a"}},
+		"incident": map[string]any{
+			"comments":  []any{map[string]any{"a": 1, "b": 2}},
+			"a":         "hello <world> & friends",
+			"integrity": "nested-value-must-stay",
+			"latency":   12.5,
+			"ratio":     1,
+			"negZero":   0,
+			"bigInt":    json.Number("9007199254740993"),
+			"z":         1,
+		},
+		"generatedAt": "2026-12-13T18:00:00.000Z",
+	}
+
+	c1, err := canonicalEvidenceJSON(first)
+	if err != nil {
+		t.Fatalf("canonical first: %v", err)
+	}
+	c2, err := canonicalEvidenceJSON(second)
+	if err != nil {
+		t.Fatalf("canonical second: %v", err)
+	}
+	if !bytes.Equal(c1, c2) {
+		t.Fatalf("canonical JSON mismatch:\n first:  %s\n second: %s", c1, c2)
+	}
+	if strings.Contains(string(c1), "ignored") {
+		t.Fatalf("canonical JSON must omit top-level integrity: %s", c1)
+	}
+	if !strings.Contains(string(c1), `"integrity":"nested-value-must-stay"`) {
+		t.Fatalf("canonical JSON must retain nested integrity fields: %s", c1)
+	}
+	if !strings.Contains(string(c1), `"bigInt":9007199254740993`) {
+		t.Fatalf("canonical JSON must preserve int64 precision > 2^53: %s", c1)
+	}
+	if strings.Contains(string(c1), `\u003c`) {
+		t.Fatalf("canonical JSON should not HTML-escape literals: %s", c1)
+	}
+}
+
+func TestSealAndVerifyRecoveryEvidence(t *testing.T) {
+	t.Setenv("JANUSLY_ENV", "development")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "evidence-unit-test-secret-0123456789")
+
+	pkg := map[string]any{
+		"generatedAt":         "2026-12-13T18:00:00.000Z",
+		"incident":            map[string]any{"id": "ri-1", "orgId": "org-a", "status": "open"},
+		"deadLetter":          nil,
+		"originalRun":         nil,
+		"validationRun":       nil,
+		"auditTrail":          []map[string]any{{"action": "dlq.created", "metadata": map[string]any{"attempt": 1}}},
+		"auditTrailTotal":     1,
+		"auditTrailTruncated": false,
+	}
+	seal, err := sealRecoveryEvidence("org-a", pkg)
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	if seal.Algorithm != "sha256" || len(seal.SHA256) != 64 || len(seal.HMACSHA256) != 64 {
+		t.Fatalf("unexpected seal: %+v", seal)
+	}
+	pkg["integrity"] = map[string]any{
+		"algorithm":  seal.Algorithm,
+		"sha256":     seal.SHA256,
+		"hmacSha256": seal.HMACSHA256,
+	}
+
+	okRes, err := verifyRecoveryEvidence("org-a", pkg)
+	if err != nil {
+		t.Fatalf("verify valid: %v", err)
+	}
+	if okRes["valid"] != true || okRes["sha256Match"] != true || okRes["hmacMatch"] != true ||
+		okRes["expectedSha256"] != seal.SHA256 || okRes["actualSha256"] != seal.SHA256 {
+		t.Fatalf("valid package rejected: %+v", okRes)
+	}
+
+	// Cross-org verification must fail HMAC even with matching content hash.
+	crossOrg, err := verifyRecoveryEvidence("org-b", pkg)
+	if err != nil {
+		t.Fatalf("verify cross-org: %v", err)
+	}
+	if crossOrg["valid"] != false || crossOrg["sha256Match"] != true || crossOrg["hmacMatch"] != false {
+		t.Fatalf("cross-org verification must fail HMAC: %+v", crossOrg)
+	}
+
+	// Tampering with 1 byte breaks both SHA-256 and HMAC.
+	raw, _ := json.Marshal(pkg)
+	tamperedRaw := bytes.Replace(raw, []byte(`"status":"open"`), []byte(`"status":"opem"`), 1)
+	var tampered map[string]any
+	_ = json.Unmarshal(tamperedRaw, &tampered)
+	tamperedRes, err := verifyRecoveryEvidence("org-a", tampered)
+	if err != nil {
+		t.Fatalf("verify tampered: %v", err)
+	}
+	if tamperedRes["valid"] != false || tamperedRes["sha256Match"] != false || tamperedRes["hmacMatch"] != false {
+		t.Fatalf("tampered package must fail both checks: %+v", tamperedRes)
+	}
+
+	// Forging sha256 without the server HMAC secret still fails verification.
+	tampered["integrity"].(map[string]any)["sha256"] = tamperedRes["actualSha256"]
+	forgedRes, err := verifyRecoveryEvidence("org-a", tampered)
+	if err != nil {
+		t.Fatalf("verify forged sha256: %v", err)
+	}
+	if forgedRes["valid"] != false || forgedRes["sha256Match"] != true || forgedRes["hmacMatch"] != false {
+		t.Fatalf("forged sha256 must still fail HMAC: %+v", forgedRes)
+	}
+
+	// Missing integrity fails cleanly.
+	delete(tampered, "integrity")
+	missingRes, err := verifyRecoveryEvidence("org-a", tampered)
+	if err != nil {
+		t.Fatalf("verify missing integrity: %v", err)
+	}
+	if missingRes["valid"] != false || missingRes["sha256Match"] != false || missingRes["hmacMatch"] != false ||
+		missingRes["expectedSha256"] != "" || missingRes["actualSha256"] == "" {
+		t.Fatalf("missing integrity: %+v", missingRes)
+	}
+
+	// Algorithm downgrade fails cleanly.
+	pkg["integrity"].(map[string]any)["algorithm"] = "md5"
+	badAlg, err := verifyRecoveryEvidence("org-a", pkg)
+	if err != nil {
+		t.Fatalf("verify bad algorithm: %v", err)
+	}
+	if badAlg["valid"] != false || badAlg["sha256Match"] != false || badAlg["hmacMatch"] != false {
+		t.Fatalf("bad algorithm must fail: %+v", badAlg)
+	}
+
+	// Non-object / wrong-typed integrity and oversized expectedSha256 fail safely without echoing arbitrary input.
+	for _, bad := range []any{nil, "not-an-object", []any{1}, map[string]any{"algorithm": "sha256", "sha256": strings.Repeat("x", 1024), "hmacSha256": 123}} {
+		pkg["integrity"] = bad
+		res, err := verifyRecoveryEvidence("org-a", pkg)
+		if err != nil || res["valid"] != false || res["expectedSha256"] != "" {
+			t.Fatalf("malformed integrity %#v: got %+v err=%v", bad, res, err)
+		}
+	}
+
+	// Empty orgID and missing production secret fail closed.
+	if _, err := sealRecoveryEvidence("", pkg); err == nil {
+		t.Fatal("empty orgID must fail sealing")
+	}
+	if _, err := verifyRecoveryEvidence("", pkg); err == nil {
+		t.Fatal("empty orgID must fail verification")
+	}
+	t.Setenv("JANUSLY_ENV", "production")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
+	if _, err := sealRecoveryEvidence("org-a", pkg); err == nil {
+		t.Fatal("production without secret must fail sealing")
+	}
+}
+
+func TestVerifyRecoveryEvidenceCoreRejectsBadInputs(t *testing.T) {
+	server := &V1Server{}
+	rc := v1Request{orgID: "org-1"}
+
+	for name, body := range map[string]string{
+		"empty":            "",
+		"malformed":        "{not json",
+		"trailing":         `{"a":1}{"b":2}`,
+		"array":            `[1,2,3]`,
+		"null":             `null`,
+		"string":           `"hello"`,
+		"duplicate_top":    `{"incident":{"status":"forged"},"incident":{"status":"open"}}`,
+		"duplicate_nested": `{"incident":{"status":"forged","status":"open"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/recovery/evidence/verify", strings.NewReader(body))
+			res := server.verifyRecoveryEvidenceCore(httptest.NewRecorder(), req, rc)
+			if res.status != http.StatusBadRequest || res.code != "recovery_evidence_invalid_body" {
+				t.Fatalf("body %q: got %d %s", body, res.status, res.code)
+			}
+		})
+	}
+
+	oversized := `{"pad":"` + strings.Repeat("a", int(recoveryEvidenceVerifyMaxBytes)+32) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/recovery/evidence/verify", strings.NewReader(oversized))
+	res := server.verifyRecoveryEvidenceCore(httptest.NewRecorder(), req, rc)
+	if res.status != http.StatusRequestEntityTooLarge || res.code != "server_request_failed" {
+		t.Fatalf("oversized body: got %d %s", res.status, res.code)
+	}
+}
+
+func TestScrubEvidenceMetadataRecursive(t *testing.T) {
+	if got := scrubEvidenceMetadata(nil); got != nil {
+		t.Fatalf("nil metadata must stay nil: %#v", got)
+	}
+	if got := scrubEvidenceMetadata(json.RawMessage("null")); got != nil {
+		t.Fatalf("null JSON metadata must stay nil: %#v", got)
+	}
+	fakeOpenAI := "sk-" + "proj-" + strings.Repeat("a", 24)
+	fakeJWT := "eyJ" + "hbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "signaturevalue123456"
+	fakePAT := "ghp_" + strings.Repeat("A", 28)
+	raw, err := json.Marshal(map[string]any{
+		"note":          "called with " + fakeOpenAI,
+		"password":      "hunter2",
+		"apiKey":        "short-opaque-key",
+		"webhookSecret": "plain-secret",
+		"nested": map[string]any{
+			"headers": []string{"Bearer " + fakeJWT},
+			"pat":     fakePAT,
+			"safe":    "origin-event",
+			"count":   42,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	scrubbed := scrubEvidenceMetadata(raw)
+	encoded, err := json.Marshal(scrubbed)
+	if err != nil {
+		t.Fatalf("marshal scrubbed: %v", err)
+	}
+	text := string(encoded)
+	for _, secret := range []string{fakeOpenAI, fakeJWT, fakePAT, "hunter2", "short-opaque-key", "plain-secret"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("secret %q survived scrubbing: %s", secret, text)
+		}
+	}
+	if !strings.Contains(text, "[redacted]") || !strings.Contains(text, "origin-event") || !strings.Contains(text, "42") {
+		t.Fatalf("expected redacted markers and safe fields: %s", text)
+	}
+}
+
+func TestScrubEvidenceHidesURLCredentialsAndKeepsCounters(t *testing.T) {
+	raw := json.RawMessage(`{
+		"callback": "GET https://hooks.example.com/a?api_key=plainvalue1&page=2 failed",
+		"signed": "https://cdn.example.com/f?X-Amz-Signature=plainvalue2",
+		"proxy": "https://user:plainvalue3@proxy.example.com/x",
+		"dsn": "postgres://app:plainvalue4@db/janusly",
+		"password": 123456,
+		"inputTokens": 1200,
+		"tokenRevoked": true,
+		"actor": {"serviceTokenSuffix": "9f3a"}
+	}`)
+	scrubbed := scrubEvidenceMetadata(raw).(map[string]any)
+	text, err := json.Marshal(scrubbed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"plainvalue", "123456"} {
+		if strings.Contains(string(text), leaked) {
+			t.Fatalf("%q survived scrubbing: %s", leaked, text)
+		}
+	}
+	if scrubbed["inputTokens"] != json.Number("1200") || scrubbed["tokenRevoked"] != true ||
+		scrubbed["actor"].(map[string]any)["serviceTokenSuffix"] != "9f3a" ||
+		!strings.Contains(scrubbed["callback"].(string), "page=2 failed") {
+		t.Fatalf("audit facts must stay readable: %s", text)
+	}
+}
+
+func TestFitEvidenceTrailKeepsBothEnds(t *testing.T) {
+	trail := make([]map[string]any, 100)
+	for i := range trail {
+		trail[i] = map[string]any{"seq": i, "metadata": strings.Repeat("x", 100)}
+	}
+	if got := fitEvidenceTrail(trail, 1<<20); len(got) != 100 {
+		t.Fatalf("a trail that fits must stay whole: %d", len(got))
+	}
+	got := fitEvidenceTrail(trail, 4000)
+	if len(got) != 25 || got[0]["seq"] != 0 || got[12]["seq"] != 12 || got[13]["seq"] != 88 || got[24]["seq"] != 99 {
+		t.Fatalf("trimmed trail must keep both ends: %v", got)
+	}
+}
+
+func TestDecodeStrictJSONValueBoundsValueCount(t *testing.T) {
+	budget := 3
+	if _, err := decodeStrictJSONValue(json.NewDecoder(strings.NewReader(`[1,2]`)), 0, &budget); err != nil {
+		t.Fatalf("three values fit: %v", err)
+	}
+	budget = 3
+	if _, err := decodeStrictJSONValue(json.NewDecoder(strings.NewReader(`[1,2,3]`)), 0, &budget); err == nil {
+		t.Fatal("a fourth value must be refused")
+	}
+}
+
+func TestRenderEvidenceMarkdownTruncationAndDigest(t *testing.T) {
+	base := map[string]any{
+		"generatedAt": "2026-12-13T18:00:00.000Z",
+		"incident": map[string]any{
+			"id": "ri-1", "status": "open", "severity": "high", "owner": "ops", "resolutionReason": nil,
+		},
+		"auditTrail":          []map[string]any{{"at": "2026-12-13T17:00:00Z", "action": "dlq.created", "targetType": "dead-letter", "targetId": "dlq-1"}},
+		"auditTrailTotal":     60,
+		"auditTrailTruncated": true,
+		"integrity":           map[string]any{"algorithm": "sha256", "sha256": strings.Repeat("a", 64)},
+	}
+	truncatedMD := renderEvidenceMarkdown(base)
+	if !strings.Contains(truncatedMD, "Canonical JSON Digest (SHA-256): `"+strings.Repeat("a", 64)+"`") {
+		t.Fatalf("missing digest line:\n%s", truncatedMD)
+	}
+	if !strings.Contains(truncatedMD, "Audit trail truncated — showing 1 of 60 entries") {
+		t.Fatalf("missing truncation notice:\n%s", truncatedMD)
+	}
+
+	base["auditTrailTotal"] = 1
+	base["auditTrailTruncated"] = false
+	fullMD := renderEvidenceMarkdown(base)
+	if strings.Contains(fullMD, "Audit trail truncated") {
+		t.Fatalf("unexpected truncation notice when not truncated:\n%s", fullMD)
+	}
+}
