@@ -62,7 +62,21 @@ var (
 		Help:    "Time a workflow node spent eligible but unclaimed.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 3, 14),
 	})
+	metricRetentionFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "janusly_retention_failures_total",
+		Help: "Data retention table sweeps that failed, by table.",
+	}, []string{"table"})
+	metricRetentionOrgsSkipped = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "janusly_retention_orgs_skipped",
+		Help: "Organizations with at least one failed or skipped table in the latest data retention sweep pass.",
+	})
 )
+
+func init() {
+	for _, table := range dataRetentionTables {
+		metricRetentionFailures.WithLabelValues(table.name).Add(0)
+	}
+}
 
 // QueueDepthCollector exposes janusly_queue_depth{state} from one bounded
 // statement whose per-state counts use the queue's partial indexes. It is
