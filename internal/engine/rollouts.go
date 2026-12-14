@@ -392,6 +392,9 @@ type FinishRolloutInput struct {
 	Decision   string
 	Reason     string
 	Force      bool
+	// Audit writes the decision's receipt in the same transaction, so traffic
+	// never moves without a record of who moved it and on what evidence.
+	Audit func(context.Context, pgx.Tx, FinishRolloutResult) error
 }
 
 // FinishRolloutResult pairs the decision outcome with the updated rollout and evaluated evidence.
@@ -404,17 +407,15 @@ type FinishRolloutResult struct {
 // FinishWorkflowRollout promotes the canary or returns all traffic to
 // baseline inside a row-locked transaction so evidence checks cannot race outcomes.
 func (e *Engine) FinishWorkflowRollout(ctx context.Context, input FinishRolloutInput) (FinishRolloutResult, error) {
-	trimmed := strings.TrimSpace(input.Reason)
-	if runes := []rune(trimmed); len(runes) > 500 {
-		trimmed = string(runes[:500])
-	}
-	if input.Decision == "promote" && input.Force && trimmed == "" {
+	reason := sanitizeOperatorReason(input.Reason)
+	if input.Decision == "promote" && input.Force && reason == "" {
 		return FinishRolloutResult{Kind: RolloutFinishReasonRequired}, nil
 	}
 	// Drain any pending terminal receipts for this rollout before locking and
 	// evaluating promotion evidence; fail closed on DB error so stale counters
-	// cannot bypass the threshold.
-	if input.Decision == "promote" {
+	// cannot bypass the threshold. A forced promotion skips it: a drained
+	// failure could roll back the very canary the operator chose to keep.
+	if input.Decision == "promote" && !input.Force {
 		if err := e.RepairWorkflowRolloutOutcomesForRollout(ctx, input.OrgID, input.WorkflowID, input.RolloutID); err != nil {
 			return FinishRolloutResult{}, fmt.Errorf("repair rollout outcomes: %w", err)
 		}
@@ -445,10 +446,10 @@ func (e *Engine) FinishWorkflowRollout(ctx context.Context, input FinishRolloutI
 	}
 
 	newStatus := "rolled_back"
-	reasonParam := pgtype.Text{String: trimmed, Valid: trimmed != ""}
+	reasonParam := pgtype.Text{String: reason, Valid: reason != ""}
 	if input.Decision == "promote" {
 		newStatus = "promoted"
-	} else if trimmed == "" {
+	} else if reason == "" {
 		reasonParam = pgtype.Text{String: "operator_rollback", Valid: true}
 	}
 	updated, err := q.FinishWorkflowRolloutCAS(ctx, store.FinishWorkflowRolloutCASParams{
@@ -462,8 +463,14 @@ func (e *Engine) FinishWorkflowRollout(ctx context.Context, input FinishRolloutI
 		}
 		return FinishRolloutResult{}, err
 	}
+	result := FinishRolloutResult{Kind: RolloutFinishUpdated, Rollout: &updated, Evidence: evidence}
+	if input.Audit != nil {
+		if err := input.Audit(ctx, tx, result); err != nil {
+			return FinishRolloutResult{}, fmt.Errorf("audit rollout decision: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return FinishRolloutResult{}, fmt.Errorf("commit: %w", err)
 	}
-	return FinishRolloutResult{Kind: RolloutFinishUpdated, Rollout: &updated, Evidence: evidence}, nil
+	return result, nil
 }

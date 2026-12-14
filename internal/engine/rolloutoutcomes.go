@@ -32,8 +32,11 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 	q := store.New(e.wrapTx(tx))
 
 	run, err := q.GetRunForRolloutOutcome(ctx, runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "ignored", nil // a missing run is not an outcome
+	}
 	if err != nil {
-		return "ignored", nil //nolint:nilerr // a missing run is not an outcome
+		return "", err
 	}
 	status := run.Status
 	if !run.WorkflowRolloutID.Valid || !run.WorkflowRolloutVariant.Valid || run.ReplayMode.Valid {
@@ -45,8 +48,11 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 	rollout, err := q.GetActiveRolloutForOutcome(ctx, store.GetActiveRolloutForOutcomeParams{
 		ID: run.WorkflowRolloutID.String, OrgID: run.OrgID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "ignored", nil // finished rollouts keep frozen evidence
+	}
 	if err != nil {
-		return "ignored", nil //nolint:nilerr // finished rollouts keep frozen evidence
+		return "", err
 	}
 	variant := run.WorkflowRolloutVariant.String
 	expectedVersion := rollout.BaselineVersionID
@@ -96,6 +102,9 @@ func (e *Engine) RecordWorkflowRolloutOutcome(ctx context.Context, runID string)
 		rolledBack, err := q.AutoRollbackRollout(ctx, store.AutoRollbackRolloutParams{
 			ID: rollout.ID, Reason: pgtype.Text{String: reason, Valid: true},
 		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 		if err == nil {
 			metadata, _ := json.Marshal(map[string]any{
 				"workflowId":        rolledBack.WorkflowID,

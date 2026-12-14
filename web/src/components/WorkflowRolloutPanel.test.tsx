@@ -635,6 +635,67 @@ describe('<WorkflowRolloutPanel />', () => {
     expect(await screen.findByText('Reason: Urgent security hotfix')).toBeInTheDocument()
   })
 
+  it('keeps a half-written forced decision across a background refresh', async () => {
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      return { rollout: activeRollout({ canarySucceeded: 2, canaryFailed: 0 }) }
+    })
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Force promote' }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Urgent security hotfix' } })
+
+    await act(async () => { invalidateTags([PLATFORM_TAG]) })
+
+    expect(await screen.findByRole('checkbox', { name: 'Force promote' })).toBeChecked()
+    expect(screen.getByLabelText('Reason')).toHaveValue('Urgent security hotfix')
+  })
+
+  it.each([
+    { force: true, body: { reason: 'Error budget spike' } },
+    { force: false, body: {} },
+  ])('sends a rollback reason only while its field is visible (force $force)', async ({ force, body }) => {
+    vi.mocked(api).mockImplementation(async path => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      return { rollout: activeRollout({ canarySucceeded: 2, canaryFailed: 0 }) }
+    })
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+    const toggle = await screen.findByRole('checkbox', { name: 'Force promote' })
+    fireEvent.click(toggle)
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Error budget spike' } })
+    if (!force) fireEvent.click(toggle)
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Return to baseline' })) })
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Return to baseline' }))
+    })
+
+    const call = vi.mocked(api).mock.calls.find(([path]) => path.endsWith('/rollback'))
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual(body)
+  })
+
+  it('reloads the rollout when the server refuses a decision made on old numbers', async () => {
+    let refused = false
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith('/workflows/versions')) return versions
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      if (options?.method === 'POST') {
+        refused = true
+        throw Object.assign(new Error('below threshold'), { code: 'rollout_evidence_insufficient' })
+      }
+      return { rollout: refused ? activeRollout({ canarySucceeded: 5, canaryFailed: 4 }) : activeRollout({ canarySucceeded: 5, canaryFailed: 0 }) }
+    })
+    render(<ConfirmProvider><WorkflowRolloutPanel /></ConfirmProvider>)
+    const promote = await screen.findByRole('button', { name: 'Promote canary' })
+    await act(async () => { fireEvent.click(promote) })
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Promote canary' }))
+    })
+
+    expect(await screen.findByTestId('workflow-rollout-gate')).toHaveTextContent('Below threshold: 9/5')
+  })
+
   it('shows rate-gap notice when sample size is met but success rate is below floor', async () => {
     vi.mocked(api).mockImplementation(async path => {
       if (path.startsWith('/workflows/versions')) return versions

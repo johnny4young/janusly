@@ -5,12 +5,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -613,5 +615,81 @@ func TestScheduleTickOnAnUnparseableVersionIsAudited(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT claimed_due_at FROM schedule_entries WHERE id = $1`, entry.ID).Scan(&claimed)
 	if droppedTicks(t, ctx, pool, org, "version_unparseable") != 1 || claimed != nil {
 		t.Fatalf("want an audited drop and an advanced entry, claimed %v", claimed)
+	}
+}
+
+// failingQueryTracer cancels one named query so a transient read failure can be
+// told apart from a row that does not exist.
+type failingQueryTracer struct{ name string }
+
+func (f failingQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "-- name: "+f.name+" ") {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		return canceled
+	}
+	return ctx
+}
+
+func (failingQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestRolloutDecisionIsForcedScrubbedAndAuditedAtomically(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	q := store.New(pool)
+	workflowID := "wf-decide-" + org
+	doc := func(node string) string {
+		return `{"dslVersion":"1.0","id":"` + workflowID + `","name":"decide","nodes":[{"id":"` + node + `","type":"noop","config":{}}],"edges":[]}`
+	}
+	v1, v2 := seedRolloutPair(t, ctx, q, org, workflowID, doc("baseline"), doc("canary"))
+	rolloutID := startRollout(t, ctx, eng, org, workflowID, v1, v2, 50)
+	if _, err := pool.Exec(ctx, `UPDATE workflow_rollouts SET minimum_sample_size = 1, minimum_success_rate_percent = 90 WHERE id = $1`, rolloutID); err != nil {
+		t.Fatal(err)
+	}
+	// A failed canary run whose receipt was lost: recording it rolls the canary back.
+	runID := "run-decide-" + org
+	if _, err := pool.Exec(ctx, `INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, input_json, workflow_rollout_id, workflow_rollout_variant)
+		VALUES ($1, $2, $3, $4, 'failed', '{}'::jsonb, $5, 'canary')`, runID, org, v2, workflowID, rolloutID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, query := range []string{"GetRunForRolloutOutcome", "GetActiveRolloutForOutcome"} {
+		config, err := pgxpool.ParseConfig(os.Getenv("JANUSLY_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.ConnConfig.Tracer = failingQueryTracer{query}
+		failing, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := New(failing).RecordWorkflowRolloutOutcome(ctx, runID)
+		failing.Close()
+		if err == nil {
+			t.Fatalf("a failed %s was reported as %q, not as an error", query, outcome)
+		}
+	}
+
+	input := FinishRolloutInput{
+		OrgID: org, WorkflowID: workflowID, RolloutID: rolloutID, Decision: "promote", Force: true,
+		Reason: "keep it\n token sk-" + "proj-" + strings.Repeat("a", 28),
+		Audit:  func(context.Context, pgx.Tx, FinishRolloutResult) error { return errors.New("audit down") },
+	}
+	status := func() (got string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT status FROM workflow_rollouts WHERE id = $1`, rolloutID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if _, err := eng.FinishWorkflowRollout(ctx, input); err == nil || status() != "active" {
+		t.Fatalf("a decision without its audit row must not commit: err=%v status=%s", err, status())
+	}
+	input.Audit = nil
+	res, err := eng.FinishWorkflowRollout(ctx, input)
+	if err != nil || res.Kind != RolloutFinishUpdated || status() != "promoted" {
+		t.Fatalf("a forced promotion must win over an unrecorded failure: %s %v status=%s", res.Kind, err, status())
+	}
+	if got := res.Rollout.DecisionReason.String; got != "keep it token [redacted]" {
+		t.Fatalf("decision reason = %q", got)
 	}
 }

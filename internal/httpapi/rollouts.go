@@ -6,6 +6,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,6 +128,9 @@ func (s *V1Server) decideRolloutCore(r *http.Request, rc v1Request, workflowID, 
 	res, err := s.engine.FinishWorkflowRollout(r.Context(), engine.FinishRolloutInput{
 		OrgID: rc.orgID, WorkflowID: workflowID, RolloutID: rolloutID,
 		Decision: decision, Reason: body.Reason, Force: body.Force,
+		Audit: func(ctx context.Context, tx pgx.Tx, res engine.FinishRolloutResult) error {
+			return s.auditRolloutDecision(ctx, tx, rc, decision, body.Force, res)
+		},
 	})
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
@@ -155,27 +159,31 @@ func (s *V1Server) decideRolloutCore(r *http.Request, rc v1Request, workflowID, 
 			"minimumSuccessRatePercent": ev.MinimumSuccessRatePercent,
 		})
 	}
+	return opOK(map[string]any{"rollout": rolloutView(*res.Rollout)})
+}
+
+func (s *V1Server) auditRolloutDecision(
+	ctx context.Context, tx pgx.Tx, rc v1Request, decision string, forced bool, res engine.FinishRolloutResult,
+) error {
 	rollout := res.Rollout
 	auditName := "workflow.rollout.rolled_back"
 	metadata := map[string]any{
-		"workflowId":        workflowID,
+		"workflowId":        rollout.WorkflowID,
 		"baselineVersionId": rollout.BaselineVersionID, "canaryVersionId": rollout.CanaryVersionID,
 		"reason": textOrNull(rollout.DecisionReason),
 	}
 	if decision == "promote" {
 		auditName = "workflow.rollout.promoted"
-		metadata["forced"] = body.Force
-		metadata["gateBypassed"] = body.Force && !res.Evidence.Sufficient()
+		metadata["forced"] = forced
+		metadata["gateBypassed"] = forced && !res.Evidence.Sufficient()
 		metadata["sampleSize"] = res.Evidence.SampleSize
 		metadata["minimumSampleSize"] = res.Evidence.MinimumSampleSize
 		metadata["successRatePercent"] = res.Evidence.SuccessRatePercent
 		metadata["minimumSuccessRatePercent"] = res.Evidence.MinimumSuccessRatePercent
 	}
-	s.audit.Write(r.Context(), s.pool, rc.authContext, audit.Action(auditName), audit.Options{
-		TargetType: "workflow_rollout", TargetID: rollout.ID,
-		Metadata: metadata,
+	return s.audit.WriteInTx(ctx, tx, rc.authContext, audit.Action(auditName), audit.Options{
+		TargetType: "workflow_rollout", TargetID: rollout.ID, Metadata: metadata,
 	})
-	return opOK(map[string]any{"rollout": rolloutView(*rollout)})
 }
 
 func (s *V1Server) mountRolloutRoutes(mux *http.ServeMux) {

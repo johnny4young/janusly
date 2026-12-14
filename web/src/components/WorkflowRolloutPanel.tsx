@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/Button'
 import { isRecord } from '../lib/guards'
 import type { WorkflowRollout } from '../lib/api-types.generated'
 import type { PromoteDraft } from './WorkflowPromoteDialog'
-import type { RolloutDecisionOptions } from './WorkflowRolloutStatus'
+import type { RolloutDecisionDraft, RolloutDecisionOptions } from './WorkflowRolloutStatus'
 import { isWorkflowRollout } from '../lib/api-guards/components/WorkflowRollout'
 import { isPostWorkflowsWorkflowIdRolloutResponse } from '../lib/api-guards/operations/PostWorkflowsWorkflowIdRollout'
 import { isPostWorkflowsWorkflowIdRolloutRolloutIdDecisionResponse } from '../lib/api-guards/operations/PostWorkflowsWorkflowIdRolloutRolloutIdDecision'
@@ -59,6 +59,10 @@ const ROLLOUT_VERSION_WINDOW = 200
 
 const ICON_SIZE = 13 // wire-policy: presentation, not a wire bound.
 
+const EMPTY_DECISION: RolloutDecisionDraft = { force: false, reason: '' }
+// The panel showed an outdated rollout when the server refuses with one of these.
+const STALE_ROLLOUT_CODES = new Set(['rollout_evidence_insufficient', 'workflow_rollout_not_active'])
+
 // Shape, including the status vocabulary, is the generated guard's; the panel
 // only ever shows a rollout of the workflow it is scoped to.
 function acceptRollout(row: WorkflowRollout, workflowId: string): WorkflowRollout | null {
@@ -91,6 +95,7 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
   const [versions, setVersions] = useState<WorkflowVersionRow[]>([])
   const [rollout, setRollout] = useState<WorkflowRollout | null>(null)
   const [draft, setDraft] = useState<PromoteDraft>(DEFAULT_DRAFT)
+  const [decisionDraft, setDecisionDraft] = useState<RolloutDecisionDraft & { rolloutId?: string }>(EMPTY_DECISION)
   const [promoteOpen, setPromoteOpen] = useState(false)
   const [qualificationGate, setQualificationGate] = useState<RecoveryQualificationGate | null>(null)
   const [loadState, setLoadState] = useState<'loading' | 'error' | 'ready'>('loading')
@@ -179,6 +184,7 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
       addToast(error instanceof MalformedResponseError
         ? t('workflowRollout.invalidResponse')
         : tApiError(error) || t('workflowRollout.decisionFailed'), 'error')
+      if (isRecord(error) && typeof error.code === 'string' && STALE_ROLLOUT_CODES.has(error.code)) refresh()
       return false
     } finally {
       if (current(request)) setMutating(false)
@@ -262,6 +268,8 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
             canaryVersion={canary?.version}
             readOnly={readOnly}
             mutating={mutating}
+            draft={decisionDraft.rolloutId === rollout.id ? decisionDraft : EMPTY_DECISION}
+            onDraft={next => setDecisionDraft({ ...next, rolloutId: rollout.id })}
             onDecide={(decision, options) => { void decide(decision, options) }}
           />
         </Suspense>

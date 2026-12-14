@@ -1,5 +1,5 @@
 import { ShieldCheck } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId } from 'react'
 
 import { useT } from '../i18n'
 import type { WorkflowRollout } from '../lib/api-types.generated'
@@ -10,12 +10,17 @@ export type RolloutDecisionOptions = {
   reason?: string
 }
 
+/** Held by the panel, because a refresh remounts this component mid-decision. */
+export type RolloutDecisionDraft = { force: boolean; reason: string }
+
 export function WorkflowRolloutStatus({
   rollout,
   baselineVersion,
   canaryVersion,
   readOnly,
   mutating,
+  draft,
+  onDraft,
   onDecide,
 }: {
   rollout: WorkflowRollout
@@ -23,23 +28,23 @@ export function WorkflowRolloutStatus({
   canaryVersion?: number
   readOnly: boolean
   mutating: boolean
+  draft: RolloutDecisionDraft
+  onDraft: (draft: RolloutDecisionDraft) => void
   onDecide: (decision: 'promote' | 'rollback', options?: RolloutDecisionOptions) => void
 }) {
   const { t } = useT()
   const reasonId = useId()
-  const [force, setForce] = useState(false)
-  const [reason, setReason] = useState('')
   const { status, trafficPercent, minimumSampleSize: minSample, minimumSuccessRatePercent: minRate, decisionReason, canarySucceeded } = rollout
   const baselineRuns = rollout.baselineSucceeded + rollout.baselineFailed
   const canaryRuns = canarySucceeded + rollout.canaryFailed
   // wire-policy: ratio to percent, not a wire bound.
   const rateText = canaryRuns ? `${((canarySucceeded * 100) / canaryRuns).toFixed(1)}%` : '—'
   const evidenceMet = canaryRuns >= minSample && canaryRuns > 0 && canarySucceeded * 100 >= minRate * canaryRuns
-  if (evidenceMet && force) setForce(false)
-  const trimmedReason = reason.trim()
-  const forceActive = !evidenceMet && force
-  const reasonOpt = trimmedReason ? { reason: trimmedReason } : {}
-  const canPromoteNow = evidenceMet || (force && trimmedReason.length > 0)
+  const force = !evidenceMet && draft.force
+  const reasonShown = evidenceMet || force
+  const reason = reasonShown ? draft.reason.trim() : ''
+  const reasonOpt = reason ? { reason } : {}
+  const canPromoteNow = evidenceMet || (force && reason.length > 0)
 
   return (
     <div className="we-rollout-panel__status" data-testid="workflow-rollout-status">
@@ -71,12 +76,12 @@ export function WorkflowRolloutStatus({
             <div className="we-rollout-panel__gate" data-testid="workflow-rollout-gate">
               <p>{t('workflowRollout.gate', { current: canaryRuns, min: minSample, rate: rateText, minRate })}</p>
               <label>
-                <input type="checkbox" checked={force} disabled={mutating} onChange={e => setForce(e.target.checked)} />
+                <input type="checkbox" checked={force} disabled={mutating} onChange={e => onDraft({ ...draft, force: e.target.checked })} />
                 {t('workflowRollout.forcePromote')}
               </label>
             </div>
           )}
-          {(evidenceMet || force) && (
+          {reasonShown && (
             <div className="ui-field">
               <label className="ui-field__label" htmlFor={reasonId}>
                 {evidenceMet ? `${t('publishRequests.decision.reason')} (${t('runInput.optional')})` : t('publishRequests.decision.reason')}
@@ -87,9 +92,9 @@ export function WorkflowRolloutStatus({
                 type="text"
                 required={!evidenceMet}
                 maxLength={500}
-                value={reason}
+                value={draft.reason}
                 disabled={mutating}
-                onChange={e => setReason(e.target.value)}
+                onChange={e => onDraft({ ...draft, reason: e.target.value })}
               />
             </div>
           )}
@@ -98,15 +103,15 @@ export function WorkflowRolloutStatus({
               variant="primary"
               type="button"
               disabled={mutating || !canPromoteNow}
-              onClick={() => onDecide('promote', forceActive ? { ...reasonOpt, force: true } : reasonOpt)}
+              onClick={() => onDecide('promote', force ? { ...reasonOpt, force } : reasonOpt)}
             >
-              {forceActive ? t('workflowRollout.forcePromote') : t('workflowRollout.promote')}
+              {force ? t('workflowRollout.forcePromote') : t('workflowRollout.promote')}
             </Button>
             <Button
               variant="danger"
               type="button"
               disabled={mutating}
-              onClick={() => onDecide('rollback', forceActive ? {} : reasonOpt)}
+              onClick={() => onDecide('rollback', reasonOpt)}
             >
               {t('workflowRollout.rollback')}
             </Button>
