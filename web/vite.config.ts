@@ -36,6 +36,23 @@ const buildStamp = buildId()
 
 const apiRoutePattern = '^/(?:v1|agent-sessions|oauth|health|auth|ai|workflows|runs|run|start|status|cancel|resume|dlq|validate|org|organizations|members|roles|credentials|mcp|recovery|auto-healing|reports|billing|usage|memory|triggers|webhooks|pagerduty|solution-packs|templates|packs|plugins|snippets|onboarding|users|eval|experiments|causal|system|prompts|audit|scim|upstream|integrations|tools|directories|browser-session|identity|sso|external-runtime|rollouts|alerts|replay)(?:/|$|\\?)'
 
+// Modules under 1 KB that several lazy panels share. On their own each one is a
+// chunk whose wrapper and cross-chunk imports weigh about as much as its code.
+const SHARED_SLIVERS = [
+  '/src/connections-inventory.ts',
+  '/src/credential-expiry.ts',
+  '/src/components/agent-actors.ts',
+  '/src/components/audit-filter-bus.ts',
+  '/src/lib/format-list.ts',
+  '/src/lib/human-form-waiting.ts',
+  '/src/lib/json-envelope-equality.ts',
+  '/src/lib/recovery-item-values.ts',
+  '/src/lib/relative-time.ts',
+  '/src/lib/use-read.ts',
+  '/src/lib/api-guards/operations/GetDlqClusters.ts',
+  '/src/lib/api-guards/operations/PostAgentSessionsGatesGateIdDecide.ts',
+]
+
 export default defineConfig(({ mode }) => ({
   plugins: [
     {
@@ -192,6 +209,7 @@ export default defineConfig(({ mode }) => ({
           ) {
             return 'workflow-workspace'
           }
+          if (SHARED_SLIVERS.some((path) => id.endsWith(path))) return 'app-workspace'
           if (!id.includes('node_modules')) return undefined
           // `@xyflow/*` is reached ONLY through the dynamic `CanvasWorkspace`
           // import (nothing on the boot path imports an `@xyflow` value — the
