@@ -273,7 +273,7 @@ function WebhookReceivedConfigEditor({
             {...controlProps}
             value={dedupeExprDraft}
             maxLength={256}
-            placeholder="{{trigger.pull_request.id}}"
+            placeholder="{{trigger.pullRequest.id}}"
             onChange={event => {
               const trimmed = event.target.value.trim()
               setDedupeExprDraft(event.target.value)
@@ -295,7 +295,7 @@ function WebhookReceivedConfigEditor({
           onChange={value => patch({ dedupeWindowSeconds: value })}
         />
       )}
-      {currentWorkflowId && <TriggerEventReplayPanel workflowId={currentWorkflowId} />}
+      {currentWorkflowId && <TriggerEventReplayPanel key={`${currentWorkflowId}:${nodeId}`} workflowId={currentWorkflowId} nodeId={nodeId} />}
     </section>
   )
 }

@@ -1,7 +1,7 @@
 // Recent inbound trigger events with validation-mode replay, which never
 // executes write side effects.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ExternalLink, Play, RefreshCw } from 'lucide-react'
 import { contractApi } from '../api'
 import { getResolvedLocale, tApiError, useT } from '../i18n'
@@ -44,6 +44,8 @@ function statusMeta(event: TriggerEventItem): {
     return { tone: 'warning', labelKey: 'rightPanel.triggerEvents.status.deduplicated' }
   }
   switch (event.status) {
+    case 'received':
+      return { tone: 'neutral', labelKey: 'rightPanel.triggerEvents.status.received' }
     case 'started':
       return { tone: 'success', labelKey: 'rightPanel.triggerEvents.status.started' }
     case 'skipped':
@@ -59,7 +61,7 @@ function statusMeta(event: TriggerEventItem): {
   }
 }
 
-export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) {
+export function TriggerEventReplayPanel({ workflowId, nodeId }: { workflowId: string; nodeId: string }) {
   const { t } = useT()
   const identityContext = useWorkflowStore(state => state.identityContext)
   const storeWorkflowId = useWorkflowStore(state => state.currentWorkflowId)
@@ -79,15 +81,6 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
   const [replayingId, setReplayingId] = useState<string | null>(null)
   const [replayError, setReplayError] = useState<string | null>(null)
   const [lastReplay, setLastReplay] = useState<ReplayReceipt | null>(null)
-  const activeWorkflowRef = useRef(workflowId)
-  activeWorkflowRef.current = workflowId
-
-  useEffect(() => {
-    setLastReplay(null)
-    setReplayError(null)
-    setReplayingId(null)
-  }, [workflowId])
-
   useEffect(() => {
     if (!effectiveCanRead || isUnsavedCurrent) {
       setEvents([])
@@ -106,7 +99,8 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
     )
       .then((response) => {
         if (controller.signal.aborted) return
-        setEvents(response.events)
+        // The list spans every trigger of the workflow; show this node's only.
+        setEvents(response.events.filter(event => event.nodeId === nodeId))
         setLoading(false)
       })
       .catch((error: unknown) => {
@@ -115,7 +109,7 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
         setLoading(false)
       })
     return () => controller.abort()
-  }, [effectiveCanRead, invalidationNonce, isUnsavedCurrent, refreshNonce, t, workflowId])
+  }, [effectiveCanRead, invalidationNonce, isUnsavedCurrent, nodeId, refreshNonce, t, workflowId])
 
   const openRun = useCallback((runId: string) => {
     const store = useWorkflowStore.getState()
@@ -136,7 +130,13 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
     setReplayError(null)
     try {
       const store = useWorkflowStore.getState()
-      const useCurrentDraft = store.currentWorkflowId === workflowId && store.workflowDirty && store.nodes.length > 0
+      // Without a draft the server replays the newest saved version, so send
+      // the canvas unless it is exactly that version.
+      const newest = store.newestSavedVersion
+      const canvasIsNewest = !store.workflowDirty
+        && newest?.workflowId === workflowId
+        && store.currentWorkflowVersion?.version === newest.version
+      const useCurrentDraft = store.currentWorkflowId === workflowId && !canvasIsNewest
       const body = useCurrentDraft
         ? { triggerEventId: eventId, workflow: store.getWorkflowJson() }
         : { triggerEventId: eventId }
@@ -146,7 +146,6 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
         body,
         { guard: isPostWorkflowsIdReplayEventResponse },
       )
-      if (activeWorkflowRef.current !== workflowId) return
       setLastReplay({ runId: result.runId, sourceTriggerEventId: result.sourceTriggerEventId })
       bumpPlatformVersion()
       addToast(
@@ -158,14 +157,11 @@ export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) 
         },
       )
     } catch (error: unknown) {
-      if (activeWorkflowRef.current !== workflowId) return
       const message = tApiError(error)
       setReplayError(message)
       addToast(message, 'error')
     } finally {
-      if (activeWorkflowRef.current === workflowId) {
-        setReplayingId(null)
-      }
+      setReplayingId(null)
     }
   }
 

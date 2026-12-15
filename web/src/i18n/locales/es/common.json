@@ -3134,6 +3134,7 @@
   "rightPanel.triggerEvents.loading": "Cargando eventos recientes…",
   "rightPanel.triggerEvents.empty": "Aún no hay eventos entrantes registrados.",
   "rightPanel.triggerEvents.loadError": "No se pudieron cargar los eventos recientes del disparador.",
+  "rightPanel.triggerEvents.status.received": "Recibido",
   "rightPanel.triggerEvents.status.started": "Iniciado",
   "rightPanel.triggerEvents.status.deduplicated": "Deduplicado",
   "rightPanel.triggerEvents.status.skipped": "Omitido",

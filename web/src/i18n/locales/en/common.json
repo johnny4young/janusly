@@ -3134,6 +3134,7 @@
   "rightPanel.triggerEvents.loading": "Loading recent events…",
   "rightPanel.triggerEvents.empty": "No inbound events recorded yet.",
   "rightPanel.triggerEvents.loadError": "Could not load recent trigger events.",
+  "rightPanel.triggerEvents.status.received": "Received",
   "rightPanel.triggerEvents.status.started": "Started",
   "rightPanel.triggerEvents.status.deduplicated": "Deduplicated",
   "rightPanel.triggerEvents.status.skipped": "Skipped",

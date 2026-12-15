@@ -66,6 +66,30 @@ const sampleEvents = [
     payloadPreview: '{"provider":"github","eventType":"pull_request.synchronize","pull_request":{"id":42}}',
     createdAt: new Date(Date.now() - 30_000).toISOString(),
   },
+  {
+    id: 'evt-received-3',
+    nodeId: 'on_github',
+    triggerType: 'webhook_received',
+    provider: 'github',
+    eventType: 'push',
+    status: 'received',
+    runId: null,
+    skippedReason: null,
+    payloadPreview: '{}',
+    createdAt: new Date(Date.now() - 10_000).toISOString(),
+  },
+  {
+    id: 'evt-other-node',
+    nodeId: 'on_stripe',
+    triggerType: 'webhook_received',
+    provider: 'generic_hmac',
+    eventType: 'charge.disputed',
+    status: 'started',
+    runId: 'run-other',
+    skippedReason: null,
+    payloadPreview: '{}',
+    createdAt: new Date(Date.now() - 5_000).toISOString(),
+  },
 ]
 
 beforeEach(() => {
@@ -100,7 +124,7 @@ describe('<TriggerEventReplayPanel />', () => {
       events: sampleEvents,
     })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     expect(screen.getByTestId('trigger-events-loading')).toBeInTheDocument()
 
@@ -117,6 +141,8 @@ describe('<TriggerEventReplayPanel />', () => {
     expect(screen.getByTestId('trigger-event-status-evt-started-1')).toHaveTextContent('Started')
     expect(screen.getByTestId('trigger-event-status-evt-dedup-2')).toHaveTextContent('Deduplicated')
     expect(screen.getByTestId('trigger-event-status-evt-dedup-2')).toHaveAttribute('data-tone', 'warning')
+    expect(screen.getByTestId('trigger-event-status-evt-received-3')).toHaveTextContent('Received')
+    expect(screen.queryByTestId('trigger-event-evt-other-node')).toBeNull()
     expect(screen.getByTestId('trigger-event-payload-evt-dedup-2')).toHaveTextContent('"pull_request"')
   })
 
@@ -126,7 +152,7 @@ describe('<TriggerEventReplayPanel />', () => {
       events: [],
     })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     await waitFor(() => {
       expect(screen.getByTestId('trigger-events-empty')).toHaveTextContent('No inbound events recorded yet.')
@@ -138,7 +164,7 @@ describe('<TriggerEventReplayPanel />', () => {
       .mockRejectedValueOnce(new ApiError('Backend unavailable', { statusCode: 503 }))
       .mockResolvedValueOnce({ workflowId: 'wf-pr-triage', events: [sampleEvents[0]] })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     await waitFor(() => {
       expect(screen.getByTestId('trigger-events-error')).toHaveTextContent('Backend unavailable')
@@ -161,7 +187,7 @@ describe('<TriggerEventReplayPanel />', () => {
         sourceTriggerEventId: 'evt-dedup-2',
       })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     await waitFor(() => {
       expect(screen.getByTestId('trigger-event-replay-evt-dedup-2')).toBeInTheDocument()
@@ -204,6 +230,10 @@ describe('<TriggerEventReplayPanel />', () => {
   })
 
   it('omits workflow draft on replay when canvas matches the latest saved version', async () => {
+    useWorkflowStore.setState({
+      currentWorkflowVersion: { id: 'v3-id', version: 3 },
+      newestSavedVersion: { workflowId: 'wf-pr-triage', version: 3 },
+    })
     vi.mocked(contractApi)
       .mockResolvedValueOnce({ workflowId: 'wf-pr-triage', events: [sampleEvents[0]] })
       .mockResolvedValueOnce({
@@ -212,7 +242,7 @@ describe('<TriggerEventReplayPanel />', () => {
         sourceTriggerEventId: 'evt-started-1',
       })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     await waitFor(() => {
       expect(screen.getByTestId('trigger-event-replay-evt-started-1')).toBeInTheDocument()
@@ -233,12 +263,28 @@ describe('<TriggerEventReplayPanel />', () => {
     )
   })
 
+  it('sends the canvas when an older saved version is open', async () => {
+    useWorkflowStore.setState({
+      currentWorkflowVersion: { id: 'v1-id', version: 1 },
+      newestSavedVersion: { workflowId: 'wf-pr-triage', version: 3 },
+    })
+    vi.mocked(contractApi)
+      .mockResolvedValueOnce({ workflowId: 'wf-pr-triage', events: [sampleEvents[0]] })
+      .mockResolvedValueOnce({ runId: 'run-val-old1', replayMode: 'validation', sourceTriggerEventId: 'evt-started-1' })
+
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
+    fireEvent.click(await screen.findByTestId('trigger-event-replay-evt-started-1'))
+
+    await waitFor(() => expect(vi.mocked(contractApi)).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(contractApi).mock.calls[1][2]).toMatchObject({ workflow: { id: 'wf-pr-triage' } })
+  })
+
   it('surfaces replay errors cleanly without losing the event list', async () => {
     vi.mocked(contractApi)
       .mockResolvedValueOnce({ workflowId: 'wf-pr-triage', events: [sampleEvents[0]] })
       .mockRejectedValueOnce(new ApiError('Validation failed', { statusCode: 400 }))
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     await waitFor(() => {
       expect(screen.getByTestId('trigger-event-replay-evt-started-1')).toBeInTheDocument()
@@ -256,7 +302,7 @@ describe('<TriggerEventReplayPanel />', () => {
     useWorkflowStore.setState({ identityContext: makeIdentity(['runs.read']) })
     vi.mocked(contractApi).mockResolvedValueOnce({ workflowId: 'wf-pr-triage', events: [sampleEvents[0]] })
 
-    const view = render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    const view = render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
     await waitFor(() => {
       expect(screen.getByTestId('trigger-event-evt-started-1')).toBeInTheDocument()
     })
@@ -265,14 +311,14 @@ describe('<TriggerEventReplayPanel />', () => {
     act(() => {
       useWorkflowStore.setState({ identityContext: makeIdentity([]) })
     })
-    view.rerender(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    view.rerender(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
     expect(screen.queryByTestId('trigger-event-replay-panel')).toBeNull()
   })
 
   it('skips fetching for an unsaved current workflow draft', () => {
     useWorkflowStore.setState({ currentWorkflowSaved: false })
 
-    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" />)
+    render(<TriggerEventReplayPanel workflowId="wf-pr-triage" nodeId="on_github" />)
 
     expect(screen.getByTestId('trigger-events-unsaved')).toBeInTheDocument()
     expect(vi.mocked(contractApi)).not.toHaveBeenCalled()
