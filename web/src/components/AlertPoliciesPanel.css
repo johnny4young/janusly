@@ -9,7 +9,7 @@
   padding: 12px;
 }
 
-.we-alert-policies__form label {
+.we-alert-policies__form label:not(.ui-switch-field) {
   color: var(--we-muted);
   display: grid;
   font-size: 12px;
@@ -50,9 +50,15 @@
 
 .we-alert-policies__channel {
   align-items: center;
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.we-alert-policies__channel > input,
+.we-alert-policies__channel > select {
+  flex: 1 1 150px;
+  min-width: 0;
 }
 
 .we-alert-policies__form-actions {

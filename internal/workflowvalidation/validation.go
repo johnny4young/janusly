@@ -15,13 +15,19 @@ import (
 // Validate applies the strict saved-workflow posture, including required
 // inputs declared by registered tools.
 func Validate(workflow *domain.Workflow) domain.ValidationResult {
-	return validate(workflow, false)
+	return validate(workflow, domain.ValidationOptions{})
+}
+
+// ValidateStored is for executing a stored version: it accepts values the
+// runtime clamps, so workflows saved under older bounds keep running.
+func ValidateStored(workflow *domain.Workflow) domain.ValidationResult {
+	return validate(workflow, domain.ValidationOptions{StoredWorkflow: true})
 }
 
 // ValidateDraft keeps exact tool-name validation but allows a proposal to
 // expose missing bindings/inputs for the operator to complete before Apply.
 func ValidateDraft(workflow *domain.Workflow) domain.ValidationResult {
-	return validate(workflow, true)
+	return validate(workflow, domain.ValidationOptions{AllowIncompleteToolInputs: true})
 }
 
 // A saved workflow has a size. The request body is capped at 2 MiB, but a DAG
@@ -33,7 +39,7 @@ const (
 	MaxWorkflowEdges = 1000
 )
 
-func validate(workflow *domain.Workflow, allowIncompleteToolInputs bool) domain.ValidationResult {
+func validate(workflow *domain.Workflow, options domain.ValidationOptions) domain.ValidationResult {
 	if len(workflow.Nodes) > MaxWorkflowNodes || len(workflow.Edges) > MaxWorkflowEdges {
 		return domain.ValidationResult{Valid: false, Issues: []domain.Issue{{
 			Code: "workflow_too_large",
@@ -42,18 +48,11 @@ func validate(workflow *domain.Workflow, allowIncompleteToolInputs bool) domain.
 		}}}
 	}
 	registry := executors.SharedToolRegistry()
-	return domain.ValidateWithOptions(
-		workflow,
-		grammar.DomainValidator,
-		recovery.FixtureOutcomesForValidation,
-		domain.ValidationOptions{
-			AllowIncompleteToolInputs: allowIncompleteToolInputs,
-			ToolValidator: func(name string, input map[string]any, strictInput bool) error {
-				if strictInput {
-					return registry.ValidateInput(name, input)
-				}
-				return registry.ValidatePartialInput(name, input)
-			},
-		},
-	)
+	options.ToolValidator = func(name string, input map[string]any, strictInput bool) error {
+		if strictInput {
+			return registry.ValidateInput(name, input)
+		}
+		return registry.ValidatePartialInput(name, input)
+	}
+	return domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
 }

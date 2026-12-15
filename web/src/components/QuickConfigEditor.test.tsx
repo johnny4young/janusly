@@ -663,6 +663,116 @@ describe('<QuickConfigEditor /> bounded waiting', () => {
     expect(onUpdate).toHaveBeenLastCalledWith({ decisionTimeoutMs: 1_234 })
   })
 
+  it('enables, edits, and disables approval reminders while removing both nudge keys together', () => {
+    const onUpdate = vi.fn()
+    const baseConfig = {
+      message: 'Approve deployment',
+      assignee: 'operator-1',
+      decisionTimeoutMs: 3_600_000,
+      onTimeout: 'fail',
+    }
+    const view = render(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="approval-step"
+        type="approval"
+        config={baseConfig}
+        tools={[]}
+        onUpdate={onUpdate}
+      />,
+    )
+
+    const toggle = screen.getByRole('checkbox', { name: 'Send reminders' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByLabelText('Reminder interval (seconds)')).toBeNull()
+    expect(screen.queryByLabelText('Max reminders')).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(onUpdate).toHaveBeenLastCalledWith({
+      ...baseConfig,
+      nudgeEveryMs: 900_000,
+      maxNudges: 3,
+    })
+
+    const withNudges = { ...baseConfig, nudgeEveryMs: 900_000, maxNudges: 3 }
+    view.rerender(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="approval-step"
+        type="approval"
+        config={withNudges}
+        tools={[]}
+        onUpdate={onUpdate}
+      />,
+    )
+
+    const interval = screen.getByLabelText('Reminder interval (seconds)')
+    const maxNudges = screen.getByLabelText('Max reminders')
+    expect(interval).toHaveValue(900)
+    expect(maxNudges).toHaveValue(3)
+
+    fireEvent.change(interval, { target: { value: '300.5' } })
+    fireEvent.blur(interval)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, nudgeEveryMs: 300_500 })
+
+    expect(interval).toHaveAttribute('min', '60')
+    fireEvent.change(interval, { target: { value: '1' } })
+    fireEvent.blur(interval)
+    expect(interval).toHaveValue(60)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, nudgeEveryMs: 60_000 })
+
+    fireEvent.change(maxNudges, { target: { value: '25' } })
+    fireEvent.blur(maxNudges)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, maxNudges: 20 })
+
+    const callsBeforeBlank = onUpdate.mock.calls.length
+    for (const invalid of ['', '0']) {
+      fireEvent.change(maxNudges, { target: { value: invalid } })
+      fireEvent.blur(maxNudges)
+      expect(maxNudges).toHaveValue(3)
+    }
+    expect(onUpdate).toHaveBeenCalledTimes(callsBeforeBlank)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
+    expect(onUpdate).toHaveBeenLastCalledWith(baseConfig)
+  })
+
+  it('defaults the reminder interval inside a short approval deadline', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-14T12:00:00Z'))
+    const onUpdate = vi.fn()
+    const timeoutConfig = { decisionTimeoutMs: 300_000, onTimeout: 'fail' }
+    const view = render(
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="approval-step" type="approval" config={timeoutConfig} tools={[]} onUpdate={onUpdate} />,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...timeoutConfig, nudgeEveryMs: 75_000, maxNudges: 3 })
+
+    const untilConfig = { until: '2026-07-14T12:02:00Z', onTimeout: 'fail' }
+    view.rerender(
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="approval-step" type="approval" config={untilConfig} tools={[]} onUpdate={onUpdate} />,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...untilConfig, nudgeEveryMs: 60_000, maxNudges: 3 })
+  })
+
+  it('localizes approval reminder controls in Spanish', () => {
+    initI18n('es')
+    render(
+      <QuickConfigEditor
+        {...emptyWorkflowGraph}
+        nodeId="approval-step"
+        type="approval"
+        config={{ nudgeEveryMs: 600_000, maxNudges: 4 }}
+        tools={[]}
+        onUpdate={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('checkbox', { name: 'Enviar recordatorios' })).toBeChecked()
+    expect(screen.getByLabelText('Intervalo de recordatorio (segundos)')).toHaveValue(600)
+    expect(screen.getByLabelText('Máximo de recordatorios')).toHaveValue(4)
+  })
+
   it('switches wait_until between mutually exclusive duration and absolute modes', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-14T12:00:00Z'))
     const onUpdate = vi.fn()

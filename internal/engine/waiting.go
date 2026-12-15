@@ -404,6 +404,9 @@ func (e *Engine) processApprovalNudge(
 			maxNudges = domain.DefaultApprovalMaxNudges
 		}
 		nudgeEveryMS := int64(payloadInt(waiting, "nudgeEveryMs"))
+		if nudgeEveryMS > 0 {
+			nudgeEveryMS = domain.ClampApprovalNudgeEveryMS(nudgeEveryMS)
+		}
 
 		nextWaiting := make(map[string]any, len(waiting)+3)
 		maps.Copy(nextWaiting, waiting)

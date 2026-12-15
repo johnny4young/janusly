@@ -473,7 +473,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 		}}
 	}
 
-	if valid := workflowvalidation.Validate(wf); !valid.Valid {
+	if valid := workflowvalidation.ValidateStored(wf); !valid.Valid {
 		releaseClaim()
 		_, _ = q.MarkTriggerEventOutcome(ctx, store.MarkTriggerEventOutcomeParams{
 			OrgID: in.orgID, ID: triggerEventID, Status: "failed",

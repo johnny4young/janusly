@@ -36,26 +36,41 @@ function configActions(config: JsonObject, onUpdate: ConfigEditorProps['onUpdate
   }
 }
 
-function ApprovalTimeoutField({ nodeId, valueMs, describedBy, onChange }: {
+const DEFAULT_APPROVAL_NUDGE_EVERY_MS = 15 * 60_000
+const DEFAULT_APPROVAL_MAX_NUDGES = 3
+const MAX_APPROVAL_MAX_NUDGES = 20
+// Mirrors domain.MinApprovalNudgeEveryMS.
+const MIN_APPROVAL_NUDGE_EVERY_MS = 60_000
+
+// Spreads the first reminders before the deadline; nudges at or after it never fire.
+function defaultNudgeEveryMs(deadlineInMs: number | null, maxNudges: number): number {
+  if (deadlineInMs === null || !Number.isFinite(deadlineInMs) || deadlineInMs <= 0) return DEFAULT_APPROVAL_NUDGE_EVERY_MS
+  const spread = Math.floor(deadlineInMs / (maxNudges + 1) / 1_000) * 1_000
+  return Math.max(MIN_APPROVAL_NUDGE_EVERY_MS, Math.min(DEFAULT_APPROVAL_NUDGE_EVERY_MS, spread))
+}
+
+function DurationSecondsField({ nodeId, field, label, valueMs, minMs = 1, describedBy, onChange }: {
   nodeId: string
+  field: string
+  label: string
   valueMs: number
-  describedBy: string
+  minMs?: number
+  describedBy?: string
   onChange: (valueMs: number) => void
 }) {
-  const { t } = useT()
-  const id = fieldId(nodeId, 'approval timeout seconds')
+  const id = fieldId(nodeId, field)
   const seconds = valueMs / 1_000
   const [draft, setDraft] = useState(String(seconds))
 
   useEffect(() => setDraft(String(seconds)), [nodeId, seconds])
 
   return (
-    <FormField id={id} label={t('rightPanel.quickConfig.approvalTimeoutSeconds')}>
+    <FormField id={id} label={label}>
       {controlProps => (
         <input
           {...controlProps}
           type="number"
-          min="0.001"
+          min={minMs / 1_000}
           step="0.001"
           value={draft}
           aria-describedby={describedBy}
@@ -67,8 +82,47 @@ function ApprovalTimeoutField({ nodeId, valueMs, describedBy, onChange }: {
               setDraft(String(seconds))
               return
             }
-            setDraft(String(nextMs / 1_000))
-            if (nextMs !== valueMs) onChange(nextMs)
+            const boundedMs = Math.max(minMs, nextMs)
+            setDraft(String(boundedMs / 1_000))
+            if (boundedMs !== valueMs) onChange(boundedMs)
+          }}
+        />
+      )}
+    </FormField>
+  )
+}
+
+function ApprovalMaxNudgesField({ nodeId, value, onChange }: {
+  nodeId: string
+  value: number
+  onChange: (value: number) => void
+}) {
+  const { t } = useT()
+  const id = fieldId(nodeId, 'approval max nudges')
+  const [draft, setDraft] = useState(String(value))
+
+  useEffect(() => setDraft(String(value)), [nodeId, value])
+
+  return (
+    <FormField id={id} label={t('rightPanel.quickConfig.approvalMaxNudges')}>
+      {controlProps => (
+        <input
+          {...controlProps}
+          type="number"
+          min={1}
+          max={MAX_APPROVAL_MAX_NUDGES}
+          step={1}
+          value={draft}
+          onChange={event => setDraft(event.target.value)}
+          onBlur={() => {
+            const parsed = Number(draft)
+            if (draft.trim() === '' || !Number.isFinite(parsed) || parsed < 1) {
+              setDraft(String(value))
+              return
+            }
+            const bounded = Math.max(1, Math.min(MAX_APPROVAL_MAX_NUDGES, Math.round(parsed)))
+            setDraft(String(bounded))
+            if (bounded !== value) onChange(bounded)
           }}
         />
       )}
@@ -136,6 +190,9 @@ export function ApprovalConfigEditor({ nodeId, config, onUpdate }: ConfigEditorP
   const until = readConfigString(config, 'until')
   const deadlineMode = until ? 'until' : decisionTimeoutMs !== null ? 'timeout' : 'none'
   const onTimeout = readConfigString(config, 'onTimeout') || 'fail'
+  const nudgeEveryMs = readConfigNumber(config, 'nudgeEveryMs')
+  const maxNudges = readConfigNumber(config, 'maxNudges')
+  const nudgesEnabled = nudgeEveryMs !== null
   const deadlineModeId = fieldId(nodeId, 'approval deadline mode')
   const timeoutPolicyId = fieldId(nodeId, 'approval timeout policy')
   const assigneeHelperId = `${fieldId(nodeId, t('rightPanel.quickConfig.approvalAssignee'))}-helper`
@@ -173,8 +230,10 @@ export function ApprovalConfigEditor({ nodeId, config, onUpdate }: ConfigEditorP
         )}
       </FormField>
       {deadlineMode === 'timeout' && (
-        <ApprovalTimeoutField
+        <DurationSecondsField
           nodeId={nodeId}
+          field="approval timeout seconds"
+          label={t('rightPanel.quickConfig.approvalTimeoutSeconds')}
           valueMs={decisionTimeoutMs ?? 5 * 60_000}
           describedBy={deadlineHelperId}
           onChange={value => patch({ decisionTimeoutMs: value })}
@@ -214,6 +273,43 @@ export function ApprovalConfigEditor({ nodeId, config, onUpdate }: ConfigEditorP
             <TextConfigField scope={nodeId} label={t('rightPanel.quickConfig.approvalEscalateTo')} value={readConfigString(config, 'escalateTo')} describedBy={deadlineHelperId} onChange={value => patch({ escalateTo: value })} />
           )}
           <p id={deadlineHelperId} className="helper-text">{t('rightPanel.quickConfig.approvalDeadlineHelper')}</p>
+        </>
+      )}
+      <SwitchField
+        checked={nudgesEnabled}
+        label={t('rightPanel.quickConfig.approvalNudgesEnabled')}
+        onChange={(event) => {
+          if (event.target.checked) {
+            const initialMax = maxNudges !== null
+              ? Math.max(1, Math.min(MAX_APPROVAL_MAX_NUDGES, Math.round(maxNudges)))
+              : DEFAULT_APPROVAL_MAX_NUDGES
+            const deadlineInMs = deadlineMode === 'timeout'
+              ? decisionTimeoutMs
+              : deadlineMode === 'until' ? Date.parse(until) - Date.now() : null
+            patch({
+              nudgeEveryMs: defaultNudgeEveryMs(deadlineInMs, initialMax),
+              maxNudges: initialMax,
+            })
+          } else {
+            replaceKeys(['nudgeEveryMs', 'maxNudges'], {})
+          }
+        }}
+      />
+      {nudgesEnabled && (
+        <>
+          <DurationSecondsField
+            nodeId={nodeId}
+            field="approval nudge interval seconds"
+            label={t('rightPanel.quickConfig.approvalNudgeIntervalSeconds')}
+            valueMs={nudgeEveryMs}
+            minMs={MIN_APPROVAL_NUDGE_EVERY_MS}
+            onChange={value => patch({ nudgeEveryMs: value })}
+          />
+          <ApprovalMaxNudgesField
+            nodeId={nodeId}
+            value={maxNudges ?? DEFAULT_APPROVAL_MAX_NUDGES}
+            onChange={value => patch({ maxNudges: value })}
+          />
         </>
       )}
     </section>

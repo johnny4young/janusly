@@ -75,6 +75,29 @@ func TestApprovalValidationUsesSharedGrammar(t *testing.T) {
 	}
 }
 
+func TestApprovalNudgeIntervalFloor(t *testing.T) {
+	gate := func(every float64) *Workflow {
+		return &Workflow{Nodes: []Node{{ID: "gate", Type: "approval", Config: map[string]any{"nudgeEveryMs": every}}}}
+	}
+	result := Validate(gate(MinApprovalNudgeEveryMS-1), PermissiveExpressions)
+	if result.Valid || len(result.Issues) != 1 || result.Issues[0].Code != "approval_nudge_interval_too_short" {
+		t.Fatalf("save must reject an interval below the floor: %+v", result)
+	}
+	if result := Validate(gate(MinApprovalNudgeEveryMS), PermissiveExpressions); !result.Valid {
+		t.Fatalf("the floor itself is valid: %+v", result)
+	}
+
+	// Persisted legacy intervals run at the floor instead of failing.
+	legacy, err := ResolveApprovalWaitingConfig(map[string]any{"nudgeEveryMs": float64(100)}, approvalTestNow)
+	if err != nil || legacy.NudgeEveryMS == nil || *legacy.NudgeEveryMS != MinApprovalNudgeEveryMS {
+		t.Fatalf("legacy interval: %+v err=%v", legacy, err)
+	}
+	meta := MaterializeApprovalWaitingMetadata(map[string]any{"kind": "approval", "nudgeEveryMs": float64(100)}, approvalTestNow)
+	if meta["nextNudgeAt"] != "2026-07-14T12:01:00.000Z" {
+		t.Fatalf("legacy checkpoint must schedule at the floor: %+v", meta)
+	}
+}
+
 func TestApprovalNudgeConfigAndMaterialization(t *testing.T) {
 	resolved, err := ResolveApprovalWaitingConfig(map[string]any{
 		"nudgeEveryMs": float64(300_000),

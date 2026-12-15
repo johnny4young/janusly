@@ -146,6 +146,20 @@ describe("computeWorkflowDiff — node config changes + tags", () => {
     expect(changed.fields.find((field) => field.path === "config.decisionTimeoutMs")?.tag).toBe("timeout");
   });
 
+  it("tags approval reminder interval and max reminders as timeout and bounds controls", () => {
+    const before = makeWorkflow({
+      nodes: [{ id: "gate", type: "approval", config: { nudgeEveryMs: 900_000, maxNudges: 3 } }],
+    });
+    const after = makeWorkflow({
+      nodes: [{ id: "gate", type: "approval", config: { nudgeEveryMs: 300_000, maxNudges: 5 } }],
+    });
+
+    const changed = computeWorkflowDiff(before, after).nodes[0];
+    if (changed.kind !== "changed") throw new Error("expected changed node");
+    expect(changed.fields.find((field) => field.path === "config.nudgeEveryMs")?.tag).toBe("timeout");
+    expect(changed.fields.find((field) => field.path === "config.maxNudges")?.tag).toBe("bounds");
+  });
+
   it("tags bounds config changes", () => {
     const before = makeWorkflow({
       nodes: [{ id: "fetch", type: "http", config: { url: "https://a" } }],

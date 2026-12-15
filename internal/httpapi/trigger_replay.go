@@ -241,7 +241,7 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 			return opError(http.StatusUnprocessableEntity, "trigger_invalid_payload",
 				"Resolved workflow failed schema validation", nil)
 		}
-		if validation := workflowvalidation.Validate(parsed); !validation.Valid {
+		if validation := workflowvalidation.ValidateStored(parsed); !validation.Valid {
 			return runStartFailure(&runstart.Rejection{
 				Code: runstart.CodeValidationFailed, Message: "Validation failed", Issues: validation.Issues,
 			})

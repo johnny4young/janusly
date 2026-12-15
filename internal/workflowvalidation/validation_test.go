@@ -137,3 +137,13 @@ func TestValidateRejectsInvalidAgentAndCrewTools(t *testing.T) {
 		t.Fatalf("draft agent accepted a supplied wrong-typed input: %+v", wrongDraft.Issues)
 	}
 }
+
+func TestApprovalNudgeFloorIsAuthoringOnly(t *testing.T) {
+	legacy := parseWorkflow(t, `{"nodes":[{"id":"gate","type":"approval","config":{"nudgeEveryMs":100}}],"edges":[]}`)
+	if result := Validate(legacy); !hasIssue(result, "approval_nudge_interval_too_short") {
+		t.Fatalf("authoring must reject an interval below the floor: %+v", result.Issues)
+	}
+	if result := ValidateStored(legacy); !result.Valid {
+		t.Fatalf("a stored interval below the floor must still run: %+v", result.Issues)
+	}
+}

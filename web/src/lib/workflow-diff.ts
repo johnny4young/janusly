@@ -344,8 +344,8 @@ export const SECRET_TEMPLATE_PATTERN = /\{\{(?:secret|env)\.[^}]+\}\}/;
 export function classifyTag(path: string, before: unknown, after: unknown): ChangeTag | null {
   // 1. Retry / timeout / bounds — config-resilience knobs.
   if (path === "config.retry" || path.startsWith("config.retry.")) return "retry";
-  if (path === "config.timeoutMs" || path === "config.decisionTimeoutMs") return "timeout";
-  if (path === "config.maxResponseBytes" || path === "config.maxRedirects") return "bounds";
+  if (path === "config.timeoutMs" || path === "config.decisionTimeoutMs" || path === "config.nudgeEveryMs") return "timeout";
+  if (path === "config.maxResponseBytes" || path === "config.maxRedirects" || path === "config.maxNudges") return "bounds";
 
   // 2. Secret-ref — by key name (last segment matches the chokepoint
   //    pattern) OR by template value on either side.
