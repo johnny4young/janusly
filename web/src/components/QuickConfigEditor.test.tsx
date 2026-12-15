@@ -709,6 +709,14 @@ describe('<QuickConfigEditor /> bounded waiting', () => {
     fireEvent.blur(maxNudges)
     expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, maxNudges: 20 })
 
+    const callsBeforeBlank = onUpdate.mock.calls.length
+    for (const invalid of ['', '0']) {
+      fireEvent.change(maxNudges, { target: { value: invalid } })
+      fireEvent.blur(maxNudges)
+      expect(maxNudges).toHaveValue(3)
+    }
+    expect(onUpdate).toHaveBeenCalledTimes(callsBeforeBlank)
+
     fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
     expect(onUpdate).toHaveBeenLastCalledWith(baseConfig)
   })

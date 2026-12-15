@@ -105,7 +105,7 @@ function ApprovalMaxNudgesField({ nodeId, value, onChange }: {
           onChange={event => setDraft(event.target.value)}
           onBlur={() => {
             const parsed = Number(draft)
-            if (!Number.isFinite(parsed)) {
+            if (draft.trim() === '' || !Number.isFinite(parsed) || parsed < 1) {
               setDraft(String(value))
               return
             }
