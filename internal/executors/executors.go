@@ -50,6 +50,9 @@ type Input struct {
 	// Catalog carries the org-scoped lookup seam for catalog.lookup; nil
 	// behaves as an empty catalog (found=false or caller default).
 	Catalog *CatalogDeps
+	// LookupCatalog resolves org-scoped inline catalog(...) calls in condition
+	// expressions and deferred templates (loop, multi_agent, transform).
+	LookupCatalog grammar.CatalogLookupFunc
 	// Mcp carries the dispatcher-built MCP client seam (mcp_tool nodes).
 	Mcp *McpDeps
 	// Integrations carries the engine-built chokepoint seams (credential
@@ -165,7 +168,7 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 		return nil, fmt.Errorf("condition expression must be a string")
 	}
 	result, err := grammar.EvaluateExpression(expression, grammar.Scope{
-		Context: in.Context, Inputs: in.Config,
+		Context: in.Context, Inputs: in.Config, LookupCatalog: in.LookupCatalog,
 	})
 	if err != nil {
 		return nil, err
@@ -176,7 +179,14 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 // executeTransform renders config.mapping against {context, inputs: own
 // config} — the rendered mapping IS the node output.
 func executeTransform(_ context.Context, in Input) (any, error) {
-	return grammar.MapInput(in.Config["mapping"], map[string]any{
+	if in.Config["mapping"] == nil {
+		return map[string]any{}, nil
+	}
+	rendered, err := grammar.RenderTemplateWithRedactions(in.Config["mapping"], map[string]any{
 		"context": in.Context, "inputs": in.Config,
-	})
+	}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
+	if err != nil {
+		return nil, err
+	}
+	return rendered.Rendered, nil
 }

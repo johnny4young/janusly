@@ -88,6 +88,20 @@ func TestValidateUsesDefinitionSpecificToolSemantics(t *testing.T) {
 	if !templated.Valid {
 		t.Fatalf("whole references should defer semantic values until render: %+v", templated.Issues)
 	}
+
+	catalogWorkflow := Validate(parseWorkflow(t, `{"templatePolicy":"strict","nodes":[
+		{"id":"trigger","type":"noop","config":{}},
+		{"id":"check","type":"condition","config":{"expression":"catalog(\"service\", context.trigger.output.service).tier === \"tier-1\""}},
+		{"id":"approve","type":"approval","config":{"message":"Approve deploy","assignee":"{{coalesce(catalog(\"service\", context.trigger.output.service, \"owner_team.approver\"), \"oncall-lead\")}}"}},
+		{"id":"notify","type":"tool","config":{"tool":"slack.post","input":{"credential":"slack_ops","text":"Approver: {{coalesce(catalog(\"service\", context.trigger.output.service).owner_team.approver, \"oncall-lead\")}}"}}}
+	],"edges":[
+		{"from":"trigger","to":"check"},
+		{"from":"check","to":"approve","condition":"context.check.output.result === true"},
+		{"from":"approve","to":"notify"}
+	]}`))
+	if !catalogWorkflow.Valid {
+		t.Fatalf("workflow with inline catalog()/coalesce() must validate cleanly: %+v", catalogWorkflow.Issues)
+	}
 }
 
 func TestValidateRejectsUnknownForEachTool(t *testing.T) {

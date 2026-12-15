@@ -89,9 +89,11 @@ func TestGeneratePromptAdvertisesExecutableMultiAgentGrammar(t *testing.T) {
 		"continueOnError?:boolean",
 		"timeoutMs?:integer 1..600000",
 		"a team has 1..16 agents",
+		"catalog(type, key, path)",
+		"coalesce(a, b, ...)",
 	} {
 		if !strings.Contains(generateSystemPrompt, fragment) {
-			t.Fatalf("authoring prompt drifted from executable multi-agent grammar: missing %q", fragment)
+			t.Fatalf("authoring prompt drifted from executable grammar: missing %q", fragment)
 		}
 	}
 }

@@ -1,7 +1,7 @@
 // Template engine for node configs and tool inputs, implements the
 // reference: substitutes {{context.<nodeId>.output.<path>}},
-// {{context.input.<name>}}, {{inputs.<name>}}, {{secret.NAME}} and
-// {{env.NAME}}. Every resolved secret AND env value (length >= 4) lands in a
+// {{context.input.<name>}}, {{inputs.<name>}}, {{secret.NAME}},
+// {{env.NAME}}, and inline {{catalog(...)}} / {{coalesce(...)}} expressions. Every resolved secret AND env value (length >= 4) lands in a
 // redaction list so callers can strip plaintext from outputs and errors
 // before persistence — the renderer itself never persists anything.
 //
@@ -55,6 +55,9 @@ type RenderOptions struct {
 	// LookupSecret resolves a secret by UPPERCASED name; a false return is
 	// the hard "Missing secret" failure. Nil behaves as all-missing.
 	LookupSecret func(name string) (string, bool)
+	// LookupCatalog resolves org-scoped catalog(...) lookups; nil behaves as
+	// not-found, and a non-nil error fails closed.
+	LookupCatalog CatalogLookupFunc
 	// DeferredRoots are path roots left verbatim for a later render pass.
 	DeferredRoots []string
 }
@@ -210,6 +213,28 @@ func renderString(value string, scope map[string]any, state *renderState) (any, 
 	// the resolved value keeps its native type — without this, a templated
 	// array would degrade into its JSON string form.
 	if expr, wholeReference := WholeTemplateReference(value); wholeReference {
+		if hasGrammarCallPrefix(expr) {
+			valid, deferred := inspectTemplateCall(expr, state.deferredRoots, 0)
+			if deferred {
+				return value, nil
+			}
+			if !valid {
+				state.trackUnresolved(expr)
+				return "", nil
+			}
+			resolved, found, err := evalTemplateValue(expr, scope, state, 0)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				state.trackUnresolved(expr)
+				return "", nil
+			}
+			if resolved == nil {
+				return "", nil
+			}
+			return resolved, nil
+		}
 		if state.deferredRoots[pathRoot(expr)] {
 			return value, nil
 		}
@@ -236,6 +261,26 @@ func renderString(value string, scope map[string]any, state *renderState) (any, 
 			return match
 		}
 		expr := strings.TrimSpace(multiRefPattern.FindStringSubmatch(match)[1])
+		if hasGrammarCallPrefix(expr) {
+			valid, deferred := inspectTemplateCall(expr, state.deferredRoots, 0)
+			if deferred {
+				return match
+			}
+			if !valid {
+				state.trackUnresolved(expr)
+				return ""
+			}
+			resolved, found, err := evalTemplateValue(expr, scope, state, 0)
+			if err != nil {
+				firstErr = err
+				return match
+			}
+			if !found {
+				state.trackUnresolved(expr)
+				return ""
+			}
+			return formatInterpolatedValue(resolved)
+		}
 		if state.deferredRoots[pathRoot(expr)] {
 			return match
 		}
@@ -255,27 +300,31 @@ func renderString(value string, scope map[string]any, state *renderState) (any, 
 			state.trackUnresolved(expr)
 			return ""
 		}
-		if resolved == nil {
-			return ""
-		}
-		switch resolved.(type) {
-		case map[string]any, []any:
-			// Interpolated objects serialize as JSON. Go marshals map keys
-			// alphabetically where JS keeps insertion order — an accepted
-			// divergence recorded in the plan.
-			raw, err := json.Marshal(resolved)
-			if err != nil {
-				return ""
-			}
-			return string(raw)
-		default:
-			return jsString(resolved)
-		}
+		return formatInterpolatedValue(resolved)
 	})
 	if firstErr != nil {
 		return nil, firstErr
 	}
 	return rendered, nil
+}
+
+func formatInterpolatedValue(resolved any) string {
+	if resolved == nil {
+		return ""
+	}
+	switch resolved.(type) {
+	case map[string]any, []any:
+		// Interpolated objects serialize as JSON. Go marshals map keys
+		// alphabetically where JS keeps insertion order — an accepted
+		// divergence recorded in the plan.
+		raw, err := json.Marshal(resolved)
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	default:
+		return jsString(resolved)
+	}
 }
 
 func resolveSecret(expr string, state *renderState) (any, error) {
@@ -329,8 +378,13 @@ func (s *renderState) trackUnresolved(path string) {
 		safe = "secret.*"
 	case strings.HasPrefix(path, "env."):
 		safe = "env.*"
-	case len(path) > 160:
-		safe = path[:160]
+	default:
+		if hasGrammarCallPrefix(path) {
+			safe = envRefInlinePattern.ReplaceAllString(path, "$1.*")
+		}
+		if len(safe) > 160 {
+			safe = safe[:160]
+		}
 	}
 	if s.unresolvedSet[safe] {
 		return

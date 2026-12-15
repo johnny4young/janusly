@@ -5,6 +5,8 @@ Janusly templates are deterministic data projection, not executable code.
 ```text
 {{context.input.customerId}}
 {{context.fetch.output.json.total}}
+{{catalog("service", context.trigger.output.service, "owner_team.approver")}}
+{{coalesce(catalog("service", context.trigger.output.service).owner_team.approver, "oncall-lead")}}
 {{secret.billing_token}}
 {{env.JANUSLY_CRED_PARTNER}}
 ```
@@ -29,7 +31,15 @@ secret exists; tenant-owned process values should use the `JANUSLY_CRED_`
 prefix or an explicitly allowlisted ordinary variable.
 
 Condition expressions support a bounded set of boolean, equality, ordered, and
-membership operators. They do not execute functions or arbitrary code.
+membership operators plus inline `catalog(...)` and `coalesce(...)` lookups.
+They do not execute arbitrary functions or code.
+
+Inline `catalog(type, key, path)` and `catalog(type, key).path` resolve
+org-scoped organization-catalog metadata within the same 2-hop bound as
+`catalog.lookup` (2-arg form without a suffix returns the entry object).
+`coalesce(a, b, ...)` returns the first non-null, non-empty-string value; inside
+templates, unresolved earlier arguments do not fail `templatePolicy: "strict"`
+when a later fallback resolves. Lookup errors fail closed.
 
 `templatePolicy: "strict"` fails a task when an ordinary path is unresolved.
 The default policy records a bounded `template.unresolved_path` event and

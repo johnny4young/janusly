@@ -343,3 +343,137 @@ func TestUnresolvedTemplatePathErrorEnvelope(t *testing.T) {
 		t.Fatalf("bounded envelope broken: %+v", bounded)
 	}
 }
+
+func TestRenderTemplateCatalogAndCoalesce(t *testing.T) {
+	var calls []string
+	lookup := func(typeSlug, key, path string) (any, bool, error) {
+		calls = append(calls, typeSlug+":"+key+":"+path)
+		if typeSlug == "service" && key == "payments" {
+			switch path {
+			case "":
+				return map[string]any{"type": "service", "externalKey": "payments", "name": "Payments"}, true, nil
+			case "owner_team.approver":
+				return "alice@example.com", true, nil
+			case "priority":
+				return float64(0), true, nil
+			case "auto_approve":
+				return false, true, nil
+			case "empty":
+				return "", true, nil
+			case "nullable":
+				return nil, true, nil
+			}
+		}
+		if typeSlug == "service" && key == "broken" {
+			return nil, false, errors.New("catalog lookup failed")
+		}
+		return nil, false, nil
+	}
+
+	scope := map[string]any{
+		"context": map[string]any{
+			"trigger": map[string]any{"output": map[string]any{"service": "payments", "missing": ""}},
+		},
+		"inputs": map[string]any{},
+	}
+	opts := RenderOptions{LookupCatalog: lookup}
+
+	// 3-arg, 2-arg+suffix, 2-arg entry, and native type preservation.
+	result, err := RenderTemplateWithRedactions(map[string]any{
+		"approver3": `{{catalog("service", context.trigger.output.service, "owner_team.approver")}}`,
+		"approver2": `{{catalog("service", context.trigger.output.service).owner_team.approver}}`,
+		"entry":     `{{catalog("service", context.trigger.output.service)}}`,
+		"priority":  `{{coalesce(catalog("service", context.trigger.output.service, "priority"), 5)}}`,
+		"auto":      `{{coalesce(catalog("service", context.trigger.output.service, "auto_approve"), true)}}`,
+		"message":   `Notify {{coalesce(catalog('service', context.trigger.output.service, 'owner_team.approver'), 'oncall-lead')}}`,
+		"fallback":  `{{coalesce(catalog("service", "unknown", "owner_team.approver"), "oncall-lead")}}`,
+		"emptyHit":  `{{coalesce(catalog("service", context.trigger.output.service, "empty"), "oncall-lead")}}`,
+		"nullHit":   `{{coalesce(catalog("service", context.trigger.output.service, "nullable"), "oncall-lead")}}`,
+		"missKey":   `{{coalesce(catalog("service", context.trigger.output.absent, "owner_team.approver"), "oncall-lead")}}`,
+	}, scope, opts)
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	if len(result.UnresolvedPaths) != 0 {
+		t.Fatalf("fallback-covered coalesce must not taint UnresolvedPaths: %v", result.UnresolvedPaths)
+	}
+	got := result.Rendered.(map[string]any)
+	if got["approver3"] != "alice@example.com" || got["approver2"] != "alice@example.com" {
+		t.Fatalf("approver mismatch: %#v", got)
+	}
+	if entry, ok := got["entry"].(map[string]any); !ok || entry["name"] != "Payments" {
+		t.Fatalf("2-arg whole reference must preserve entry map: %#v", got["entry"])
+	}
+	if got["priority"] != float64(0) || got["auto"] != false {
+		t.Fatalf("coalesce must preserve 0 and false hits: priority=%#v auto=%#v", got["priority"], got["auto"])
+	}
+	if got["message"] != "Notify alice@example.com" || got["fallback"] != "oncall-lead" ||
+		got["emptyHit"] != "oncall-lead" || got["nullHit"] != "oncall-lead" || got["missKey"] != "oncall-lead" {
+		t.Fatalf("coalesce fallback mismatch: %#v", got)
+	}
+
+	// Standalone missing catalog and all-missing coalesce record unresolved paths (with env anonymized).
+	missing, err := RenderTemplateWithRedactions(map[string]any{
+		"standalone": `{{catalog("service", "unknown", "owner_team.approver")}}`,
+		"allMissing": `{{coalesce(catalog("service", "unknown", "owner"), env.SECRET_FALLBACK)}}`,
+	}, scope, opts)
+	if err != nil {
+		t.Fatalf("missing catalog must not error in lenient render: %v", err)
+	}
+	if !reflect.DeepEqual(missing.Rendered, map[string]any{"standalone": "", "allMissing": ""}) {
+		t.Fatalf("missing catalog must render empty strings: %#v", missing.Rendered)
+	}
+	wantUnresolved := []string{
+		`catalog("service", "unknown", "owner_team.approver")`,
+		`coalesce(catalog("service", "unknown", "owner"), env.*)`,
+	}
+	if !reflect.DeepEqual(missing.UnresolvedPaths, wantUnresolved) {
+		t.Fatalf("unresolved paths = %v, want %v", missing.UnresolvedPaths, wantUnresolved)
+	}
+
+	// Coalesce short-circuits on first hit.
+	calls = nil
+	shortCircuit, err := RenderTemplateWithRedactions(
+		`{{coalesce(catalog("service", "payments", "owner_team.approver"), catalog("service", "broken", "owner"))}}`,
+		scope, opts,
+	)
+	if err != nil || shortCircuit.Rendered != "alice@example.com" || len(calls) != 1 {
+		t.Fatalf("short-circuit failed: rendered=%v err=%v calls=%v", shortCircuit.Rendered, err, calls)
+	}
+
+	// LookupCatalog error propagates fail-closed even inside coalesce and interpolation.
+	for _, tmpl := range []string{
+		`{{catalog("service", "broken", "tier")}}`,
+		`{{coalesce(catalog("service", "broken", "tier"), "fallback")}}`,
+		`prefix {{coalesce(catalog("service", "broken", "tier"), "fallback")}}`,
+	} {
+		if _, err := RenderTemplateWithRedactions(tmpl, scope, opts); err == nil {
+			t.Fatalf("%s: expected catalog error to fail closed", tmpl)
+		}
+	}
+
+	// Deferred roots inside catalog/coalesce stay verbatim until the executor's second pass.
+	calls = nil
+	deferred, err := RenderTemplateWithRedactions(
+		`{{coalesce(catalog("service", item.service, "owner_team.approver"), "oncall-lead")}}`,
+		scope,
+		RenderOptions{LookupCatalog: lookup, DeferredRoots: []string{"item", "index"}},
+	)
+	if err != nil {
+		t.Fatalf("deferred render failed: %v", err)
+	}
+	wantDeferred := `{{coalesce(catalog("service", item.service, "owner_team.approver"), "oncall-lead")}}`
+	if deferred.Rendered != wantDeferred || len(deferred.UnresolvedPaths) != 0 || len(calls) != 0 {
+		t.Fatalf("deferred call should stay verbatim untouched: rendered=%q unresolved=%v calls=%v",
+			deferred.Rendered, deferred.UnresolvedPaths, calls)
+	}
+
+	// Nil LookupCatalog behaves as not-found without panicking.
+	nilRes, err := RenderTemplateWithRedactions(
+		`{{coalesce(catalog("service", "payments", "tier"), "default-tier")}}`,
+		scope, RenderOptions{},
+	)
+	if err != nil || nilRes.Rendered != "default-tier" || len(nilRes.UnresolvedPaths) != 0 {
+		t.Fatalf("nil LookupCatalog fallback failed: %+v err=%v", nilRes, err)
+	}
+}

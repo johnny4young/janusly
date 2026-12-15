@@ -281,3 +281,158 @@ func TestDomainValidatorAdapter(t *testing.T) {
 		t.Fatalf("adapter must relay the contract message, got %q", message)
 	}
 }
+
+func TestCatalogAndCoalesceExpressions(t *testing.T) {
+	var calls []string
+	lookup := func(typeSlug, key, path string) (any, bool, error) {
+		calls = append(calls, typeSlug+":"+key+":"+path)
+		if typeSlug == "service" && key == "payments" {
+			switch path {
+			case "":
+				return map[string]any{"type": "service", "externalKey": "payments", "name": "Payments"}, true, nil
+			case "tier":
+				return "tier-1", true, nil
+			case "owner_team.approver":
+				return "alice@example.com", true, nil
+			case "priority":
+				return float64(0), true, nil
+			case "auto_approve":
+				return false, true, nil
+			case "empty_note":
+				return "", true, nil
+			case "tags":
+				return []any{"billing", "critical"}, true, nil
+			}
+		}
+		if typeSlug == "service" && key == "broken" {
+			return nil, false, errSyntheticCatalogFailure
+		}
+		return nil, false, nil
+	}
+
+	scope := Scope{
+		Context: map[string]any{
+			"trigger": map[string]any{"output": map[string]any{"service": "payments", "missing": nil}},
+			"path":    map[string]any{"field": "owner_team.approver"},
+		},
+		Inputs:        map[string]any{"fallbackService": "payments"},
+		LookupCatalog: lookup,
+	}
+
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{`catalog("service", context.trigger.output.service, "owner_team.approver") === "alice@example.com"`, true},
+		{`catalog('service', context.trigger.output.service, 'tier') === 'tier-1'`, true},
+		{`catalog("service", context.trigger.output.service, context.path.field) === "alice@example.com"`, true},
+		{`catalog("service", context.trigger.output.service).owner_team.approver === "alice@example.com"`, true},
+		{`catalog("service", context.trigger.output.service).tier === "tier-1"`, true},
+		{`catalog("service", context.trigger.output.service)`, true},
+		{`catalog("service", "unknown", "tier") === null`, true},
+		{`catalog("service", "unknown", "tier") == null`, true},
+		{`catalog("service", "unknown", "tier") === "tier-1"`, false},
+		{`!catalog("service", "unknown", "tier")`, true},
+		{`catalog("service", context.trigger.output.service, "tags") contains "critical"`, true},
+		{`"billing" in catalog("service", context.trigger.output.service).tags`, true},
+		{`coalesce(catalog("service", "unknown", "owner_team.approver"), "oncall-lead") === "oncall-lead"`, true},
+		{`coalesce(catalog("service", context.trigger.output.service, "empty_note"), "oncall-lead") === "oncall-lead"`, true},
+		{`coalesce(catalog("service", context.trigger.output.service, "priority"), 5) === 0`, true},
+		{`coalesce(catalog("service", context.trigger.output.service, "auto_approve"), true) === false`, true},
+		{`coalesce(context.missing.path, catalog("service", inputs.fallbackService, "tier"), "tier-3") === "tier-1"`, true},
+		{`catalog("service", coalesce(context.trigger.output.missing, "payments"), "tier") === "tier-1"`, true},
+	}
+	for _, tc := range cases {
+		if got := evalOK(t, tc.expr, scope); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.expr, got, tc.want)
+		}
+	}
+
+	// Short-circuit: coalesce stops after first hit without calling later lookups.
+	calls = nil
+	if !evalOK(t, `coalesce(catalog("service", "payments", "tier"), catalog("service", "broken", "tier")) === "tier-1"`, scope) {
+		t.Fatal("coalesce must return first hit without touching later failing lookup")
+	}
+	if len(calls) != 1 || calls[0] != "service:payments:tier" {
+		t.Fatalf("coalesce did not short-circuit: calls=%v", calls)
+	}
+
+	// Nil LookupCatalog behaves as not-found without panicking.
+	nilScope := Scope{Context: scope.Context, Inputs: scope.Inputs}
+	if !evalOK(t, `catalog("service", "payments", "tier") === null`, nilScope) {
+		t.Fatal("nil LookupCatalog must resolve as null")
+	}
+	if !evalOK(t, `coalesce(catalog("service", "payments", "tier"), "fallback") === "fallback"`, nilScope) {
+		t.Fatal("coalesce must fall back when LookupCatalog is nil")
+	}
+
+	// Fail closed on LookupCatalog error, even under negation or coalesce.
+	for _, expr := range []string{
+		`catalog("service", "broken", "tier") === "tier-1"`,
+		`!(catalog("service", "broken", "tier") === "tier-1")`,
+		`coalesce(catalog("service", "broken", "tier"), "fallback") === "fallback"`,
+	} {
+		if _, err := EvaluateExpression(expr, scope); err == nil {
+			t.Fatalf("%s: expected lookup error to fail closed", expr)
+		}
+	}
+}
+
+var errSyntheticCatalogFailure = &syntheticCatalogErr{}
+
+type syntheticCatalogErr struct{}
+
+func (*syntheticCatalogErr) Error() string { return "catalog backend unavailable" }
+
+func TestValidateCatalogAndCoalesceExpressions(t *testing.T) {
+	valid := []string{
+		`catalog("service", context.trigger.output.service)`,
+		`catalog("service", context.trigger.output.service).tier === "tier-1"`,
+		`catalog("service", context.trigger.output.service).owner_team.approver === "alice"`,
+		`catalog('service', context.trigger.output.service, 'owner_team.approver') startsWith 'alice'`,
+		`catalog("service", context.trigger.output.service, context.input.field) in ["a", "b"]`,
+		`coalesce(catalog("service", context.trigger.output.service, "owner"), "oncall") === "oncall"`,
+		`coalesce(context.a.output.v)`,
+		`catalog("service", coalesce(context.a.output.svc, "default")).tier === "tier-1"`,
+	}
+	for _, expr := range valid {
+		if res := ValidateExpression(expr); !res.Valid {
+			t.Fatalf("%s must validate: %+v", expr, res)
+		}
+	}
+
+	invalid := []string{
+		`catalog()`,
+		`catalog("service")`,
+		`catalog("service", "payments", "a", "b")`,
+		`catalog("service", "payments", "owner").approver`,
+		`catalog("service", "payments").`,
+		`catalog("service", "payments")..tier`,
+		`catalog("service", "payments").tier()`,
+		`catalog("service", "payments").__proto__`,
+		`catalog("service", "payments").constructor`,
+		`catalog("service", "payments").prototype`,
+		`catalog("service", "payments")[0]`,
+		`catalog("service", process.exit())`,
+		`catalog(123, "payments")`,
+		`catalog("service", true)`,
+		`catalog("service", "payments", 123)`,
+		`catalog("", "payments")`,
+		`catalog("service", "")`,
+		`catalog("service", "payments"`,
+		`catalog("a" + "b", "payments")`,
+		`coalesce()`,
+		`coalesce("a", )`,
+		`coalesce(, "a")`,
+		`coalesce("ok", process.exit())`,
+		`coalesce("ok").tier`,
+		`catalog("service", "payments").tier in "not-an-array"`,
+		`coalesce(context.a, "ok") > true`,
+		strings.Repeat("coalesce(", 20) + `"x"` + strings.Repeat(")", 20),
+	}
+	for _, expr := range invalid {
+		if res := ValidateExpression(expr); res.Valid {
+			t.Fatalf("%s must be rejected", expr)
+		}
+	}
+}

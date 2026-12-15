@@ -16,16 +16,18 @@ var persistenceOnlyRef = regexp.MustCompile(`(?i)\{\{\s*(?:secret|env)\.[^}]+\s*
 // projectOutputs renders every declared output template against
 // {context, inputs}. Single-reference templates preserve native types;
 // interpolated strings coerce, matching the template contract.
-func projectOutputs(spec map[string]string, runContext map[string]any, runInput map[string]any) map[string]any {
+func projectOutputs(spec map[string]string, runContext map[string]any, runInput map[string]any, lookupCatalog grammar.CatalogLookupFunc) map[string]any {
 	projected := make(map[string]any, len(spec))
 	scope := map[string]any{"context": runContext, "inputs": runInput}
+	opts := grammar.RenderOptions{LookupCatalog: lookupCatalog}
 	for key, template := range spec {
 		masked := persistenceOnlyRef.ReplaceAllString(template, "[redacted]")
-		rendered, err := grammar.RenderTemplate(masked, scope)
+		rendered, err := grammar.RenderTemplateWithRedactions(masked, scope, opts)
 		if err != nil {
-			rendered = ""
+			projected[key] = ""
+			continue
 		}
-		projected[key] = rendered
+		projected[key] = rendered.Rendered
 	}
 	return projected
 }

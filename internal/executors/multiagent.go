@@ -226,7 +226,7 @@ func resolveCrewAgentConfig(in Input, raw any, index int, sharedContext map[stri
 	rendered, err := grammar.RenderTemplateWithRedactions(goal, map[string]any{
 		"context":        sharedContext,
 		"previousAgents": results,
-	}, grammar.RenderOptions{})
+	}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
 	if err != nil {
 		return nil, err
 	}

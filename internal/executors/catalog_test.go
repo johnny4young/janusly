@@ -86,3 +86,75 @@ func TestCatalogLookupToolExecutor(t *testing.T) {
 		t.Fatalf("unexpected error envelope: %+v", result)
 	}
 }
+
+func TestInlineCatalogInConditionAndLoopExecutors(t *testing.T) {
+	lookup := func(typeSlug, key, path string) (any, bool, error) {
+		if typeSlug == "service" && key == "payments" {
+			switch path {
+			case "tier":
+				return "tier-1", true, nil
+			case "owner_team.approver":
+				return "alice@example.com", true, nil
+			}
+		}
+		if typeSlug == "service" && key == "broken" {
+			return nil, false, errors.New("catalog lookup failed")
+		}
+		return nil, false, nil
+	}
+
+	condExec := Registry()["condition"]
+	out, err := condExec(context.Background(), Input{
+		Config: map[string]any{
+			"expression": `catalog("service", context.trigger.output.service).tier === "tier-1"`,
+		},
+		Context: map[string]any{
+			"trigger": map[string]any{"output": map[string]any{"service": "payments"}},
+		},
+		LookupCatalog: lookup,
+	})
+	if err != nil {
+		t.Fatalf("condition with inline catalog failed: %v", err)
+	}
+	if out.(map[string]any)["result"] != true {
+		t.Fatalf("expected true condition result, got %#v", out)
+	}
+
+	// Condition fails closed when LookupCatalog errors.
+	if _, err := condExec(context.Background(), Input{
+		Config: map[string]any{
+			"expression": `catalog("service", context.trigger.output.service).tier === "tier-1"`,
+		},
+		Context: map[string]any{
+			"trigger": map[string]any{"output": map[string]any{"service": "broken"}},
+		},
+		LookupCatalog: lookup,
+	}); err == nil {
+		t.Fatal("condition executor must fail closed when catalog lookup errors")
+	}
+
+	// Loop executor resolves deferred per-item catalog/coalesce templates.
+	loopExec := Registry()["loop"]
+	loopOut, err := loopExec(context.Background(), Input{
+		Config: map[string]any{
+			"items": []any{
+				map[string]any{"service": "payments"},
+				map[string]any{"service": "unknown"},
+			},
+			"mapping": map[string]any{
+				"approver": `{{coalesce(catalog("service", item.service, "owner_team.approver"), "fallback-lead")}}`,
+			},
+		},
+		Context:       map[string]any{},
+		LookupCatalog: lookup,
+	})
+	if err != nil {
+		t.Fatalf("loop with inline catalog failed: %v", err)
+	}
+	items := loopOut.(map[string]any)["items"].([]any)
+	if len(items) != 2 ||
+		items[0].(map[string]any)["approver"] != "alice@example.com" ||
+		items[1].(map[string]any)["approver"] != "fallback-lead" {
+		t.Fatalf("unexpected loop catalog results: %#v", items)
+	}
+}

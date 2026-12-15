@@ -68,11 +68,15 @@ func NewLoopExecutor(registry *tools.Registry, httpExecutors ...Func) Func {
 		if mode != "" && mode != "map" && mode != "for_each" {
 			return nil, fmt.Errorf("loop mode %q is not executable by this backend yet", mode)
 		}
-		rawItems, err := grammar.MapInput(in.Config["items"], map[string]any{
-			"context": in.Context, "inputs": in.Config,
-		})
-		if err != nil {
-			return nil, err
+		var rawItems any = map[string]any{}
+		if in.Config["items"] != nil {
+			renderedItems, err := grammar.RenderTemplateWithRedactions(in.Config["items"], map[string]any{
+				"context": in.Context, "inputs": in.Config,
+			}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
+			if err != nil {
+				return nil, err
+			}
+			rawItems = renderedItems.Rendered
 		}
 		items := normalizeItems(rawItems)
 		if len(items) > loopMaxItems {
@@ -101,7 +105,7 @@ func executeMapLoop(in Input, items []any) (any, error) {
 		rendered, err := grammar.RenderTemplateWithRedactions(mapping, map[string]any{
 			"context": in.Context, "inputs": in.Config,
 			"item": item, "index": float64(index),
-		}, grammar.RenderOptions{})
+		}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +246,7 @@ func renderForEachInputs(in Input, items []any) ([]map[string]any, error) {
 		rendered, err := grammar.RenderTemplateWithRedactions(inputTemplate, map[string]any{
 			"context": in.Context, "inputs": in.Config,
 			"item": item, "index": float64(index),
-		}, grammar.RenderOptions{})
+		}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
 		if err != nil {
 			return nil, err
 		}

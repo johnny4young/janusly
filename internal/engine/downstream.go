@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -60,6 +61,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 	}
 	statuses := map[string]string{}
 	var runContext map[string]any
+	var lookupCatalog grammar.CatalogLookupFunc
 	if needFull {
 		rows, err := q.ListRunNodesByRun(ctx, runID)
 		if err != nil {
@@ -69,6 +71,13 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 		for nodeID, entry := range runContext {
 			statuses[nodeID] = entry.(map[string]any)["status"].(string)
 		}
+		if _, taken := runContext["input"]; !taken {
+			if runInput == nil {
+				runInput = map[string]any{}
+			}
+			runContext["input"] = runInput
+		}
+		lookupCatalog = e.newCatalogLookupFunc(ctx, header.OrgID)
 	} else {
 		statuses, err = e.nodeStatuses(ctx, q, runID)
 		if err != nil {
@@ -87,7 +96,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 			if !doomed && !depsSatisfied(wf, node.ID, statuses) {
 				continue
 			}
-			if doomed || !edgeAllowsRun(wf, node.ID, runContext) {
+			if doomed || !edgeAllowsRun(wf, node.ID, runContext, lookupCatalog) {
 				skippedAt := e.eventNow()
 				stateJSON, payload, reason := skippedEdgeState, skippedEdgePayload, "Condition not met"
 				if doomed {
@@ -165,7 +174,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 	if total > 0 && !anyOpen {
 		var outputJSON json.RawMessage
 		if len(wf.Outputs) > 0 {
-			outputJSON, _ = json.Marshal(projectOutputs(wf.Outputs, runContext, runInput))
+			outputJSON, _ = json.Marshal(projectOutputs(wf.Outputs, runContext, runInput, lookupCatalog))
 		}
 		payload := map[string]any{"nodes": total}
 		if handledFailures > 0 {
@@ -197,7 +206,7 @@ func (e *Engine) appendStatusChecked(events *runEventBuffer, runID string, cause
 // the authoring validator rejects out-of-grammar conditions at save, so a
 // runtime error can only mean data-driven drift, and a deterministic skip
 // beats a stuck run.
-func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any) bool {
+func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any, lookupCatalog grammar.CatalogLookupFunc) bool {
 	incoming := 0
 	for _, edge := range wf.Edges {
 		if edge.To != nodeID {
@@ -208,9 +217,13 @@ func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any
 			return true
 		}
 		result, err := grammar.EvaluateExpression(edge.Condition, grammar.Scope{
-			Context: runContext, Inputs: map[string]any{},
+			Context: runContext, Inputs: map[string]any{}, LookupCatalog: lookupCatalog,
 		})
-		if err == nil && result {
+		if err != nil {
+			slog.Warn("edge condition evaluation failed", "nodeId", nodeID, "error", err)
+			continue
+		}
+		if result {
 			return true
 		}
 	}

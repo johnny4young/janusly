@@ -35,7 +35,10 @@ import (
 	"github.com/johnny4young/janusly/internal/writegate"
 )
 
-const executorEventTimeout = 5 * time.Second
+const (
+	executorEventTimeout       = 5 * time.Second
+	inlineCatalogLookupTimeout = 5 * time.Second
+)
 
 // Dispatcher resolves and executes one claimed node at a time.
 type Dispatcher struct {
@@ -174,6 +177,9 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	if renderOpts.LookupSecret == nil {
 		secrets = d.engine.newTemplateSecretLookup(ctx, claim.OrgID)
 		renderOpts.LookupSecret = secrets.find
+	}
+	if renderOpts.LookupCatalog == nil {
+		renderOpts.LookupCatalog = d.engine.newCatalogLookupFunc(ctx, claim.OrgID)
 	}
 	if node.Type == "loop" {
 		// The loop's item/index scopes bind per iteration inside the
@@ -378,7 +384,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: redactedValues,
-		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, Mcp: mcpDeps, Integrations: integrationDeps,
+		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, Mcp: mcpDeps, Integrations: integrationDeps,
 		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,
@@ -606,6 +612,38 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 			}
 			return out
 		},
+	}
+}
+
+func (e *Engine) newCatalogLookupFunc(ctx context.Context, orgID string) grammar.CatalogLookupFunc {
+	if e == nil || e.pool == nil || orgID == "" {
+		return nil
+	}
+	return newCatalogLookupFuncWithReader(ctx, orgcatalog.NewStoreReader(store.New(e.pool)), orgID)
+}
+
+// newCatalogLookupFuncWithReader adapts an org-scoped catalog Reader into
+// grammar.CatalogLookupFunc with a bounded per-lookup timeout and scrubbed
+// driver errors.
+func newCatalogLookupFuncWithReader(ctx context.Context, reader orgcatalog.Reader, orgID string) grammar.CatalogLookupFunc {
+	if reader == nil || orgID == "" {
+		return nil
+	}
+	return func(typeSlug, key, path string) (any, bool, error) {
+		lookupCtx, cancel := context.WithTimeout(ctx, inlineCatalogLookupTimeout)
+		defer cancel()
+		res, err := orgcatalog.Lookup(lookupCtx, reader, orgID, typeSlug, key, path)
+		if err != nil {
+			if errors.Is(err, orgcatalog.ErrInvalidInput) || errors.Is(err, orgcatalog.ErrHopLimitExceeded) {
+				return nil, false, err
+			}
+			slog.Warn("inline catalog lookup failed", "orgId", orgID, "error", err)
+			return nil, false, errors.New("catalog lookup failed")
+		}
+		if !res.Found {
+			return nil, false, nil
+		}
+		return res.EngineValue(), true, nil
 	}
 }
 
