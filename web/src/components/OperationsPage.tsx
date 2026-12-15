@@ -7,7 +7,7 @@
  */
 
 import { lazy, Suspense } from 'react'
-import { canUseGate, hasPermission, type RoleRank, type SettingsAccess } from '../settings-sections'
+import { canRecoverFailures, canUseGate, hasPermission, type RoleRank, type SettingsAccess } from '../settings-sections'
 import { canOpenTab } from '../tab-permissions'
 import type { ActiveTab, AiHealth } from '../types'
 import { AiRuntimeStatusCard } from './AiRuntimeStatusCard'
@@ -58,10 +58,8 @@ export function OperationsPage({
     queueCheckedAt,
     workerFleet,
   } = useSettingsSignals()
-  if (!permissions) {
-    return <p className="helper-text" role="status" data-testid="settings-access-loading">{t('common.working')}</p>
-  }
-  const access: SettingsAccess = { roleBase, permissions }
+  // Unknown permissions open no section, so nothing below renders until the session loads.
+  const access: SettingsAccess = { roleBase, permissions: permissions ?? [] }
   return (
     <div>
       <h2 className="we-sr-only">{t('operations.title')}</h2>
@@ -119,7 +117,10 @@ function ReliabilitySection({ access }: { access: SettingsAccess }) {
         <UpstreamHealthPanel canWrite={canUseGate(access, 'admin', 'upstream.write')} />
       )}
       {hasPermission(permissions, 'dlq.read') && (
-        <FailureClustersCard canStartRuns={canUseGate(access, 'editor', 'runs.start')} />
+        <FailureClustersCard
+          canRecover={canRecoverFailures(access)}
+          canStartRuns={canUseGate(access, 'editor', 'runs.start')}
+        />
       )}
     </>
   )

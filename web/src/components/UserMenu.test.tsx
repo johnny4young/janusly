@@ -124,6 +124,33 @@ describe('<UserMenu /> trigger and operator status', () => {
   })
 })
 
+describe('<UserMenu /> admin shortcuts', () => {
+  function signInWith(roleBase: 'editor' | 'admin') {
+    const context = useWorkflowStore.getState().identityContext!
+    useWorkflowStore.setState({
+      identityContext: {
+        ...context,
+        organizations: [{ ...context.organizations[0], roleBase, permissions: ['credentials.write', 'org.config.write'] }],
+      },
+    })
+  }
+
+  it('offers key rotation and budget only at the admin rank their routes require', () => {
+    signInWith('editor')
+    const { unmount } = render(<UserMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
+    expect(screen.queryByRole('button', { name: 'Rotate key' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Set budget' })).toBeNull()
+    unmount()
+
+    signInWith('admin')
+    render(<UserMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
+    expect(screen.getByRole('button', { name: 'Rotate key' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Set budget' })).toBeInTheDocument()
+  })
+})
+
 describe('<UserMenu /> workspace switch', () => {
   it('drops pinned and mocked test data from the previous workspace', async () => {
     const context = useWorkflowStore.getState().identityContext!

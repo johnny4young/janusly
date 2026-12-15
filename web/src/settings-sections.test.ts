@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { canUseGate, hasPermission } from './settings-sections'
+import { canRecoverFailures, canUseGate, hasPermission, listOpenSettingsSections } from './settings-sections'
+import { ADMIN_ACCESS } from './test/admin-access'
 
 describe('settings permission checks', () => {
   it('grants nothing while the permission list is unknown', () => {
@@ -21,5 +22,22 @@ describe('settings permission checks', () => {
     expect(canUseGate({ roleBase: null, permissions: ['org.config.write'] }, 'viewer', 'org.config.write')).toBe(false)
     expect(canUseGate(null, 'viewer', 'org.config.write')).toBe(false)
     expect(canUseGate(undefined, 'viewer', 'org.config.write')).toBe(false)
+  })
+
+  it('opens a section only when one of its panels passes its server gate', () => {
+    expect(listOpenSettingsSections(undefined)).toEqual([])
+    expect(listOpenSettingsSections({ roleBase: 'editor', permissions: ['org.config.write', 'org.permissions.write', 'credentials.write'] }))
+      .toEqual([])
+    expect(listOpenSettingsSections({ roleBase: 'admin', permissions: ['org.config.write'] }))
+      .toEqual(['organization', 'access', 'agents', 'ai'])
+    expect(listOpenSettingsSections({ roleBase: 'viewer', permissions: ['recovery.read'] })).not.toContain('usage')
+    expect(listOpenSettingsSections({ roleBase: 'viewer', permissions: ['dlq.read'] })).toEqual(['reliability', 'usage'])
+  })
+
+  it('offers failure recovery only to an editor-rank role holding every recovery grant', () => {
+    expect(canRecoverFailures(ADMIN_ACCESS)).toBe(true)
+    expect(canRecoverFailures({ ...ADMIN_ACCESS, roleBase: 'editor' })).toBe(true)
+    expect(canRecoverFailures({ ...ADMIN_ACCESS, roleBase: 'viewer' })).toBe(false)
+    expect(canRecoverFailures(undefined)).toBe(false)
   })
 })

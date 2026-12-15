@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { useT } from '../i18n'
-import { listOpenSettingsSections } from '../settings-sections'
+import { listOpenSettingsSections, type SettingsAccess } from '../settings-sections'
 import { requestOperationsSection, type OpsSection } from './operations-section-bus'
 import './SettingsSectionBar.css'
 
@@ -11,17 +11,17 @@ export type SectionDots = Partial<Record<OpsSection, string>>
 /** The one Settings navigation: every section the viewer may open, the current one filled. */
 export function SettingsSectionBar({
   active,
-  permissions,
+  access,
   dots = {},
 }: {
   /** Null when the page on screen belongs to no section the viewer may open. */
   active: OpsSection | null
-  permissions?: readonly string[]
+  access?: SettingsAccess
   dots?: SectionDots
 }) {
   const { t } = useT()
   const ref = useRef<HTMLElement>(null)
-  const sections = listOpenSettingsSections(permissions)
+  const sections = listOpenSettingsSections(access)
 
   // A narrow pane scrolls the bar: keep the open section in view and fade the end while more follows.
   useEffect(() => {

@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
+import { ADMIN_ACCESS } from '../test/admin-access'
 import { preloadPanel } from './panel-loaders'
 import { RightPanel, type RightPanelProps } from './RightPanel'
 
@@ -33,6 +34,7 @@ vi.mock('./RunsPanel', () => ({
 function props(overrides: Partial<RightPanelProps> = {}): RightPanelProps {
   return {
     tab: 'credentials',
+    ...ADMIN_ACCESS,
     authoring: {
       aiHealth: null,
       runNodes: [],
@@ -190,6 +192,17 @@ describe('<RightPanel /> recovery task space', () => {
     expect(await screen.findByTestId('experiment-create-dataset')).toBeInTheDocument()
   })
 
+  it('gates router writes on the rank their route requires, and denies while permissions are unknown', async () => {
+    const { unmount } = render(<RightPanel {...props({ tab: 'experiments', roleBase: 'editor', permissions: ['evals.read', 'evals.write'] })} />)
+    expect(await screen.findByTestId('experiment-run-blocker')).toBeInTheDocument()
+    expect(screen.queryByTestId('experiment-create-dataset')).not.toBeInTheDocument()
+    unmount()
+
+    render(<RightPanel {...props({ tab: 'experiments', permissions: undefined })} />)
+    expect(await screen.findByTestId('experiment-run-blocker')).toBeInTheDocument()
+    expect(screen.queryByTestId('experiment-create-dataset')).not.toBeInTheDocument()
+  })
+
   it('leaves section navigation to the top bar on the Build layout', async () => {
     render(<RightPanel {...props({ tab: 'inspector', permissions: ['workflows.read'] })} />)
 
@@ -225,9 +238,9 @@ describe('<RightPanel /> recovery task space', () => {
   })
 
   it.each([
-    ['credentials', ['credentials.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'usage', 'infrastructure']],
-    ['marketplace', ['workflows.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'usage', 'infrastructure']],
-    ['members', ['members.read', 'recovery.read'], 'access', ['organization', 'access', 'ai', 'usage', 'infrastructure']],
+    ['credentials', ['credentials.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'infrastructure']],
+    ['marketplace', ['workflows.read', 'recovery.read'], 'integrations', ['organization', 'integrations', 'ai', 'infrastructure']],
+    ['members', ['members.read', 'recovery.read'], 'access', ['organization', 'access', 'ai', 'infrastructure']],
   ] as const)('shows %s under the Settings section bar, its section filled, with only the sections the viewer may open', async (tab, permissions, active, sections) => {
     render(<RightPanel {...props({ tab, permissions: [...permissions] })} />)
 

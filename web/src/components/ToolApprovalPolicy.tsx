@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../i18n'
-import { sessionCan } from '../identity-context'
+import { currentSessionOrganization } from '../identity-context'
 import { readToolApprovalList, setToolApprovalRequired } from '../lib/tool-approval-policy'
+import { canUseGate } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import { SwitchField } from './ui/SwitchField'
 
 /** The workspace rule that makes every call of a tool wait for a person. */
 export function ToolApprovalPolicy({ tool }: { tool: string }) {
   const { t } = useT()
-  const canEdit = useWorkflowStore(state => sessionCan(state.identityContext, 'org.config.write'))
+  const canEdit = useWorkflowStore(state =>
+    canUseGate(currentSessionOrganization(state.identityContext), 'admin', 'org.config.write'))
   const addToast = useWorkflowStore(state => state.addToast)
   const [listed, setListed] = useState<string[] | null>(null)
   const [saving, setSaving] = useState(false)

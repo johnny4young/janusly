@@ -60,7 +60,7 @@ const PublishRequestsPanel = lazy(() => panelLoaders.publishRequests().then((m) 
 const AiStudioPanel = lazy(() => panelLoaders['ai-studio']().then((m) => ({ default: m.AiStudioPanel })))
 const AuthoringPanel = lazy(() => panelLoaders.inspector().then((m) => ({ default: m.AuthoringPanel })))
 import { api, contractApi } from '../api'
-import type { RoleRank } from '../settings-sections'
+import { canRecoverFailures, canUseGate, type RoleRank } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import { canOpenTab } from '../tab-permissions'
 import { workspaceDestinationForTab, workspaceSectionForTab } from '../workspace-locations'
@@ -167,7 +167,7 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   const { t } = useT()
   const destination = workspaceDestinationForTab(props.tab)
   // The Settings tab and, for a viewer who can open it, the pages its sections link to.
-  const canOpenSettings = !props.permissions || canOpenTab('operations', props.permissions)
+  const canOpenSettings = props.permissions !== undefined && canOpenTab('operations', props.permissions)
   const inSettings = props.tab === 'operations' || (canOpenSettings && workspaceSectionForTab(props.tab)?.settingsSection !== undefined)
   // The page renders only once the lazy destination resolves; fetch both chunks together.
   if (inSettings) preloadPanel(props.tab)
@@ -213,7 +213,9 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
 function RightPanelRouter(props: RightPanelProps) {
   const { t } = useT()
   const { authoring, catalog, execution, navigation } = props
-  const can = (permission: string) => props.permissions === undefined || props.permissions.includes(permission)
+  const access = props.permissions && { roleBase: props.roleBase ?? null, permissions: props.permissions }
+  // Each check mirrors the server route gate behind the control: base role rank and permission.
+  const can = (role: RoleRank, permission: string) => canUseGate(access, role, permission)
   const loadRunUsage = useCallback((runId: string, signal: AbortSignal) =>
     contractApi('GET /run/usage', `/run/usage?runId=${encodeURIComponent(runId)}`, undefined, { signal, guard: isGetRunUsageResponse }), [])
   const replayDecision = useCallback((eventId: string, nodeId: string, signal: AbortSignal) => {
@@ -238,14 +240,14 @@ function RightPanelRouter(props: RightPanelProps) {
     onCancelActiveRun: execution.onCancelActiveRun,
     onReplayDeadLetter: execution.onReplayDeadLetter,
     onResolveDeadLetter: execution.onResolveDeadLetter,
-    canStartRuns: can('runs.start'),
-    canReadRuns: can('runs.read'),
-    canCancelRuns: can('runs.cancel'),
-    canReplayDeadLetters: can('dlq.replay'),
-    canResolveDeadLetters: can('recovery.write'),
-    canUseRecovery: can('ai.write') && can('recovery.write') && can('workflows.write') && can('dlq.replay') && can('runs.start'),
-    canReadAutoHealing: can('autohealing.read'),
-    canDecideAutoHealing: can('autohealing.decide'),
+    canStartRuns: can('editor', 'runs.start'),
+    canReadRuns: can('viewer', 'runs.read'),
+    canCancelRuns: can('editor', 'runs.cancel'),
+    canReplayDeadLetters: can('editor', 'dlq.replay'),
+    canResolveDeadLetters: can('editor', 'recovery.write'),
+    canUseRecovery: canRecoverFailures(access),
+    canReadAutoHealing: can('viewer', 'autohealing.read'),
+    canDecideAutoHealing: can('editor', 'autohealing.decide'),
   }
   if (props.tab === 'ai-studio') return (
     <AiStudioPanel
@@ -272,7 +274,7 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'multiAgent') return (
     <PanelChrome title={t('rightPanel.multiAgent.title')} description={t('rightPanel.multiAgent.description')}>
       <AgentActivityPanel events={execution.events} eventsHasMore={execution.eventsHasMore} onLoadOlderEvents={execution.onLoadOlderEvents}
-        canReadSessions={can('runs.read')} onOpenRun={onOpenRun} onOpenWorkflowDraft={catalog.onUseTemplate} />
+        canReadSessions={can('viewer', 'runs.read')} onOpenRun={onOpenRun} onOpenWorkflowDraft={catalog.onUseTemplate} />
     </PanelChrome>
   )
   if (props.tab === 'reports') return (
@@ -287,7 +289,7 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'publishRequests') return (
     <PanelChrome title={t('workspace.section.publishRequests.label')} description={t('workspace.section.publishRequests.helper')}>
       <PublishRequestsPanel
-        canReadMembers={can('members.read')}
+        canReadMembers={can('viewer', 'members.read')}
         onOpenWorkflow={catalog.onOpenWorkflow}
         onOpenWorkflowVersion={catalog.onOpenWorkflowVersion}
         onOpenRun={execution.onOpenRun}
@@ -299,7 +301,7 @@ function RightPanelRouter(props: RightPanelProps) {
       <WorkflowsDashboard
         onOpen={catalog.onOpenWorkflow}
         onCreate={catalog.onCreateWorkflow}
-        canWrite={can('workflows.write')}
+        canWrite={can('editor', 'workflows.write')}
       />
     </PanelChrome>
   )
@@ -314,9 +316,9 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'recoveryCase') return (
     <RecoveryCasePanel
       caseId={navigation.activeRecoveryCaseId}
-      canResolve={can('recovery.write')}
-      canInspectWorkflow={can('workflows.read')}
-      canAuthorWorkflow={can('workflows.read') && can('workflows.write') && can('ai.write')}
+      canResolve={can('editor', 'recovery.write')}
+      canInspectWorkflow={can('viewer', 'workflows.read')}
+      canAuthorWorkflow={can('viewer', 'workflows.read') && can('editor', 'workflows.write') && can('editor', 'ai.write')}
       onBack={() => navigation.onOpenTab('home')}
       onOpenRun={execution.onOpenRun}
       onOpenWorkflowVersion={catalog.onOpenWorkflowVersion}
@@ -326,7 +328,7 @@ function RightPanelRouter(props: RightPanelProps) {
   )
   if (props.tab === 'experiments') return (
     <PanelChrome title={t('rightPanel.experiments.title')} description={t('rightPanel.experiments.description')}>
-      <ExperimentsPanel canWrite={can('evals.write')} />
+      <ExperimentsPanel canWrite={can('admin', 'evals.write')} />
     </PanelChrome>
   )
   if (props.tab === 'members') return (
@@ -337,8 +339,8 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'inspector') return (
     <AuthoringPanel
       model={authoring}
-      canWrite={can('workflows.write')}
-      canUseAi={can('ai.write')}
+      canWrite={can('editor', 'workflows.write')}
+      canUseAi={can('viewer', 'ai.write')}
       onOpenAiAction={navigation.onOpenAiAction}
     />
   )
@@ -352,9 +354,9 @@ function RightPanelRouter(props: RightPanelProps) {
       onInstallPack={catalog.onInstallPack}
       onSampleRunPack={catalog.onSampleRunPack}
       onInjectPackFailure={catalog.onInjectPackFailure}
-      onCreateCredential={can('credentials.write') ? catalog.onCreateCredential : undefined}
-      canUse={can('workflows.write')}
-      canInstallPacks={can('packs.install')}
+      onCreateCredential={can('admin', 'credentials.write') ? catalog.onCreateCredential : undefined}
+      canUse={can('editor', 'workflows.write')}
+      canInstallPacks={can('editor', 'packs.install')}
     />
   )
   if (props.tab === 'packs') return (
@@ -365,12 +367,12 @@ function RightPanelRouter(props: RightPanelProps) {
       onInstall={catalog.onInstallPack}
       onSampleRun={catalog.onSampleRunPack}
       onInjectFailure={catalog.onInjectPackFailure}
-      onCreateCredential={can('credentials.write') ? catalog.onCreateCredential : undefined}
-      canInstall={can('packs.install')}
+      onCreateCredential={can('admin', 'credentials.write') ? catalog.onCreateCredential : undefined}
+      canInstall={can('editor', 'packs.install')}
     />
   )
   if (props.tab === 'marketplace') return (
-    <ToolsPanel tools={catalog.tools} onInstallPlugin={catalog.onInstallPlugin} canInstall={can('workflows.write')} />
+    <ToolsPanel tools={catalog.tools} onInstallPlugin={catalog.onInstallPlugin} canInstall={can('admin', 'workflows.write')} />
   )
   if (props.tab === 'credentials') return (
     <ConnectionsPanel
@@ -378,7 +380,7 @@ function RightPanelRouter(props: RightPanelProps) {
       workflows={catalog.workflows}
       onCreateCredential={catalog.onCreateCredential}
       onRevokeCredential={catalog.onRevokeCredential}
-      canWrite={can('credentials.write')}
+      canWrite={can('admin', 'credentials.write')}
     />
   )
   if (props.tab === 'recover') return (
@@ -399,7 +401,7 @@ function RightPanelRouter(props: RightPanelProps) {
       onSelectRecovery={execution.onSelectRecovery}
       onClearActiveRun={execution.onClearActiveRun}
       onOpenRecoveryTools={() => navigation.onOpenTab('recover')}
-      canReadDeadLetters={can('dlq.read')}
+      canReadDeadLetters={can('viewer', 'dlq.read')}
     />
   )
   return (

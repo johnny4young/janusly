@@ -49,6 +49,7 @@ import { LocaleSwitcher } from '../i18n/LocaleSwitcher'
 import type { ActiveTab, AiHealth } from '../types'
 import { parseDocsUrl } from '../docs-link'
 import { currentSessionOrganization, sessionCan } from '../identity-context'
+import { canUseGate } from '../settings-sections'
 import { TextInput } from '@/components/ui/Form'
 import { Button } from './ui/Button'
 import { clearTestData } from '../lib/test-data'
@@ -140,8 +141,8 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
     ? t(`userMenu.role.${role}`)
     : role
   const canOpenOperations = sessionCan(identityContext, 'recovery.read')
-  const canManageCredentials = sessionCan(identityContext, 'credentials.write')
-  const canManageBudget = sessionCan(identityContext, 'org.config.write')
+  const canManageCredentials = canUseGate(currentOrganization, 'admin', 'credentials.write')
+  const canManageBudget = canUseGate(currentOrganization, 'admin', 'org.config.write')
   const canResumeOnboarding = sessionCan(identityContext, 'onboarding.write')
 
   const aiStatus = aiHealth?.enabled

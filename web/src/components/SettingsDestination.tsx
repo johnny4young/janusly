@@ -24,8 +24,8 @@ import {
   canOpenSettingsSection,
   canUseGate,
   firstOpenSettingsSection,
-  hasPermission,
   type RoleRank,
+  type SettingsAccess,
 } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab } from '../types'
@@ -111,7 +111,7 @@ function queueIssue(
 }
 
 /** The open section while the Settings tab is on screen; dormant on its other pages. */
-function useOpenSection(open: boolean, permissions: readonly string[] | undefined): OpsSection | null {
+function useOpenSection(open: boolean, access: SettingsAccess | undefined): OpsSection | null {
   const [section, setSection] = useState<OpsSection | null>(() => (open ? loadStoredOpsSection() : null))
   // Arriving from another Settings page: read the route and stored section afresh.
   const [wasOpen, setWasOpen] = useState(open)
@@ -119,9 +119,9 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
     setWasOpen(open)
     if (open) setSection(loadStoredOpsSection())
   }
-  const effectiveSection = section && canOpenSettingsSection(section, permissions)
+  const effectiveSection = section && canOpenSettingsSection(section, access)
     ? section
-    : firstOpenSettingsSection(permissions)
+    : firstOpenSettingsSection(access)
 
   useEffect(() => {
     if (open && section !== effectiveSection) setSection(effectiveSection)
@@ -138,13 +138,13 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
     if (!open) return undefined
     return onRouteChange((route) => {
       if (route?.tab !== 'operations') return
-      if (isOpsSection(route.opsSection) && canOpenSettingsSection(route.opsSection, permissions)) {
+      if (isOpsSection(route.opsSection) && canOpenSettingsSection(route.opsSection, access)) {
         setSection(route.opsSection)
         return
       }
       if (effectiveSection) persistOpsSection(effectiveSection)
     })
-  }, [effectiveSection, open, permissions])
+  }, [access, effectiveSection, open])
 
   return open ? effectiveSection : null
 }
@@ -171,13 +171,15 @@ export function SettingsDestination({
   const [queueSignal, setQueueSignal] = useState<QueueSignal | undefined>(undefined)
   const [queueCheckedAt, setQueueCheckedAt] = useState<number | null>(null)
   const [workerFleet, setWorkerFleet] = useState<WorkerFleet | null>(null)
-  const section = useOpenSection(tab === 'operations', permissions)
-  const canReadAdminHealth = canUseGate(permissions && { roleBase, permissions }, 'admin', 'org.config.write')
+  const access = useMemo(() => permissions && { roleBase, permissions }, [permissions, roleBase])
+  const section = useOpenSection(tab === 'operations', access)
+  const canReadAdminHealth = canUseGate(access, 'admin', 'org.config.write')
+  const canReadMetrics = canUseGate(access, 'viewer', 'dlq.read')
 
   useEffect(() => {
     let cancelled = false
     setMetricsError(null)
-    if (!hasPermission(permissions, 'recovery.read')) {
+    if (!canReadMetrics) {
       setMetrics(null)
       return () => { cancelled = true }
     }
@@ -195,11 +197,17 @@ export function SettingsDestination({
         setMetricsError(err instanceof Error ? err.message : (t('operations.metricsUnavailable', { detail: '' })))
       })
     return () => { cancelled = true }
-  }, [permissions, platformVersion, t])
+  }, [canReadMetrics, platformVersion, t])
 
   useEffect(() => {
     let cancelled = false
     let queueForbidden = false
+    if (!canReadAdminHealth) {
+      // Losing admin access (an organization switch) drops the last admin snapshot.
+      setWorkerFleet(null)
+      setQueueSignal(undefined)
+      setQueueCheckedAt(null)
+    }
     const loadHealth = () => {
       api('/health')
         .then((payload) => {
@@ -306,7 +314,7 @@ export function SettingsDestination({
 
   return (
     <SettingsSignalsContext.Provider value={signals}>
-      <SettingsSectionBar active={active} permissions={permissions} dots={dots} />
+      <SettingsSectionBar active={active} access={access} dots={dots} />
       {children}
     </SettingsSignalsContext.Provider>
   )

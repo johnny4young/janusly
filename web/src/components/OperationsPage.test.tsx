@@ -5,6 +5,7 @@ import { api, ApiError } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { MalformedResponseError } from '../lib/malformed-response'
 import { useWorkflowStore } from '../store'
+import { ADMIN_ACCESS } from '../test/admin-access'
 import { OperationsPage as OperationsPageContent } from './OperationsPage'
 import { SettingsDestination } from './SettingsDestination'
 import { requestOperationsSection, useRouteOpsSection } from './operations-section-bus'
@@ -29,8 +30,10 @@ vi.mock('../api', async (importOriginal) => {
 // to (a) keep this test focused on the page shell, and (b) prove which
 // sub-tab is mounted at any moment via a unique DOM marker per card.
 vi.mock('./FailureClustersCard', () => ({
-  FailureClustersCard: ({ canStartRuns }: { canStartRuns?: boolean }) => (
-    <section data-testid="stub-FailureClustersCard" data-can-start-runs={String(canStartRuns)}>FailureClusters</section>
+  FailureClustersCard: ({ canRecover, canStartRuns }: { canRecover?: boolean; canStartRuns?: boolean }) => (
+    <section data-testid="stub-FailureClustersCard" data-can-recover={String(canRecover)} data-can-start-runs={String(canStartRuns)}>
+      FailureClusters
+    </section>
   ),
 }))
 vi.mock('./BudgetSettingsPanel', () => ({
@@ -80,19 +83,11 @@ vi.mock('./AgentsAccessPanel', () => ({
   ),
 }))
 
-// An admin holding every grant the Settings page reads, unless a test names its own.
-const ADMIN_PERMISSIONS = [
-  'agents.read', 'agents.write', 'alerts.read', 'alerts.write', 'credentials.read', 'credentials.write',
-  'dlq.read', 'external-runtimes.read', 'external-runtimes.write', 'mcp.connections.read', 'mcp.connections.write',
-  'members.read', 'members.role_set', 'org.config.write', 'org.permissions.write', 'recovery.read', 'runs.read',
-  'runs.start', 'upstream.read', 'upstream.write', 'workflows.read',
-]
-
 // The Settings tab as the shell mounts it: the page under the destination's bar and signals.
 function OperationsPage(props: Parameters<typeof OperationsPageContent>[0]) {
   const access = {
     ...props,
-    permissions: 'permissions' in props ? props.permissions : ADMIN_PERMISSIONS,
+    permissions: 'permissions' in props ? props.permissions : ADMIN_ACCESS.permissions,
     roleBase: props.roleBase ?? 'admin',
   }
   return (
@@ -337,7 +332,7 @@ describe('<OperationsPage />', () => {
       if (path === '/system/queue') return clearQueue
       return null
     })
-    render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
+    render(<OperationsPage permissions={['dlq.read', 'recovery.read', 'runs.read']} />)
     fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByTestId(testId)).toHaveTextContent(copy)
     expect(screen.queryByText('No AI usage in the last 30 days')).toBeNull()
@@ -349,7 +344,7 @@ describe('<OperationsPage />', () => {
       '/recovery/metrics': { ...healthyMetrics, costThisWindow: { ...healthyMetrics.costThisWindow, providers: [] } },
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
-    render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
+    render(<OperationsPage permissions={['dlq.read', 'recovery.read', 'runs.read']} />)
     fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByText('No AI usage in the last 30 days')).toBeInTheDocument()
     expect(screen.getByText(/Only AI calls are priced/)).toBeInTheDocument()
@@ -374,13 +369,13 @@ describe('<OperationsPage />', () => {
       },
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
-    const { unmount } = render(<OperationsPage permissions={['recovery.read']} />)
+    const { unmount } = render(<OperationsPage permissions={['dlq.read', 'recovery.read']} />)
     fireEvent.click(await screen.findByTestId('settings-section-usage'))
     await screen.findByTestId('settings-usage-cost-table')
     expect(screen.queryByTestId('settings-usage-open-cost-steps')).toBeNull()
     unmount()
 
-    render(<OperationsPage permissions={['recovery.read', 'runs.read']} />)
+    render(<OperationsPage permissions={['dlq.read', 'recovery.read', 'runs.read']} />)
     fireEvent.click(await screen.findByTestId('settings-section-usage'))
     expect(await screen.findByTestId('settings-usage-open-cost-steps')).toBeInTheDocument()
   })
@@ -893,16 +888,21 @@ describe('<OperationsPage />', () => {
 
     render(<OperationsPage permissions={undefined} />)
 
-    expect(await screen.findByTestId('settings-access-loading')).toHaveTextContent(/working/i)
-    expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
-    expect(screen.queryByTestId('stub-ContextCatalogPanel')).toBeNull()
-    expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain('/system/workers')
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/health'))
+    await expect(screen.findByTestId('stub-MemoryGovernancePanel', {}, { timeout: 200 })).rejects.toThrow()
+    expect(screen.queryByTestId('settings-section-bar')).toBeNull()
+    expect(screen.queryByTestId(/^stub-/)).toBeNull()
+    const paths = vi.mocked(api).mock.calls.map(([path]) => path)
+    expect(paths).not.toContain('/recovery/metrics')
+    expect(paths).not.toContain('/system/workers')
   })
 
   it('keeps admin-rank panels and writes closed for a role that inherits editor', async () => {
     stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
-    const permissions = ['recovery.read', 'workflows.read', 'org.config.write', 'alerts.read', 'alerts.write', 'dlq.read', 'runs.start']
+    const permissions = [
+      'recovery.read', 'workflows.read', 'org.config.write', 'alerts.read', 'alerts.write', 'dlq.read',
+      'ai.write', 'recovery.write', 'workflows.write', 'dlq.replay', 'runs.start',
+    ]
 
     const { rerender } = render(<OperationsPage permissions={permissions} roleBase="editor" />)
 
@@ -911,9 +911,21 @@ describe('<OperationsPage />', () => {
     fireEvent.click(screen.getByTestId('settings-section-reliability'))
     expect(await screen.findByTestId('stub-AlertPoliciesPanel')).toHaveAttribute('data-can-write', 'false')
     expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-start-runs', 'true')
+    expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-recover', 'true')
 
     rerender(<OperationsPage permissions={permissions} roleBase="viewer" />)
     expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-start-runs', 'false')
+    expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-recover', 'false')
+  })
+
+  it('opens no section whose only panels need a rank the role lacks', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={['org.config.write', 'org.permissions.write', 'credentials.write']} roleBase="editor" />)
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/health'))
+    expect(screen.queryByTestId('settings-section-bar')).toBeNull()
+    expect(screen.queryByTestId(/^stub-/)).toBeNull()
   })
 
   it('mounts ContextCatalogPanel for workflows.read viewers without org.config.write', async () => {

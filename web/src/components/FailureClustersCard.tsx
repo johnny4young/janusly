@@ -65,7 +65,7 @@ function severityForCategory(category: ClusterCategory): 'pass' | 'warn' | 'fail
   return 'warn'
 }
 
-export function FailureClustersCard({ canRecover = true, canStartRuns = false }: { canRecover?: boolean; canStartRuns?: boolean }) {
+export function FailureClustersCard({ canRecover = false, canStartRuns = false }: { canRecover?: boolean; canStartRuns?: boolean }) {
   const { t } = useT()
   const platformVersion = useInvalidationNonce(FAILURE_CLUSTER_TAGS)
   const [data, setData] = useState<ClusterData | null>(null)
