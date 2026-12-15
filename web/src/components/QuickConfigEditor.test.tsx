@@ -21,6 +21,16 @@ vi.mock('../api', () => {
 vi.mock('./McpToolConfigField', () => ({
   McpToolConfigField: () => <section data-testid="mcp-tool-config" />,
 }))
+const replayPanelMounts = vi.hoisted(() => [] as string[])
+vi.mock('./TriggerEventReplayPanel', async () => {
+  const { useState } = await import('react')
+  return {
+    TriggerEventReplayPanel: ({ nodeId }: { nodeId: string }) => {
+      useState(() => replayPanelMounts.push(nodeId))
+      return null
+    },
+  }
+})
 
 import { QuickConfigEditor } from './QuickConfigEditor'
 
@@ -858,6 +868,43 @@ describe('<QuickConfigEditor /> inbound webhook trigger', () => {
       webhookCredential: 'gh-secret',
       allowedEvents: ['pull_request.opened', 'issues.opened'],
     })
+  })
+
+  it('authors dedupeKeyExpr, bounds its window, and removes both keys when the key is cleared', () => {
+    const onUpdate = vi.fn()
+    const base = { provider: 'github', webhookCredential: 'gh-secret' }
+    const key = '{{trigger.pullRequest.id}}'
+    const renderWith = (config: Record<string, unknown>) => (
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="on_github" type="webhook_received" config={config} tools={[]} onUpdate={onUpdate} />
+    )
+    const view = render(renderWith(base))
+
+    expect(screen.getByLabelText('Deduplication key')).toHaveAttribute('placeholder', key)
+    expect(screen.queryByLabelText('Deduplication window (seconds)')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Deduplication key'), { target: { value: ` ${key}` } })
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, dedupeKeyExpr: key })
+
+    view.rerender(renderWith({ ...base, dedupeKeyExpr: key }))
+    const windowInput = screen.getByLabelText('Deduplication window (seconds)')
+    expect(windowInput).toHaveValue(null)
+    expect(windowInput).toHaveAttribute('placeholder', '3600')
+    fireEvent.change(windowInput, { target: { value: '9999999' } })
+    fireEvent.blur(windowInput)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, dedupeKeyExpr: key, dedupeWindowSeconds: 2_592_000 })
+
+    view.rerender(renderWith({ ...base, dedupeKeyExpr: key, dedupeWindowSeconds: 900 }))
+    fireEvent.change(screen.getByLabelText('Deduplication key'), { target: { value: '' } })
+    expect(onUpdate).toHaveBeenLastCalledWith(base)
+  })
+})
+
+describe('<QuickConfigEditor /> trigger event replay panel', () => {
+  it('remounts per webhook node so one node\'s replay state never shows on another', () => {
+    replayPanelMounts.length = 0
+    const props = { ...emptyWorkflowGraph, type: 'webhook_received', config: {}, tools: [], onUpdate: vi.fn(), currentWorkflowId: 'wf-pr-triage' }
+    const view = render(<QuickConfigEditor {...props} nodeId="on_github" />)
+    view.rerender(<QuickConfigEditor {...props} nodeId="on_stripe" />)
+    expect(replayPanelMounts).toEqual(['on_github', 'on_stripe'])
   })
 })
 
