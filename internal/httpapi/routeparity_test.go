@@ -96,6 +96,16 @@ type centralAuthRegistration struct {
 	gate routeGate
 }
 
+func resolveMountedPattern(mux *http.ServeMux, request *http.Request) string {
+	_, pattern := mux.Handler(request)
+	// mountTriggerReplayRoutes dispatches trigger-events via a two-wildcard pattern
+	// to avoid ServeMux ambiguity with /v1/workflows/versions/{versionId}.
+	if pattern == v1WorkflowSubresourcePattern && strings.HasSuffix(request.URL.Path, "/trigger-events") {
+		return "GET /v1/workflows/{id}/trigger-events"
+	}
+	return pattern
+}
+
 func centralAuthForPattern(pattern string) (centralAuthRegistration, bool) {
 	if gate, ok := mountedRouteAuthz()[pattern]; ok {
 		return centralAuthRegistration{kind: "gated", gate: gate}, true
@@ -272,7 +282,7 @@ func TestEveryContractClientOperationMatchesAllSources(t *testing.T) {
 		}
 		seen[key] = true
 		request := httptest.NewRequest(call.method, wire, nil)
-		_, pattern := mux.Handler(request)
+		pattern := resolveMountedPattern(mux, request)
 		if pattern == "" {
 			failures = append(failures, operation+": no Go route")
 			continue
@@ -286,7 +296,7 @@ func TestEveryContractClientOperationMatchesAllSources(t *testing.T) {
 			canonicalWire = "/v1" + canonicalWire
 		}
 		canonicalRequest := httptest.NewRequest(call.method, canonicalWire, nil)
-		_, canonicalPattern := mux.Handler(canonicalRequest)
+		canonicalPattern := resolveMountedPattern(mux, canonicalRequest)
 		if canonicalPattern == "" {
 			failures = append(failures, operation+": OpenAPI /v1 route is not mounted")
 		} else if canonicalAuth, registered := centralAuthForPattern(canonicalPattern); !registered {

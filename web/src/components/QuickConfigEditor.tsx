@@ -38,12 +38,16 @@ import {
 } from './quick-config-fields'
 import { FormField } from './ui/Form'
 import { SwitchField } from './ui/SwitchField'
+import { TriggerEventReplayPanel } from './TriggerEventReplayPanel'
 
 // Mirrors `src/lib.workflowVersionMax` without importing the runtime
 // barrel into this lazy authoring chunk and perturbing the production split.
 const SUBWORKFLOW_VERSION_MAX = 2_147_483_647
 const LOOP_DEFAULT_CONCURRENCY = 4
 const LOOP_MAX_CONCURRENCY = 20
+// Mirror the trigger dedupe bounds; the backend applies the default when unset.
+const DEDUPE_WINDOW_MAX = 2_592_000
+const DEDUPE_WINDOW_DEFAULT = 3_600
 
 function isPositiveVersion(value: string): boolean {
   if (!/^\d+$/.test(value)) return false
@@ -162,7 +166,9 @@ function WebhookReceivedConfigEditor({
   const allowedEventsText = Array.isArray(config.allowedEvents)
     ? config.allowedEvents.filter((entry): entry is string => typeof entry === 'string').join(', ')
     : ''
+  const dedupeKeyExpr = readConfigString(config, 'dedupeKeyExpr')
   const [eventsDraft, setEventsDraft] = useState(allowedEventsText)
+  const [dedupeExprDraft, setDedupeExprDraft] = useState(dedupeKeyExpr)
   const prevNodeIdRef = useRef(nodeId)
 
   useEffect(() => {
@@ -174,6 +180,10 @@ function WebhookReceivedConfigEditor({
       return normalizedPrev === allowedEventsText ? prev : allowedEventsText
     })
   }, [nodeId, allowedEventsText])
+
+  useEffect(() => {
+    setDedupeExprDraft(prev => (prev.trim() === dedupeKeyExpr ? prev : dedupeKeyExpr))
+  }, [nodeId, dedupeKeyExpr])
 
   const knownProvider = KNOWN_WEBHOOK_PROVIDERS.has(provider)
   const callbackUrl = knownProvider && currentWorkflowId
@@ -241,11 +251,10 @@ function WebhookReceivedConfigEditor({
               />
             )}
           </FormField>
-          <FormField id={fieldId(nodeId, 'Webhook callback')} label={t('rightPanel.quickConfig.webhookCallbackUrl')}>
+          <FormField id={fieldId(nodeId, 'Webhook callback')} label={t('rightPanel.quickConfig.webhookCallbackUrl')} controlClassName="mono">
             {controlProps => (
               <input
                 {...controlProps}
-                className="mono"
                 readOnly
                 value={callbackUrl}
                 placeholder={t('rightPanel.quickConfig.pagerdutyCallbackUnavailable')}
@@ -254,6 +263,39 @@ function WebhookReceivedConfigEditor({
           </FormField>
         </>
       )}
+      <FormField
+        id={fieldId(nodeId, 'Deduplication key')}
+        label={t('rightPanel.quickConfig.webhookDedupeKey')}
+        controlClassName="mono"
+      >
+        {controlProps => (
+          <input
+            {...controlProps}
+            value={dedupeExprDraft}
+            maxLength={256}
+            placeholder="{{trigger.pullRequest.id}}"
+            onChange={event => {
+              const trimmed = event.target.value.trim()
+              setDedupeExprDraft(event.target.value)
+              // A window without a key is rejected, so clearing the key drops both.
+              if (trimmed) patch({ dedupeKeyExpr: trimmed })
+              else replaceKeys(['dedupeKeyExpr', 'dedupeWindowSeconds'], {})
+            }}
+            onBlur={() => setDedupeExprDraft(draft => draft.trim())}
+          />
+        )}
+      </FormField>
+      {dedupeKeyExpr && (
+        <OptionalNumberConfigField
+          scope={nodeId}
+          label={t('rightPanel.quickConfig.webhookDedupeWindow')}
+          value={readConfigNumber(config, 'dedupeWindowSeconds')}
+          max={DEDUPE_WINDOW_MAX}
+          placeholder={String(DEDUPE_WINDOW_DEFAULT)}
+          onChange={value => patch({ dedupeWindowSeconds: value })}
+        />
+      )}
+      {currentWorkflowId && <TriggerEventReplayPanel key={`${currentWorkflowId}:${nodeId}`} workflowId={currentWorkflowId} nodeId={nodeId} />}
     </section>
   )
 }

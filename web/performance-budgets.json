@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "artifactGzipKiB": 735.0,
+  "artifactGzipKiB": 736.5,
   "singleLocale": {
     "locales": {
       "en": [
@@ -12,7 +12,7 @@
         "catalog-workspace-es.js"
       ]
     },
-    "maxGzipKiB": 681.0
+    "maxGzipKiB": 682.0
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
