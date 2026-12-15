@@ -345,7 +345,7 @@ func (e *Engine) llmHealingPatch(ctx context.Context, orgID string, row store.Li
 		return nil, 0
 	}
 	wf, _ := domain.Parse(fixed)
-	if wf == nil || !workflowvalidation.Validate(wf).Valid {
+	if wf == nil || !workflowvalidation.ValidateStored(wf).Valid {
 		return nil, 0
 	}
 	confidence := int32(50)
@@ -365,7 +365,7 @@ func autoHealingCandidateNode(row store.ListOpenDeadLettersForHealingRow) (*doma
 		return nil, false
 	}
 	wf, _ := domain.Parse(row.WorkflowJson)
-	if wf == nil || !workflowvalidation.Validate(wf).Valid {
+	if wf == nil || !workflowvalidation.ValidateStored(wf).Valid {
 		return nil, false
 	}
 	for index := range wf.Nodes {
@@ -623,7 +623,7 @@ func applyHealingPatch(workflowJSON []byte, nodeID string, patch map[string]any)
 			return nil
 		}
 		wf, _ := domain.Parse(fixed)
-		if wf == nil || !workflowvalidation.Validate(wf).Valid {
+		if wf == nil || !workflowvalidation.ValidateStored(wf).Valid {
 			return nil
 		}
 		return fixed

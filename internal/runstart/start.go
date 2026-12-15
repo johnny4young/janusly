@@ -154,7 +154,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 		}
 	}
 
-	validation := workflowvalidation.Validate(wf)
+	validation := workflowvalidation.ValidateStored(wf)
 	if !validation.Valid {
 		return Result{}, &Rejection{
 			Code: CodeValidationFailed, Message: "Validation failed", Issues: validation.Issues,

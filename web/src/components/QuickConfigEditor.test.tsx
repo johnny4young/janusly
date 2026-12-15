@@ -737,6 +737,24 @@ describe('<QuickConfigEditor /> bounded waiting', () => {
     expect(onUpdate).toHaveBeenLastCalledWith(baseConfig)
   })
 
+  it('defaults the reminder interval inside a short approval deadline', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-14T12:00:00Z'))
+    const onUpdate = vi.fn()
+    const timeoutConfig = { decisionTimeoutMs: 300_000, onTimeout: 'fail' }
+    const view = render(
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="approval-step" type="approval" config={timeoutConfig} tools={[]} onUpdate={onUpdate} />,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...timeoutConfig, nudgeEveryMs: 75_000, maxNudges: 3 })
+
+    const untilConfig = { until: '2026-07-14T12:02:00Z', onTimeout: 'fail' }
+    view.rerender(
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="approval-step" type="approval" config={untilConfig} tools={[]} onUpdate={onUpdate} />,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send reminders' }))
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...untilConfig, nudgeEveryMs: 60_000, maxNudges: 3 })
+  })
+
   it('localizes approval reminder controls in Spanish', () => {
     initI18n('es')
     render(

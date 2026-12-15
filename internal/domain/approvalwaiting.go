@@ -321,9 +321,9 @@ func resolveApprovalNudgeConfig(config map[string]any, now time.Time) (*int64, i
 	return &every, maxNudges, nil
 }
 
-// ClampApprovalNudgeEveryMS raises a persisted interval to the floor so
-// workflows saved before it existed keep running; save-time validation rejects
-// shorter intervals through ApprovalNudgeFloorError.
+// ClampApprovalNudgeEveryMS raises a stored interval to the floor at run time.
+// Authoring validation rejects shorter intervals through
+// ApprovalNudgeFloorError; stored-workflow validation accepts them.
 func ClampApprovalNudgeEveryMS(every int64) int64 {
 	return max(every, MinApprovalNudgeEveryMS)
 }

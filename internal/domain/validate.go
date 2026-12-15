@@ -111,6 +111,9 @@ type ToolConfigValidator func(name string, input map[string]any, strictInput boo
 type ValidationOptions struct {
 	ToolValidator             ToolConfigValidator
 	AllowIncompleteToolInputs bool
+	// StoredWorkflow accepts persisted values the runtime clamps, such as an
+	// approval reminder interval under the floor, so saved workflows still run.
+	StoredWorkflow bool
 }
 
 // PermissiveExpressions accepts any expression. Placeholder wiring only.
@@ -552,7 +555,7 @@ func validateTriggerNode(node Node, ctx nodeContext) {
 func validateApprovalNode(node Node, ctx nodeContext) {
 	push := ctx.push
 	_, err := ResolveApprovalWaitingConfig(node.Config, time.Now())
-	if err == nil {
+	if err == nil && !ctx.options.StoredWorkflow {
 		err = ApprovalNudgeFloorError(node.Config)
 	}
 	if err != nil {

@@ -587,7 +587,7 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 			return opError(http.StatusBadRequest, "dlq_workflow_schema_invalid",
 				"suggestedWorkflow failed schema validation: "+reason, map[string]any{"reason": reason})
 		}
-		validation := workflowvalidation.Validate(parsed)
+		validation := workflowvalidation.ValidateStored(parsed)
 		for _, issue := range validation.Issues {
 			if issue.Code != domain.CodeNodeTypeNotExecutable {
 				return opError(http.StatusBadRequest, "dlq_workflow_schema_invalid",

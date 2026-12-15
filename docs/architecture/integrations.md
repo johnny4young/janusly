@@ -276,10 +276,12 @@ Alert policies with a `slack` channel naming a non-expired `slack_webhook` vault
 credential (`params.credential`) deliver Block Kit cards carrying interactive
 buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
 `publish_request.created`, and recovery triggers. `approval` nodes also accept
-optional `nudgeEveryMs` (at least 60000; stored shorter intervals run at 60000)
-and `maxNudges` (1–20, default 3) to schedule bounded `approval_nudge` wakeups
-that emit `approval.nudged` events and dispatch `approval.stalled` alerts before
-falling through to the approval deadline. A
+optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
+`approval_nudge` wakeups that emit `approval.nudged` events and dispatch
+`approval.stalled` alerts before falling through to the approval deadline.
+Saving, publishing, and editor validation reject `nudgeEveryMs` below 60000;
+stored workflows with a shorter interval still start, trigger, and replay, and
+remind every 60000 ms. A
 policy's `stalledMinutes` still applies: a nudge pages only once the approval has
 waited that long. Failed Slack deliveries record a fixed code such as
 `delivery_failed` or `delivery_http_404`, never the webhook URL.

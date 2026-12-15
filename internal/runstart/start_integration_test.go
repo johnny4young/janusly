@@ -189,3 +189,29 @@ func TestStartIdempotencyVerification(t *testing.T) {
 		t.Fatalf("unpinned retry after save must replay %s, got %+v err=%v", firstUnpinned.RunID, retryUnpinned, err)
 	}
 }
+
+func TestStartAcceptsStoredApprovalNudgeBelowFloor(t *testing.T) {
+	pool := integrationPool(t)
+	eng := engine.New(pool)
+	svc := Service{Engine: eng, Pool: pool, NewID: uuid.NewString}
+	ctx := t.Context()
+	org := fmt.Sprintf("org-runstart-nudge-%d", time.Now().UnixNano())
+	wf := &domain.Workflow{
+		DSLVersion: "1.0", ID: "wf-nudge-" + org, Name: "Legacy reminders",
+		Nodes: []domain.Node{{ID: "gate", Type: "approval", Config: map[string]any{"nudgeEveryMs": float64(100)}}},
+		Edges: []domain.Edge{},
+	}
+	version, err := eng.SaveWorkflowVersion(ctx, engine.SaveWorkflowVersionInput{
+		OrgID: org, UserID: "alice", NewID: uuid.NewString, Source: domain.VersionSourceEditor, Workflow: wf,
+	})
+	if err != nil {
+		t.Fatalf("save legacy version: %v", err)
+	}
+	started, err := svc.Start(ctx, Request{
+		OrgID: org, CreatedBy: "alice", Workflow: wf, RequestedVersionID: version.VersionID,
+		ByWorkflowID: true, PinVersion: true, Input: map[string]any{},
+	})
+	if err != nil || started.RunID == "" {
+		t.Fatalf("stored workflow below the reminder floor must start: %+v err=%v", started, err)
+	}
+}

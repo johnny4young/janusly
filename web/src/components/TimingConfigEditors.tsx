@@ -42,6 +42,13 @@ const MAX_APPROVAL_MAX_NUDGES = 20
 // Mirrors domain.MinApprovalNudgeEveryMS.
 const MIN_APPROVAL_NUDGE_EVERY_MS = 60_000
 
+// Spreads the first reminders before the deadline; nudges at or after it never fire.
+function defaultNudgeEveryMs(deadlineInMs: number | null, maxNudges: number): number {
+  if (deadlineInMs === null || !Number.isFinite(deadlineInMs) || deadlineInMs <= 0) return DEFAULT_APPROVAL_NUDGE_EVERY_MS
+  const spread = Math.floor(deadlineInMs / (maxNudges + 1) / 1_000) * 1_000
+  return Math.max(MIN_APPROVAL_NUDGE_EVERY_MS, Math.min(DEFAULT_APPROVAL_NUDGE_EVERY_MS, spread))
+}
+
 function DurationSecondsField({ nodeId, field, label, valueMs, minMs = 1, describedBy, onChange }: {
   nodeId: string
   field: string
@@ -276,8 +283,11 @@ export function ApprovalConfigEditor({ nodeId, config, onUpdate }: ConfigEditorP
             const initialMax = maxNudges !== null
               ? Math.max(1, Math.min(MAX_APPROVAL_MAX_NUDGES, Math.round(maxNudges)))
               : DEFAULT_APPROVAL_MAX_NUDGES
+            const deadlineInMs = deadlineMode === 'timeout'
+              ? decisionTimeoutMs
+              : deadlineMode === 'until' ? Date.parse(until) - Date.now() : null
             patch({
-              nudgeEveryMs: DEFAULT_APPROVAL_NUDGE_EVERY_MS,
+              nudgeEveryMs: defaultNudgeEveryMs(deadlineInMs, initialMax),
               maxNudges: initialMax,
             })
           } else {
