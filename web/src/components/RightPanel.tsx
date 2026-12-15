@@ -60,6 +60,7 @@ const PublishRequestsPanel = lazy(() => panelLoaders.publishRequests().then((m) 
 const AiStudioPanel = lazy(() => panelLoaders['ai-studio']().then((m) => ({ default: m.AiStudioPanel })))
 const AuthoringPanel = lazy(() => panelLoaders.inspector().then((m) => ({ default: m.AuthoringPanel })))
 import { api, contractApi } from '../api'
+import type { RoleRank } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import { canOpenTab } from '../tab-permissions'
 import { workspaceDestinationForTab, workspaceSectionForTab } from '../workspace-locations'
@@ -144,6 +145,7 @@ export type RightPanelNavigation = {
 export type RightPanelProps = {
   tab: ActiveTab
   permissions?: readonly string[]
+  roleBase?: RoleRank | null
   authoring: RightPanelAuthoring
   catalog: RightPanelCatalog
   execution: RightPanelExecution
@@ -196,7 +198,7 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
         <Suspense fallback={<div className="panel-list"><p className="helper-text">{t('common.working')}</p></div>}>
           {/* One bar and one set of signals for every Settings page, its section filled. */}
           {inSettings
-            ? <SettingsDestination tab={props.tab} permissions={props.permissions}><RightPanelRouter {...props} /></SettingsDestination>
+            ? <SettingsDestination tab={props.tab} permissions={props.permissions} roleBase={props.roleBase}><RightPanelRouter {...props} /></SettingsDestination>
             : <RightPanelRouter {...props} />}
         </Suspense>
       </ErrorBoundary>
@@ -304,6 +306,7 @@ function RightPanelRouter(props: RightPanelProps) {
   if (props.tab === 'operations') return (
     <OperationsPage
       permissions={props.permissions}
+      roleBase={props.roleBase}
       aiHealth={authoring.aiHealth}
       onOpenTab={navigation.onOpenTab}
     />

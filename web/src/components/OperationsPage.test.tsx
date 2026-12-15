@@ -29,7 +29,9 @@ vi.mock('../api', async (importOriginal) => {
 // to (a) keep this test focused on the page shell, and (b) prove which
 // sub-tab is mounted at any moment via a unique DOM marker per card.
 vi.mock('./FailureClustersCard', () => ({
-  FailureClustersCard: () => <section data-testid="stub-FailureClustersCard">FailureClusters</section>,
+  FailureClustersCard: ({ canStartRuns }: { canStartRuns?: boolean }) => (
+    <section data-testid="stub-FailureClustersCard" data-can-start-runs={String(canStartRuns)}>FailureClusters</section>
+  ),
 }))
 vi.mock('./BudgetSettingsPanel', () => ({
   BudgetSettingsPanel: () => <section data-testid="stub-BudgetSettingsPanel">Budget</section>,
@@ -56,7 +58,9 @@ vi.mock('./AuditLogPanel', () => ({
   AuditLogPanel: () => <section data-testid="stub-AuditLogPanel">Audit</section>,
 }))
 vi.mock('./AlertPoliciesPanel', () => ({
-  AlertPoliciesPanel: () => <section data-testid="stub-AlertPoliciesPanel">AlertPolicies</section>,
+  AlertPoliciesPanel: ({ canWrite }: { canWrite?: boolean }) => (
+    <section data-testid="stub-AlertPoliciesPanel" data-can-write={String(canWrite)}>AlertPolicies</section>
+  ),
 }))
 vi.mock('./RecentAlertsCard', () => ({
   RecentAlertsCard: () => <section data-testid="stub-RecentAlertsCard">RecentAlerts</section>,
@@ -76,11 +80,24 @@ vi.mock('./AgentsAccessPanel', () => ({
   ),
 }))
 
+// An admin holding every grant the Settings page reads, unless a test names its own.
+const ADMIN_PERMISSIONS = [
+  'agents.read', 'agents.write', 'alerts.read', 'alerts.write', 'credentials.read', 'credentials.write',
+  'dlq.read', 'external-runtimes.read', 'external-runtimes.write', 'mcp.connections.read', 'mcp.connections.write',
+  'members.read', 'members.role_set', 'org.config.write', 'org.permissions.write', 'recovery.read', 'runs.read',
+  'runs.start', 'upstream.read', 'upstream.write', 'workflows.read',
+]
+
 // The Settings tab as the shell mounts it: the page under the destination's bar and signals.
 function OperationsPage(props: Parameters<typeof OperationsPageContent>[0]) {
+  const access = {
+    ...props,
+    permissions: 'permissions' in props ? props.permissions : ADMIN_PERMISSIONS,
+    roleBase: props.roleBase ?? 'admin',
+  }
   return (
-    <SettingsDestination tab="operations" permissions={props.permissions}>
-      <OperationsPageContent {...props} />
+    <SettingsDestination tab="operations" permissions={access.permissions} roleBase={access.roleBase}>
+      <OperationsPageContent {...access} />
     </SettingsDestination>
   )
 }
@@ -869,6 +886,34 @@ describe('<OperationsPage />', () => {
     fireEvent.click(await screen.findByTestId('settings-section-organization'))
     expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-ContextCatalogPanel')).toBeNull()
+  })
+
+  it('renders no settings panel while the session permissions are still unknown', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+
+    render(<OperationsPage permissions={undefined} />)
+
+    expect(await screen.findByTestId('settings-access-loading')).toHaveTextContent(/working/i)
+    expect(screen.queryByTestId('stub-MemoryGovernancePanel')).toBeNull()
+    expect(screen.queryByTestId('stub-ContextCatalogPanel')).toBeNull()
+    expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
+    expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain('/system/workers')
+  })
+
+  it('keeps admin-rank panels and writes closed for a role that inherits editor', async () => {
+    stubApiByPath({ '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } } })
+    const permissions = ['recovery.read', 'workflows.read', 'org.config.write', 'alerts.read', 'alerts.write', 'dlq.read', 'runs.start']
+
+    const { rerender } = render(<OperationsPage permissions={permissions} roleBase="editor" />)
+
+    expect(await screen.findByTestId('stub-ContextCatalogPanel')).toBeInTheDocument()
+    expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
+    fireEvent.click(screen.getByTestId('settings-section-reliability'))
+    expect(await screen.findByTestId('stub-AlertPoliciesPanel')).toHaveAttribute('data-can-write', 'false')
+    expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-start-runs', 'true')
+
+    rerender(<OperationsPage permissions={permissions} roleBase="viewer" />)
+    expect(screen.getByTestId('stub-FailureClustersCard')).toHaveAttribute('data-can-start-runs', 'false')
   })
 
   it('mounts ContextCatalogPanel for workflows.read viewers without org.config.write', async () => {

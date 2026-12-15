@@ -538,6 +538,7 @@ export default function App() {
         activeRunCount,
       }}
       rightPanel={{
+        roleBase: currentOrganization?.roleBase ?? null,
         authoring: {
           aiHealth,
           runNodes,

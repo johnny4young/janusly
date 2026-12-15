@@ -1,4 +1,5 @@
 import { OPERATIONS_SUB_SECTIONS, type OpsSection } from './components/operations-section-bus'
+import type { SessionOrganization } from './identity-context'
 
 const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
   organization: ['org.config.write', 'recovery.read', 'workflows.read'],
@@ -18,9 +19,28 @@ const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
   infrastructure: ['recovery.read'],
 }
 
-/** Without a permission list (still loading, or a test) every check passes. */
+/** An unknown permission list (the session is still loading) grants nothing. */
 export function hasPermission(permissions: readonly string[] | undefined, permission: string): boolean {
-  return permissions === undefined || permissions.includes(permission)
+  return permissions?.includes(permission) ?? false
+}
+
+export type RoleRank = NonNullable<SessionOrganization['roleBase']>
+
+/** The viewer's grants in the current organization, as the session reports them. */
+export type SettingsAccess = {
+  roleBase: RoleRank | null
+  permissions: readonly string[]
+}
+
+const ROLE_RANK: Record<RoleRank, number> = { viewer: 1, editor: 2, admin: 3 }
+
+/**
+ * Mirrors a server route gate: the role's base rank and the permission are both
+ * required, since a custom role can hold a permission above its inherited rank.
+ */
+export function canUseGate(access: SettingsAccess | null | undefined, role: RoleRank, permission: string): boolean {
+  if (!access?.roleBase) return false
+  return ROLE_RANK[access.roleBase] >= ROLE_RANK[role] && access.permissions.includes(permission)
 }
 
 export function canOpenSettingsSection(

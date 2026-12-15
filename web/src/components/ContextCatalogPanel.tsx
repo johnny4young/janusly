@@ -33,6 +33,7 @@ import {
   type SyncEntriesParseError,
 } from '../lib/org-catalog'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
+import { canUseGate } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import { useConfirm } from './ConfirmDialog'
 import { EmptyState } from './EmptyState'
@@ -100,8 +101,7 @@ export function ContextCatalogPanel() {
   const { t } = useT()
   const confirm = useConfirm()
   const organization = useWorkflowStore((state) => currentSessionOrganization(state.identityContext))
-  // Mirrors the write routes (admin rank and org.config.write); closed until the session loads.
-  const canWrite = organization?.roleBase === 'admin' && organization.permissions.includes('org.config.write')
+  const canWrite = canUseGate(organization, 'admin', 'org.config.write')
   const platformVersion = useInvalidationNonce(CATALOG_TAGS)
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const addToast = useWorkflowStore((state) => state.addToast)

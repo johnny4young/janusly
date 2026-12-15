@@ -20,7 +20,13 @@ import {
   type RecoveryMetrics,
 } from '../lib/recovery-metrics-model'
 import { onRouteChange } from '../lib/route'
-import { canOpenSettingsSection, firstOpenSettingsSection, hasPermission } from '../settings-sections'
+import {
+  canOpenSettingsSection,
+  canUseGate,
+  firstOpenSettingsSection,
+  hasPermission,
+  type RoleRank,
+} from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab } from '../types'
 import { workspaceSectionForTab } from '../workspace-locations'
@@ -146,10 +152,12 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
 export function SettingsDestination({
   tab,
   permissions,
+  roleBase = null,
   children,
 }: {
   tab: ActiveTab
   permissions?: readonly string[]
+  roleBase?: RoleRank | null
   children: ReactNode
 }) {
   const { t } = useT()
@@ -164,6 +172,7 @@ export function SettingsDestination({
   const [queueCheckedAt, setQueueCheckedAt] = useState<number | null>(null)
   const [workerFleet, setWorkerFleet] = useState<WorkerFleet | null>(null)
   const section = useOpenSection(tab === 'operations', permissions)
+  const canReadAdminHealth = canUseGate(permissions && { roleBase, permissions }, 'admin', 'org.config.write')
 
   useEffect(() => {
     let cancelled = false
@@ -205,7 +214,7 @@ export function SettingsDestination({
       // Live queue numbers intentionally stay off unauthenticated `/health`.
       // Poll the admin projection on the same cadence and preserve the last
       // successful snapshot if a later request fails.
-      if (queueForbidden || !hasPermission(permissions, 'org.config.write')) return
+      if (queueForbidden || !canReadAdminHealth) return
       api('/system/workers')
         .then((payload) => {
           if (cancelled) return
@@ -254,7 +263,7 @@ export function SettingsDestination({
     // catches a queue-store degradation while idle without refiring on every save.
     const id = window.setInterval(loadHealth, 20_000)
     return () => { cancelled = true; window.clearInterval(id) }
-  }, [permissions])
+  }, [canReadAdminHealth])
 
   // Empty workspaces have no operational signal, so server-side zero bands do
   // not raise attention dots until a run reaches a terminal state.
