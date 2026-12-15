@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "artifactGzipKiB": 736.5,
+  "artifactGzipKiB": 745.2,
   "singleLocale": {
     "locales": {
       "en": [
@@ -12,7 +12,7 @@
         "catalog-workspace-es.js"
       ]
     },
-    "maxGzipKiB": 682.0
+    "maxGzipKiB": 690.1
   },
   "unbudgetedRegressionPercent": 10,
   "assetGroups": {
@@ -117,6 +117,8 @@
     "CommandPalette.js": 6.8,
     "ConnectionsPanel.css": 0.82,
     "ConnectionsPanel.js": 4.52,
+    "ContextCatalogPanel.css": 1.26,
+    "ContextCatalogPanel.js": 5.12,
     "ExperimentsPanel.css": 1.05,
     "ExperimentsPanel.js": 5.81,
     "ExternalRuntimePanel.css": 0.89,

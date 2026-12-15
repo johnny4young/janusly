@@ -1,7 +1,7 @@
 import { OPERATIONS_SUB_SECTIONS, type OpsSection } from './components/operations-section-bus'
 
 const SETTINGS_SECTION_PERMISSIONS: Record<OpsSection, readonly string[]> = {
-  organization: ['org.config.write', 'recovery.read'],
+  organization: ['org.config.write', 'recovery.read', 'workflows.read'],
   reliability: ['alerts.read', 'upstream.read', 'dlq.read'],
   // Connections also hands off to Tools, which needs only workflows.read.
   integrations: [
