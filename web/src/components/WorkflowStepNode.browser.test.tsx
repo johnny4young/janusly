@@ -213,4 +213,44 @@ describe('workflow step anatomy on the canvas', () => {
     expect(getComputedStyle(handle).opacity).toBe('0')
     expect(handle.getBoundingClientRect().width).toBeGreaterThan(0)
   })
+
+  it('wraps long unbroken expressions inside workflow-node hint text without overflowing the node', async () => {
+    const longPromptWorkflow: WorkflowDefinition = {
+      id: 'wf_long_hint',
+      name: 'PR Triage',
+      nodes: [
+        trigger,
+        {
+          id: 'classify',
+          type: 'ai',
+          label: 'Classify PR Risk',
+          config: { prompt: 'Inspect {{context.on_github.output.pull_request.title}} and assign risk' },
+        },
+      ],
+      edges: [{ from: 'disputed', to: 'classify' }],
+    }
+    useWorkflowStore.getState().hydrateWorkflow(longPromptWorkflow, { version: { id: 'v1-id', version: 1 } })
+    const { nodes, edges } = useWorkflowStore.getState()
+    render(
+      <div style={{ width: 1600, height: 900, position: 'relative' }}>
+        <ReactFlowProvider>
+          <WorkflowCanvas
+            nodes={projectVisibleNodes(nodes, new Map(), [], null)}
+            edges={projectVisibleEdges(edges, null)}
+            onNodesChange={vi.fn()}
+            onEdgesChange={vi.fn()}
+            onConnect={vi.fn()}
+            onNodeClick={vi.fn()}
+            onEdgeClick={vi.fn()}
+          />
+        </ReactFlowProvider>
+      </div>,
+    )
+    await waitFor(() => expect(step('Classify PR Risk')).toBeInTheDocument())
+    const node = step('Classify PR Risk')
+    const hint = node.querySelector('.workflow-node-hint') as HTMLElement
+    expect(hint).not.toBeNull()
+    expect(hint.scrollWidth).toBeLessThanOrEqual(hint.clientWidth + 1)
+    expect(hint.getBoundingClientRect().right).toBeLessThanOrEqual(node.getBoundingClientRect().right)
+  })
 })
