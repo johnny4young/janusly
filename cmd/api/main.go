@@ -26,6 +26,7 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/boot"
 	"github.com/johnny4young/janusly/internal/buildinfo"
+	"github.com/johnny4young/janusly/internal/catalogcli"
 	"github.com/johnny4young/janusly/internal/config"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -110,6 +111,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "hook" {
 		os.Exit(runHook())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "catalog" {
+		os.Exit(runCatalog())
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
@@ -125,6 +129,13 @@ func runHook() (code int) {
 		}
 	}()
 	return hookbridge.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+}
+
+// runCatalog serves `janusly catalog` without server configuration or database boot.
+func runCatalog() int {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return catalogcli.Main(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 }
 
 func run() error {

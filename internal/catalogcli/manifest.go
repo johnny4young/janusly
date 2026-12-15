@@ -1,0 +1,304 @@
+// Package catalogcli implements `janusly catalog sync`, a standalone CLI for
+// declarative YAML/JSON catalog synchronization from Git and CI runners.
+package catalogcli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/johnny4young/janusly/internal/orgcatalog"
+)
+
+const maxManifestBytes = 10 << 20
+
+// PlanOptions are CLI flag overrides applied on top of a manifest.
+type PlanOptions struct {
+	TypeOverride     string
+	SourceOverride   string
+	PruneOverride    *bool
+	ReassignOverride *bool
+}
+
+// TypePlan is one validated catalog type sync operation ready for execution.
+type TypePlan struct {
+	Slug           string
+	UpsertType     bool
+	Name           string
+	Description    string
+	Source         string
+	PruneMissing   bool
+	ReassignSource bool
+	Entries        []orgcatalog.SyncEntryInput
+	PlannedLinks   int
+	RedactedFields int
+}
+
+type rawManifest struct {
+	Type           string        `json:"type" yaml:"type"`
+	Name           string        `json:"name" yaml:"name"`
+	Description    string        `json:"description" yaml:"description"`
+	Source         string        `json:"source" yaml:"source"`
+	PruneMissing   *bool         `json:"pruneMissing" yaml:"pruneMissing"`
+	ReassignSource *bool         `json:"reassignSource" yaml:"reassignSource"`
+	Entries        []rawEntry    `json:"entries" yaml:"entries"`
+	Types          []rawTypeSpec `json:"types" yaml:"types"`
+}
+
+type rawTypeSpec struct {
+	Slug           string     `json:"slug" yaml:"slug"`
+	Name           string     `json:"name" yaml:"name"`
+	Description    string     `json:"description" yaml:"description"`
+	Source         string     `json:"source" yaml:"source"`
+	PruneMissing   *bool      `json:"pruneMissing" yaml:"pruneMissing"`
+	ReassignSource *bool      `json:"reassignSource" yaml:"reassignSource"`
+	Entries        []rawEntry `json:"entries" yaml:"entries"`
+}
+
+type rawEntry struct {
+	ExternalKey string         `json:"externalKey" yaml:"externalKey"`
+	Name        string         `json:"name" yaml:"name"`
+	Attributes  map[string]any `json:"attributes" yaml:"attributes"`
+	Links       []rawLink      `json:"links" yaml:"links"`
+}
+
+type rawLink struct {
+	Relation   string `json:"relation" yaml:"relation"`
+	TargetType string `json:"targetType" yaml:"targetType"`
+	TargetKey  string `json:"targetKey" yaml:"targetKey"`
+}
+
+// BuildPlan decodes a YAML or JSON manifest and validates every type and entry
+// upfront using internal/orgcatalog rules before any network call is made.
+func BuildPlan(raw []byte, opts PlanOptions) ([]TypePlan, error) {
+	manifest, fromYAML, err := decodeManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	if manifest.Types != nil {
+		return buildMultiTypePlan(manifest, fromYAML, opts)
+	}
+	return buildSingleTypePlan(manifest, fromYAML, opts)
+}
+
+func decodeManifest(raw []byte) (rawManifest, bool, error) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
+	if len(trimmed) == 0 {
+		return rawManifest{}, false, errors.New("manifest is empty")
+	}
+	if json.Valid(trimmed) {
+		if trimmed[0] != '{' {
+			return rawManifest{}, false, errors.New("manifest must be a YAML or JSON object")
+		}
+		var doc rawManifest
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil {
+			return rawManifest{}, false, fmt.Errorf("parse JSON manifest: %w", err)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			return rawManifest{}, false, errors.New("JSON manifest must contain a single object")
+		}
+		return doc, false, nil
+	}
+	var doc rawManifest
+	dec := yaml.NewDecoder(bytes.NewReader(trimmed))
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return rawManifest{}, true, errors.New("manifest is empty")
+		}
+		return rawManifest{}, true, fmt.Errorf("parse YAML manifest: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return rawManifest{}, true, errors.New("YAML manifest must contain a single document")
+	}
+	return doc, true, nil
+}
+
+func buildMultiTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) ([]TypePlan, error) {
+	if len(manifest.Types) == 0 {
+		return nil, errors.New("manifest \"types\" must contain at least one type")
+	}
+	if strings.TrimSpace(opts.TypeOverride) != "" {
+		return nil, errors.New("--type cannot be used with a multi-type manifest")
+	}
+	if manifest.Type != "" || manifest.Name != "" || manifest.Description != "" || manifest.Entries != nil {
+		return nil, errors.New("multi-type manifest cannot also set top-level type, name, description, or entries")
+	}
+	defaultSource := manifest.Source
+	if strings.TrimSpace(opts.SourceOverride) != "" {
+		defaultSource = opts.SourceOverride
+	}
+	seenSlugs := make(map[string]bool, len(manifest.Types))
+	plans := make([]TypePlan, 0, len(manifest.Types))
+	for i, item := range manifest.Types {
+		slug := strings.TrimSpace(item.Slug)
+		if slug == "" {
+			return nil, fmt.Errorf("types[%d]: slug is required", i)
+		}
+		if seenSlugs[slug] {
+			return nil, fmt.Errorf("types[%d]: duplicate catalog type slug %q", i, slug)
+		}
+		seenSlugs[slug] = true
+
+		source := defaultSource
+		if strings.TrimSpace(item.Source) != "" {
+			source = item.Source
+		}
+		prune := resolveBool(manifest.PruneMissing, item.PruneMissing, opts.PruneOverride)
+		reassign := resolveBool(manifest.ReassignSource, item.ReassignSource, opts.ReassignOverride)
+
+		plan, err := validateTypePlan(slug, item.Name, item.Description, source, prune, reassign, item.Entries, fromYAML)
+		if err != nil {
+			return nil, fmt.Errorf("types[%d] (%s): %w", i, slug, err)
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+func buildSingleTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) ([]TypePlan, error) {
+	slug := strings.TrimSpace(manifest.Type)
+	if strings.TrimSpace(opts.TypeOverride) != "" {
+		slug = strings.TrimSpace(opts.TypeOverride)
+	}
+	if slug == "" {
+		return nil, errors.New("catalog type slug is required (set \"type\" in manifest or pass --type)")
+	}
+	source := manifest.Source
+	if strings.TrimSpace(opts.SourceOverride) != "" {
+		source = opts.SourceOverride
+	}
+	prune := resolveBool(manifest.PruneMissing, opts.PruneOverride)
+	reassign := resolveBool(manifest.ReassignSource, opts.ReassignOverride)
+
+	plan, err := validateTypePlan(slug, manifest.Name, manifest.Description, source, prune, reassign, manifest.Entries, fromYAML)
+	if err != nil {
+		return nil, err
+	}
+	return []TypePlan{plan}, nil
+}
+
+func resolveBool(overrides ...*bool) bool {
+	val := false
+	for _, ov := range overrides {
+		if ov != nil {
+			val = *ov
+		}
+	}
+	return val
+}
+
+func validateTypePlan(
+	slug, name, description, source string,
+	pruneMissing, reassignSource bool,
+	rawEntries []rawEntry,
+	fromYAML bool,
+) (TypePlan, error) {
+	trimmedName := strings.TrimSpace(name)
+	trimmedDesc := strings.TrimSpace(description)
+	upsertType := trimmedName != ""
+	if !upsertType && trimmedDesc != "" {
+		return TypePlan{}, errors.New("description requires name to upsert catalog type")
+	}
+	if upsertType {
+		if err := orgcatalog.ValidateUpsertType(orgcatalog.UpsertTypeInput{
+			Slug:        slug,
+			Name:        name,
+			Description: description,
+		}); err != nil {
+			return TypePlan{}, err
+		}
+	}
+	if len(rawEntries) == 0 {
+		return TypePlan{}, errors.New("entries must contain at least one entry")
+	}
+	entries, plannedLinks, err := convertEntries(rawEntries, fromYAML)
+	if err != nil {
+		return TypePlan{}, err
+	}
+	normalizedSource, redactedFields, err := orgcatalog.ValidateSyncBatch(orgcatalog.SyncInput{
+		TypeSlug:       slug,
+		Source:         source,
+		PruneMissing:   pruneMissing,
+		ReassignSource: reassignSource,
+		Entries:        entries,
+	})
+	if err != nil {
+		return TypePlan{}, err
+	}
+	return TypePlan{
+		Slug:           slug,
+		UpsertType:     upsertType,
+		Name:           trimmedName,
+		Description:    trimmedDesc,
+		Source:         normalizedSource,
+		PruneMissing:   pruneMissing,
+		ReassignSource: reassignSource,
+		Entries:        entries,
+		PlannedLinks:   plannedLinks,
+		RedactedFields: redactedFields,
+	}, nil
+}
+
+func convertEntries(rawEntries []rawEntry, fromYAML bool) ([]orgcatalog.SyncEntryInput, int, error) {
+	entries := make([]orgcatalog.SyncEntryInput, 0, len(rawEntries))
+	plannedLinks := 0
+	for i, item := range rawEntries {
+		attrs := item.Attributes
+		if fromYAML && attrs != nil {
+			var err error
+			attrs, err = normalizeAttributes(attrs)
+			if err != nil {
+				return nil, 0, fmt.Errorf("entries[%d]: %w", i, err)
+			}
+		}
+		links := make([]orgcatalog.SyncLinkInput, 0, len(item.Links))
+		seenLinks := make(map[string]bool, len(item.Links))
+		for _, link := range item.Links {
+			links = append(links, orgcatalog.SyncLinkInput{
+				Relation:   link.Relation,
+				TargetType: link.TargetType,
+				TargetKey:  link.TargetKey,
+			})
+			dedupeKey := link.Relation + "\x00" + link.TargetType + "\x00" + link.TargetKey
+			if !seenLinks[dedupeKey] {
+				seenLinks[dedupeKey] = true
+				plannedLinks++
+			}
+		}
+		entries = append(entries, orgcatalog.SyncEntryInput{
+			ExternalKey: item.ExternalKey,
+			Name:        item.Name,
+			Attributes:  attrs,
+			Links:       links,
+		})
+	}
+	return entries, plannedLinks, nil
+}
+
+// normalizeAttributes round-trips YAML attribute maps through JSON with
+// UseNumber so orgcatalog.SanitizeAttributes checks numbers identically to the
+// HTTP API and rejects non-JSON YAML values early.
+func normalizeAttributes(attrs map[string]any) (map[string]any, error) {
+	encoded, err := json.Marshal(attrs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: attributes must be valid JSON", orgcatalog.ErrInvalidInput)
+	}
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("%w: attributes must be valid JSON", orgcatalog.ErrInvalidInput)
+	}
+	return out, nil
+}
