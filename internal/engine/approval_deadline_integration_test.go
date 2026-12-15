@@ -246,6 +246,52 @@ func TestIndefiniteApprovalClearsInheritedRetryWakeup(t *testing.T) {
 	}
 }
 
+func TestLegacyApprovalNudgeIntervalRunsAtFloor(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := `{"nodes":[{"id":"gate","type":"approval","config":{
+		"until":"2099-01-01T00:00:00Z","onTimeout":"fail","nudgeEveryMs":60000,"maxNudges":3
+	}}],"edges":[]}`
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, doc)})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	stop := startPool(t, eng)
+	waitForNodeStatus(t, ctx, pool, runID, "gate", "waiting", 10*time.Second)
+	stop()
+
+	// A checkpoint persisted before the floor existed still carries 100 ms.
+	due := eng.eventNow().Add(-time.Second).Truncate(time.Millisecond)
+	if _, err := pool.Exec(ctx, `
+		UPDATE run_nodes
+		SET state_json = jsonb_set(jsonb_set(state_json, '{waiting,nudgeEveryMs}', '100'),
+			'{waiting,nextNudgeAt}', to_jsonb($2::text))
+		WHERE run_id=$1 AND node_id='gate'`, runID, domain.FormatWaitingInstant(due)); err != nil {
+		t.Fatalf("seed legacy nudge state: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE run_wakeups SET wake_at=$2, reason='approval_nudge'
+		WHERE run_node_id=(SELECT id FROM run_nodes WHERE run_id=$1 AND node_id='gate')`, runID, due); err != nil {
+		t.Fatalf("seed due nudge wakeup: %v", err)
+	}
+	if applied, err := eng.processApprovalNudge(ctx, runID, "gate", due); err != nil || !applied {
+		t.Fatalf("nudge: applied=%v err=%v", applied, err)
+	}
+
+	var raw []byte
+	_ = pool.QueryRow(ctx, `SELECT state_json FROM run_nodes WHERE run_id=$1 AND node_id='gate'`, runID).Scan(&raw)
+	var state struct {
+		Waiting struct {
+			LastNudgedAt string `json:"lastNudgedAt"`
+			NextNudgeAt  string `json:"nextNudgeAt"`
+		} `json:"waiting"`
+	}
+	_ = json.Unmarshal(raw, &state)
+	last := domain.ParseAbsoluteInstant(state.Waiting.LastNudgedAt)
+	next := domain.ParseAbsoluteInstant(state.Waiting.NextNudgeAt)
+	if last == nil || next == nil || next.Sub(*last) != domain.MinApprovalNudgeEveryMS*time.Millisecond {
+		t.Fatalf("legacy interval must run at the floor: %s", raw)
+	}
+}
+
 func startWaitingApproval(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org string) string {
 	t.Helper()
 	doc := `{"nodes":[{"id":"gate","type":"approval","config":{

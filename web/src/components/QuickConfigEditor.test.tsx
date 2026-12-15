@@ -715,6 +715,12 @@ describe('<QuickConfigEditor /> bounded waiting', () => {
     fireEvent.blur(interval)
     expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, nudgeEveryMs: 300_500 })
 
+    expect(interval).toHaveAttribute('min', '60')
+    fireEvent.change(interval, { target: { value: '1' } })
+    fireEvent.blur(interval)
+    expect(interval).toHaveValue(60)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, nudgeEveryMs: 60_000 })
+
     fireEvent.change(maxNudges, { target: { value: '25' } })
     fireEvent.blur(maxNudges)
     expect(onUpdate).toHaveBeenLastCalledWith({ ...withNudges, maxNudges: 20 })

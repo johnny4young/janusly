@@ -551,7 +551,11 @@ func validateTriggerNode(node Node, ctx nodeContext) {
 
 func validateApprovalNode(node Node, ctx nodeContext) {
 	push := ctx.push
-	if _, err := ResolveApprovalWaitingConfig(node.Config, time.Now()); err != nil {
+	_, err := ResolveApprovalWaitingConfig(node.Config, time.Now())
+	if err == nil {
+		err = ApprovalNudgeFloorError(node.Config)
+	}
+	if err != nil {
 		code := "approval_invalid_deadline"
 		if configErr, ok := err.(*WaitingConfigError); ok {
 			code = configErr.Code

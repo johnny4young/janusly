@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/secretstore"
 )
@@ -120,6 +121,26 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 		}
 	}
 
+	// Nudge intervals have a 60 s floor, so the test makes a gate's wakeup due.
+	makeGateDue := func(runID, field, reason string) {
+		waitFor("approval gate waiting", func() bool {
+			var status string
+			_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'gate'`, runID).Scan(&status)
+			return status == "waiting"
+		})
+		due := domain.FormatWaitingInstant(time.Now().Add(-time.Second))
+		if _, err := pool.Exec(ctx, `
+			UPDATE run_nodes SET state_json = jsonb_set(state_json, ARRAY['waiting', $2::text], to_jsonb($3::text))
+			WHERE run_id = $1 AND node_id = 'gate'`, runID, field, due); err != nil {
+			t.Fatalf("make %s due: %v", field, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			UPDATE run_wakeups SET wake_at = $2::timestamptz, reason = $3
+			WHERE run_node_id = (SELECT id FROM run_nodes WHERE run_id = $1 AND node_id = 'gate')`, runID, due, reason); err != nil {
+			t.Fatalf("make %s wakeup due: %v", reason, err)
+		}
+	}
+
 	// 1) Workflow approval node with smart nudges → Slack card → approve via Slack.
 	approvalWF := map[string]any{
 		"id": "wf-nudge-" + suffix, "name": "NudgeApproval", "dslVersion": "1.0",
@@ -129,9 +150,9 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 				"config": map[string]any{
 					"message":           "Approve production change",
 					"assignee":          "editor-approver",
-					"nudgeEveryMs":      100,
+					"nudgeEveryMs":      domain.MinApprovalNudgeEveryMS,
 					"maxNudges":         2,
-					"decisionTimeoutMs": 30_000,
+					"decisionTimeoutMs": 300_000,
 					"onTimeout":         "fail",
 				},
 			},
@@ -141,6 +162,7 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 	}
 	startRes := h.call("POST", "/v1/start", map[string]any{"workflow": approvalWF}, "")
 	runID := extractRunID(t, startRes)
+	makeGateDue(runID, "nextNudgeAt", "approval_nudge")
 
 	waitFor("approval nudge delivered to Slack", func() bool {
 		mu.Lock()
@@ -381,20 +403,26 @@ func TestSlackDecisionControlPlaneAndNudges(t *testing.T) {
 			"id": "gate", "type": "approval",
 			"config": map[string]any{
 				"message":           "Short deadline after nudges",
-				"nudgeEveryMs":      60,
-				"maxNudges":         2,
-				"decisionTimeoutMs": 450,
+				"nudgeEveryMs":      domain.MinApprovalNudgeEveryMS,
+				"maxNudges":         1,
+				"decisionTimeoutMs": 300_000,
 				"onTimeout":         "fail",
 			},
 		}},
 		"edges": []any{},
 	}
 	timeoutRunID := extractRunID(t, h.call("POST", "/v1/start", map[string]any{"workflow": timeoutWF}, ""))
-	h.waitRun(timeoutRunID, "failed")
+	makeGateDue(timeoutRunID, "nextNudgeAt", "approval_nudge")
 	var nudgeEvents, timeoutEvents int
+	waitFor("approval nudge recorded", func() bool {
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'approval.nudged'`, timeoutRunID).Scan(&nudgeEvents)
+		return nudgeEvents == 1
+	})
+	makeGateDue(timeoutRunID, "deadlineAt", "approval_timeout")
+	h.waitRun(timeoutRunID, "failed")
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'approval.nudged'`, timeoutRunID).Scan(&nudgeEvents)
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'approval.timed_out'`, timeoutRunID).Scan(&timeoutEvents)
-	if nudgeEvents < 1 || nudgeEvents > 2 || timeoutEvents != 1 {
-		t.Fatalf("expected 1..2 approval.nudged and 1 approval.timed_out, got nudges=%d timeouts=%d", nudgeEvents, timeoutEvents)
+	if nudgeEvents != 1 || timeoutEvents != 1 {
+		t.Fatalf("expected 1 approval.nudged and 1 approval.timed_out, got nudges=%d timeouts=%d", nudgeEvents, timeoutEvents)
 	}
 }

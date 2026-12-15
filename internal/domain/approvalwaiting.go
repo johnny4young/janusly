@@ -29,6 +29,7 @@ const (
 	// Approval nudge bounds: periodic reminders while an approval stays waiting.
 	DefaultApprovalMaxNudges = 3
 	MaxApprovalMaxNudges     = 20
+	MinApprovalNudgeEveryMS  = 60_000
 )
 
 var approvalInstantPattern = regexp.MustCompile(
@@ -267,7 +268,7 @@ func MaterializeApprovalWaitingMetadata(metadata map[string]any, checkpoint time
 			}
 			result["maxNudges"] = maxNudges
 			result["nudgeCount"] = 0
-			nudgeMillis := checkpoint.UnixMilli() + nudgeEvery
+			nudgeMillis := checkpoint.UnixMilli() + ClampApprovalNudgeEveryMS(nudgeEvery)
 			if nudgeMillis >= -maxJSTimestampMillis && nudgeMillis <= maxJSTimestampMillis {
 				nudgeTime := time.UnixMilli(nudgeMillis).UTC()
 				deadline := ParseAbsoluteInstant(optionalWaitingLabel(result["deadlineAt"]))
@@ -305,6 +306,7 @@ func resolveApprovalNudgeConfig(config map[string]any, now time.Time) (*int64, i
 			Message: "Approval node config.nudgeEveryMs must resolve to a supported date-time",
 		}
 	}
+	every = ClampApprovalNudgeEveryMS(every)
 	maxNudges := DefaultApprovalMaxNudges
 	if hasMax {
 		parsed, ok := safePositiveInteger(rawMax)
@@ -317,6 +319,25 @@ func resolveApprovalNudgeConfig(config map[string]any, now time.Time) (*int64, i
 		maxNudges = int(parsed)
 	}
 	return &every, maxNudges, nil
+}
+
+// ClampApprovalNudgeEveryMS raises a persisted interval to the floor so
+// workflows saved before it existed keep running; save-time validation rejects
+// shorter intervals through ApprovalNudgeFloorError.
+func ClampApprovalNudgeEveryMS(every int64) int64 {
+	return max(every, MinApprovalNudgeEveryMS)
+}
+
+// ApprovalNudgeFloorError reports a configured interval below the floor.
+func ApprovalNudgeFloorError(config map[string]any) error {
+	every, ok := safePositiveInteger(config["nudgeEveryMs"])
+	if !ok || every >= MinApprovalNudgeEveryMS {
+		return nil
+	}
+	return &WaitingConfigError{
+		Code:    "approval_nudge_interval_too_short",
+		Message: fmt.Sprintf("Approval node config.nudgeEveryMs must be at least %d", MinApprovalNudgeEveryMS),
+	}
 }
 
 // ParseAbsoluteInstant accepts only unambiguous ISO-8601 instants with an

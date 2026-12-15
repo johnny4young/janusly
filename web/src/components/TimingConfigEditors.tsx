@@ -39,12 +39,15 @@ function configActions(config: JsonObject, onUpdate: ConfigEditorProps['onUpdate
 const DEFAULT_APPROVAL_NUDGE_EVERY_MS = 15 * 60_000
 const DEFAULT_APPROVAL_MAX_NUDGES = 3
 const MAX_APPROVAL_MAX_NUDGES = 20
+// Mirrors domain.MinApprovalNudgeEveryMS.
+const MIN_APPROVAL_NUDGE_EVERY_MS = 60_000
 
-function DurationSecondsField({ nodeId, field, label, valueMs, describedBy, onChange }: {
+function DurationSecondsField({ nodeId, field, label, valueMs, minMs = 1, describedBy, onChange }: {
   nodeId: string
   field: string
   label: string
   valueMs: number
+  minMs?: number
   describedBy?: string
   onChange: (valueMs: number) => void
 }) {
@@ -60,7 +63,7 @@ function DurationSecondsField({ nodeId, field, label, valueMs, describedBy, onCh
         <input
           {...controlProps}
           type="number"
-          min="0.001"
+          min={minMs / 1_000}
           step="0.001"
           value={draft}
           aria-describedby={describedBy}
@@ -72,8 +75,9 @@ function DurationSecondsField({ nodeId, field, label, valueMs, describedBy, onCh
               setDraft(String(seconds))
               return
             }
-            setDraft(String(nextMs / 1_000))
-            if (nextMs !== valueMs) onChange(nextMs)
+            const boundedMs = Math.max(minMs, nextMs)
+            setDraft(String(boundedMs / 1_000))
+            if (boundedMs !== valueMs) onChange(boundedMs)
           }}
         />
       )}
@@ -288,6 +292,7 @@ export function ApprovalConfigEditor({ nodeId, config, onUpdate }: ConfigEditorP
             field="approval nudge interval seconds"
             label={t('rightPanel.quickConfig.approvalNudgeIntervalSeconds')}
             valueMs={nudgeEveryMs}
+            minMs={MIN_APPROVAL_NUDGE_EVERY_MS}
             onChange={value => patch({ nudgeEveryMs: value })}
           />
           <ApprovalMaxNudgesField
