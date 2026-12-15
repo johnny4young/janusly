@@ -126,8 +126,8 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
   const [syncSummary, setSyncSummary] = useState<CatalogSyncResult | null>(null)
 
   // 2-hop lookup tester (viewers + admins).
-  const [lookupType, setLookupType] = useState('')
-  const [lookupTypeEdited, setLookupTypeEdited] = useState(false)
+  // Follows the selected type until the user types their own.
+  const [lookupTypeOverride, setLookupTypeOverride] = useState<string | null>(null)
   const [lookupKey, setLookupKey] = useState('')
   const [lookupPath, setLookupPath] = useState('')
   const [lookupRunning, setLookupRunning] = useState(false)
@@ -164,7 +164,6 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
       setEntriesLoading(false)
       return undefined
     }
-    if (!lookupTypeEdited) setLookupType(selectedSlug)
     const controller = new AbortController()
     setEntriesLoading(true)
     setEntriesError(null)
@@ -182,8 +181,9 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
         if (!controller.signal.aborted) setEntriesLoading(false)
       })
     return () => controller.abort()
-  }, [selectedSlug, platformVersion, lookupTypeEdited, t])
+  }, [selectedSlug, platformVersion, t])
 
+  const lookupType = lookupTypeOverride ?? selectedSlug ?? ''
   const selectedType = types.find((item) => item.slug === selectedSlug) ?? null
   const trimmedSlug = typeSlugInput.trim()
   const slugValid = CATALOG_SLUG_PATTERN.test(trimmedSlug)
@@ -669,10 +669,7 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
               <TextInput
                 {...controlProps}
                 value={lookupType}
-                onChange={(event) => {
-                  setLookupType(event.target.value)
-                  setLookupTypeEdited(true)
-                }}
+                onChange={(event) => setLookupTypeOverride(event.target.value)}
                 placeholder="service"
                 autoComplete="off"
                 data-testid="catalog-lookup-type-input"

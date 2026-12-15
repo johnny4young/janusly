@@ -124,6 +124,15 @@ describe('<ContextCatalogPanel />', () => {
     const checkoutRow = await screen.findByTestId('catalog-entry-checkout')
     expect(within(checkoutRow).getByText('Checkout Team')).toBeInTheDocument()
     expect(within(checkoutRow).getByText('slack_channel=#payments-ops')).toBeInTheDocument()
+
+    const lookupType = screen.getByTestId('catalog-lookup-type-input')
+    expect(lookupType).toHaveValue('team')
+    const entryReads = () => vi.mocked(contractApi).mock.calls
+      .filter(([operation]) => operation === 'GET /catalog/types/{slug}/entries').length
+    const readsBeforeEdit = entryReads()
+    fireEvent.change(lookupType, { target: { value: 'service' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(entryReads()).toBe(readsBeforeEdit)
   })
 
   it('hides write controls in read-only mode while keeping lookup tester usable', async () => {
