@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, contractApi } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { useWorkflowStore } from '../store'
+import { ConfirmProvider } from './ConfirmDialog'
 import { ContextCatalogPanel } from './ContextCatalogPanel'
 
 vi.mock('../api', async (importOriginal) => {
@@ -98,17 +99,60 @@ function mockDefaultCatalog(
   })
 }
 
+function signIn(roleBase: 'viewer' | 'editor' | 'admin', permissions: string[]) {
+  useWorkflowStore.setState({
+    identityContext: {
+      identity: { userId: 'u-1', email: null, mode: 'dev-headers', source: 'dev' },
+      profile: { name: null, email: null },
+      organizations: [{
+        id: 'org-1', name: 'Acme', plan: null, role: roleBase, roleBase, permissions,
+        usable: true, developmentFallback: false, isOwner: false,
+      }],
+      invitations: [],
+      currentOrganizationId: 'org-1',
+      selectionRequired: false,
+      needsOrganization: false,
+      truncated: false,
+      invitationsTruncated: false,
+    },
+  })
+}
+
+function renderPanel() {
+  return render(<ConfirmProvider><ContextCatalogPanel /></ConfirmProvider>)
+}
+
 describe('<ContextCatalogPanel />', () => {
   beforeEach(async () => {
     vi.mocked(contractApi).mockReset()
     useWorkflowStore.setState({ ...initialState, toasts: [] }, true)
+    signIn('admin', ['workflows.read', 'org.config.write'])
     await changeAppLanguage('en')
+  })
+
+  it('shows write controls only to admin-rank org.config.write sessions, closed until the session loads', async () => {
+    mockDefaultCatalog()
+    const { unmount } = renderPanel()
+    expect(await screen.findByTestId('catalog-new-type-button')).toBeInTheDocument()
+    unmount()
+
+    signIn('editor', ['workflows.read', 'org.config.write'])
+    const editor = renderPanel()
+    await screen.findByTestId('catalog-entry-payments')
+    expect(screen.queryByTestId('catalog-new-type-button')).toBeNull()
+    editor.unmount()
+
+    useWorkflowStore.setState({ identityContext: null })
+    renderPanel()
+    await screen.findByTestId('catalog-entry-payments')
+    expect(screen.queryByTestId('catalog-new-type-button')).toBeNull()
+    expect(screen.queryByTestId('catalog-sync-toggle-button')).toBeNull()
   })
 
   it('loads and displays catalog types, entries, attributes, links, and switches types', async () => {
     mockDefaultCatalog()
 
-    render(<ContextCatalogPanel canWrite />)
+    renderPanel()
 
     expect(await screen.findByTestId('catalog-type-service')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('catalog-type-team')).toHaveAttribute('aria-pressed', 'false')
@@ -157,7 +201,8 @@ describe('<ContextCatalogPanel />', () => {
       }),
     })
 
-    render(<ContextCatalogPanel canWrite={false} />)
+    signIn('viewer', ['workflows.read'])
+    renderPanel()
 
     await screen.findByTestId('catalog-entry-payments')
     expect(contractApi).toHaveBeenCalledWith(
@@ -208,7 +253,7 @@ describe('<ContextCatalogPanel />', () => {
       },
     })
 
-    render(<ContextCatalogPanel canWrite />)
+    renderPanel()
     await screen.findByTestId('catalog-type-service')
 
     fireEvent.click(screen.getByTestId('catalog-new-type-button'))
@@ -268,7 +313,7 @@ describe('<ContextCatalogPanel />', () => {
       },
     })
 
-    render(<ContextCatalogPanel canWrite />)
+    renderPanel()
     await screen.findByTestId('catalog-entry-payments')
 
     fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
@@ -311,6 +356,17 @@ describe('<ContextCatalogPanel />', () => {
     })
     fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
 
+    const pruneConfirm = await screen.findByRole('alertdialog')
+    expect(pruneConfirm).toHaveTextContent('This sync removes 1 api entry from service that is not in the batch.')
+    fireEvent.click(within(pruneConfirm).getByTestId('confirm-dialog-cancel'))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(contractApi).not.toHaveBeenCalledWith(
+      'PUT /catalog/types/{slug}/entries/sync', expect.anything(), expect.anything(), expect.anything(),
+    )
+
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+
     const summary = await screen.findByTestId('catalog-sync-summary')
     expect(summary).toHaveTextContent('Synced service: 1 upserted, 2 pruned, 1 links.')
     expect(summary).toHaveTextContent('3 links pointing to pruned entries were removed.')
@@ -334,7 +390,7 @@ describe('<ContextCatalogPanel />', () => {
       },
     })
 
-    render(<ContextCatalogPanel canWrite />)
+    renderPanel()
     await screen.findByTestId('catalog-entry-payments')
     expect(screen.getByTestId('catalog-entries-truncated')).toHaveTextContent('Showing 2 of 750 entries.')
 
@@ -344,6 +400,10 @@ describe('<ContextCatalogPanel />', () => {
     })
     fireEvent.click(screen.getByTestId('catalog-sync-prune-checkbox'))
     fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'This sync can remove up to 749 api entries from service that are not in the batch.',
+    )
+    fireEvent.click(screen.getByTestId('confirm-dialog-confirm'))
     expect(await screen.findByRole('alert')).toHaveTextContent('duplicate externalKey "payments"')
 
     fireEvent.click(screen.getByTestId('catalog-type-team'))
@@ -351,6 +411,47 @@ describe('<ContextCatalogPanel />', () => {
     fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
     expect(screen.getByTestId('catalog-sync-json-input')).toHaveValue('')
     expect(screen.getByTestId('catalog-sync-prune-checkbox')).not.toBeChecked()
+  })
+
+  it('offers to take over entries another source owns and reports them', async () => {
+    const syncRequests: unknown[] = []
+    mockDefaultCatalog({
+      'PUT /catalog/types/{slug}/entries/sync': (_path, request) => {
+        syncRequests.push(request)
+        if (!(request as { reassignSource?: boolean }).reassignSource) {
+          throw new ApiError('entries owned by another source: payments (terraform) and 2 more', {
+            code: 'catalog_source_conflict',
+            params: { owners: [{ externalKey: 'payments', source: 'terraform' }], total: 3 },
+            statusCode: 409,
+          })
+        }
+        return {
+          typeSlug: 'service', upserted: 3, pruned: 0, prunedInboundLinks: 0, reassigned: 3, links: 0, redactedFields: 0,
+        }
+      },
+    })
+
+    renderPanel()
+    await screen.findByTestId('catalog-entry-payments')
+    fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
+    fireEvent.change(screen.getByTestId('catalog-sync-json-input'), {
+      target: { value: '[{"externalKey":"payments","name":"Payments API"}]' },
+    })
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    fireEvent.click(await screen.findByTestId('confirm-dialog-cancel'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('3 entries in this batch belong to another source.')
+
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('3 entries in this batch belong to another source.')
+    expect(dialog).toHaveTextContent('payments (terraform)')
+    expect(dialog).toHaveTextContent('and 2 more')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Take over' }))
+
+    const summary = await screen.findByTestId('catalog-sync-summary')
+    expect(summary).toHaveTextContent('3 entries taken over from another source.')
+    expect(syncRequests).toHaveLength(3)
+    expect(syncRequests[2]).toEqual({ ...(syncRequests[1] as object), reassignSource: true })
   })
 
   it('renders not-found and cycle-detected states from 2-hop lookup', async () => {
@@ -371,7 +472,8 @@ describe('<ContextCatalogPanel />', () => {
       },
     })
 
-    render(<ContextCatalogPanel canWrite={false} />)
+    signIn('viewer', ['workflows.read'])
+    renderPanel()
     await screen.findByTestId('catalog-type-service')
 
     fireEvent.change(screen.getByTestId('catalog-lookup-key-input'), { target: { value: 'billing' } })

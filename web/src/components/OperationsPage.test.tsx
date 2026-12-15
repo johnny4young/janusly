@@ -50,11 +50,7 @@ vi.mock('./MemoryGovernancePanel', () => ({
   MemoryGovernancePanel: () => <section data-testid="stub-MemoryGovernancePanel">Memory</section>,
 }))
 vi.mock('./ContextCatalogPanel', () => ({
-  ContextCatalogPanel: ({ canWrite }: { canWrite?: boolean }) => (
-    <section data-testid="stub-ContextCatalogPanel" data-can-write={String(Boolean(canWrite))}>
-      ContextCatalog
-    </section>
-  ),
+  ContextCatalogPanel: () => <section data-testid="stub-ContextCatalogPanel">ContextCatalog</section>,
 }))
 vi.mock('./AuditLogPanel', () => ({
   AuditLogPanel: () => <section data-testid="stub-AuditLogPanel">Audit</section>,
@@ -754,7 +750,7 @@ describe('<OperationsPage />', () => {
 
     fireEvent.click(await screen.findByTestId('settings-section-organization'))
     expect(await screen.findByTestId('stub-MemoryGovernancePanel')).toBeInTheDocument()
-    expect(screen.getByTestId('stub-ContextCatalogPanel')).toHaveAttribute('data-can-write', 'true')
+    expect(screen.getByTestId('stub-ContextCatalogPanel')).toBeInTheDocument()
     expect(screen.getByTestId('stub-AuditLogPanel')).toBeInTheDocument()
     expect(screen.queryByTestId('stub-AuthPolicySettingsPanel')).toBeNull()
     expect(currentSections()).toEqual(['organization'])
@@ -875,14 +871,14 @@ describe('<OperationsPage />', () => {
     expect(screen.queryByTestId('stub-ContextCatalogPanel')).toBeNull()
   })
 
-  it('mounts ContextCatalogPanel read-only for workflows.read viewers without org.config.write', async () => {
+  it('mounts ContextCatalogPanel for workflows.read viewers without org.config.write', async () => {
     stubApiByPath({
       '/health': { ok: true, rateLimiter: { healthy: true, degradedBuckets: [] } },
     })
 
     render(<OperationsPage permissions={['workflows.read']} />)
 
-    expect(await screen.findByTestId('stub-ContextCatalogPanel')).toHaveAttribute('data-can-write', 'false')
+    expect(await screen.findByTestId('stub-ContextCatalogPanel')).toBeInTheDocument()
     expect(currentSections()).toEqual(['organization'])
     expect(screen.queryByTestId('stub-AuditLogPanel')).toBeNull()
   })

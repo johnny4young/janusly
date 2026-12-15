@@ -175,9 +175,7 @@ function OrganizationSection({ permissions }: { permissions?: readonly string[] 
   return (
     <>
       {hasPermission(permissions, 'recovery.read') && <MemoryGovernancePanel />}
-      {hasPermission(permissions, 'workflows.read') && (
-        <ContextCatalogPanel canWrite={hasPermission(permissions, 'org.config.write')} />
-      )}
+      {hasPermission(permissions, 'workflows.read') && <ContextCatalogPanel />}
       {hasPermission(permissions, 'org.config.write') && <AuditLogPanel />}
     </>
   )

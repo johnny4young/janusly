@@ -2,8 +2,8 @@
  * Organization context catalog surface inside Settings › Organization.
  *
  * Viewers (`workflows.read`) can browse types, inspect entries/links, and run
- * bounded 2-hop lookups. Administrators (`org.config.write`) can also create
- * or update types and run declarative JSON entry syncs.
+ * bounded 2-hop lookups. Admin-rank roles with `org.config.write` can also
+ * create or update types and run declarative JSON entry syncs.
  */
 
 import { type FormEvent, useEffect, useState } from 'react'
@@ -11,11 +11,14 @@ import { BookMarked, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/Button'
 import { FormActions, FormField, TextAreaControl, TextInput } from '@/components/ui/Form'
+import { currentSessionOrganization } from '../identity-context'
 import { tApiError, useT } from '../i18n'
 import type { Translate } from '../i18n/resources'
 import { isRecord } from '../lib/guards'
 import {
+  CATALOG_DEFAULT_SOURCE,
   CATALOG_SLUG_PATTERN,
+  catalogSourceConflict,
   listCatalogEntries,
   listCatalogTypes,
   lookupCatalog,
@@ -24,12 +27,14 @@ import {
   upsertCatalogType,
   type CatalogEntry,
   type CatalogLookupResponse,
+  type CatalogSyncEntryInput,
   type CatalogSyncResult,
   type CatalogType,
   type SyncEntriesParseError,
 } from '../lib/org-catalog'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { useWorkflowStore } from '../store'
+import { useConfirm } from './ConfirmDialog'
 import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import './ContextCatalogPanel.css'
@@ -91,8 +96,12 @@ function formatSyncParseError(error: SyncEntriesParseError, t: Translate): strin
   }
 }
 
-export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }) {
+export function ContextCatalogPanel() {
   const { t } = useT()
+  const confirm = useConfirm()
+  const organization = useWorkflowStore((state) => currentSessionOrganization(state.identityContext))
+  // Mirrors the write routes (admin rank and org.config.write); closed until the session loads.
+  const canWrite = organization?.roleBase === 'admin' && organization.permissions.includes('org.config.write')
   const platformVersion = useInvalidationNonce(CATALOG_TAGS)
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const addToast = useWorkflowStore((state) => state.addToast)
@@ -262,6 +271,16 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
     setSyncValidationError(null)
   }
 
+  /** Confirm copy for a pruning sync, or null when the loaded entries show nothing to remove. */
+  function describePrune(batch: CatalogSyncEntryInput[], source: string): string | null {
+    const batchKeys = new Set(batch.map((entry) => entry.externalKey))
+    const removable = entries.filter((entry) => entry.source === source && !batchKeys.has(entry.externalKey)).length
+    const unseen = Math.max(0, (selectedType?.entryCount ?? 0) - entries.length)
+    const params = { source, type: selectedSlug ?? '' }
+    if (unseen > 0) return t('contextCatalog.prune.bodyUpTo', { ...params, count: removable + unseen })
+    return removable > 0 ? t('contextCatalog.prune.body', { ...params, count: removable }) : null
+  }
+
   async function submitSync(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedSlug || syncSubmitting) return
@@ -276,20 +295,54 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
       setSyncSummary(null)
       return
     }
+    const trimmedSource = syncSource.trim()
+    const request = {
+      entries: parsed.entries,
+      pruneMissing,
+      ...(trimmedSource ? { source: trimmedSource } : {}),
+    }
+    const prunePrompt = pruneMissing
+      ? describePrune(parsed.entries, trimmedSource || CATALOG_DEFAULT_SOURCE)
+      : null
+    if (prunePrompt && !(await confirm({
+      title: t('contextCatalog.prune.title'),
+      body: prunePrompt,
+      confirmLabel: t('contextCatalog.prune.confirm'),
+      tone: 'danger',
+    }))) return
     setSyncValidationError(null)
     setSyncSubmitting(true)
     try {
-      const trimmedSource = syncSource.trim()
-      const result = await syncCatalogEntries(selectedSlug, {
-        entries: parsed.entries,
-        pruneMissing,
-        ...(trimmedSource ? { source: trimmedSource } : {}),
-      })
+      let result: CatalogSyncResult
+      try {
+        result = await syncCatalogEntries(selectedSlug, request)
+      } catch (err) {
+        const conflict = catalogSourceConflict(err)
+        if (!conflict || !(await confirm({
+          title: t('contextCatalog.conflict.title'),
+          body: t('contextCatalog.conflict.body', { count: conflict.total }),
+          details: (
+            <ul>
+              {conflict.owners.map((owner) => (
+                <li key={owner.externalKey}>{owner.externalKey} ({owner.source})</li>
+              ))}
+              {conflict.total > conflict.owners.length && (
+                <li>{t('contextCatalog.conflict.more', { count: conflict.total - conflict.owners.length })}</li>
+              )}
+            </ul>
+          ),
+          confirmLabel: t('contextCatalog.conflict.confirm'),
+        }))) throw err
+        result = await syncCatalogEntries(selectedSlug, { ...request, reassignSource: true })
+      }
       setSyncSummary(result)
       addToast(t('contextCatalog.toast.synced'), 'success')
       bumpPlatformVersion(CATALOG_MUTATION_TAGS)
     } catch (err) {
-      const message = tApiError(err) || t('contextCatalog.error.sync')
+      const conflict = catalogSourceConflict(err)
+      const message = conflict
+        ? t('contextCatalog.conflict.body', { count: conflict.total })
+        : tApiError(err) || t('contextCatalog.error.sync')
       setSyncValidationError(message)
       addToast(message, 'error')
     } finally {
@@ -588,6 +641,9 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
                       pruned: syncSummary.pruned,
                     })}
               </span>
+              {syncSummary.reassigned > 0 && (
+                <span>{t('contextCatalog.sync.reassigned', { count: syncSummary.reassigned })}</span>
+              )}
               {syncSummary.prunedInboundLinks > 0 && (
                 <span>{t('contextCatalog.sync.prunedInboundLinks', { count: syncSummary.prunedInboundLinks })}</span>
               )}

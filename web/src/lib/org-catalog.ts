@@ -1,5 +1,5 @@
 /** Typed client for the organization context catalog (`/v1/catalog/*`). */
-import { contractApi } from '../api'
+import { ApiError, contractApi } from '../api'
 import { isGetCatalogLookupResponse } from './api-guards/operations/GetCatalogLookup'
 import { isGetCatalogTypesResponse } from './api-guards/operations/GetCatalogTypes'
 import { isGetCatalogTypesSlugEntriesResponse } from './api-guards/operations/GetCatalogTypesSlugEntries'
@@ -16,7 +16,7 @@ import type {
   CatalogType,
   CatalogTypeUpsertRequest,
 } from './api-types.generated'
-import { isRecord } from './guards'
+import { isNonNegativeSafeInteger, isRecord } from './guards'
 
 export type {
   CatalogEntry,
@@ -30,6 +30,29 @@ export const CATALOG_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 /** Mirrors `orgcatalog.MaxListLimit`; the server defaults to 100 without it. */
 export const CATALOG_ENTRY_LIST_LIMIT = 500
+
+/** Source the server assigns when a sync names none (`orgcatalog.ValidateSource`). */
+export const CATALOG_DEFAULT_SOURCE = 'api'
+
+export type CatalogSourceConflict = {
+  owners: Array<{ externalKey: string; source: string }>
+  total: number
+}
+
+/** Owners and total from a 409 `catalog_source_conflict`, or null for any other error. */
+export function catalogSourceConflict(error: unknown): CatalogSourceConflict | null {
+  if (!(error instanceof ApiError) || error.code !== 'catalog_source_conflict') return null
+  const { owners, total } = error.params ?? {}
+  if (!Array.isArray(owners) || !isNonNegativeSafeInteger(total)) return null
+  return {
+    owners: owners.flatMap((owner) => (
+      isRecord(owner) && typeof owner.externalKey === 'string' && typeof owner.source === 'string'
+        ? [{ externalKey: owner.externalKey, source: owner.source }]
+        : []
+    )),
+    total,
+  }
+}
 
 export function listCatalogTypes(
   signal?: AbortSignal,
