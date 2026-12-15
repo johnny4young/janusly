@@ -28,6 +28,9 @@ export type {
 
 export const CATALOG_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
+/** Mirrors `orgcatalog.MaxListLimit`; the server defaults to 100 without it. */
+export const CATALOG_ENTRY_LIST_LIMIT = 500
+
 export function listCatalogTypes(
   signal?: AbortSignal,
 ): Promise<ApiResponse<'GET /catalog/types'>> {
@@ -55,7 +58,7 @@ export function listCatalogEntries(
 ): Promise<ApiResponse<'GET /catalog/types/{slug}/entries'>> {
   return contractApi(
     'GET /catalog/types/{slug}/entries',
-    `/v1/catalog/types/${encodeURIComponent(slug)}/entries`,
+    `/v1/catalog/types/${encodeURIComponent(slug)}/entries?limit=${CATALOG_ENTRY_LIST_LIMIT}`,
     undefined,
     { signal, guard: isGetCatalogTypesSlugEntriesResponse },
   )

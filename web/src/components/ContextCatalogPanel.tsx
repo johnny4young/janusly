@@ -187,10 +187,14 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
   const selectedType = types.find((item) => item.slug === selectedSlug) ?? null
   const trimmedSlug = typeSlugInput.trim()
   const slugValid = CATALOG_SLUG_PATTERN.test(trimmedSlug)
+  // PUT upserts, so creating an existing slug would silently overwrite it.
+  const slugTaken = editingSlug === null && types.some((item) => item.slug === trimmedSlug)
   const slugError = typeSlugTouched && trimmedSlug.length > 0 && !slugValid
     ? t('contextCatalog.typeForm.slugInvalid')
-    : undefined
-  const canSaveType = slugValid && typeNameInput.trim().length > 0 && !typeSaving
+    : slugTaken
+      ? t('contextCatalog.typeForm.slugTaken')
+      : undefined
+  const canSaveType = slugValid && !slugTaken && typeNameInput.trim().length > 0 && !typeSaving
 
   function openCreateType() {
     setEditingSlug(null)
@@ -248,12 +252,27 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
     setSyncSummary(null)
   }
 
+  function selectType(slug: string) {
+    setSelectedSlug(slug)
+    setShowSyncForm(false)
+    setSyncJson('')
+    setSyncSource('')
+    setPruneMissing(false)
+    setSyncSummary(null)
+    setSyncValidationError(null)
+  }
+
   async function submitSync(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedSlug || syncSubmitting) return
     const parsed = parseSyncEntriesJson(syncJson)
     if (!parsed.ok) {
       setSyncValidationError(formatSyncParseError(parsed.error, t))
+      setSyncSummary(null)
+      return
+    }
+    if (pruneMissing && parsed.entries.length === 0) {
+      setSyncValidationError(t('contextCatalog.sync.error.emptyPrune'))
       setSyncSummary(null)
       return
     }
@@ -439,12 +458,7 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
                   className="we-catalog__type-tab"
                   aria-pressed={active}
                   data-testid={`catalog-type-${type.slug}`}
-                  onClick={() => {
-                    setSelectedSlug(type.slug)
-                    setShowSyncForm(false)
-                    setSyncSummary(null)
-                    setSyncValidationError(null)
-                  }}
+                  onClick={() => selectType(type.slug)}
                 >
                   <span>{type.name}</span>
                   <span className="we-catalog__type-count">{type.entryCount}</span>
@@ -574,6 +588,9 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
                       pruned: syncSummary.pruned,
                     })}
               </span>
+              {syncSummary.prunedInboundLinks > 0 && (
+                <span>{t('contextCatalog.sync.prunedInboundLinks', { count: syncSummary.prunedInboundLinks })}</span>
+              )}
               {syncSummary.redactedFields > 0 && (
                 <span>{t('contextCatalog.sync.redactedNotice', { count: syncSummary.redactedFields })}</span>
               )}
@@ -591,6 +608,11 @@ export function ContextCatalogPanel({ canWrite = false }: { canWrite?: boolean }
               body={canWrite ? t('contextCatalog.entries.emptyBody') : t('contextCatalog.entries.emptyReadOnly')}
               testId="catalog-entries-empty"
             />
+          )}
+          {!entriesLoading && !entriesError && selectedType && entries.length < selectedType.entryCount && entries.length > 0 && (
+            <p className="helper-text" role="status" data-testid="catalog-entries-truncated">
+              {t('contextCatalog.entries.truncated', { shown: entries.length, total: selectedType.entryCount })}
+            </p>
           )}
           {!entriesLoading && !entriesError && selectedType && entries.length > 0 && (
             <div

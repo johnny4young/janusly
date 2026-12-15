@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { contractApi } from '../api'
+import { ApiError, contractApi } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { useWorkflowStore } from '../store'
 import { ContextCatalogPanel } from './ContextCatalogPanel'
@@ -160,6 +160,12 @@ describe('<ContextCatalogPanel />', () => {
     render(<ContextCatalogPanel canWrite={false} />)
 
     await screen.findByTestId('catalog-entry-payments')
+    expect(contractApi).toHaveBeenCalledWith(
+      'GET /catalog/types/{slug}/entries',
+      '/v1/catalog/types/service/entries?limit=500',
+      undefined,
+      expect.anything(),
+    )
     expect(screen.queryByTestId('catalog-new-type-button')).toBeNull()
     expect(screen.queryByTestId('catalog-edit-type-button')).toBeNull()
     expect(screen.queryByTestId('catalog-sync-toggle-button')).toBeNull()
@@ -215,8 +221,12 @@ describe('<ContextCatalogPanel />', () => {
     expect(within(form).getByRole('alert')).toHaveTextContent(/lowercase letters/)
     expect(screen.getByTestId('catalog-save-type-button')).toBeDisabled()
 
-    fireEvent.change(slugInput, { target: { value: 'runbook' } })
     fireEvent.change(nameInput, { target: { value: 'Runbooks' } })
+    fireEvent.change(slugInput, { target: { value: 'service' } })
+    expect(within(form).getByRole('alert')).toHaveTextContent('A type with this slug already exists.')
+    expect(screen.getByTestId('catalog-save-type-button')).toBeDisabled()
+
+    fireEvent.change(slugInput, { target: { value: 'runbook' } })
     fireEvent.change(descInput, { target: { value: 'Incident procedures' } })
     fireEvent.click(screen.getByTestId('catalog-save-type-button'))
 
@@ -250,10 +260,10 @@ describe('<ContextCatalogPanel />', () => {
           typeSlug: 'service',
           upserted: 1,
           pruned: 2,
-          prunedInboundLinks: 0,
+          prunedInboundLinks: 3,
           reassigned: 0,
           links: 1,
-          redactedFields: 0,
+          redactedFields: 1,
         }
       },
     })
@@ -280,6 +290,12 @@ describe('<ContextCatalogPanel />', () => {
     fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
     expect(screen.getByRole('alert')).toHaveTextContent('Entries payload must be a JSON array.')
 
+    // An empty batch cannot prune.
+    fireEvent.change(jsonInput, { target: { value: '[]' } })
+    fireEvent.click(screen.getByTestId('catalog-sync-prune-checkbox'))
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Add at least one entry, or turn off pruning.')
+
     // Valid batch with pruneMissing checked succeeds and prints server summary.
     fireEvent.change(jsonInput, {
       target: {
@@ -293,11 +309,48 @@ describe('<ContextCatalogPanel />', () => {
         ]),
       },
     })
-    fireEvent.click(screen.getByTestId('catalog-sync-prune-checkbox'))
     fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
 
     const summary = await screen.findByTestId('catalog-sync-summary')
     expect(summary).toHaveTextContent('Synced service: 1 upserted, 2 pruned, 1 links.')
+    expect(summary).toHaveTextContent('3 links pointing to pruned entries were removed.')
+    expect(summary).toHaveTextContent('1 sensitive field was redacted.')
+    expect(contractApi).not.toHaveBeenCalledWith(
+      'PUT /catalog/types/{slug}/entries/sync',
+      expect.anything(),
+      expect.objectContaining({ entries: [] }),
+      expect.anything(),
+    )
+  })
+
+  it('shows the server rejection reason and resets the sync form when the type changes', async () => {
+    mockDefaultCatalog({
+      'GET /catalog/types': () => ({ types: [{ ...SERVICE_TYPE, entryCount: 750 }, TEAM_TYPE] }),
+      'PUT /catalog/types/{slug}/entries/sync': () => {
+        throw new ApiError('entries[1]: invalid catalog input: duplicate externalKey "payments" in sync batch', {
+          code: 'catalog_sync_invalid',
+          statusCode: 400,
+        })
+      },
+    })
+
+    render(<ContextCatalogPanel canWrite />)
+    await screen.findByTestId('catalog-entry-payments')
+    expect(screen.getByTestId('catalog-entries-truncated')).toHaveTextContent('Showing 2 of 750 entries.')
+
+    fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
+    fireEvent.change(screen.getByTestId('catalog-sync-json-input'), {
+      target: { value: '[{"externalKey":"payments","name":"A"},{"externalKey":"payments","name":"B"}]' },
+    })
+    fireEvent.click(screen.getByTestId('catalog-sync-prune-checkbox'))
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('duplicate externalKey "payments"')
+
+    fireEvent.click(screen.getByTestId('catalog-type-team'))
+    await screen.findByTestId('catalog-entry-checkout')
+    fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
+    expect(screen.getByTestId('catalog-sync-json-input')).toHaveValue('')
+    expect(screen.getByTestId('catalog-sync-prune-checkbox')).not.toBeChecked()
   })
 
   it('renders not-found and cycle-detected states from 2-hop lookup', async () => {
