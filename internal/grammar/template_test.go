@@ -50,9 +50,17 @@ func renderScope() map[string]any {
 	}
 }
 
+func renderTemplate(value any, scope map[string]any) (any, error) {
+	result, err := RenderTemplateWithRedactions(value, scope, RenderOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return result.Rendered, nil
+}
+
 func TestReplacesSimplePlaceholders(t *testing.T) {
 	// "replaces simple placeholders with values from scope"
-	got, err := RenderTemplate("hello {{inputs.name}}", renderScope())
+	got, err := renderTemplate("hello {{inputs.name}}", renderScope())
 	if err != nil || got != "hello Ada" {
 		t.Fatalf("got %v err %v", got, err)
 	}
@@ -60,7 +68,7 @@ func TestReplacesSimplePlaceholders(t *testing.T) {
 
 func TestSerializesObjectsAsJSONInsideStrings(t *testing.T) {
 	// "serializes objects as JSON inside strings"
-	got, err := RenderTemplate("payload {{context.http.output}}", renderScope())
+	got, err := renderTemplate("payload {{context.http.output}}", renderScope())
 	if err != nil || got != `payload {"statusCode":200}` {
 		t.Fatalf("got %v err %v", got, err)
 	}
@@ -73,7 +81,7 @@ func TestRecursiveRenderPreservesNativeTypesForSingleRefs(t *testing.T) {
 		"{{inputs.name}}",
 		map[string]any{"code": "{{context.http.output.statusCode}}"},
 	}}
-	got, err := RenderTemplate(value, renderScope())
+	got, err := renderTemplate(value, renderScope())
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -91,7 +99,7 @@ func TestSingleRefPreservesArrayReference(t *testing.T) {
 		}}},
 		"inputs": map[string]any{},
 	}
-	got, err := RenderTemplate("{{context.trigger.output.customers}}", scope)
+	got, err := renderTemplate("{{context.trigger.output.customers}}", scope)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -137,14 +145,6 @@ func TestSubstitutesEnvAndSecretPlaceholders(t *testing.T) {
 	)
 	if err != nil || result.Rendered != "bar-s3cret" {
 		t.Fatalf("got %v err %v", result.Rendered, err)
-	}
-}
-
-func TestMapInputAcceptsNil(t *testing.T) {
-	// "mapInput accepts empty or null mappings"
-	got, err := MapInput(nil, map[string]any{})
-	if err != nil || !reflect.DeepEqual(got, map[string]any{}) {
-		t.Fatalf("got %v err %v", got, err)
 	}
 }
 

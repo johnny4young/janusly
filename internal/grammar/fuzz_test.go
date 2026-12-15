@@ -109,11 +109,11 @@ func FuzzRenderTemplate(f *testing.F) {
 			// property, the unit suite pins that contract.
 			return
 		}
-		out, err := RenderTemplate(template, scope)
+		res, err := RenderTemplateWithRedactions(template, scope, RenderOptions{})
 		if err != nil {
 			t.Fatalf("lenient rendering must be total: %q → %v", template, err)
 		}
-		if s, ok := out.(string); ok && !utf8.ValidString(s) {
+		if s, ok := res.Rendered.(string); ok && !utf8.ValidString(s) {
 			t.Fatalf("render produced invalid UTF-8 from valid input: %q", template)
 		}
 	})

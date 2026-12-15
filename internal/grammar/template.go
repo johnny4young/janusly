@@ -118,16 +118,6 @@ type renderState struct {
 	deferredRoots map[string]bool
 }
 
-// RenderTemplate renders without redaction tracking; a lone {{...}} string
-// returns the resolved value's native type, so callers must narrow.
-func RenderTemplate(value any, scope map[string]any) (any, error) {
-	result, err := RenderTemplateWithRedactions(value, scope, RenderOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return result.Rendered, nil
-}
-
 // RenderTemplateWithRedactions renders value against scope and collects
 // every resolved secret/env value into the redaction list, plus every
 // unresolved ordinary path (secret./env. names are anonymized).
@@ -154,15 +144,6 @@ func RenderTemplateWithRedactions(value any, scope map[string]any, opts RenderOp
 		RedactedValues:  state.redacted,
 		UnresolvedPaths: state.unresolved,
 	}, nil
-}
-
-// MapInput renders a mapping object/string against scope; nil maps to {}.
-// Used by transform, loop iterations, and tool-input templating.
-func MapInput(mapping any, scope map[string]any) (any, error) {
-	if mapping == nil {
-		return map[string]any{}, nil
-	}
-	return RenderTemplate(mapping, scope)
 }
 
 // GetByPath walks a dotted path (numeric segments index arrays); any absent
