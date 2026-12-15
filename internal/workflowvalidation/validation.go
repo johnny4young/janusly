@@ -18,9 +18,10 @@ func Validate(workflow *domain.Workflow) domain.ValidationResult {
 	return validate(workflow, domain.ValidationOptions{})
 }
 
-// ValidateStored is the run-time posture for persisted workflows (start,
-// triggers, replay, readiness, auto-healing): it accepts values the runtime
-// clamps, so a workflow saved under older bounds keeps running.
+// ValidateStored is the posture for executing a stored version (start,
+// triggers, replay of a saved version, auto-healing): it accepts values the
+// runtime clamps, so a workflow saved under older bounds keeps running.
+// Previews of a save or publish use Validate.
 func ValidateStored(workflow *domain.Workflow) domain.ValidationResult {
 	return validate(workflow, domain.ValidationOptions{StoredWorkflow: true})
 }

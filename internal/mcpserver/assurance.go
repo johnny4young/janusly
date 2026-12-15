@@ -192,7 +192,7 @@ func (d Deps) assureWorkflow(ctx context.Context, workflowID string) (*mcp.CallT
 			},
 		})
 	}
-	validation := workflowvalidation.ValidateStored(wf)
+	validation := workflowvalidation.Validate(wf)
 	payload := assuranceProjection(wf, validation)
 	payload["workflowId"] = workflow.ID
 	payload["name"] = boundedMCPText(workflow.Name, 240)

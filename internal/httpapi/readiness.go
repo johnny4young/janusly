@@ -74,7 +74,7 @@ func (s *V1Server) readinessCore(r *http.Request, rc v1Request) opResult {
 	wf, _ := domain.Parse(candidate)
 	var validation domain.ValidationResult
 	if wf != nil {
-		validation = workflowvalidation.ValidateStored(wf)
+		validation = workflowvalidation.Validate(wf)
 	}
 	if wf == nil || !validation.Valid {
 		issues := make([]domain.ReadinessIssue, 0, len(validation.Issues))

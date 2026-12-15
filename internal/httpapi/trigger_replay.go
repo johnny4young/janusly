@@ -220,7 +220,7 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 				map[string]any{"field": "workflow.id"})
 		}
 		parsed.ID = workflowID
-		if validation := workflowvalidation.ValidateStored(parsed); !validation.Valid {
+		if validation := workflowvalidation.Validate(parsed); !validation.Valid {
 			return runStartFailure(&runstart.Rejection{
 				Code: runstart.CodeValidationFailed, Message: "Validation failed", Issues: validation.Issues,
 			})
