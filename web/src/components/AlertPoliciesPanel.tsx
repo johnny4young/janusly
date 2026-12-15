@@ -71,40 +71,26 @@ type FormChannel = {
 }
 const newChannelKey = (): string => crypto.randomUUID()
 
+// The dispatcher reads `type` and, for Slack, `params.credential`; the form keeps
+// the credential only in `credentialName` and mirrors it on save.
 function normalizeChannel(channel: Channel): FormChannel {
-  const destination: AlertDestination = channel.destination ?? channel.type ?? 'slack'
-  const params: Record<string, unknown> =
-    channel.params && typeof channel.params === 'object' ? { ...channel.params } : {}
-  const paramCredential =
-    destination === 'slack' && typeof params.credential === 'string' ? params.credential : ''
+  const destination = channel.type ?? channel.destination ?? 'slack'
+  const params = { ...channel.params }
   const credentialName =
-    typeof channel.credentialName === 'string' && channel.credentialName.length > 0
-      ? channel.credentialName
-      : paramCredential
-  if (destination === 'slack' && credentialName && !params.credential) {
-    params.credential = credentialName
-  }
+    destination === 'slack' && typeof params.credential === 'string'
+      ? params.credential
+      : channel.credentialName ?? ''
   return { destination, credentialName, params, _key: newChannelKey() }
 }
 
-function serializeChannel(channel: FormChannel): Record<string, unknown> {
-  const params: Record<string, unknown> = { ...channel.params }
-  if (channel.destination === 'slack') {
-    const cred = (
-      typeof params.credential === 'string' ? params.credential : channel.credentialName
-    ).trim()
-    if (cred) params.credential = cred
-    else delete params.credential
+function serializeChannel({ destination, credentialName, params }: FormChannel): Record<string, unknown> {
+  const name = credentialName.trim()
+  const nextParams = { ...params }
+  if (destination === 'slack') {
+    if (name) nextParams.credential = name
+    else delete nextParams.credential
   }
-  const credentialName =
-    channel.credentialName.trim()
-    || (channel.destination === 'slack' && typeof params.credential === 'string' ? params.credential : '')
-  return {
-    type: channel.destination,
-    destination: channel.destination,
-    ...(credentialName ? { credentialName } : {}),
-    params,
-  }
+  return { type: destination, destination, ...(name ? { credentialName: name } : {}), params: nextParams }
 }
 
 const KIND_FOR_DESTINATION: Record<AlertDestination, string> = {
@@ -322,16 +308,9 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
         trigger: form.trigger,
         parameters: buildParameters(form),
         channels: form.channels
-          .filter((c) => {
-            if (c.credentialName.trim().length > 0) return true
-            if (c.destination === 'slack') {
-              return typeof c.params.credential === 'string' && c.params.credential.trim().length > 0
-            }
-            if (c.destination === 'webhook') {
-              return typeof c.params.url === 'string' && c.params.url.trim().length > 0
-            }
-            return false
-          })
+          .filter((c) =>
+            c.credentialName.trim().length > 0
+            || (c.destination === 'webhook' && typeof c.params.url === 'string' && c.params.url.trim().length > 0))
           .map(serializeChannel),
         cooldownSeconds: form.cooldownSeconds,
         enabled: form.enabled,
@@ -572,10 +551,6 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                 ? availableCredentialsByDestination[dest]
                 : credentials
               const params = channel.params
-              const selectedCredential =
-                dest === 'slack' && typeof params.credential === 'string' && params.credential.length > 0
-                  ? params.credential
-                  : channel.credentialName
               return (
                 <div key={channel._key} className="we-alert-policies__channel">
                   <select
@@ -604,26 +579,18 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                         ? t('alerts.form.slackWebhookCredential')
                         : t('alerts.form.channelCredential')
                     }
-                    value={selectedCredential}
+                    value={channel.credentialName}
                     onChange={(e) => {
-                      const value = e.target.value
                       const newChannels = [...form.channels]
-                      if (dest === 'slack') {
-                        const nextParams = { ...params }
-                        if (value) nextParams.credential = value
-                        else delete nextParams.credential
-                        newChannels[idx] = { ...channel, credentialName: value, params: nextParams }
-                      } else {
-                        newChannels[idx] = { ...channel, credentialName: value }
-                      }
+                      newChannels[idx] = { ...channel, credentialName: e.target.value }
                       setForm({ ...form, channels: newChannels })
                     }}
                   >
                     <option value="">
                       {dest === 'slack' ? t('alerts.form.pickSlackWebhook') : t('alerts.form.pickCredential')}
                     </option>
-                    {selectedCredential && !available.some((cred) => cred.name === selectedCredential) && (
-                      <option value={selectedCredential}>{selectedCredential}</option>
+                    {channel.credentialName && !available.some((cred) => cred.name === channel.credentialName) && (
+                      <option value={channel.credentialName}>{channel.credentialName}</option>
                     )}
                     {available.map((cred) => (
                       <option key={cred.id} value={cred.name}>
