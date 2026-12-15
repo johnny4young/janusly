@@ -3127,7 +3127,6 @@
   "rightPanel.quickConfig.webhookEndpointKey": "Clave de entrada",
   "rightPanel.quickConfig.webhookDedupeKey": "Clave de deduplicación",
   "rightPanel.quickConfig.webhookDedupeWindow": "Ventana de deduplicación (segundos)",
-  "rightPanel.quickConfig.webhookDedupeWindowInvalid": "Ingresa un número entero entre 1 y 2.592.000 segundos.",
   "rightPanel.quickConfig.webhookReceivedHelper": "Envía eventos JSON autenticados a /triggers/webhook/ingest con esta clave y un eventId estable.",
   "rightPanel.triggerEvents.title": "Eventos recientes del disparador",
   "rightPanel.triggerEvents.refresh": "Actualizar",

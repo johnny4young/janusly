@@ -860,91 +860,30 @@ describe('<QuickConfigEditor /> inbound webhook trigger', () => {
     })
   })
 
-  it('authors dedupeKeyExpr with default 3600s window, validates integer bounds, and removes both keys when cleared', () => {
+  it('authors dedupeKeyExpr, bounds its window, and removes both keys when the key is cleared', () => {
     const onUpdate = vi.fn()
-    const view = render(
-      <QuickConfigEditor
-        {...emptyWorkflowGraph}
-        nodeId="on_github"
-        type="webhook_received"
-        config={{ provider: 'github', webhookCredential: 'gh-secret' }}
-        tools={[]}
-        onUpdate={onUpdate}
-      />,
+    const base = { provider: 'github', webhookCredential: 'gh-secret' }
+    const key = '{{trigger.pull_request.id}}'
+    const renderWith = (config: Record<string, unknown>) => (
+      <QuickConfigEditor {...emptyWorkflowGraph} nodeId="on_github" type="webhook_received" config={config} tools={[]} onUpdate={onUpdate} />
     )
+    const view = render(renderWith(base))
 
-    const keyInput = screen.getByLabelText('Deduplication key')
+    expect(screen.queryByLabelText('Deduplication window (seconds)')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Deduplication key'), { target: { value: ` ${key}` } })
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, dedupeKeyExpr: key })
+
+    view.rerender(renderWith({ ...base, dedupeKeyExpr: key }))
     const windowInput = screen.getByLabelText('Deduplication window (seconds)')
-    expect(keyInput).toHaveAttribute('placeholder', '{{trigger.pull_request.id}}')
-    expect(windowInput).toBeDisabled()
+    expect(windowInput).toHaveValue(null)
+    expect(windowInput).toHaveAttribute('placeholder', '3600')
+    fireEvent.change(windowInput, { target: { value: '9999999' } })
+    fireEvent.blur(windowInput)
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, dedupeKeyExpr: key, dedupeWindowSeconds: 2_592_000 })
 
-    fireEvent.change(keyInput, { target: { value: '{{trigger.pull_request.id}}' } })
-    expect(onUpdate).toHaveBeenLastCalledWith({
-      provider: 'github',
-      webhookCredential: 'gh-secret',
-      dedupeKeyExpr: '{{trigger.pull_request.id}}',
-      dedupeWindowSeconds: 3600,
-    })
-
-    view.rerender(
-      <QuickConfigEditor
-        {...emptyWorkflowGraph}
-        nodeId="on_github"
-        type="webhook_received"
-        config={{
-          provider: 'github',
-          webhookCredential: 'gh-secret',
-          dedupeKeyExpr: '{{trigger.pull_request.id}}',
-          dedupeWindowSeconds: 3600,
-        }}
-        tools={[]}
-        onUpdate={onUpdate}
-      />,
-    )
-
-    expect(windowInput).not.toBeDisabled()
-    expect(windowInput).toHaveValue(3600)
-
-    onUpdate.mockClear()
-    fireEvent.change(windowInput, { target: { value: '0' } })
-    expect(windowInput).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByRole('alert')).toHaveTextContent('1 and 2,592,000')
-    expect(onUpdate).not.toHaveBeenCalled()
-
-    fireEvent.change(windowInput, { target: { value: '2592001' } })
-    expect(windowInput).toHaveAttribute('aria-invalid', 'true')
-    expect(onUpdate).not.toHaveBeenCalled()
-
-    fireEvent.change(windowInput, { target: { value: '900' } })
-    expect(windowInput).toHaveAttribute('aria-invalid', 'false')
-    expect(onUpdate).toHaveBeenLastCalledWith({
-      provider: 'github',
-      webhookCredential: 'gh-secret',
-      dedupeKeyExpr: '{{trigger.pull_request.id}}',
-      dedupeWindowSeconds: 900,
-    })
-
-    view.rerender(
-      <QuickConfigEditor
-        {...emptyWorkflowGraph}
-        nodeId="on_github"
-        type="webhook_received"
-        config={{
-          provider: 'github',
-          webhookCredential: 'gh-secret',
-          dedupeKeyExpr: '{{trigger.pull_request.id}}',
-          dedupeWindowSeconds: 900,
-        }}
-        tools={[]}
-        onUpdate={onUpdate}
-      />,
-    )
-
-    fireEvent.change(keyInput, { target: { value: '' } })
-    expect(onUpdate).toHaveBeenLastCalledWith({
-      provider: 'github',
-      webhookCredential: 'gh-secret',
-    })
+    view.rerender(renderWith({ ...base, dedupeKeyExpr: key, dedupeWindowSeconds: 900 }))
+    fireEvent.change(screen.getByLabelText('Deduplication key'), { target: { value: '' } })
+    expect(onUpdate).toHaveBeenLastCalledWith(base)
   })
 })
 

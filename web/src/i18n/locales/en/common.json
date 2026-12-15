@@ -3127,7 +3127,6 @@
   "rightPanel.quickConfig.webhookEndpointKey": "Endpoint key",
   "rightPanel.quickConfig.webhookDedupeKey": "Deduplication key",
   "rightPanel.quickConfig.webhookDedupeWindow": "Deduplication window (seconds)",
-  "rightPanel.quickConfig.webhookDedupeWindowInvalid": "Enter a whole number between 1 and 2,592,000 seconds.",
   "rightPanel.quickConfig.webhookReceivedHelper": "Send authenticated JSON events to /triggers/webhook/ingest with this key and a stable eventId.",
   "rightPanel.triggerEvents.title": "Recent trigger events",
   "rightPanel.triggerEvents.refresh": "Refresh",

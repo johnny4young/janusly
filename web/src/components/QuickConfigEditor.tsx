@@ -45,15 +45,9 @@ import { TriggerEventReplayPanel } from './TriggerEventReplayPanel'
 const SUBWORKFLOW_VERSION_MAX = 2_147_483_647
 const LOOP_DEFAULT_CONCURRENCY = 4
 const LOOP_MAX_CONCURRENCY = 20
-const DEDUPE_WINDOW_MIN = 1
+// Mirror the trigger dedupe bounds; the backend applies the default when unset.
 const DEDUPE_WINDOW_MAX = 2_592_000
 const DEDUPE_WINDOW_DEFAULT = 3_600
-
-function isValidDedupeWindow(value: string): boolean {
-  if (!/^\d+$/.test(value)) return false
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) && parsed >= DEDUPE_WINDOW_MIN && parsed <= DEDUPE_WINDOW_MAX
-}
 
 function isPositiveVersion(value: string): boolean {
   if (!/^\d+$/.test(value)) return false
@@ -173,15 +167,8 @@ function WebhookReceivedConfigEditor({
     ? config.allowedEvents.filter((entry): entry is string => typeof entry === 'string').join(', ')
     : ''
   const dedupeKeyExpr = readConfigString(config, 'dedupeKeyExpr')
-  const renderedDedupeWindow = config.dedupeWindowSeconds === undefined || config.dedupeWindowSeconds === null
-    ? ''
-    : String(config.dedupeWindowSeconds)
   const [eventsDraft, setEventsDraft] = useState(allowedEventsText)
   const [dedupeExprDraft, setDedupeExprDraft] = useState(dedupeKeyExpr)
-  const [dedupeWindowDraft, setDedupeWindowDraft] = useState(renderedDedupeWindow)
-  const [dedupeWindowInvalid, setDedupeWindowInvalid] = useState(
-    Boolean(renderedDedupeWindow) && !isValidDedupeWindow(renderedDedupeWindow),
-  )
   const prevNodeIdRef = useRef(nodeId)
 
   useEffect(() => {
@@ -198,12 +185,6 @@ function WebhookReceivedConfigEditor({
     setDedupeExprDraft(prev => (prev.trim() === dedupeKeyExpr ? prev : dedupeKeyExpr))
   }, [nodeId, dedupeKeyExpr])
 
-  useEffect(() => {
-    setDedupeWindowDraft(renderedDedupeWindow)
-    setDedupeWindowInvalid(Boolean(renderedDedupeWindow) && !isValidDedupeWindow(renderedDedupeWindow))
-  }, [nodeId, renderedDedupeWindow])
-
-  const hasDedupeKey = dedupeExprDraft.trim().length > 0
   const knownProvider = KNOWN_WEBHOOK_PROVIDERS.has(provider)
   const callbackUrl = knownProvider && currentWorkflowId
     ? publicApiUrl(`/webhooks/inbound/${encodeURIComponent(provider)}/${encodeURIComponent(currentWorkflowId)}/${encodeURIComponent(nodeId)}`)
@@ -294,77 +275,26 @@ function WebhookReceivedConfigEditor({
             maxLength={256}
             placeholder="{{trigger.pull_request.id}}"
             onChange={event => {
-              const raw = event.target.value
-              const trimmed = raw.trim()
-              setDedupeExprDraft(raw)
-              if (!trimmed) {
-                setDedupeWindowDraft('')
-                setDedupeWindowInvalid(false)
-                replaceKeys(['dedupeKeyExpr', 'dedupeWindowSeconds'], {})
-                return
-              }
-              const wasEmpty = dedupeKeyExpr.trim() === ''
-              if (wasEmpty && config.dedupeWindowSeconds === undefined) {
-                setDedupeWindowDraft(String(DEDUPE_WINDOW_DEFAULT))
-                setDedupeWindowInvalid(false)
-                patch({ dedupeKeyExpr: trimmed, dedupeWindowSeconds: DEDUPE_WINDOW_DEFAULT })
-              } else {
-                patch({ dedupeKeyExpr: trimmed })
-              }
+              const trimmed = event.target.value.trim()
+              setDedupeExprDraft(event.target.value)
+              // A window without a key is rejected, so clearing the key drops both.
+              if (trimmed) patch({ dedupeKeyExpr: trimmed })
+              else replaceKeys(['dedupeKeyExpr', 'dedupeWindowSeconds'], {})
             }}
-            onBlur={() => {
-              const trimmed = dedupeExprDraft.trim()
-              if (trimmed !== dedupeExprDraft) setDedupeExprDraft(trimmed)
-            }}
+            onBlur={() => setDedupeExprDraft(draft => draft.trim())}
           />
         )}
       </FormField>
-      <FormField
-        id={fieldId(nodeId, 'Deduplication window')}
-        label={t('rightPanel.quickConfig.webhookDedupeWindow')}
-        error={hasDedupeKey && dedupeWindowInvalid ? t('rightPanel.quickConfig.webhookDedupeWindowInvalid') : undefined}
-      >
-        {controlProps => (
-          <input
-            {...controlProps}
-            type="number"
-            inputMode="numeric"
-            min={DEDUPE_WINDOW_MIN}
-            max={DEDUPE_WINDOW_MAX}
-            step="1"
-            disabled={!hasDedupeKey}
-            value={hasDedupeKey ? dedupeWindowDraft : ''}
-            placeholder={String(DEDUPE_WINDOW_DEFAULT)}
-            onChange={event => {
-              const raw = event.target.value
-              const normalized = raw.trim()
-              setDedupeWindowDraft(raw)
-              if (!normalized) {
-                setDedupeWindowInvalid(false)
-                if (config.dedupeWindowSeconds !== undefined) {
-                  replaceKeys(['dedupeWindowSeconds'], {})
-                }
-                return
-              }
-              if (!isValidDedupeWindow(normalized)) {
-                setDedupeWindowInvalid(true)
-                return
-              }
-              const parsed = Number(normalized)
-              setDedupeWindowInvalid(false)
-              if (config.dedupeWindowSeconds !== parsed) {
-                patch({ dedupeWindowSeconds: parsed })
-              }
-            }}
-            onBlur={() => {
-              const normalized = dedupeWindowDraft.trim()
-              if (normalized && isValidDedupeWindow(normalized)) {
-                setDedupeWindowDraft(String(Number(normalized)))
-              }
-            }}
-          />
-        )}
-      </FormField>
+      {dedupeKeyExpr && (
+        <OptionalNumberConfigField
+          scope={nodeId}
+          label={t('rightPanel.quickConfig.webhookDedupeWindow')}
+          value={readConfigNumber(config, 'dedupeWindowSeconds')}
+          max={DEDUPE_WINDOW_MAX}
+          placeholder={String(DEDUPE_WINDOW_DEFAULT)}
+          onChange={value => patch({ dedupeWindowSeconds: value })}
+        />
+      )}
       {currentWorkflowId && <TriggerEventReplayPanel workflowId={currentWorkflowId} />}
     </section>
   )

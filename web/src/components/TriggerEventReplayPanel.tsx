@@ -1,11 +1,5 @@
-/**
- * Recent inbound trigger events & 1-click validation-mode replay panel.
- *
- * Mounted inside `WebhookReceivedConfigEditor` whenever a workflow id is
- * available. Lists bounded, redacted historical events from
- * `GET /v1/workflows/{id}/trigger-events` and starts validation-mode replays
- * via `POST /v1/workflows/{id}/replay-event` without executing write side effects.
- */
+// Recent inbound trigger events with validation-mode replay, which never
+// executes write side effects.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Play, RefreshCw } from 'lucide-react'
@@ -65,18 +59,7 @@ function statusMeta(event: TriggerEventItem): {
   }
 }
 
-export type TriggerEventReplayPanelProps = {
-  workflowId: string
-  /** Optional permission overrides for isolated component tests. */
-  canRead?: boolean
-  canReplay?: boolean
-}
-
-export function TriggerEventReplayPanel({
-  workflowId,
-  canRead,
-  canReplay,
-}: TriggerEventReplayPanelProps) {
+export function TriggerEventReplayPanel({ workflowId }: { workflowId: string }) {
   const { t } = useT()
   const identityContext = useWorkflowStore(state => state.identityContext)
   const storeWorkflowId = useWorkflowStore(state => state.currentWorkflowId)
@@ -85,8 +68,8 @@ export function TriggerEventReplayPanel({
   const bumpPlatformVersion = useWorkflowStore(state => state.bumpPlatformVersion)
   const invalidationNonce = useInvalidationNonce(TRIGGER_EVENT_TAGS)
 
-  const effectiveCanRead = canRead ?? sessionCan(identityContext, 'runs.read')
-  const effectiveCanReplay = canReplay ?? sessionCan(identityContext, 'runs.start')
+  const effectiveCanRead = sessionCan(identityContext, 'runs.read')
+  const effectiveCanReplay = sessionCan(identityContext, 'runs.start')
   const isUnsavedCurrent = workflowId === storeWorkflowId && !storeWorkflowSaved
 
   const [events, setEvents] = useState<TriggerEventItem[]>([])
