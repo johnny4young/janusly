@@ -5509,6 +5509,7 @@
   "contextCatalog.prune.body_other": "This sync removes {{count}} {{source}} entries from {{type}} that are not in the batch.",
   "contextCatalog.prune.bodyUpTo_one": "This sync can remove up to {{count}} {{source}} entry from {{type}} that is not in the batch.",
   "contextCatalog.prune.bodyUpTo_other": "This sync can remove up to {{count}} {{source}} entries from {{type}} that are not in the batch.",
+  "contextCatalog.prune.bodyUnknown": "This sync may remove {{source}} entries from {{type}} that are not in the batch.",
   "contextCatalog.prune.confirm": "Prune and sync",
   "contextCatalog.conflict.title": "Take over entries?",
   "contextCatalog.conflict.body_one": "{{count}} entry in this batch belongs to another source.",

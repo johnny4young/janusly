@@ -5509,6 +5509,7 @@
   "contextCatalog.prune.body_other": "Esta sincronización elimina {{count}} entradas de {{source}} en {{type}} que no están en el lote.",
   "contextCatalog.prune.bodyUpTo_one": "Esta sincronización puede eliminar hasta {{count}} entrada de {{source}} en {{type}} que no está en el lote.",
   "contextCatalog.prune.bodyUpTo_other": "Esta sincronización puede eliminar hasta {{count}} entradas de {{source}} en {{type}} que no están en el lote.",
+  "contextCatalog.prune.bodyUnknown": "Esta sincronización puede eliminar entradas de {{source}} en {{type}} que no están en el lote.",
   "contextCatalog.prune.confirm": "Eliminar y sincronizar",
   "contextCatalog.conflict.title": "¿Tomar las entradas?",
   "contextCatalog.conflict.body_one": "{{count}} entrada de este lote pertenece a otra fuente.",

@@ -256,6 +256,8 @@ describe('<ContextCatalogPanel />', () => {
     renderPanel()
     await screen.findByTestId('catalog-type-service')
 
+    fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
+    fireEvent.change(screen.getByTestId('catalog-sync-json-input'), { target: { value: '[]' } })
     fireEvent.click(screen.getByTestId('catalog-new-type-button'))
     const form = screen.getByTestId('catalog-type-form')
     const slugInput = within(form).getByLabelText(/Slug/)
@@ -284,6 +286,7 @@ describe('<ContextCatalogPanel />', () => {
       )
     })
     expect(await screen.findByTestId('catalog-type-runbook')).toBeInTheDocument()
+    expect(screen.queryByTestId('catalog-sync-form')).toBeNull()
   })
 
   it('validates declarative sync JSON client-side and renders server sync summary on success', async () => {
@@ -411,6 +414,39 @@ describe('<ContextCatalogPanel />', () => {
     fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
     expect(screen.getByTestId('catalog-sync-json-input')).toHaveValue('')
     expect(screen.getByTestId('catalog-sync-prune-checkbox')).not.toBeChecked()
+  })
+
+  it('always confirms a pruning sync and waits for the type entries to load', async () => {
+    let releaseTeam: () => void = () => {}
+    mockDefaultCatalog({
+      'GET /catalog/types/{slug}/entries': (path) => {
+        if (!path.includes('/team/entries')) return { type: SERVICE_TYPE, entries: SERVICE_ENTRIES }
+        return new Promise((resolve) => {
+          releaseTeam = () => resolve({ type: TEAM_TYPE, entries: TEAM_ENTRIES })
+        })
+      },
+    })
+
+    renderPanel()
+    await screen.findByTestId('catalog-entry-payments')
+    fireEvent.click(screen.getByTestId('catalog-type-team'))
+    fireEvent.click(screen.getByTestId('catalog-sync-toggle-button'))
+    fireEvent.change(screen.getByTestId('catalog-sync-json-input'), {
+      target: { value: '[{"externalKey":"checkout","name":"Checkout Team"}]' },
+    })
+    fireEvent.click(screen.getByTestId('catalog-sync-prune-checkbox'))
+    expect(screen.getByTestId('catalog-sync-submit-button')).toBeDisabled()
+
+    releaseTeam()
+    await screen.findByTestId('catalog-entry-checkout')
+    fireEvent.click(screen.getByTestId('catalog-sync-submit-button'))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('This sync may remove api entries from team that are not in the batch.')
+    fireEvent.click(within(dialog).getByTestId('confirm-dialog-cancel'))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(contractApi).not.toHaveBeenCalledWith(
+      'PUT /catalog/types/{slug}/entries/sync', expect.anything(), expect.anything(), expect.anything(),
+    )
   })
 
   it('offers to take over entries another source owns and reports them', async () => {

@@ -243,7 +243,7 @@ export function ContextCatalogPanel() {
         description: typeDescInput.trim(),
       })
       addToast(t('contextCatalog.toast.typeSaved'), 'success')
-      setSelectedSlug(result.type.slug)
+      if (result.type.slug !== selectedSlug) selectType(result.type.slug)
       closeTypeForm()
       bumpPlatformVersion(CATALOG_MUTATION_TAGS)
     } catch (err) {
@@ -271,14 +271,16 @@ export function ContextCatalogPanel() {
     setSyncValidationError(null)
   }
 
-  /** Confirm copy for a pruning sync, or null when the loaded entries show nothing to remove. */
-  function describePrune(batch: CatalogSyncEntryInput[], source: string): string | null {
+  /** Confirm copy for a pruning sync; without a known count it still warns. */
+  function describePrune(batch: CatalogSyncEntryInput[], source: string): string {
     const batchKeys = new Set(batch.map((entry) => entry.externalKey))
     const removable = entries.filter((entry) => entry.source === source && !batchKeys.has(entry.externalKey)).length
     const unseen = Math.max(0, (selectedType?.entryCount ?? 0) - entries.length)
     const params = { source, type: selectedSlug ?? '' }
     if (unseen > 0) return t('contextCatalog.prune.bodyUpTo', { ...params, count: removable + unseen })
-    return removable > 0 ? t('contextCatalog.prune.body', { ...params, count: removable }) : null
+    return removable > 0
+      ? t('contextCatalog.prune.body', { ...params, count: removable })
+      : t('contextCatalog.prune.bodyUnknown', params)
   }
 
   async function submitSync(event: FormEvent<HTMLFormElement>) {
@@ -616,7 +618,7 @@ export function ContextCatalogPanel() {
                   size="sm"
                   loading={syncSubmitting}
                   loadingLabel={t('contextCatalog.action.syncing')}
-                  disabled={syncJson.trim().length === 0 || syncSubmitting}
+                  disabled={syncJson.trim().length === 0 || syncSubmitting || entriesLoading}
                   data-testid="catalog-sync-submit-button"
                 >
                   {t('contextCatalog.action.runSync')}
