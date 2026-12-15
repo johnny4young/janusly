@@ -538,6 +538,7 @@ export default function App() {
         activeRunCount,
       }}
       rightPanel={{
+        roleBase: currentOrganization?.roleBase ?? null,
         authoring: {
           aiHealth,
           runNodes,
@@ -678,6 +679,7 @@ export default function App() {
         docsUrl: DOCS_URL,
         onInsertSnippet: () => setSnippetMenuOpen(true),
         permissions: tenantPermissions,
+        roleBase: currentOrganization?.roleBase ?? null,
         workflows: paletteWorkflows,
         recipes: paletteRecipes,
         onOpenRun: (id) => { void openRun(id) },

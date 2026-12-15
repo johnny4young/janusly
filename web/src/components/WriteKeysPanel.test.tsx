@@ -42,11 +42,11 @@ function keys(overrides: Partial<WriteKeys> = {}): WriteKeys {
   }
 }
 
-function signIn(permissions: string[]) {
+function signIn(permissions: string[], roleBase: 'viewer' | 'editor' | 'admin' = 'admin') {
   useWorkflowStore.setState({
     identityContext: {
       currentOrganizationId: 'org-1',
-      organizations: [{ id: 'org-1', name: 'Org', plan: null, role: 'admin', roleBase: 'admin', permissions, usable: true, developmentFallback: false, isOwner: false }],
+      organizations: [{ id: 'org-1', name: 'Org', plan: null, role: roleBase, roleBase, permissions, usable: true, developmentFallback: false, isOwner: false }],
     } as unknown as SessionContext,
   })
 }
@@ -164,6 +164,15 @@ describe('<WriteKeysPanel />', () => {
     fireEvent.click(await screen.findByTestId('write-keys-consent-mcp'))
     await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.any(String), 'error'))
     expect(screen.getByTestId('write-keys-consent-mcp')).toBeChecked()
+  })
+
+  it('shows consents read-only to a role below admin that holds org.config.write', async () => {
+    signIn(['agents.read', 'org.config.write'], 'editor')
+    routeApi({ 'GET /v1/write-keys': () => keys() })
+    render(<Keys />)
+
+    expect((await screen.findByTestId('write-keys-consent-agent')).tagName).toBe('DIV')
+    expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
   it('shows consents read-only to a viewer who cannot change them', async () => {

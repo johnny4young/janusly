@@ -11,7 +11,7 @@ import { CircleCheck, CircleX, X } from 'lucide-react'
 import { api, contractApi } from '../api'
 import { tApiError, useT } from '../i18n'
 import type { Translate } from '../i18n/resources'
-import { sessionCan } from '../identity-context'
+import { currentSessionOrganization } from '../identity-context'
 import type { ApiResponse } from '../lib/api-types.generated'
 import { isGetWriteKeysResponse } from '../lib/api-guards/operations/GetWriteKeys'
 import { formatList } from '../lib/format-list'
@@ -19,6 +19,7 @@ import { readToolCatalog } from '../lib/list-contract'
 import { PLATFORM_TAG } from '../lib/query-cache'
 import { useRead, type Read } from '../lib/use-read'
 import { setToolApprovalRequired } from '../lib/tool-approval-policy'
+import { canUseGate } from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { Button } from './ui/Button'
@@ -157,7 +158,8 @@ export function useWriteKeys(enabled: boolean): Read<WriteKeys> {
 
 export function WriteKeysPanel({ keys, focus }: { keys: Read<WriteKeys>; focus?: WriteKeysFocus }) {
   const { t } = useT()
-  const canEdit = useWorkflowStore(state => sessionCan(state.identityContext, 'org.config.write'))
+  const canEdit = useWorkflowStore(state =>
+    canUseGate(currentSessionOrganization(state.identityContext), 'admin', 'org.config.write'))
   const addToast = useWorkflowStore(state => state.addToast)
   const bumpPlatformVersion = useWorkflowStore(state => state.bumpPlatformVersion)
   const { state: load, reload, setState: setLoad } = keys

@@ -122,7 +122,7 @@ describe('<FailureClustersCard /> recovery lifecycle (browser smoke)', () => {
       return { ok: true }
     })
 
-    const { container } = render(<FailureClustersCard />)
+    const { container } = render(<FailureClustersCard canRecover />)
 
     const summary = await screen.findByRole('button', { name: /HTTP 502 on fetch/i })
     expect(leadingAccents(container)).toEqual([])

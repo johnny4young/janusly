@@ -7,7 +7,7 @@
  */
 
 import { lazy, Suspense } from 'react'
-import { hasPermission } from '../settings-sections'
+import { canRecoverFailures, canUseGate, hasPermission, type RoleRank, type SettingsAccess } from '../settings-sections'
 import { canOpenTab } from '../tab-permissions'
 import type { ActiveTab, AiHealth } from '../types'
 import { AiRuntimeStatusCard } from './AiRuntimeStatusCard'
@@ -39,10 +39,12 @@ const AgentsAccessPanel = lazy(() => import('./AgentsAccessPanel').then(module =
 
 export function OperationsPage({
   permissions,
+  roleBase = null,
   aiHealth = null,
   onOpenTab = () => undefined,
 }: {
   permissions?: readonly string[]
+  roleBase?: RoleRank | null
   aiHealth?: AiHealth | null
   onOpenTab?: (tab: ActiveTab) => void
 }) {
@@ -56,6 +58,8 @@ export function OperationsPage({
     queueCheckedAt,
     workerFleet,
   } = useSettingsSignals()
+  // Unknown permissions open no section, so nothing below renders until the session loads.
+  const access: SettingsAccess = { roleBase, permissions: permissions ?? [] }
   return (
     <div>
       <h2 className="we-sr-only">{t('operations.title')}</h2>
@@ -68,14 +72,14 @@ export function OperationsPage({
           </section>
         )}
         <Suspense fallback={<p className="helper-text" role="status">{t('common.working')}</p>}>
-          {effectiveSection === 'reliability' && <ReliabilitySection permissions={permissions} />}
-          {effectiveSection === 'organization' && <OrganizationSection permissions={permissions} />}
+          {effectiveSection === 'reliability' && <ReliabilitySection access={access} />}
+          {effectiveSection === 'organization' && <OrganizationSection access={access} />}
           {effectiveSection === 'integrations' && (
-            <ConnectionsSection permissions={permissions} onOpenTab={onOpenTab} />
+            <ConnectionsSection access={access} onOpenTab={onOpenTab} />
           )}
-          {effectiveSection === 'access' && <AccessSection permissions={permissions} onOpenTab={onOpenTab} />}
-          {effectiveSection === 'agents' && <AgentsSection permissions={permissions} />}
-          {effectiveSection === 'ai' && <AiSection permissions={permissions} aiHealth={aiHealth} />}
+          {effectiveSection === 'access' && <AccessSection access={access} onOpenTab={onOpenTab} />}
+          {effectiveSection === 'agents' && <AgentsSection access={access} />}
+          {effectiveSection === 'ai' && <AiSection access={access} aiHealth={aiHealth} />}
           {effectiveSection === 'usage' && (
             <SettingsUsageSection
               cost={metrics && metrics.costThisWindow}
@@ -101,17 +105,23 @@ export function OperationsPage({
     </div>
   )
 }
-function ReliabilitySection({ permissions }: { permissions?: readonly string[] }) {
+function ReliabilitySection({ access }: { access: SettingsAccess }) {
+  const { permissions } = access
   return (
     <>
       {hasPermission(permissions, 'alerts.read') && (
-        <AlertPoliciesPanel canWrite={hasPermission(permissions, 'alerts.write')} />
+        <AlertPoliciesPanel canWrite={canUseGate(access, 'admin', 'alerts.write')} />
       )}
       {hasPermission(permissions, 'alerts.read') && <RecentAlertsCard />}
       {hasPermission(permissions, 'upstream.read') && (
-        <UpstreamHealthPanel canWrite={hasPermission(permissions, 'upstream.write')} />
+        <UpstreamHealthPanel canWrite={canUseGate(access, 'admin', 'upstream.write')} />
       )}
-      {hasPermission(permissions, 'dlq.read') && <FailureClustersCard canStartRuns={hasPermission(permissions, 'runs.start')} />}
+      {hasPermission(permissions, 'dlq.read') && (
+        <FailureClustersCard
+          canRecover={canRecoverFailures(access)}
+          canStartRuns={canUseGate(access, 'editor', 'runs.start')}
+        />
+      )}
     </>
   )
 }
@@ -119,11 +129,11 @@ function ReliabilitySection({ permissions }: { permissions?: readonly string[] }
 /** A settings page with its own route, opened from the section it belongs to. */
 function PageEntry({ tab, permissions, onOpenTab }: {
   tab: 'credentials' | 'members' | 'marketplace'
-  permissions?: readonly string[]
+  permissions: readonly string[]
   onOpenTab: (tab: ActiveTab) => void
 }) {
   const { t } = useT()
-  if (permissions && !canOpenTab(tab, permissions)) return null
+  if (!canOpenTab(tab, permissions)) return null
   return (
     <section className="we-card" data-testid={`settings-entry-${tab}`}>
       <div className="we-card__header">
@@ -136,34 +146,36 @@ function PageEntry({ tab, permissions, onOpenTab }: {
   )
 }
 
-function AccessSection({ permissions, onOpenTab }: { permissions?: readonly string[]; onOpenTab: (tab: ActiveTab) => void }) {
+function AccessSection({ access, onOpenTab }: { access: SettingsAccess; onOpenTab: (tab: ActiveTab) => void }) {
+  const { permissions } = access
   return (
     <>
       <PageEntry tab="members" permissions={permissions} onOpenTab={onOpenTab} />
-      {hasPermission(permissions, 'org.config.write') && <AuthPolicySettingsPanel />}
+      {canUseGate(access, 'admin', 'org.config.write') && <AuthPolicySettingsPanel />}
       {hasPermission(permissions, 'members.read') && (
         <ScimDirectorySettingsPanel
-          canConfigureDirectory={hasPermission(permissions, 'org.config.write')}
-          canSetRoles={hasPermission(permissions, 'members.role_set')}
+          canConfigureDirectory={canUseGate(access, 'admin', 'org.config.write')}
+          canSetRoles={canUseGate(access, 'admin', 'members.role_set')}
         />
       )}
       {hasPermission(permissions, 'members.read') && (
-        <PermissionGrantsPanel canWrite={hasPermission(permissions, 'org.permissions.write')} />
+        <PermissionGrantsPanel canWrite={canUseGate(access, 'admin', 'org.permissions.write')} />
       )}
     </>
   )
 }
 
-function AgentsSection({ permissions }: { permissions?: readonly string[] }) {
+function AgentsSection({ access }: { access: SettingsAccess }) {
+  const { permissions } = access
   return (
     <>
       {location.search.includes('oauth_request') && <OAuthConsentPanel />}
       <AgentsAccessPanel
         permissions={{
           readClients: hasPermission(permissions, 'agents.read'),
-          writeClients: hasPermission(permissions, 'agents.write'),
+          writeClients: canUseGate(access, 'editor', 'agents.write'),
           readMembers: hasPermission(permissions, 'members.read'),
-          readKeys: hasPermission(permissions, 'org.config.write'),
+          readKeys: canUseGate(access, 'admin', 'org.config.write'),
           readConnections: hasPermission(permissions, 'mcp.connections.read'),
         }}
       />
@@ -171,32 +183,34 @@ function AgentsSection({ permissions }: { permissions?: readonly string[] }) {
   )
 }
 
-function OrganizationSection({ permissions }: { permissions?: readonly string[] }) {
+function OrganizationSection({ access }: { access: SettingsAccess }) {
+  const { permissions } = access
   return (
     <>
       {hasPermission(permissions, 'recovery.read') && <MemoryGovernancePanel />}
       {hasPermission(permissions, 'workflows.read') && <ContextCatalogPanel />}
-      {hasPermission(permissions, 'org.config.write') && <AuditLogPanel />}
+      {canUseGate(access, 'admin', 'org.config.write') && <AuditLogPanel />}
     </>
   )
 }
 
 function ConnectionsSection({
-  permissions,
+  access,
   onOpenTab,
 }: {
-  permissions?: readonly string[]
+  access: SettingsAccess
   onOpenTab: (tab: ActiveTab) => void
 }) {
+  const { permissions } = access
   return (
     <>
       <PageEntry tab="credentials" permissions={permissions} onOpenTab={onOpenTab} />
       {hasPermission(permissions, 'external-runtimes.read') && (
-        <ExternalRuntimePanel canWrite={hasPermission(permissions, 'external-runtimes.write')} />
+        <ExternalRuntimePanel canWrite={canUseGate(access, 'admin', 'external-runtimes.write')} />
       )}
-      {hasPermission(permissions, 'credentials.write') && <SlackInteractionsPanel />}
+      {canUseGate(access, 'admin', 'credentials.write') && <SlackInteractionsPanel />}
       {hasPermission(permissions, 'mcp.connections.read') && (
-        <McpConnectionsPanel canWrite={hasPermission(permissions, 'mcp.connections.write')} />
+        <McpConnectionsPanel canWrite={canUseGate(access, 'admin', 'mcp.connections.write')} />
       )}
       <PageEntry tab="marketplace" permissions={permissions} onOpenTab={onOpenTab} />
     </>
@@ -204,17 +218,17 @@ function ConnectionsSection({
 }
 
 function AiSection({
-  permissions,
+  access,
   aiHealth,
 }: {
-  permissions?: readonly string[]
+  access: SettingsAccess
   aiHealth: AiHealth | null
 }) {
   return (
     <>
       <AiRuntimeStatusCard health={aiHealth} />
-      {hasPermission(permissions, 'org.config.write') && <BudgetSettingsPanel />}
-      {hasPermission(permissions, 'org.config.write') && <AiGuidanceSettingsPanel />}
+      {canUseGate(access, 'admin', 'org.config.write') && <BudgetSettingsPanel />}
+      {canUseGate(access, 'admin', 'org.config.write') && <AiGuidanceSettingsPanel />}
     </>
   )
 }

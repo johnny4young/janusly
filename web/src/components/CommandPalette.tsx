@@ -50,7 +50,7 @@ import { rankPaletteMatches } from '../command-palette-search'
 import { formatStatusLabel } from '../constants'
 import { parseRunQuery, workflowSlug } from '../lib/run-query'
 import type { RunSummary } from '../types'
-import { listOpenSettingsSections } from '../settings-sections'
+import { listOpenSettingsSections, type RoleRank } from '../settings-sections'
 import { TAB_PERMISSION } from '../tab-permissions'
 import { requestOperationsSection } from './operations-section-bus'
 import { PaletteRunFilters, formatRunTime, runRequestFor, usePaletteRunResults } from './CommandPaletteRuns'
@@ -112,6 +112,7 @@ export type CommandPaletteProps = CommandContext & {
   onOpenRecipe?: (id: string) => void
   /** Effective permissions from the selected organization. */
   permissions?: readonly string[]
+  roleBase?: RoleRank | null
   /** Opens one run in Activity (read only). */
   onOpenRun?: (runId: string) => void
   /** Open dead letters by run; Retry hands off to the queue, which owns the write. */
@@ -153,6 +154,7 @@ const DESTINATION_COMMAND_ICONS: Record<WorkspaceDestination, React.ReactNode> =
 function buildCommands(
   docsUrl: string | null | undefined,
   permissions?: readonly string[],
+  roleBase: RoleRank | null = null,
 ): Command[] {
   const destinationCommands = WORKSPACE_DESTINATION_DEFINITIONS.flatMap<Command>((destination) => {
     const target = resolveWorkspaceDestinationTarget(destination.id, permissions)
@@ -181,7 +183,7 @@ function buildCommands(
   ]
 
   // Each Settings section, so a setting is one jump away.
-  const settingsCommands = listOpenSettingsSections(permissions).map<Command>((section) => ({
+  const settingsCommands = listOpenSettingsSections(permissions && { roleBase, permissions }).map<Command>((section) => ({
       id: `settings.${section}`,
       labelKey: `operations.section.${section}.label`,
       icon: <Gauge size={14} />,
@@ -257,6 +259,7 @@ export function CommandPalette({
   onOpenWorkflow,
   onOpenRecipe,
   permissions,
+  roleBase = null,
   onOpenRun,
   recoveryTargets = [],
   onOpenRecovery,
@@ -274,7 +277,7 @@ export function CommandPalette({
   const [now, setNow] = useState(() => new Date())
 
   const commands = useMemo<Command[]>(() => {
-    const base = buildCommands(safeDocsUrl, permissions)
+    const base = buildCommands(safeDocsUrl, permissions, roleBase)
     const dynamicCommands: Command[] = [
       ...workflows.slice(0, 20).map<Command>((wf) => ({
         id: `workflow.${wf.id}`,
@@ -304,7 +307,7 @@ export function CommandPalette({
     return permissions === undefined
       ? all
       : all.filter((command) => !command.permission || permissions.includes(command.permission))
-  }, [safeDocsUrl, workflows, recipes, onOpenWorkflow, onOpenRecipe, permissions])
+  }, [safeDocsUrl, workflows, recipes, onOpenWorkflow, onOpenRecipe, permissions, roleBase])
 
   // Map of dynamic display labels keyed by command id — keeps the
   // translation table untouched while letting the palette show real names.

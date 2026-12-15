@@ -55,7 +55,7 @@ describe('<FailureClustersCard />', () => {
       }],
     })
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     const row = await screen.findByRole('button', { name: /HTTP 401 on http node/i })
     // The row's accessible name leads with the localized category, so a screen
@@ -74,7 +74,7 @@ describe('<FailureClustersCard />', () => {
   it('renders an empty state when no clusters are returned', async () => {
     vi.mocked(api).mockResolvedValueOnce({ clusters: [], totalSamples: 0, windowDays: 7 })
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     expect(await screen.findByTestId('clusters-empty')).toBeInTheDocument()
   })
@@ -82,7 +82,7 @@ describe('<FailureClustersCard />', () => {
   it('renders an error state when the cluster endpoint fails', async () => {
     vi.mocked(api).mockRejectedValueOnce(new Error('service down'))
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     await waitFor(() => {
       expect(screen.getByText(/Cluster rollup unavailable — service down/i)).toBeInTheDocument()
@@ -113,7 +113,7 @@ describe('<FailureClustersCard />', () => {
       }],
     })
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     // Expand the cluster so the samples list is in the DOM.
     fireEvent.click(await screen.findByRole('button', { name: /HTTP 401 on http node/i }))
@@ -172,13 +172,35 @@ describe('<FailureClustersCard />', () => {
       .mockResolvedValueOnce(staleDlq)
       .mockResolvedValueOnce(openDlq)
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     fireEvent.click(await screen.findByRole('button', { name: /HTTP 401 on http node/i }))
     fireEvent.click(screen.getByRole('button', { name: /Recover this pattern/i }))
 
     expect(await screen.findByText(/Recover fetch on run run-open/i)).toBeInTheDocument()
     expect(vi.mocked(api).mock.calls.map((call) => call[0])).toContain('/dlq/entries/dlq-open')
+  })
+
+  it('offers no cluster recovery unless the caller grants it', async () => {
+    vi.mocked(api).mockResolvedValueOnce({
+      totalSamples: 2,
+      windowDays: 30,
+      clusters: [{
+        signature: 'HTTP 401 on http node',
+        category: 'http_error',
+        frequency: 2,
+        affectedWorkflows: [{ workflowId: 'wf-billing', workflowName: 'Billing Flow', count: 2 }],
+        firstSeen: '2026-01-01T10:00:00.000Z',
+        lastSeen: '2026-01-01T11:00:00.000Z',
+        suggestedOwner: 'workflow_author',
+        samples: [{ source: 'dead_letter', id: 'dlq-1', runId: 'run-1234567890abcdef' }],
+      }],
+    })
+
+    render(<FailureClustersCard />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /HTTP 401 on http node/i }))
+    expect(screen.queryByRole('button', { name: /Recover this pattern/i })).toBeNull()
   })
 
   it('keeps the cluster success state mounted while refreshed data arrives', async () => {
@@ -257,7 +279,7 @@ describe('<FailureClustersCard />', () => {
       return { ok: true }
     })
 
-    render(<FailureClustersCard />)
+    render(<FailureClustersCard canRecover />)
 
     fireEvent.click(await screen.findByRole('button', { name: /HTTP 502 on fetch/i }))
     fireEvent.click(screen.getByRole('button', { name: /Recover this pattern/i }))
@@ -314,7 +336,7 @@ describe('<FailureClustersCard />', () => {
       return { ok: true }
     })
     try {
-      render(<FailureClustersCard canStartRuns />)
+      render(<FailureClustersCard canRecover canStartRuns />)
       fireEvent.click(await screen.findByRole('button', { name: /HTTP 502 on fetch/i }))
       fireEvent.click(screen.getByRole('button', { name: /Recover this pattern/i }))
       fireEvent.click(await screen.findByTestId('recovery-replay-in-lab'))

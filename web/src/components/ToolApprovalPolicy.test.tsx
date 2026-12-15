@@ -8,11 +8,11 @@ import { ToolApprovalPolicy } from './ToolApprovalPolicy'
 
 vi.mock('../api', () => ({ api: vi.fn() }))
 
-function signIn(permissions: string[]) {
+function signIn(permissions: string[], roleBase: 'viewer' | 'editor' | 'admin' = 'admin') {
   useWorkflowStore.setState({
     identityContext: {
       currentOrganizationId: 'org-1',
-      organizations: [{ id: 'org-1', name: 'Org', plan: null, role: 'admin', roleBase: 'admin', permissions, usable: true, developmentFallback: false, isOwner: false }],
+      organizations: [{ id: 'org-1', name: 'Org', plan: null, role: roleBase, roleBase, permissions, usable: true, developmentFallback: false, isOwner: false }],
     } as unknown as SessionContext,
   })
 }
@@ -31,6 +31,13 @@ describe('<ToolApprovalPolicy />', () => {
     expect(screen.queryByTestId('tool-approval-policy-switch')).not.toBeInTheDocument()
     rerender(<ToolApprovalPolicy tool="text.uppercase" />)
     expect(screen.queryByTestId('tool-approval-policy')).not.toBeInTheDocument()
+  })
+
+  it('keeps the rule read-only to a role below admin that holds org.config.write', async () => {
+    signIn(['org.config.write'], 'editor')
+    render(<ToolApprovalPolicy tool="slack.post" />)
+    expect(await screen.findByTestId('tool-approval-policy')).toHaveTextContent('Requires approval (workspace policy)')
+    expect(screen.queryByTestId('tool-approval-policy-switch')).not.toBeInTheDocument()
   })
 
   it('lets an admin add the tool to the workspace policy', async () => {

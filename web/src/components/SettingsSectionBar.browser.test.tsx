@@ -2,7 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { initI18n } from '../i18n'
+import { ADMIN_ACCESS } from '../test/admin-access'
 import { SettingsSectionBar } from './SettingsSectionBar'
+
 
 beforeEach(() => {
   initI18n('en')
@@ -11,7 +13,7 @@ beforeEach(() => {
 
 describe('<SettingsSectionBar /> browser layout', () => {
   it('scrolls a narrow bar to the open section and fades its end only while more follows', async () => {
-    render(<div style={{ width: 320 }}><SettingsSectionBar active="usage" /></div>)
+    render(<div style={{ width: 320 }}><SettingsSectionBar active="usage" access={ADMIN_ACCESS} /></div>)
     const bar = screen.getByTestId('settings-section-bar')
     const current = screen.getByTestId('settings-section-usage')
 
@@ -30,7 +32,7 @@ describe('<SettingsSectionBar /> browser layout', () => {
   })
 
   it('keeps a wide bar whole, on one line, with no fade', () => {
-    render(<div style={{ width: 1200 }}><SettingsSectionBar active="agents" /></div>)
+    render(<div style={{ width: 1200 }}><SettingsSectionBar active="agents" access={ADMIN_ACCESS} /></div>)
     const bar = screen.getByTestId('settings-section-bar')
 
     expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth)

@@ -20,7 +20,13 @@ import {
   type RecoveryMetrics,
 } from '../lib/recovery-metrics-model'
 import { onRouteChange } from '../lib/route'
-import { canOpenSettingsSection, firstOpenSettingsSection, hasPermission } from '../settings-sections'
+import {
+  canOpenSettingsSection,
+  canUseGate,
+  firstOpenSettingsSection,
+  type RoleRank,
+  type SettingsAccess,
+} from '../settings-sections'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab } from '../types'
 import { workspaceSectionForTab } from '../workspace-locations'
@@ -105,7 +111,7 @@ function queueIssue(
 }
 
 /** The open section while the Settings tab is on screen; dormant on its other pages. */
-function useOpenSection(open: boolean, permissions: readonly string[] | undefined): OpsSection | null {
+function useOpenSection(open: boolean, access: SettingsAccess | undefined): OpsSection | null {
   const [section, setSection] = useState<OpsSection | null>(() => (open ? loadStoredOpsSection() : null))
   // Arriving from another Settings page: read the route and stored section afresh.
   const [wasOpen, setWasOpen] = useState(open)
@@ -113,9 +119,9 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
     setWasOpen(open)
     if (open) setSection(loadStoredOpsSection())
   }
-  const effectiveSection = section && canOpenSettingsSection(section, permissions)
+  const effectiveSection = section && canOpenSettingsSection(section, access)
     ? section
-    : firstOpenSettingsSection(permissions)
+    : firstOpenSettingsSection(access)
 
   useEffect(() => {
     if (open && section !== effectiveSection) setSection(effectiveSection)
@@ -132,13 +138,13 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
     if (!open) return undefined
     return onRouteChange((route) => {
       if (route?.tab !== 'operations') return
-      if (isOpsSection(route.opsSection) && canOpenSettingsSection(route.opsSection, permissions)) {
+      if (isOpsSection(route.opsSection) && canOpenSettingsSection(route.opsSection, access)) {
         setSection(route.opsSection)
         return
       }
       if (effectiveSection) persistOpsSection(effectiveSection)
     })
-  }, [effectiveSection, open, permissions])
+  }, [access, effectiveSection, open])
 
   return open ? effectiveSection : null
 }
@@ -146,10 +152,12 @@ function useOpenSection(open: boolean, permissions: readonly string[] | undefine
 export function SettingsDestination({
   tab,
   permissions,
+  roleBase = null,
   children,
 }: {
   tab: ActiveTab
   permissions?: readonly string[]
+  roleBase?: RoleRank | null
   children: ReactNode
 }) {
   const { t } = useT()
@@ -163,12 +171,15 @@ export function SettingsDestination({
   const [queueSignal, setQueueSignal] = useState<QueueSignal | undefined>(undefined)
   const [queueCheckedAt, setQueueCheckedAt] = useState<number | null>(null)
   const [workerFleet, setWorkerFleet] = useState<WorkerFleet | null>(null)
-  const section = useOpenSection(tab === 'operations', permissions)
+  const access = useMemo(() => permissions && { roleBase, permissions }, [permissions, roleBase])
+  const section = useOpenSection(tab === 'operations', access)
+  const canReadAdminHealth = canUseGate(access, 'admin', 'org.config.write')
+  const canReadMetrics = canUseGate(access, 'viewer', 'dlq.read')
 
   useEffect(() => {
     let cancelled = false
     setMetricsError(null)
-    if (!hasPermission(permissions, 'recovery.read')) {
+    if (!canReadMetrics) {
       setMetrics(null)
       return () => { cancelled = true }
     }
@@ -186,11 +197,17 @@ export function SettingsDestination({
         setMetricsError(err instanceof Error ? err.message : (t('operations.metricsUnavailable', { detail: '' })))
       })
     return () => { cancelled = true }
-  }, [permissions, platformVersion, t])
+  }, [canReadMetrics, platformVersion, t])
 
   useEffect(() => {
     let cancelled = false
     let queueForbidden = false
+    if (!canReadAdminHealth) {
+      // Losing admin access (an organization switch) drops the last admin snapshot.
+      setWorkerFleet(null)
+      setQueueSignal(undefined)
+      setQueueCheckedAt(null)
+    }
     const loadHealth = () => {
       api('/health')
         .then((payload) => {
@@ -205,7 +222,7 @@ export function SettingsDestination({
       // Live queue numbers intentionally stay off unauthenticated `/health`.
       // Poll the admin projection on the same cadence and preserve the last
       // successful snapshot if a later request fails.
-      if (queueForbidden || !hasPermission(permissions, 'org.config.write')) return
+      if (queueForbidden || !canReadAdminHealth) return
       api('/system/workers')
         .then((payload) => {
           if (cancelled) return
@@ -254,7 +271,7 @@ export function SettingsDestination({
     // catches a queue-store degradation while idle without refiring on every save.
     const id = window.setInterval(loadHealth, 20_000)
     return () => { cancelled = true; window.clearInterval(id) }
-  }, [permissions])
+  }, [canReadAdminHealth])
 
   // Empty workspaces have no operational signal, so server-side zero bands do
   // not raise attention dots until a run reaches a terminal state.
@@ -297,7 +314,7 @@ export function SettingsDestination({
 
   return (
     <SettingsSignalsContext.Provider value={signals}>
-      <SettingsSectionBar active={active} permissions={permissions} dots={dots} />
+      <SettingsSectionBar active={active} access={access} dots={dots} />
       {children}
     </SettingsSignalsContext.Provider>
   )
