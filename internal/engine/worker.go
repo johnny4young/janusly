@@ -53,6 +53,9 @@ const (
 	idlePollBackoffMax   = 2 * time.Second
 )
 
+// defaultClaimCommitGrace bounds how long shutdown waits for a claim's COMMIT.
+const defaultClaimCommitGrace = 5 * time.Second
+
 // RunWorkers runs the pool until ctx is cancelled, then drains in-flight
 // work and returns. Concurrency and poll interval come validated from
 // config.
@@ -204,7 +207,20 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	// Nothing is committed yet: shutdown gives these nodes back to the queue.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// PostgreSQL may apply a COMMIT whose wait was cancelled, leaving the node
+	// running with no owner, so shutdown waits for the answer and the caller
+	// executes what was claimed.
+	commitCtx, cancelCommit := e.claimCommitContext(ctx)
+	defer cancelCommit()
+	if err := tx.Commit(commitCtx); err != nil {
+		for _, row := range rows {
+			slog.Error("claim commit not confirmed; the node may be running with no owner",
+				"runId", row.RunID, "nodeId", row.NodeID, "error", err)
+		}
 		return nil, err
 	}
 	metricClaims.Add(float64(len(rows)))
@@ -218,12 +234,12 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 	for _, row := range rows {
 		attemptPayload, _ := json.Marshal(map[string]any{"attempt": row.Attempt})
 		runningAt := e.eventNow()
-		if err := store.New(e.pool).InsertRunEventAt(ctx, store.InsertRunEventAtParams{
+		if err := store.New(e.pool).InsertRunEventAt(commitCtx, store.InsertRunEventAtParams{
 			ID: newEventID(), RunID: row.RunID, OrgID: row.OrgID,
 			NodeID: pgtype.Text{String: row.NodeID, Valid: true},
 			Type:   "node.running", Payload: attemptPayload,
 			CreatedAt: &runningAt, Actor: domain.EngineActorID,
-		}); err != nil && ctx.Err() == nil {
+		}); err != nil {
 			slog.Warn("node.running event insert failed", "runId", row.RunID, "nodeId", row.NodeID, "error", err)
 		}
 	}
@@ -234,6 +250,24 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 		})
 	}
 	return claims, nil
+}
+
+// claimCommitContext outlives ctx by at most the claim commit grace. Until ctx
+// ends it has no deadline: cutting a slow COMMIT short would strand the node.
+func (e *Engine) claimCommitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	grace := defaultClaimCommitGrace
+	if e.claimCommitGrace > 0 {
+		grace = e.claimCommitGrace
+	}
+	commitCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(grace):
+			cancel()
+		case <-commitCtx.Done():
+		}
+	})
+	return commitCtx, func() { stop(); cancel() }
 }
 
 // executeClaim loads the run snapshot, dispatches the executor and commits

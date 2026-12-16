@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Stopping or restarting Janusly while a worker was claiming a step no longer
+  leaves that step `running` with nobody working on it, to be failed later as
+  stalled. The worker waits up to five seconds for the claim to finish and then
+  runs the step before it exits.
+
 - The retention sweep now deletes expired `recovery_feedback` and
   `memory_entries`, which it never did before, so the first pass after an
   upgrade may remove a large backlog. Memory goes once its per-kind deadline
