@@ -135,7 +135,7 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	if dryRun {
 		if strings.TrimSpace(baseURL) != "" {
-			if _, err := ValidateBaseURL(baseURL); err != nil {
+			if _, err := resolveBaseURL(baseURL); err != nil {
 				_, _ = fmt.Fprintf(stderr, "janusly catalog sync: %v\n", err)
 				return 1
 			}
@@ -295,7 +295,7 @@ func printSyncUsage(w io.Writer) {
 Flags:
   -f, --file <path>          Path to YAML or JSON manifest ('-' for stdin) (required)
       --type <slug>          Catalog type slug override for single-type manifests
-      --url <base-url>       Janusly server URL (default: $JANUSLY_URL; HTTPS required except loopback)
+      --url <base-url>       Janusly server URL (default: $JANUSLY_URL; HTTPS required except loopback IPs)
       --token <token>        Bearer token (default: $JANUSLY_TOKEN)
       --token-file <path>    File containing bearer token (default: $JANUSLY_TOKEN_FILE)
       --org <org-id>         Organization scope header x-org-id (default: $JANUSLY_ORG_ID)

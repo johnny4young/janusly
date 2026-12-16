@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/johnny4young/janusly/internal/hookbridge"
 	"github.com/johnny4young/janusly/internal/orgcatalog"
 )
 
@@ -28,7 +28,6 @@ type ClientConfig struct {
 	OrgID   string
 	UserID  string
 	Timeout time.Duration
-	Client  *http.Client
 }
 
 // TypeResult is the outcome of syncing one catalog type.
@@ -51,51 +50,28 @@ type SyncOutput struct {
 	Types  []TypeResult `json:"types"`
 }
 
-// ValidateBaseURL enforces HTTPS for non-loopback targets and rejects embedded
-// credentials, query strings, and fragments.
-func ValidateBaseURL(raw string) (string, error) {
+func resolveBaseURL(raw string) (string, error) {
 	base := strings.TrimSpace(raw)
 	if base == "" {
 		return "", errors.New("server URL is required (set --url or JANUSLY_URL)")
 	}
-	parsed, err := url.Parse(base)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return "", errors.New("server URL must be an absolute URL without credentials, query, or fragment")
-	}
-	switch parsed.Scheme {
-	case "https":
-	case "http":
-		host := parsed.Hostname()
-		ip := net.ParseIP(host)
-		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-			return "", errors.New("server URL must use https unless targeting a loopback host (127.0.0.1, localhost, [::1])")
-		}
-	default:
-		return "", errors.New("server URL must use https")
-	}
-	return strings.TrimRight(parsed.String(), "/"), nil
+	return hookbridge.BaseURL(base)
 }
 
 // ExecutePlan runs each validated type plan in declared order against Janusly.
 func ExecutePlan(ctx context.Context, cfg ClientConfig, plans []TypePlan) (SyncOutput, error) {
-	baseURL, err := ValidateBaseURL(cfg.BaseURL)
+	baseURL, err := resolveBaseURL(cfg.BaseURL)
 	if err != nil {
 		return SyncOutput{}, err
 	}
 	if strings.TrimSpace(cfg.Token) == "" {
 		return SyncOutput{}, errors.New("authentication token is required (set --token-file, --token, JANUSLY_TOKEN_FILE, or JANUSLY_TOKEN)")
 	}
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
+	httpClient := http.Client{
+		Timeout: cfg.Timeout,
+		// Refuse redirects on mutating PUTs so bearer tokens never cross origins.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	httpClient := http.Client{}
-	if cfg.Client != nil {
-		httpClient = *cfg.Client
-	}
-	httpClient.Timeout = timeout
-	// Refuse redirects on mutating PUTs so bearer tokens never cross origins.
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	results := make([]TypeResult, 0, len(plans))
 	for _, plan := range plans {
@@ -166,12 +142,8 @@ func syncEntries(ctx context.Context, client *http.Client, baseURL string, cfg C
 	if err != nil {
 		return TypeResult{}, fmt.Errorf("sync %q: %w", plan.Slug, err)
 	}
-	slug := parsed.TypeSlug
-	if slug == "" {
-		slug = plan.Slug
-	}
 	return TypeResult{
-		Slug:               slug,
+		Slug:               parsed.TypeSlug,
 		Source:             plan.Source,
 		TypeUpserted:       plan.UpsertType,
 		Upserted:           parsed.Upserted,
@@ -227,14 +199,10 @@ func decodeSyncResponse(reply []byte) (syncResponseData, error) {
 	if err := json.Unmarshal(reply, &envelope); err != nil {
 		return syncResponseData{}, errors.New("unexpected non-JSON response from server")
 	}
-	if envelope.Data != nil {
-		return *envelope.Data, nil
-	}
-	var flat syncResponseData
-	if err := json.Unmarshal(reply, &flat); err != nil {
+	if envelope.Data == nil || envelope.Data.TypeSlug == "" {
 		return syncResponseData{}, errors.New("unexpected sync response payload")
 	}
-	return flat, nil
+	return *envelope.Data, nil
 }
 
 func formatAPIError(status int, reply []byte, token string) string {

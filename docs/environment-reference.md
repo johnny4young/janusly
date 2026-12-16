@@ -133,7 +133,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_ADMIN_TOKEN` | CLI | secret; fallback JANUSLY_API_SERVICE_TOKEN; applies on the next command invocation | `cmd/admin/main.go` or `cmd/seed/main.go`; not server aliases |
 | `JANUSLY_SEED_API` | CLI | URL; http://127.0.0.1:3001; applies on the next command invocation | `cmd/admin/main.go` or `cmd/seed/main.go`; not server aliases |
 | `JANUSLY_SEED_ORG` | CLI | string; demo-org; applies on the next command invocation | `cmd/admin/main.go` or `cmd/seed/main.go`; not server aliases |
-| `JANUSLY_URL` | CLI | URL; no default; `janusly hook` posts to `<url>/agent-sessions/events` and `janusly catalog sync` calls `<url>/v1/catalog/...`; `https` unless loopback; applies on the next CLI invocation | `internal/hookbridge/bridge.go; internal/catalogcli/command.go` |
+| `JANUSLY_URL` | CLI | URL; no default; `janusly hook` posts to `<url>/agent-sessions/events` and `janusly catalog sync` calls `<url>/v1/catalog/...`; `https` unless a loopback IP literal; applies on the next CLI invocation | `internal/hookbridge/bridge.go; internal/catalogcli/command.go` |
 | `JANUSLY_TOKEN` | CLI | secret; no default; bearer token used by `janusly catalog sync` when `--token` and `--token-file` are omitted; applies on the next CLI invocation | `internal/catalogcli/command.go` |
 | `JANUSLY_TOKEN_FILE` | CLI | path; no default; file holding the bearer token for `janusly catalog sync`, preferred over `JANUSLY_TOKEN`; applies on the next CLI invocation | `internal/catalogcli/command.go` |
 | `JANUSLY_ORG_ID` | CLI | string; no default; optional `x-org-id` scope header for `janusly catalog sync`; applies on the next CLI invocation | `internal/catalogcli/command.go` |

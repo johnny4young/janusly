@@ -18,35 +18,49 @@ func envMap(pairs map[string]string) func(string) string {
 	return func(key string) string { return pairs[key] }
 }
 
-func TestValidateBaseURL(t *testing.T) {
-	cases := map[string]bool{
-		"https://janusly.example.com":        true,
-		"https://janusly.example.com/":       true,
-		"https://janusly.example.com/prefix": true,
-		"http://127.0.0.1:3001":              true,
-		"http://localhost:3001":              true,
-		"http://LOCALHOST:3001/":             true,
-		"http://[::1]:3001":                  true,
-		"http://janusly.example.com":         false,
-		"http://localhost.evil.com":          false,
-		"http://127.0.0.1.nip.io":            false,
-		"ftp://janusly.example.com":          false,
-		"https://user:pass@janusly.example":  false,
-		"https://janusly.example?token=1":    false,
-		"https://janusly.example?":           false,
-		"https://janusly.example#frag":       false,
-		"janusly.example.com":                false,
-		"":                                   false,
-		"   ":                                false,
+// JANUSLY_URL follows one rule for every subcommand: a name such as localhost
+// could resolve elsewhere, so only loopback IP literals may use plain http.
+func TestServerURLFollowsTheHookRule(t *testing.T) {
+	const manifest = `{"type":"service","entries":[{"externalKey":"api","name":"API"}]}`
+	for raw, wantCode := range map[string]int{
+		"https://janusly.example.com/prefix/": 0,
+		"http://127.0.0.1:3001":               0,
+		"http://localhost:3001":               1,
+		"http://janusly.example.com":          1,
+	} {
+		var stdout, stderr bytes.Buffer
+		code := Main(t.Context(), []string{"sync", "-f", "-", "--dry-run", "--url", raw},
+			strings.NewReader(manifest), &stdout, &stderr, envMap(nil))
+		if code != wantCode {
+			t.Errorf("%q: code=%d want %d stderr=%q", raw, code, wantCode, stderr.String())
+		}
 	}
-	for raw, wantOK := range cases {
-		got, err := ValidateBaseURL(raw)
-		if (err == nil) != wantOK {
-			t.Errorf("ValidateBaseURL(%q): err=%v, wantOK=%v", raw, err, wantOK)
-		}
-		if wantOK && strings.HasSuffix(got, "/") {
-			t.Errorf("ValidateBaseURL(%q) kept trailing slash: %q", raw, got)
-		}
+}
+
+func TestYAMLAttributesMatchTheirJSONForm(t *testing.T) {
+	plans, err := BuildPlan([]byte(`
+type: service
+entries:
+  - externalKey: api
+    name: API
+    attributes:
+      launched: 2026-01-31
+      reviews: [2026-02-01T10:00:00Z]
+      account: 9007199254740993
+`), PlanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(plans[0].Entries[0].Attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"account":9007199254740993,"launched":"2026-01-31","reviews":["2026-02-01T10:00:00Z"]}`; string(got) != want {
+		t.Fatalf("attributes = %s, want %s", got, want)
+	}
+	_, err = BuildPlan([]byte("type: service\nentries:\n  - externalKey: a\n    name: A\n    attributes: {ratio: .inf}\n"), PlanOptions{})
+	if err == nil || !strings.Contains(err.Error(), "attributes must be valid JSON") {
+		t.Fatalf("non-JSON value: %v", err)
 	}
 }
 
@@ -471,6 +485,8 @@ func TestAuthTransportErrorsAndSecretHygiene(t *testing.T) {
 		{http.StatusUnprocessableEntity, `{"error":{"code":"catalog_sync_invalid","message":"unknown link target"}}`, "HTTP 422 (catalog_sync_invalid)"},
 		{http.StatusInternalServerError, `{"error":{"code":"internal_error","message":"Internal error"}}`, "HTTP 500 (internal_error)"},
 		{http.StatusFound, ``, "HTTP 302"},
+		{http.StatusOK, `{"ok":true}`, "unexpected sync response payload"},
+		{http.StatusOK, `<html></html>`, "unexpected non-JSON response"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if tc.status == http.StatusFound {

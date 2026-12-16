@@ -61,10 +61,10 @@ type rawTypeSpec struct {
 }
 
 type rawEntry struct {
-	ExternalKey string         `json:"externalKey" yaml:"externalKey"`
-	Name        string         `json:"name" yaml:"name"`
-	Attributes  map[string]any `json:"attributes" yaml:"attributes"`
-	Links       []rawLink      `json:"links" yaml:"links"`
+	ExternalKey string        `json:"externalKey" yaml:"externalKey"`
+	Name        string        `json:"name" yaml:"name"`
+	Attributes  rawAttributes `json:"attributes" yaml:"attributes"`
+	Links       []rawLink     `json:"links" yaml:"links"`
 }
 
 type rawLink struct {
@@ -76,55 +76,55 @@ type rawLink struct {
 // BuildPlan decodes a YAML or JSON manifest and validates every type and entry
 // upfront using internal/orgcatalog rules before any network call is made.
 func BuildPlan(raw []byte, opts PlanOptions) ([]TypePlan, error) {
-	manifest, fromYAML, err := decodeManifest(raw)
+	manifest, err := decodeManifest(raw)
 	if err != nil {
 		return nil, err
 	}
 	if manifest.Types != nil {
-		return buildMultiTypePlan(manifest, fromYAML, opts)
+		return buildMultiTypePlan(manifest, opts)
 	}
-	return buildSingleTypePlan(manifest, fromYAML, opts)
+	return buildSingleTypePlan(manifest, opts)
 }
 
-func decodeManifest(raw []byte) (rawManifest, bool, error) {
+func decodeManifest(raw []byte) (rawManifest, error) {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
 	if len(trimmed) == 0 {
-		return rawManifest{}, false, errors.New("manifest is empty")
+		return rawManifest{}, errors.New("manifest is empty")
 	}
 	if json.Valid(trimmed) {
 		if trimmed[0] != '{' {
-			return rawManifest{}, false, errors.New("manifest must be a YAML or JSON object")
+			return rawManifest{}, errors.New("manifest must be a YAML or JSON object")
 		}
 		var doc rawManifest
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
 		dec.UseNumber()
 		if err := dec.Decode(&doc); err != nil {
-			return rawManifest{}, false, fmt.Errorf("parse JSON manifest: %w", err)
+			return rawManifest{}, fmt.Errorf("parse JSON manifest: %w", err)
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return rawManifest{}, false, errors.New("JSON manifest must contain a single object")
+			return rawManifest{}, errors.New("JSON manifest must contain a single object")
 		}
-		return doc, false, nil
+		return doc, nil
 	}
 	var doc rawManifest
 	dec := yaml.NewDecoder(bytes.NewReader(trimmed))
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
-			return rawManifest{}, true, errors.New("manifest is empty")
+			return rawManifest{}, errors.New("manifest is empty")
 		}
-		return rawManifest{}, true, fmt.Errorf("parse YAML manifest: %w", err)
+		return rawManifest{}, fmt.Errorf("parse YAML manifest: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return rawManifest{}, true, errors.New("YAML manifest must contain a single document")
+		return rawManifest{}, errors.New("YAML manifest must contain a single document")
 	}
-	return doc, true, nil
+	return doc, nil
 }
 
-func buildMultiTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) ([]TypePlan, error) {
+func buildMultiTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, error) {
 	if len(manifest.Types) == 0 {
 		return nil, errors.New("manifest \"types\" must contain at least one type")
 	}
@@ -157,7 +157,7 @@ func buildMultiTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) (
 		prune := resolveBool(manifest.PruneMissing, item.PruneMissing, opts.PruneOverride)
 		reassign := resolveBool(manifest.ReassignSource, item.ReassignSource, opts.ReassignOverride)
 
-		plan, err := validateTypePlan(slug, item.Name, item.Description, source, prune, reassign, item.Entries, fromYAML)
+		plan, err := validateTypePlan(slug, item.Name, item.Description, source, prune, reassign, item.Entries)
 		if err != nil {
 			return nil, fmt.Errorf("types[%d] (%s): %w", i, slug, err)
 		}
@@ -166,7 +166,7 @@ func buildMultiTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) (
 	return plans, nil
 }
 
-func buildSingleTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) ([]TypePlan, error) {
+func buildSingleTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, error) {
 	slug := strings.TrimSpace(manifest.Type)
 	if strings.TrimSpace(opts.TypeOverride) != "" {
 		slug = strings.TrimSpace(opts.TypeOverride)
@@ -181,7 +181,7 @@ func buildSingleTypePlan(manifest rawManifest, fromYAML bool, opts PlanOptions) 
 	prune := resolveBool(manifest.PruneMissing, opts.PruneOverride)
 	reassign := resolveBool(manifest.ReassignSource, opts.ReassignOverride)
 
-	plan, err := validateTypePlan(slug, manifest.Name, manifest.Description, source, prune, reassign, manifest.Entries, fromYAML)
+	plan, err := validateTypePlan(slug, manifest.Name, manifest.Description, source, prune, reassign, manifest.Entries)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,6 @@ func validateTypePlan(
 	slug, name, description, source string,
 	pruneMissing, reassignSource bool,
 	rawEntries []rawEntry,
-	fromYAML bool,
 ) (TypePlan, error) {
 	trimmedName := strings.TrimSpace(name)
 	trimmedDesc := strings.TrimSpace(description)
@@ -222,10 +221,7 @@ func validateTypePlan(
 	if len(rawEntries) == 0 {
 		return TypePlan{}, errors.New("entries must contain at least one entry")
 	}
-	entries, plannedLinks, err := convertEntries(rawEntries, fromYAML)
-	if err != nil {
-		return TypePlan{}, err
-	}
+	entries, plannedLinks := convertEntries(rawEntries)
 	normalizedSource, redactedFields, err := orgcatalog.ValidateSyncBatch(orgcatalog.SyncInput{
 		TypeSlug:       slug,
 		Source:         source,
@@ -250,18 +246,10 @@ func validateTypePlan(
 	}, nil
 }
 
-func convertEntries(rawEntries []rawEntry, fromYAML bool) ([]orgcatalog.SyncEntryInput, int, error) {
+func convertEntries(rawEntries []rawEntry) ([]orgcatalog.SyncEntryInput, int) {
 	entries := make([]orgcatalog.SyncEntryInput, 0, len(rawEntries))
 	plannedLinks := 0
-	for i, item := range rawEntries {
-		attrs := item.Attributes
-		if fromYAML && attrs != nil {
-			var err error
-			attrs, err = normalizeAttributes(attrs)
-			if err != nil {
-				return nil, 0, fmt.Errorf("entries[%d]: %w", i, err)
-			}
-		}
+	for _, item := range rawEntries {
 		links := make([]orgcatalog.SyncLinkInput, 0, len(item.Links))
 		seenLinks := make(map[string]bool, len(item.Links))
 		for _, link := range item.Links {
@@ -279,26 +267,40 @@ func convertEntries(rawEntries []rawEntry, fromYAML bool) ([]orgcatalog.SyncEntr
 		entries = append(entries, orgcatalog.SyncEntryInput{
 			ExternalKey: item.ExternalKey,
 			Name:        item.Name,
-			Attributes:  attrs,
+			Attributes:  item.Attributes,
 			Links:       links,
 		})
 	}
-	return entries, plannedLinks, nil
+	return entries, plannedLinks
 }
 
-// normalizeAttributes round-trips YAML attribute maps through JSON with
-// UseNumber so orgcatalog.SanitizeAttributes checks numbers identically to the
-// HTTP API and rejects non-JSON YAML values early.
-func normalizeAttributes(attrs map[string]any) (map[string]any, error) {
-	encoded, err := json.Marshal(attrs)
-	if err != nil {
-		return nil, fmt.Errorf("%w: attributes must be valid JSON", orgcatalog.ErrInvalidInput)
+// rawAttributes holds attribute values as the HTTP API decodes them, whichever
+// format the manifest uses.
+type rawAttributes map[string]any
+
+// UnmarshalYAML round-trips values through JSON so numbers stay exact and
+// values JSON cannot hold are rejected.
+func (a *rawAttributes) UnmarshalYAML(node *yaml.Node) error {
+	keepDatesAsWritten(node)
+	var decoded map[string]any
+	if err := node.Decode(&decoded); err != nil {
+		return err
 	}
-	var out map[string]any
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return fmt.Errorf("line %d: attributes must be valid JSON", node.Line)
+	}
 	dec := json.NewDecoder(bytes.NewReader(encoded))
 	dec.UseNumber()
-	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("%w: attributes must be valid JSON", orgcatalog.ErrInvalidInput)
+	return dec.Decode((*map[string]any)(a))
+}
+
+// keepDatesAsWritten stops YAML from expanding 2026-01-31 to a full timestamp.
+func keepDatesAsWritten(node *yaml.Node) {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!timestamp" {
+		node.Tag = "!!str"
 	}
-	return out, nil
+	for _, child := range node.Content {
+		keepDatesAsWritten(child)
+	}
 }

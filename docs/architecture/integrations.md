@@ -340,8 +340,8 @@ targets without hardcoding IDs.
   `janusly` executable (`internal/catalogcli`) before server config or database
   boot, so CI runners can sync YAML or JSON manifests with zero database
   credentials. Manifests are validated locally against `internal/orgcatalog`
-  rules before any HTTP request is issued, require `https` outside loopback
-  (`127.0.0.1`, `localhost`, `[::1]`), authenticate via `Authorization: Bearer`
+  rules before any HTTP request is issued, require `https` unless the
+  server is a loopback IP literal (`127.0.0.1`, `[::1]`), authenticate via `Authorization: Bearer`
   (`--token-file`, `--token`, `JANUSLY_TOKEN_FILE`, or `JANUSLY_TOKEN`), and
   reject empty manifests or unknown keys.
 
