@@ -378,6 +378,18 @@ func TestCatalogAndCoalesceExpressions(t *testing.T) {
 	}
 }
 
+// Stored comparisons may hold an unescaped inner quote; the stricter literal
+// rule applies to call arguments only.
+func TestInnerQuoteInComparisonLiteralStaysValid(t *testing.T) {
+	expr := `context.note === 'it's'`
+	if res := ValidateExpression(expr); !res.Valid {
+		t.Fatalf("%s must stay valid: %+v", expr, res)
+	}
+	if !evalOK(t, expr, Scope{Context: map[string]any{"note": "it's"}}) {
+		t.Fatalf("%s must match", expr)
+	}
+}
+
 var errSyntheticCatalogFailure = &syntheticCatalogErr{}
 
 type syntheticCatalogErr struct{}

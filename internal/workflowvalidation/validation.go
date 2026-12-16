@@ -6,6 +6,9 @@ package workflowvalidation
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -54,5 +57,27 @@ func validate(workflow *domain.Workflow, options domain.ValidationOptions) domai
 		}
 		return registry.ValidatePartialInput(name, input)
 	}
-	return domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
+	result := domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
+	// A stored version still runs: the renderer never reads env for a call.
+	if !options.StoredWorkflow {
+		result.Issues = append(result.Issues, callEnvIssues(workflow)...)
+		result.Valid = len(result.Issues) == 0
+	}
+	return result
+}
+
+func callEnvIssues(workflow *domain.Workflow) []domain.Issue {
+	const message = "%s: catalog() and coalesce() arguments cannot read env.*; use {{env.NAME}} on its own"
+	var issues []domain.Issue
+	for _, node := range workflow.Nodes {
+		if grammar.CallReadsEnv(node.Config) {
+			issues = append(issues, domain.Issue{Code: "template_call_env_reference", Message: fmt.Sprintf(message, "Node "+node.ID), NodeID: node.ID})
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(workflow.Outputs)) {
+		if grammar.CallReadsEnv(workflow.Outputs[key]) {
+			issues = append(issues, domain.Issue{Code: "template_call_env_reference", Message: fmt.Sprintf(message, "Output "+key)})
+		}
+	}
+	return issues
 }

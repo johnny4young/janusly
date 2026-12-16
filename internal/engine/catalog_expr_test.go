@@ -71,7 +71,7 @@ func fixtureCatalogReader() *memoryCatalogReader {
 
 func TestInlineCatalogApprovalAssigneeResolutionAndFallback(t *testing.T) {
 	reader := fixtureCatalogReader()
-	lookupA := newCatalogLookupFuncWithReader(t.Context(), reader, "org-a")
+	lookupA := newCatalogLookupFunc(t.Context(), reader, "org-a")
 	approvalExec := executors.Registry()["approval"]
 
 	approvalConfig := map[string]any{
@@ -124,7 +124,7 @@ func TestInlineCatalogApprovalAssigneeResolutionAndFallback(t *testing.T) {
 
 func TestInlineCatalogConditionAndEdgeEvaluation(t *testing.T) {
 	reader := fixtureCatalogReader()
-	lookupA := newCatalogLookupFuncWithReader(t.Context(), reader, "org-a")
+	lookupA := newCatalogLookupFunc(t.Context(), reader, "org-a")
 	condExec := executors.Registry()["condition"]
 
 	runContext := map[string]any{
@@ -155,18 +155,18 @@ func TestInlineCatalogConditionAndEdgeEvaluation(t *testing.T) {
 	if len(issues) > 0 {
 		t.Fatalf("parse failed: %+v", issues)
 	}
-	if !edgeAllowsRun(wf, "tier1", runContext, lookupA) {
-		t.Fatal("tier1 edge must allow run")
+	if allowed, err := edgeAllowsRun(wf, "tier1", runContext, lookupA); err != nil || !allowed {
+		t.Fatalf("tier1 edge must allow run: allowed=%v err=%v", allowed, err)
 	}
-	if edgeAllowsRun(wf, "other", runContext, lookupA) {
-		t.Fatal("other edge must not allow run")
+	if allowed, err := edgeAllowsRun(wf, "other", runContext, lookupA); err != nil || allowed {
+		t.Fatalf("other edge must not allow run: allowed=%v err=%v", allowed, err)
 	}
 }
 
 func TestInlineCatalogCrossOrgIsolation(t *testing.T) {
 	reader := fixtureCatalogReader()
-	lookupA := newCatalogLookupFuncWithReader(t.Context(), reader, "org-a")
-	lookupB := newCatalogLookupFuncWithReader(t.Context(), reader, "org-b")
+	lookupA := newCatalogLookupFunc(t.Context(), reader, "org-a")
+	lookupB := newCatalogLookupFunc(t.Context(), reader, "org-b")
 
 	// Tenant B sees its own vault-ops entry.
 	bOK, err := grammar.EvaluateExpression(
@@ -206,7 +206,7 @@ func TestInlineCatalogCrossOrgIsolation(t *testing.T) {
 
 func TestInlineCatalogFailClosedOnBackendAndHopErrors(t *testing.T) {
 	failingReader := &memoryCatalogReader{err: errors.New("pq: secret internal dsn connection refused")}
-	lookupErr := newCatalogLookupFuncWithReader(t.Context(), failingReader, "org-a")
+	lookupErr := newCatalogLookupFunc(t.Context(), failingReader, "org-a")
 
 	// Template rendering fails closed and scrubs raw driver error text.
 	_, err := grammar.RenderTemplateWithRedactions(
@@ -221,20 +221,24 @@ func TestInlineCatalogFailClosedOnBackendAndHopErrors(t *testing.T) {
 		t.Fatalf("backend error must be scrubbed to generic message, got %q", err.Error())
 	}
 
-	// Edge condition with negated expression must still fail closed (never allow branch).
+	// An outage is an error, never a decided branch, even under negation.
 	wf, _ := domain.Parse([]byte(`{"nodes":[
 		{"id":"a","type":"noop","config":{}},
 		{"id":"b","type":"noop","config":{}}
 	],"edges":[
 		{"from":"a","to":"b","condition":"!(catalog(\"service\", \"payments\").tier === \"tier-1\")"}
 	]}`))
-	if edgeAllowsRun(wf, "b", map[string]any{}, lookupErr) {
-		t.Fatal("negated edge condition must fail closed on catalog lookup error")
+	if allowed, err := edgeAllowsRun(wf, "b", map[string]any{}, lookupErr); err == nil || allowed {
+		t.Fatalf("outage must surface from the edge: allowed=%v err=%v", allowed, err)
+	}
+	if _, err := projectOutputs(map[string]string{"tier": `{{catalog("service", "payments", "tier")}}`},
+		map[string]any{}, map[string]any{}, lookupErr); err == nil {
+		t.Fatal("outage must surface from declared outputs")
 	}
 
 	// Exceeding the 2-hop bound fails closed with ErrHopLimitExceeded.
 	reader := fixtureCatalogReader()
-	lookupA := newCatalogLookupFuncWithReader(t.Context(), reader, "org-a")
+	lookupA := newCatalogLookupFunc(t.Context(), reader, "org-a")
 	_, hopErr := grammar.EvaluateExpression(
 		`catalog("service", "payments", "a.b.c.d") === "x"`,
 		grammar.Scope{Context: map[string]any{}, Inputs: map[string]any{}, LookupCatalog: lookupA},
@@ -242,12 +246,21 @@ func TestInlineCatalogFailClosedOnBackendAndHopErrors(t *testing.T) {
 	if !errors.Is(hopErr, orgcatalog.ErrHopLimitExceeded) {
 		t.Fatalf("expected ErrHopLimitExceeded, got %v", hopErr)
 	}
+
+	// A lookup the data made invalid skips the branch; a retry cannot help.
+	hopWF, _ := domain.Parse([]byte(`{"nodes":[
+		{"id":"a","type":"noop","config":{}},
+		{"id":"b","type":"noop","config":{}}
+	],"edges":[{"from":"a","to":"b","condition":"catalog(\"service\", \"payments\", \"a.b.c.d\") === null"}]}`))
+	if allowed, err := edgeAllowsRun(hopWF, "b", map[string]any{}, lookupA); err != nil || allowed {
+		t.Fatalf("invalid lookup must skip the edge: allowed=%v err=%v", allowed, err)
+	}
 }
 
 func TestProjectOutputsSupportsInlineCatalog(t *testing.T) {
 	reader := fixtureCatalogReader()
-	lookupA := newCatalogLookupFuncWithReader(t.Context(), reader, "org-a")
-	projected := projectOutputs(
+	lookupA := newCatalogLookupFunc(t.Context(), reader, "org-a")
+	projected, err := projectOutputs(
 		map[string]string{
 			"approver": `{{coalesce(catalog("service", context.input.service, "owner_team.approver"), "fallback")}}`,
 			"tier":     `{{catalog("service", context.input.service).tier}}`,
@@ -256,6 +269,9 @@ func TestProjectOutputsSupportsInlineCatalog(t *testing.T) {
 		map[string]any{"service": "payments"},
 		lookupA,
 	)
+	if err != nil {
+		t.Fatalf("project outputs: %v", err)
+	}
 	if projected["approver"] != "alice@org-a.example" || projected["tier"] != "tier-1" {
 		t.Fatalf("unexpected projected outputs: %#v", projected)
 	}

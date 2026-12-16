@@ -115,6 +115,11 @@ func parseCall(trimmed string) (parsedCall, error) {
 		if slices.Contains(args, "") {
 			return parsedCall{}, fmt.Errorf("Expression value cannot be empty")
 		}
+		for _, arg := range args {
+			if literal := stripOuterParens(arg); isQuoted(literal) && !isSingleLiteral(literal) {
+				return parsedCall{}, fmt.Errorf("Unsupported expression token: %s", arg)
+			}
+		}
 	}
 
 	switch name {
@@ -132,6 +137,17 @@ func parseCall(trimmed string) (parsedCall, error) {
 	}
 
 	return parsedCall{name: name, args: args, suffix: suffix}, nil
+}
+
+// isSingleLiteral rejects arguments such as "a" + "b", which isQuoted accepts
+// because stored comparisons may hold an unescaped inner quote.
+func isSingleLiteral(quoted string) bool {
+	for i := 1; i < len(quoted); i++ {
+		if quoted[i] == quoted[0] && !isEscaped(quoted, i) {
+			return i == len(quoted)-1
+		}
+	}
+	return false
 }
 
 // isCoalesceHit reports whether a resolved value stops coalesce evaluation:
@@ -263,7 +279,7 @@ func inspectTemplateCall(expr string, deferredRoots map[string]bool, depth int) 
 		return false, false
 	}
 	for i, arg := range call.args {
-		argValid, argDeferred, staticVal := inspectTemplateArg(arg, deferredRoots, depth+1, call.name == "coalesce")
+		argValid, argDeferred, staticVal := inspectTemplateArg(arg, deferredRoots, depth+1)
 		if !argValid {
 			return false, false
 		}
@@ -290,7 +306,7 @@ func inspectTemplateCall(expr string, deferredRoots map[string]bool, depth int) 
 	return true, deferred
 }
 
-func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int, allowEnv bool) (valid bool, deferred bool, staticVal any) {
+func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) (valid bool, deferred bool, staticVal any) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
 	if trimmed == "" {
 		return false, false, undef
@@ -320,15 +336,6 @@ func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int, 
 		ok, def := inspectTemplateCall(trimmed, deferredRoots, depth)
 		return ok, def, undef
 	}
-	if strings.HasPrefix(trimmed, "secret.") || trimmed == "secret" {
-		return false, false, undef
-	}
-	if strings.HasPrefix(trimmed, "env.") {
-		if !allowEnv || !templatePathPattern.MatchString(trimmed) {
-			return false, false, undef
-		}
-		return true, false, undef
-	}
 	if !templatePathPattern.MatchString(trimmed) {
 		return false, false, undef
 	}
@@ -339,7 +346,47 @@ func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int, 
 		}
 	}
 	root := pathRoot(normalized)
+	// Scanners for env and secret references only see {{env.X}} / {{secret.X}}.
+	if root == "env" || root == "secret" {
+		return false, false, undef
+	}
 	return true, deferredRoots[root], undef
+}
+
+// CallReadsEnv reports whether any string in value has a template call with an
+// env reference among its arguments.
+func CallReadsEnv(value any) bool {
+	switch v := value.(type) {
+	case string:
+		for _, match := range multiRefPattern.FindAllStringSubmatch(v, -1) {
+			if callArgsReadEnv(strings.TrimSpace(match[1]), 0) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, CallReadsEnv)
+	case map[string]any:
+		for _, item := range v {
+			if CallReadsEnv(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func callArgsReadEnv(expr string, depth int) bool {
+	if depth > maxCallDepth || !hasGrammarCallPrefix(expr) {
+		return false
+	}
+	call, err := parseCall(expr)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(call.args, func(arg string) bool {
+		arg = stripOuterParens(arg)
+		return pathRoot(pathIndexPattern.ReplaceAllString(arg, ".$1")) == "env" || callArgsReadEnv(arg, depth+1)
+	})
 }
 
 func evalTemplateValue(token string, scope map[string]any, state *renderState, depth int) (any, bool, error) {
@@ -417,18 +464,6 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 			}
 			return nil, false, nil
 		}
-	}
-	if after, ok := strings.CutPrefix(trimmed, "env."); ok {
-		name := strings.ToUpper(after)
-		if state.opts.LookupEnv != nil {
-			if value, defined := state.opts.LookupEnv(name); defined {
-				if value != "" && len(value) >= MinRedactedLength {
-					state.trackRedacted(value)
-				}
-				return value, true, nil
-			}
-		}
-		return nil, false, nil
 	}
 	normalized := pathIndexPattern.ReplaceAllString(trimmed, ".$1")
 	val, found := GetByPath(scope, normalized)

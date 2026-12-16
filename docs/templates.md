@@ -39,7 +39,10 @@ org-scoped organization-catalog metadata within the same 2-hop bound as
 `catalog.lookup` (2-arg form without a suffix returns the entry object).
 `coalesce(a, b, ...)` returns the first non-null, non-empty-string value; inside
 templates, unresolved earlier arguments do not fail `templatePolicy: "strict"`
-when a later fallback resolves. Lookup errors fail closed.
+when a later fallback resolves. Lookup errors fail closed: an invalid lookup
+fails the node or skips the edge, and a catalog outage on an edge or a declared
+output rolls the completion back for retry instead of skipping the branch.
+Call arguments cannot read `env.*` or `secret.*`; use `{{env.NAME}}` on its own.
 
 `templatePolicy: "strict"` fails a task when an ordinary path is unresolved.
 The default policy records a bounded `template.unresolved_path` event and

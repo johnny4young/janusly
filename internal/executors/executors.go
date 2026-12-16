@@ -51,8 +51,11 @@ type Input struct {
 	// behaves as an empty catalog (found=false or caller default).
 	Catalog *CatalogDeps
 	// LookupCatalog resolves org-scoped inline catalog(...) calls in condition
-	// expressions and deferred templates (loop, multi_agent, transform).
+	// expressions and deferred templates (loop mapping/input, crew goals).
 	LookupCatalog grammar.CatalogLookupFunc
+	// DeferredCalls are the authored calls the dispatcher's render left for the
+	// executor; nil means none.
+	DeferredCalls map[string]bool
 	// Mcp carries the dispatcher-built MCP client seam (mcp_tool nodes).
 	Mcp *McpDeps
 	// Integrations carries the engine-built chokepoint seams (credential
@@ -176,17 +179,19 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 	return map[string]any{"result": result}, nil
 }
 
+// secondPass renders config the dispatcher already rendered, at the given
+// position in it.
+func (in Input) secondPass(path ...any) grammar.RenderOptions {
+	return grammar.RenderOptions{
+		LookupCatalog: in.LookupCatalog,
+		SecondPass:    &grammar.SecondPass{DeferredCalls: in.DeferredCalls, Path: grammar.ConfigPath(path...)},
+	}
+}
+
 // executeTransform renders config.mapping against {context, inputs: own
 // config} — the rendered mapping IS the node output.
 func executeTransform(_ context.Context, in Input) (any, error) {
-	if in.Config["mapping"] == nil {
-		return map[string]any{}, nil
-	}
-	rendered, err := grammar.RenderTemplateWithRedactions(in.Config["mapping"], map[string]any{
+	return grammar.MapInput(in.Config["mapping"], map[string]any{
 		"context": in.Context, "inputs": in.Config,
-	}, grammar.RenderOptions{LookupCatalog: in.LookupCatalog})
-	if err != nil {
-		return nil, err
-	}
-	return rendered.Rendered, nil
+	})
 }

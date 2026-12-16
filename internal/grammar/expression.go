@@ -256,19 +256,9 @@ func readPrimitiveArrayItem(token string) (any, error) {
 }
 
 func isQuoted(s string) bool {
-	if len(s) < 2 {
-		return false
-	}
-	quote := s[0]
-	if (quote != '"' && quote != '\'') || s[len(s)-1] != quote {
-		return false
-	}
-	for i := 1; i < len(s)-1; i++ {
-		if s[i] == quote && !isEscaped(s, i) {
-			return false
-		}
-	}
-	return !isEscaped(s, len(s)-1)
+	return len(s) >= 2 &&
+		((strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`)) ||
+			(strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")))
 }
 
 func compareOrdered(left, right any, operator string, validateOnly bool) (any, error) {
