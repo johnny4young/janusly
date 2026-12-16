@@ -96,6 +96,10 @@ func TestGeneratePromptAdvertisesExecutableMultiAgentGrammar(t *testing.T) {
 			t.Fatalf("authoring prompt drifted from executable grammar: missing %q", fragment)
 		}
 	}
+	// escalateTo alone fails validation, so the prompt must not offer it bare.
+	if strings.Contains(generateSystemPrompt, "escalateTo") && !strings.Contains(generateSystemPrompt, "onTimeout") {
+		t.Fatal("authoring prompt offers escalateTo without its timeout policy")
+	}
 }
 
 func (c *authoringPromptCaptureClient) Configured() bool { return true }

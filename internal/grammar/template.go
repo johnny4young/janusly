@@ -351,13 +351,13 @@ func renderCall(expr string, in, out callSite, scope map[string]any, state *rend
 		state.trackUnresolved(expr)
 		return nil, false, nil
 	}
-	valid, deferred := inspectTemplateCall(expr, state.deferredRoots, 0)
+	deferred, invalid := inspectTemplateCall(expr, state.deferredRoots, 0)
 	if deferred {
 		state.deferredCalls[out.key()] = true
 		return nil, true, nil
 	}
 	found := false
-	if valid {
+	if invalid == nil {
 		if resolved, found, err = evalTemplateValue(expr, scope, state, 0); err != nil {
 			return nil, false, err
 		}

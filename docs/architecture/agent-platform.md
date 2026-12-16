@@ -454,6 +454,9 @@ described in `mcp-server.md`):
    - the draft's behaviour fixtures pass: each fixture gives an input,
      stand-ins for the steps it mocks and the expected outputs, and runs as a
      draft test;
+   - an inline `catalog()` read counts as a `catalog.lookup` step: its step
+     needs a stand-in and a person to publish, and edge conditions and outputs,
+     which no stand-in covers, cannot use it;
    - write steps use `resultPolicy: require_ok`, and write tools that accept
      an idempotency key receive one;
    - every credential the draft names exists, is active, and is visible to

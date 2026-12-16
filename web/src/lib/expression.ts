@@ -4,7 +4,8 @@
  * boolean composition (`||`, `&&`, `!`, parens), comparisons (`===`, `!==`,
  * `==`, `!=`, `>`, `<`, `>=`, `<=`), string/collection operators
  * (`contains`, `startsWith`, `matches`, `in`), boolean / number / string / array
- * literals, `null`, and dotted paths starting with `context.` or `inputs.`.
+ * literals, `null`, dotted paths starting with `context.` or `inputs.`, and
+ * `catalog(...)` / `coalesce(...)` calls, which only the server can evaluate.
  *
  * Used by the engine (`condition` executor + edge guard), API workflow
  * sanitization, and the web Inspector's branch-rule editor. Keeping this
@@ -60,6 +61,13 @@ const wordComparisonOperators = new Set<ComparisonOperator>(["contains", "starts
 const MAX_GLOB_PATTERN_CHARS = 256;
 const MAX_GLOB_VALUE_CHARS = 16_384;
 const safePathPattern = /^(context|inputs)(\.[A-Za-z0-9_$-]+|\[\d+\])*$/;
+const callPattern = /^(?:catalog|coalesce)\(/;
+const singleLiteralPattern = /^(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*')$/;
+const catalogSlugPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const catalogSegmentPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const prototypeKeys = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_CALL_DEPTH = 16;
+const MAX_CATALOG_PATH_SEGMENTS = 3;
 const simpleComparisonPattern = /^((?:context|inputs)(?:\.[A-Za-z0-9_$-]+|\[\d+\])*)\s*(===|!==|>=|<=|>|<)\s*(true|false|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*")$/;
 
 /**
@@ -192,8 +200,8 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     const parts = splitComparison(trimmed, operator);
     if (!parts) continue;
 
-    const left = readValue(parts.left, scope);
-    const right = readValue(parts.right, scope);
+    const left = readValue(parts.left, scope, validateOnly);
+    const right = readValue(parts.right, scope, validateOnly);
 
     switch (operator) {
       case "===":
@@ -225,10 +233,10 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     }
   }
 
-  return readValue(trimmed, scope);
+  return readValue(trimmed, scope, validateOnly);
 }
 
-function readValue(token: string, scope: ExpressionScope): unknown {
+function readValue(token: string, scope: ExpressionScope, validateOnly: boolean, depth = 0): unknown {
   const trimmed = stripOuterParens(token.trim());
 
   if (!trimmed) throw new Error("Expression value cannot be empty");
@@ -251,11 +259,83 @@ function readValue(token: string, scope: ExpressionScope): unknown {
     return trimmed.slice(1, -1);
   }
 
+  if (callPattern.test(trimmed)) {
+    if (!validateOnly) throw new Error("catalog() and coalesce() run on the server only");
+    validateCall(trimmed, scope, depth);
+    return undefined;
+  }
+
   if (safePathPattern.test(trimmed)) {
     return getBySafePath(scope, trimmed);
   }
 
   throw new Error(`Unsupported expression token: ${trimmed}`);
+}
+
+/** Mirrors the call rules in `internal/grammar/calls.go`. */
+function validateCall(call: string, scope: ExpressionScope, depth: number): void {
+  if (depth > MAX_CALL_DEPTH) throw new Error(`Expression call nesting exceeds maximum depth ${MAX_CALL_DEPTH}`);
+  const name = call.slice(0, call.indexOf("("));
+  const close = callCloseIndex(call);
+  if (close < 0) throw new Error(`Unterminated ${name}() call`);
+  const suffix = call.slice(close + 1);
+  if (suffix && (name !== "catalog" || !suffix.startsWith("."))) {
+    throw new Error(`Unexpected trailing text after ${name}(): ${suffix}`);
+  }
+
+  const rawArgs = call.slice(name.length + 1, close).trim();
+  const args = rawArgs ? splitTopLevel(rawArgs, ",").map((arg) => stripOuterParens(arg.trim())) : [];
+  const values = args.map((arg) => {
+    if (/^["']/.test(arg) && !singleLiteralPattern.test(arg)) throw new Error(`Unsupported expression token: ${arg}`);
+    return readValue(arg, scope, true, depth + 1);
+  });
+  if (name === "coalesce") {
+    if (args.length === 0) throw new Error("coalesce() requires at least 1 argument");
+    return;
+  }
+  if (args.length < 2 || args.length > 3) throw new Error("catalog() requires 2 or 3 arguments");
+  if (args.length === 3 && suffix) {
+    throw new Error("catalog() with a path argument cannot also have a dotted suffix");
+  }
+  const [type, key] = values;
+  const path = suffix ? suffix.slice(1) : values[2];
+  if (type !== undefined && !(typeof type === "string" && catalogSlugPattern.test(type))) {
+    throw new Error(`catalog() type must match ${catalogSlugPattern.source}`);
+  }
+  if (key !== undefined && !(typeof key === "string" && isCatalogKey(key))) {
+    throw new Error("catalog() key must be 1 to 128 characters without surrounding whitespace");
+  }
+  if (path !== undefined && !(typeof path === "string" && ((path === "" && !suffix) || isCatalogPath(path)))) {
+    throw new Error(`catalog() path must have at most ${MAX_CATALOG_PATH_SEGMENTS} valid segments`);
+  }
+}
+
+/** Index of the paren closing the call's argument list, or -1. */
+function callCloseIndex(call: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = call.indexOf("("); i < call.length; i++) {
+    const char = call[i]!;
+    if ((char === '"' || char === "'") && !isEscaped(call, i)) {
+      quote = quote === char ? null : quote ?? char;
+    } else if (!quote && char === "(") {
+      depth++;
+    } else if (!quote && char === ")" && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function isCatalogKey(key: string): boolean {
+  return key !== "" && key.trim() === key && [...key].length <= 128 && !/[\p{Cc}\u200b-\u200d\ufeff]/u.test(key);
+}
+
+function isCatalogPath(path: string): boolean {
+  const segments = path.split(".");
+  return path.length <= 256
+    && segments.length <= MAX_CATALOG_PATH_SEGMENTS
+    && segments.every((segment) => catalogSegmentPattern.test(segment) && !prototypeKeys.has(segment));
 }
 
 /** Parse one published primitive-array item; paths and nested arrays stay out. */

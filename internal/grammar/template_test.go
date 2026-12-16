@@ -440,13 +440,13 @@ func TestRenderTemplateCatalogAndCoalesce(t *testing.T) {
 	}}
 	for _, tmpl := range []string{
 		`{{coalesce(env.TOKEN, "x")}}`, `{{coalesce(context.none, (env.TOKEN))}}`,
-		`{{catalog("service", coalesce(env.TOKEN))}}`, `{{coalesce(env[0], "x")}}`,
+		`{{catalog("service", coalesce(env.TOKEN))}}`, `{{coalesce(env[0], "x")}}`, `{{coalesce(secret.TOKEN, "x")}}`,
 	} {
 		res, err := RenderTemplateWithRedactions(tmpl, scope, envOpts)
 		if err != nil || res.Rendered != "" || len(res.UnresolvedPaths) != 1 || envRead {
 			t.Fatalf("%s: rendered=%v unresolved=%v envRead=%v err=%v", tmpl, res.Rendered, res.UnresolvedPaths, envRead, err)
 		}
-		if !CallReadsEnv(map[string]any{"a": []any{"x " + tmpl}}) {
+		if !errors.Is(ValidateTemplateCalls(map[string]any{"a": []any{"x " + tmpl}}), errCallReadsSecret) {
 			t.Fatalf("%s must be reported at validation", tmpl)
 		}
 	}
@@ -454,10 +454,34 @@ func TestRenderTemplateCatalogAndCoalesce(t *testing.T) {
 	if err != nil || plain.Rendered != "env-value" || !slices.Equal(plain.RedactedValues, []string{"env-value"}) {
 		t.Fatalf("plain env reference changed: %+v err=%v", plain, err)
 	}
-	for _, tmpl := range []string{"{{env.TOKEN}}", `{{coalesce(context.env.output, "env.TOKEN")}}`} {
-		if CallReadsEnv(tmpl) {
-			t.Fatalf("%s must stay valid", tmpl)
+	for _, tmpl := range []string{
+		"{{env.TOKEN}} {{secret.TOKEN}}", `{{coalesce(context.env.output, "env.TOKEN")}}`, "{{context.a}} } catalog(",
+		`{{catalog("service", item.id)}} {{coalesce(catalog("team", "Core Team").a.b.c, 1)}}`,
+	} {
+		if err := ValidateTemplateCalls(tmpl); err != nil {
+			t.Fatalf("%s must stay valid: %v", tmpl, err)
 		}
+	}
+	for _, tmpl := range []string{
+		`{{catalog("service")}}`, `{{catalog("Bad Type", "k")}}`, `{{catalog("service", " k")}}`,
+		`{{catalog("service", "k").a.b.c.d}}`, `ok {{context.a}} {{catalog("service", "a}b")}}`, `{{coalesce("a"`,
+	} {
+		if ValidateTemplateCalls([]any{tmpl}) == nil {
+			t.Fatalf("%s must be rejected", tmpl)
+		}
+	}
+
+	// An id that run data carries as a number still names its entry.
+	calls = nil
+	numeric := map[string]any{"context": map[string]any{"id": float64(123)}}
+	if _, err := RenderTemplateWithRedactions(`{{catalog("service", context.id)}}`, numeric, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EvaluateExpression(`catalog("service", context.id)`, Scope{Context: numeric["context"], LookupCatalog: lookup}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []string{"service:123:", "service:123:"}) {
+		t.Fatalf("numeric key lookups = %v", calls)
 	}
 
 	// Coalesce short-circuits on first hit.

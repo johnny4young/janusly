@@ -42,7 +42,9 @@ templates, unresolved earlier arguments do not fail `templatePolicy: "strict"`
 when a later fallback resolves. Lookup errors fail closed: an invalid lookup
 fails the node or skips the edge, and a catalog outage on an edge or a declared
 output rolls the completion back for retry instead of skipping the branch.
-Call arguments cannot read `env.*` or `secret.*`; use `{{env.NAME}}` on its own.
+A call that could never resolve is rejected on save. Call arguments cannot read
+`env.*` or `secret.*`; use `{{env.NAME}}` or `{{secret.NAME}}` on its own.
+Recovery detectors (`passWhen`) cannot use either call.
 
 `templatePolicy: "strict"` fails a task when an ordinary path is unresolved.
 The default policy records a bounded `template.unresolved_path` event and

@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/ai"
@@ -616,10 +618,22 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 }
 
 // catalogUnavailableError keeps a store outage distinct from a rejected
-// lookup. Its text hides the driver error; Unwrap keeps it classifiable.
+// lookup. Its text hides the driver error but names the fault, which is what
+// a step's retryOn matches.
 type catalogUnavailableError struct{ cause error }
 
-func (*catalogUnavailableError) Error() string   { return "catalog lookup failed" }
+func (e *catalogUnavailableError) Error() string {
+	pgErr, answered := errors.AsType[*pgconn.PgError](e.cause)
+	netErr, isNet := errors.AsType[net.Error](e.cause)
+	switch {
+	case isNet && netErr.Timeout(), answered && pgErr.Code == "57014":
+		return "catalog lookup failed: timeout"
+	case transientPersistenceError(e.cause) && (!answered || strings.HasPrefix(pgErr.Code, "08")):
+		return "catalog lookup failed: network error"
+	}
+	return "catalog lookup failed"
+}
+
 func (e *catalogUnavailableError) Unwrap() error { return e.cause }
 
 func isCatalogUnavailable(err error) bool {
@@ -649,6 +663,30 @@ func newCatalogLookupFunc(ctx context.Context, reader orgcatalog.Reader, orgID s
 			return nil, false, nil
 		}
 		return res.EngineValue(), true, nil
+	}
+}
+
+// snapshotCatalog answers a repeated lookup from the first read, so one scan
+// cannot see both sides of a concurrent catalog sync.
+func snapshotCatalog(lookup grammar.CatalogLookupFunc) grammar.CatalogLookupFunc {
+	if lookup == nil {
+		return nil
+	}
+	type answer struct {
+		value any
+		found bool
+	}
+	seen := map[[3]string]answer{}
+	return func(typeSlug, key, path string) (any, bool, error) {
+		ref := [3]string{typeSlug, key, path}
+		if known, ok := seen[ref]; ok {
+			return known.value, known.found, nil
+		}
+		value, found, err := lookup(typeSlug, key, path)
+		if err == nil {
+			seen[ref] = answer{value, found}
+		}
+		return value, found, err
 	}
 }
 

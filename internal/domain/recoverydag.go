@@ -109,6 +109,11 @@ func validateSemanticDetectors(wf *Workflow, contract *RecoveryContract, index s
 				push(Issue{Code: "semantic_detector_invalid_expression", NodeID: detector.SourceNodeID, Message: message})
 			}
 		}
+		// Detectors run on the run's own values, with no catalog behind them.
+		if detector.Kind == "expression" && grammarCallPattern.MatchString(quotedLiteralPattern.ReplaceAllString(detector.PassWhen, "")) {
+			push(Issue{Code: "semantic_detector_invalid_expression", NodeID: detector.SourceNodeID,
+				Message: "Semantic detector \"" + detector.ID + "\" cannot use catalog() or coalesce() in passWhen; read the value in an earlier step and compare its output"})
+		}
 		if detector.Action != "quarantine" {
 			continue
 		}

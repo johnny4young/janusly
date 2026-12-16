@@ -148,6 +148,7 @@ var ExecutableNodeTypes = map[string]bool{
 var (
 	quotedLiteralPattern = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 	inputsScopePattern   = regexp.MustCompile(`\binputs(\.|\[)`)
+	grammarCallPattern   = regexp.MustCompile(`\b(?:catalog|coalesce)\(`)
 )
 
 // ValidateWithOptions is the fully composed workflow gate. Product surfaces

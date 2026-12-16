@@ -58,25 +58,24 @@ func validate(workflow *domain.Workflow, options domain.ValidationOptions) domai
 		return registry.ValidatePartialInput(name, input)
 	}
 	result := domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
-	// A stored version still runs: the renderer never reads env for a call.
+	// A stored version still runs: the renderer leaves a broken call empty.
 	if !options.StoredWorkflow {
-		result.Issues = append(result.Issues, callEnvIssues(workflow)...)
+		result.Issues = append(result.Issues, templateCallIssues(workflow)...)
 		result.Valid = len(result.Issues) == 0
 	}
 	return result
 }
 
-func callEnvIssues(workflow *domain.Workflow) []domain.Issue {
-	const message = "%s: catalog() and coalesce() arguments cannot read env.*; use {{env.NAME}} on its own"
+func templateCallIssues(workflow *domain.Workflow) []domain.Issue {
 	var issues []domain.Issue
 	for _, node := range workflow.Nodes {
-		if grammar.CallReadsEnv(node.Config) {
-			issues = append(issues, domain.Issue{Code: "template_call_env_reference", Message: fmt.Sprintf(message, "Node "+node.ID), NodeID: node.ID})
+		if err := grammar.ValidateTemplateCalls(node.Config); err != nil {
+			issues = append(issues, domain.Issue{Code: "template_call_invalid", Message: fmt.Sprintf("Node %s: %v", node.ID, err), NodeID: node.ID})
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(workflow.Outputs)) {
-		if grammar.CallReadsEnv(workflow.Outputs[key]) {
-			issues = append(issues, domain.Issue{Code: "template_call_env_reference", Message: fmt.Sprintf(message, "Output "+key)})
+		if err := grammar.ValidateTemplateCalls(workflow.Outputs[key]); err != nil {
+			issues = append(issues, domain.Issue{Code: "template_call_invalid", Message: fmt.Sprintf("Output %s: %v", key, err)})
 		}
 	}
 	return issues

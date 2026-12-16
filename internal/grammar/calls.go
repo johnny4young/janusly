@@ -1,10 +1,16 @@
 package grammar
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // CatalogLookupFunc resolves one org-scoped catalog entry or 2-hop attribute path.
@@ -23,6 +29,67 @@ var callPrototypeKeys = map[string]bool{
 	"__proto__":   true,
 	"constructor": true,
 	"prototype":   true,
+}
+
+// Catalog reference limits. The catalog applies them to lookups and the
+// grammar to literals, so a call that saves can also resolve.
+const (
+	MaxCatalogPathSegments = 3
+	maxCatalogPathBytes    = 256
+	maxCatalogKeyRunes     = 128
+)
+
+var (
+	catalogSlugPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	catalogSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+)
+
+// ValidateCatalogSlug checks a type or relation slug; label names it.
+func ValidateCatalogSlug(label, slug string) error {
+	if !catalogSlugPattern.MatchString(slug) {
+		return fmt.Errorf("%s must match %s", label, catalogSlugPattern)
+	}
+	return nil
+}
+
+// ValidateCatalogKey checks an entry's external key.
+func ValidateCatalogKey(key string) error {
+	switch {
+	case key == "" || strings.TrimSpace(key) != key:
+		return errors.New("externalKey must be non-empty without leading or trailing whitespace")
+	case utf8.RuneCountInString(key) > maxCatalogKeyRunes:
+		return fmt.Errorf("externalKey must be at most %d characters", maxCatalogKeyRunes)
+	case HasControlChars(key):
+		return errors.New("externalKey must not contain control characters")
+	}
+	return nil
+}
+
+// HasControlChars reports control or invisible zero-width characters.
+func HasControlChars(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\ufeff'
+	})
+}
+
+// ValidateCatalogPath checks a dotted lookup path; empty reads the entry.
+func ValidateCatalogPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if len(path) > maxCatalogPathBytes {
+		return fmt.Errorf("lookup path exceeds %d bytes", maxCatalogPathBytes)
+	}
+	segments := strings.Split(path, ".")
+	if len(segments) > MaxCatalogPathSegments {
+		return fmt.Errorf("path has %d segments (max %d relation hops plus 1 attribute)", len(segments), MaxCatalogPathSegments-1)
+	}
+	for _, segment := range segments {
+		if !catalogSegmentPattern.MatchString(segment) || callPrototypeKeys[segment] {
+			return fmt.Errorf("invalid path segment %q", segment)
+		}
+	}
+	return nil
 }
 
 type parsedCall struct {
@@ -190,7 +257,10 @@ func evalExpressionCall(trimmed string, scope Scope, validateOnly bool, depth in
 			}
 		}
 		if validateOnly {
-			if err := validateCatalogStaticArgs(typeVal, keyVal, pathVal, hasPathArg); err != nil {
+			if !hasPathArg {
+				pathVal = call.suffix
+			}
+			if err := validateCatalogStaticArgs(typeVal, keyVal, pathVal); err != nil {
 				return nil, err
 			}
 			// Return undef so operator-contract checks still validate the
@@ -201,8 +271,8 @@ func evalExpressionCall(trimmed string, scope Scope, validateOnly bool, depth in
 		if !ok || typeSlug == "" {
 			return nil, nil
 		}
-		key, ok := keyVal.(string)
-		if !ok || key == "" {
+		key := catalogKey(keyVal)
+		if key == "" {
 			return nil, nil
 		}
 		path := call.suffix
@@ -249,144 +319,147 @@ func evalExpressionCall(trimmed string, scope Scope, validateOnly bool, depth in
 	return nil, fmt.Errorf("Unsupported expression token: %s", trimmed)
 }
 
-func validateCatalogStaticArgs(typeVal, keyVal, pathVal any, hasPathArg bool) error {
-	if !isUndefined(typeVal) {
-		if s, ok := typeVal.(string); !ok || s == "" {
-			return fmt.Errorf("catalog() type must be a non-empty string")
+// catalogKey reads an external key from run data, where an id such as 123 is a
+// JSON number. Anything else is no key.
+func catalogKey(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return jsString(v)
 		}
 	}
-	if !isUndefined(keyVal) {
-		if s, ok := keyVal.(string); !ok || s == "" {
-			return fmt.Errorf("catalog() key must be a non-empty string")
-		}
-	}
-	if hasPathArg && !isUndefined(pathVal) {
-		if _, ok := pathVal.(string); !ok {
-			return fmt.Errorf("catalog() path must be a string")
-		}
-	}
-	return nil
+	return ""
 }
 
-// inspectTemplateCall validates call syntax inside a {{...}} template without
-// invoking any lookups and reports whether any referenced path root is deferred.
-func inspectTemplateCall(expr string, deferredRoots map[string]bool, depth int) (valid bool, deferred bool) {
+// validateCatalogStaticArgs checks the arguments known before a run; undef
+// marks one that is not.
+func validateCatalogStaticArgs(typeVal, keyVal, pathVal any) error {
+	check := func(name string, value any, validate func(string) error) error {
+		if isUndefined(value) {
+			return nil
+		}
+		text, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("catalog() %s must be a string", name)
+		}
+		if err := validate(text); err != nil {
+			return fmt.Errorf("catalog() %s: %w", name, err)
+		}
+		return nil
+	}
+	return cmp.Or(
+		check("type", typeVal, func(slug string) error { return ValidateCatalogSlug("slug", slug) }),
+		check("key", keyVal, ValidateCatalogKey),
+		check("path", pathVal, ValidateCatalogPath),
+	)
+}
+
+// Scanners for env and secret references only see {{env.X}} / {{secret.X}}.
+var errCallReadsSecret = errors.New("catalog() and coalesce() arguments cannot read env.* or secret.*; use {{env.NAME}} or {{secret.NAME}} on its own")
+
+// inspectTemplateCall validates a call inside a {{...}} template without
+// running lookups and reports whether any path root it reads is deferred.
+func inspectTemplateCall(expr string, deferredRoots map[string]bool, depth int) (deferred bool, err error) {
 	if depth > maxCallDepth {
-		return false, false
+		return false, fmt.Errorf("Expression call nesting exceeds maximum depth %d", maxCallDepth)
 	}
 	call, err := parseCall(expr)
 	if err != nil {
-		return false, false
+		return false, err
 	}
+	static := make([]any, len(call.args), 3)
 	for i, arg := range call.args {
-		argValid, argDeferred, staticVal := inspectTemplateArg(arg, deferredRoots, depth+1)
-		if !argValid {
-			return false, false
+		argDeferred, value, err := inspectTemplateArg(arg, deferredRoots, depth+1)
+		if err != nil {
+			return false, err
 		}
-		if argDeferred {
-			deferred = true
+		deferred = deferred || argDeferred
+		static[i] = value
+	}
+	if call.name == "catalog" {
+		if len(static) == 2 {
+			static = append(static, call.suffix)
 		}
-		if call.name == "catalog" && !isUndefined(staticVal) {
-			switch i {
-			case 0:
-				if s, ok := staticVal.(string); !ok || s == "" {
-					return false, false
-				}
-			case 1:
-				if s, ok := staticVal.(string); !ok || s == "" {
-					return false, false
-				}
-			case 2:
-				if _, ok := staticVal.(string); !ok {
-					return false, false
-				}
-			}
+		if err := validateCatalogStaticArgs(static[0], static[1], static[2]); err != nil {
+			return false, err
 		}
 	}
-	return true, deferred
+	return deferred, nil
 }
 
-func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) (valid bool, deferred bool, staticVal any) {
+func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) (deferred bool, staticVal any, err error) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
-	if trimmed == "" {
-		return false, false, undef
-	}
 	switch trimmed {
 	case "true":
-		return true, false, true
+		return false, true, nil
 	case "false":
-		return true, false, false
+		return false, false, nil
 	case "null":
-		return true, false, nil
+		return false, nil, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		arr, err := parsePrimitiveArray(trimmed)
-		if err != nil {
-			return false, false, undef
-		}
-		return true, false, arr
+		items, err := parsePrimitiveArray(trimmed)
+		return false, items, err
 	}
 	if numberLiteralPattern.MatchString(trimmed) {
-		return true, false, jsNumber(trimmed)
+		return false, jsNumber(trimmed), nil
 	}
 	if isQuoted(trimmed) {
-		return true, false, trimmed[1 : len(trimmed)-1]
+		return false, trimmed[1 : len(trimmed)-1], nil
 	}
 	if hasGrammarCallPrefix(trimmed) {
-		ok, def := inspectTemplateCall(trimmed, deferredRoots, depth)
-		return ok, def, undef
-	}
-	if !templatePathPattern.MatchString(trimmed) {
-		return false, false, undef
+		deferred, err := inspectTemplateCall(trimmed, deferredRoots, depth)
+		return deferred, undef, err
 	}
 	normalized := pathIndexPattern.ReplaceAllString(trimmed, ".$1")
-	for seg := range strings.SplitSeq(normalized, ".") {
-		if callPrototypeKeys[seg] {
-			return false, false, undef
+	root := pathRoot(normalized)
+	if root == "env" || root == "secret" {
+		return false, undef, errCallReadsSecret
+	}
+	if !templatePathPattern.MatchString(trimmed) {
+		return false, undef, fmt.Errorf("Unsupported expression token: %s", trimmed)
+	}
+	for segment := range strings.SplitSeq(normalized, ".") {
+		if callPrototypeKeys[segment] {
+			return false, undef, fmt.Errorf("Unsupported expression token: %s", trimmed)
 		}
 	}
-	root := pathRoot(normalized)
-	// Scanners for env and secret references only see {{env.X}} / {{secret.X}}.
-	if root == "env" || root == "secret" {
-		return false, false, undef
-	}
-	return true, deferredRoots[root], undef
+	return deferredRoots[root], undef, nil
 }
 
-// CallReadsEnv reports whether any string in value has a template call with an
-// env reference among its arguments.
-func CallReadsEnv(value any) bool {
+var templateCallOpen = regexp.MustCompile(`\{\{\s*(?:catalog|coalesce)\(`)
+
+// ValidateTemplateCalls reports the first call inside a {{...}} template that
+// could never resolve, at any depth of value.
+func ValidateTemplateCalls(value any) error {
 	switch v := value.(type) {
 	case string:
-		for _, match := range multiRefPattern.FindAllStringSubmatch(v, -1) {
-			if callArgsReadEnv(strings.TrimSpace(match[1]), 0) {
-				return true
+		for _, open := range templateCallOpen.FindAllStringIndex(v, -1) {
+			rest := v[open[0]:]
+			match := multiRefPattern.FindStringSubmatchIndex(rest)
+			if match == nil || match[0] != 0 {
+				return errors.New("a template call must close with }} and cannot contain }")
+			}
+			if _, err := inspectTemplateCall(strings.TrimSpace(rest[match[2]:match[3]]), nil, 0); err != nil {
+				return err
 			}
 		}
 	case []any:
-		return slices.ContainsFunc(v, CallReadsEnv)
-	case map[string]any:
 		for _, item := range v {
-			if CallReadsEnv(item) {
-				return true
+			if err := ValidateTemplateCalls(item); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if err := ValidateTemplateCalls(v[key]); err != nil {
+				return err
 			}
 		}
 	}
-	return false
-}
-
-func callArgsReadEnv(expr string, depth int) bool {
-	if depth > maxCallDepth || !hasGrammarCallPrefix(expr) {
-		return false
-	}
-	call, err := parseCall(expr)
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(call.args, func(arg string) bool {
-		arg = stripOuterParens(arg)
-		return pathRoot(pathIndexPattern.ReplaceAllString(arg, ".$1")) == "env" || callArgsReadEnv(arg, depth+1)
-	})
+	return nil
 }
 
 func evalTemplateValue(token string, scope map[string]any, state *renderState, depth int) (any, bool, error) {
@@ -443,8 +516,8 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 				path = p
 			}
 			typeSlug, typeOK := typeVal.(string)
-			key, keyOK := keyVal.(string)
-			if !typeFound || !typeOK || typeSlug == "" || !keyFound || !keyOK || key == "" {
+			key := catalogKey(keyVal)
+			if !typeFound || !typeOK || typeSlug == "" || !keyFound || key == "" {
 				return nil, false, nil
 			}
 			if state.opts.LookupCatalog == nil {

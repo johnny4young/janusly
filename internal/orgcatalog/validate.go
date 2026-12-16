@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -21,8 +20,8 @@ import (
 const (
 	MaxSyncEntries     = 500
 	MaxLinksPerEntry   = 50
-	MaxLookupHops      = 2
-	MaxPathSegments    = MaxLookupHops + 1
+	MaxPathSegments    = grammar.MaxCatalogPathSegments
+	MaxLookupHops      = MaxPathSegments - 1
 	MaxAttributesBytes = 16 << 10
 	MaxAttributesDepth = 8
 	MaxCoalesceKeys    = 10
@@ -63,45 +62,32 @@ func isSensitiveAttributeKey(key string) bool {
 	return strings.HasSuffix(normalized, "dsn")
 }
 
-var (
-	slugPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	pathSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
-	prototypeKeys      = map[string]bool{
-		"__proto__":   true,
-		"constructor": true,
-		"prototype":   true,
-	}
-)
+var prototypeKeys = map[string]bool{
+	"__proto__":   true,
+	"constructor": true,
+	"prototype":   true,
+}
 
-// ValidateSlug checks a catalog type slug or link relation name.
+// ValidateSlug checks a catalog type slug.
 func ValidateSlug(slug string) error {
-	if !slugPattern.MatchString(slug) {
-		return fmt.Errorf("%w: slug must match ^[a-z0-9][a-z0-9_-]{0,63}$", ErrInvalidInput)
-	}
-	return nil
+	return invalidInput(grammar.ValidateCatalogSlug("slug", slug))
 }
 
 // ValidateRelation checks an outbound link relation name.
 func ValidateRelation(relation string) error {
-	if !slugPattern.MatchString(relation) {
-		return fmt.Errorf("%w: relation must match ^[a-z0-9][a-z0-9_-]{0,63}$", ErrInvalidInput)
-	}
-	return nil
+	return invalidInput(grammar.ValidateCatalogSlug("relation", relation))
 }
 
 // ValidateExternalKey checks an entry external_key.
 func ValidateExternalKey(key string) error {
-	trimmed := strings.TrimSpace(key)
-	if trimmed == "" || trimmed != key {
-		return fmt.Errorf("%w: externalKey must be non-empty without leading or trailing whitespace", ErrInvalidInput)
+	return invalidInput(grammar.ValidateCatalogKey(key))
+}
+
+func invalidInput(err error) error {
+	if err == nil {
+		return nil
 	}
-	if utf8.RuneCountInString(key) > 128 {
-		return fmt.Errorf("%w: externalKey must be at most 128 characters", ErrInvalidInput)
-	}
-	if hasControlChars(key) {
-		return fmt.Errorf("%w: externalKey must not contain control characters", ErrInvalidInput)
-	}
-	return nil
+	return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 }
 
 // ValidateTypeName checks a catalog type display name.
@@ -110,7 +96,7 @@ func ValidateTypeName(name string) (string, error) {
 	if trimmed == "" || utf8.RuneCountInString(trimmed) > 120 {
 		return "", fmt.Errorf("%w: name must be 1 to 120 characters", ErrInvalidInput)
 	}
-	if hasControlChars(trimmed) {
+	if grammar.HasControlChars(trimmed) {
 		return "", fmt.Errorf("%w: name must not contain control characters", ErrInvalidInput)
 	}
 	return signature.ScrubSecretShapes(trimmed), nil
@@ -122,7 +108,7 @@ func ValidateEntryName(name string) (string, error) {
 	if trimmed == "" || utf8.RuneCountInString(trimmed) > 200 {
 		return "", fmt.Errorf("%w: entry name must be 1 to 200 characters", ErrInvalidInput)
 	}
-	if hasControlChars(trimmed) {
+	if grammar.HasControlChars(trimmed) {
 		return "", fmt.Errorf("%w: entry name must not contain control characters", ErrInvalidInput)
 	}
 	return signature.ScrubSecretShapes(trimmed), nil
@@ -143,7 +129,7 @@ func ValidateSource(source string) (string, error) {
 	if trimmed == "" {
 		return "api", nil
 	}
-	if utf8.RuneCountInString(trimmed) > 64 || hasControlChars(trimmed) {
+	if utf8.RuneCountInString(trimmed) > 64 || grammar.HasControlChars(trimmed) {
 		return "", fmt.Errorf("%w: source must be 1 to 64 printable characters", ErrInvalidInput)
 	}
 	return trimmed, nil
@@ -155,18 +141,12 @@ func ValidateLookupPath(path string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
-	if len(path) > 256 {
-		return nil, fmt.Errorf("%w: lookup path exceeds 256 bytes", ErrInvalidInput)
-	}
 	segments := strings.Split(path, ".")
-	if len(segments) > MaxPathSegments {
-		return nil, fmt.Errorf("%w: path has %d segments (max %d relation hops plus 1 attribute)",
-			ErrHopLimitExceeded, len(segments), MaxLookupHops)
-	}
-	for _, seg := range segments {
-		if !pathSegmentPattern.MatchString(seg) || prototypeKeys[seg] {
-			return nil, fmt.Errorf("%w: invalid path segment %q", ErrInvalidInput, seg)
+	if err := grammar.ValidateCatalogPath(path); err != nil {
+		if len(segments) > MaxPathSegments {
+			return nil, fmt.Errorf("%w: %w", ErrHopLimitExceeded, err)
 		}
+		return nil, invalidInput(err)
 	}
 	return segments, nil
 }
@@ -242,7 +222,7 @@ func sanitizeObject(in map[string]any, depth int, redacted *int, validateNumbers
 	}
 	out := make(map[string]any, len(in))
 	for key, val := range in {
-		if prototypeKeys[key] || hasControlChars(key) {
+		if prototypeKeys[key] || grammar.HasControlChars(key) {
 			return nil, fmt.Errorf("%w: invalid attribute key %q", ErrInvalidInput, key)
 		}
 		if isSensitiveAttributeKey(key) {
@@ -313,13 +293,4 @@ func validateJSONNumber(n json.Number) error {
 		}
 	}
 	return nil
-}
-
-func hasControlChars(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\ufeff' {
-			return true
-		}
-	}
-	return false
 }

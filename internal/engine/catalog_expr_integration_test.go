@@ -20,13 +20,13 @@ const catalogEdgeDoc = `{"nodes":[
 	{"from":"start","to":"tier1","condition":"catalog(\"service\", context.input.service, \"tier\") === \"tier-1\""}
 ]}`
 
-// startCatalogEdgeRun returns the claim of a run whose only branch depends on
-// a catalog entry that matches.
-func startCatalogEdgeRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org string) ClaimedNode {
+// startCatalogEdgeRun returns the claim of doc's start node, for an org whose
+// payments service is tier-1.
+func startCatalogEdgeRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org, doc string) ClaimedNode {
 	t.Helper()
 	seedPaymentsTier(t, ctx, pool, org)
 	runID, err := eng.StartRun(ctx, StartInput{
-		OrgID: org, Workflow: mustParse(t, catalogEdgeDoc), Input: map[string]any{"service": "payments"},
+		OrgID: org, Workflow: mustParse(t, doc), Input: map[string]any{"service": "payments"},
 	})
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -66,7 +66,7 @@ func nodeStatus(t *testing.T, ctx context.Context, pool *pgxpool.Pool, runID, no
 // second one would starve under load and skip the branch.
 func TestCatalogEdgeLookupNeedsNoSecondConnection(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
-	claim := startCatalogEdgeRun(t, ctx, pool, eng, org)
+	claim := startCatalogEdgeRun(t, ctx, pool, eng, org, catalogEdgeDoc)
 
 	cfg := pool.Config()
 	cfg.MaxConns = 1
@@ -87,7 +87,7 @@ func TestCatalogEdgeLookupNeedsNoSecondConnection(t *testing.T) {
 // instead of committing a skipped branch.
 func TestCatalogEdgeLookupOutageRollsBackCompletion(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
-	claim := startCatalogEdgeRun(t, ctx, pool, eng, org)
+	claim := startCatalogEdgeRun(t, ctx, pool, eng, org, catalogEdgeDoc)
 
 	healthy := eng.wrapTx
 	eng.wrapTx = func(tx store.DBTX) store.DBTX {
@@ -106,6 +106,34 @@ func TestCatalogEdgeLookupOutageRollsBackCompletion(t *testing.T) {
 	}
 	if got := nodeStatus(t, ctx, pool, claim.RunID, "tier1"); got != "queued" {
 		t.Fatalf("tier1 = %q after retry, want queued", got)
+	}
+}
+
+// A catalog sync between two reads of one scan must not turn both branches off.
+func TestCatalogEdgesOfOneScanAgree(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	claim := startCatalogEdgeRun(t, ctx, pool, eng, org, `{"nodes":[
+		{"id":"start","type":"noop","config":{}},{"id":"low","type":"noop","config":{}},{"id":"high","type":"noop","config":{}}
+	],"edges":[
+		{"from":"start","to":"low","condition":"catalog(\"service\", \"payments\", \"tier\") !== \"tier-1\""},
+		{"from":"start","to":"high","condition":"catalog(\"service\", \"payments\", \"tier\") === \"tier-1\""}
+	]}`)
+	eng.wrapTx = func(tx store.DBTX) store.DBTX {
+		hook := &statementHookTx{DBTX: tx, name: "GetCatalogEntryByKey"}
+		hook.before = func() {
+			hook.before = func() {
+				if _, err := pool.Exec(ctx, `UPDATE catalog_entries SET attributes_json = '{"tier":"tier-2"}' WHERE org_id = $1`, org); err != nil {
+					t.Errorf("sync: %v", err)
+				}
+			}
+		}
+		return hook
+	}
+	if err := eng.CompleteNode(ctx, claim, map[string]any{}); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if low, high := nodeStatus(t, ctx, pool, claim.RunID, "low"), nodeStatus(t, ctx, pool, claim.RunID, "high"); low != "skipped" || high != "queued" {
+		t.Fatalf("low=%q high=%q, want skipped/queued", low, high)
 	}
 }
 

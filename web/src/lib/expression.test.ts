@@ -94,6 +94,27 @@ describe('evaluateExpression', () => {
     expect(evaluateExpression("'approved' in context.approval.output.decision", scope)).toBe(false)
   })
 
+  it('validates catalog and coalesce calls by the server rules', () => {
+    for (const expression of [
+      'catalog("service", context.input.service).owner_team.approver === "alice"',
+      "catalog('service', 'payments', 'tier') in ['a', 'b']",
+      'coalesce(catalog("service", coalesce(context.a, "x")), "oncall") === "oncall"',
+      '!catalog("service", "payments")',
+    ]) {
+      expect(validateExpression(expression), expression).toMatchObject({ valid: true })
+    }
+    for (const expression of [
+      'catalog("service")', 'catalog("service", "a", "b", "c")', 'catalog("service", "a", "b").c',
+      'catalog("Service", "a")', 'catalog("service", " a")', 'catalog("service", 1)', 'catalog("service", "a").b.c.d.e',
+      'catalog("service", "a").', 'catalog("service", "a").__proto__', 'catalog("service", "a")[0]',
+      'catalog("a" + "b", "c")', 'catalog("service", env.X)', 'catalog("service", "a"', 'coalesce()', 'coalesce("a",)', 'coalesce("a" + "b")',
+      'coalesce("a").b', 'lookup("a")', `${'coalesce('.repeat(20)}"x"${')'.repeat(20)}`,
+    ]) {
+      expect(validateExpression(expression).valid, expression).toBe(false)
+    }
+    expect(() => evaluateExpression('catalog("service", "a")', scope)).toThrow(/server only/)
+  })
+
   it('bounds glob matching and handles long wildcard inputs in linear time', () => {
     const longScope = { context: { value: `${'a'.repeat(10_000)}z` }, inputs: {} }
     expect(evaluateExpression("context.value matches 'a*z'", longScope)).toBe(true)

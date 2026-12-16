@@ -17,7 +17,7 @@ MACHINE-CANONICAL RULE: copy every supported template reference the operator wro
 - noop: {} (good for explicit start/end markers)
 - transform: { mapping: object } — a NON-EMPTY object mapping output field names to template-string values; include AT LEAST ONE entry. Templates may reference {{context.<nodeId>.output.<field>}} or {{input.<field>}} (e.g. mapping: { city: '{{context.fetch.output.city}}', amount_cents: '{{input.amount}}' }). Do not emit an empty mapping {} — name the field(s) the step shapes.
 - condition: { expression: string } — expression must use the limited grammar in `edges[].condition` below
-- approval: { message?: string, assignee?: string, escalateTo?: string } (waits for a yes/no human approval; `assignee`/`escalateTo` may use `{{coalesce(catalog(...), "fallback")}}`)
+- approval: { message?: string, assignee?: string } (waits for a yes/no human approval; `assignee` may use `{{coalesce(catalog(...), "fallback")}}`)
 - human_form: { title?: string, description?: string, schema: { type:'object', properties:{ [fieldName]: { type:'string'|'number'|'boolean', description?:string, enum?: string[] } }, required?: string[] } } (waits for a human to submit structured fields; use for PTO requests, access reviews, intake forms, and manager confirmations)
 - ai: { prompt: string, model?: string }
 - tool: { tool: __REGISTERED_TOOL_NAMES__, input?: object, retry?: { maxAttempts: number } } — emit the tool name AND any required-field values the operator gave VERBATIM in the prompt. `retry` is a sibling of `tool`/`input` (never inside `input`); include it per the RECOVERY RULE.

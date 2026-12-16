@@ -4,8 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
@@ -254,6 +259,25 @@ func TestInlineCatalogFailClosedOnBackendAndHopErrors(t *testing.T) {
 	],"edges":[{"from":"a","to":"b","condition":"catalog(\"service\", \"payments\", \"a.b.c.d\") === null"}]}`))
 	if allowed, err := edgeAllowsRun(hopWF, "b", map[string]any{}, lookupA); err != nil || allowed {
 		t.Fatalf("invalid lookup must skip the edge: allowed=%v err=%v", allowed, err)
+	}
+}
+
+func TestInlineCatalogOutageMatchesStepRetryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{context.DeadlineExceeded, "timeout"},
+		{&pgconn.PgError{Code: "57014", Message: "dsn"}, "timeout"},
+		{fmt.Errorf("dsn: %w", io.ErrUnexpectedEOF), "network"},
+		{&pgconn.PgError{Code: "08006", Message: "dsn"}, "network"},
+		{&pgconn.PgError{Code: "42P01", Message: "dsn"}, ""},
+	} {
+		_, _, err := newCatalogLookupFunc(t.Context(), &memoryCatalogReader{err: tc.cause}, "org-a")("service", "payments", "")
+		labels := classifyError(serializeError(err))
+		if got := slices.Contains(labels, tc.want); got != (tc.want != "") || len(labels) > 2 || strings.Contains(err.Error(), "dsn") {
+			t.Fatalf("%v: error %q labels %v, want %q", tc.cause, err, labels, tc.want)
+		}
 	}
 }
 

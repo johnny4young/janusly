@@ -434,10 +434,11 @@ func (d Deps) testDraft(ctx context.Context, args draftTestArgs) (*mcp.CallToolR
 	fixture := publishgate.Fixture{Name: "test", Input: args.Input, Stubs: args.Stubs, Expect: publishgate.Expectation{Status: "succeeded"}}
 	rawFixture, _ := json.Marshal([]publishgate.Fixture{fixture})
 	_, problems := publishgate.ParseFixtures(rawFixture, wf)
+	problems = append(problems, publishgate.CatalogReadChecks(wf)...)
 	for _, nodeID := range publishgate.StubRequired(wf) {
 		if _, stubbed := args.Stubs[nodeID]; !stubbed {
 			problems = append(problems, publishgate.Check{Code: "stub_required", Status: "failed", Path: "/stubs/" + nodeID,
-				Message: "this step reaches outside Janusly or reads a secret, so it does not run before a person approves the workflow",
+				Message: "this step reaches outside Janusly, or reads a secret or the organization catalog, so it does not run before a person approves the workflow",
 				Fix:     "Pass a stand-in output for it in stubs."})
 		}
 	}

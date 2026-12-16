@@ -162,14 +162,14 @@ func TestApprovalNudgeFloorIsAuthoringOnly(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsEnvInsideTemplateCalls(t *testing.T) {
+func TestValidateRejectsBrokenTemplateCalls(t *testing.T) {
 	workflow := parseWorkflow(t, `{"nodes":[
 		{"id":"call","type":"transform","config":{"mapping":{"v":["{{coalesce(env.TOKEN, \"x\")}}"]}}},
 		{"id":"plain","type":"transform","config":{"mapping":{"v":"{{env.TOKEN}}"}}}
 	],"edges":[{"from":"call","to":"plain"}],"outputs":{"o":"{{coalesce(env.TOKEN)}}"}}`)
 	got := Validate(workflow)
 	if got.Valid || len(got.Issues) != 2 || got.Issues[0].NodeID != "call" ||
-		got.Issues[0].Code != "template_call_env_reference" || got.Issues[1].Code != "template_call_env_reference" {
+		got.Issues[0].Code != "template_call_invalid" || got.Issues[1].Code != "template_call_invalid" {
 		t.Fatalf("want the node and the output rejected, got %+v", got.Issues)
 	}
 	if stored := ValidateStored(workflow); !stored.Valid {

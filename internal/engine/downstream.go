@@ -78,7 +78,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 			}
 			runContext["input"] = runInput
 		}
-		lookupCatalog = newCatalogLookupFunc(ctx, orgcatalog.NewStoreReader(q), header.OrgID)
+		lookupCatalog = snapshotCatalog(newCatalogLookupFunc(ctx, orgcatalog.NewStoreReader(q), header.OrgID))
 	} else {
 		statuses, err = e.nodeStatuses(ctx, q, runID)
 		if err != nil {

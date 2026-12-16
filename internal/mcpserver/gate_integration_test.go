@@ -212,6 +212,12 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 	if ok, _, text := gateCall(t, session, "workflows.test", map[string]any{"draftId": leakDraft["draftId"]}); ok || !strings.Contains(text, "stub_required") {
 		t.Fatalf("an outbound step ran unstubbed in a test: %s", text)
 	}
+	catalogOutput := uppercaseDraft("", true)
+	catalogOutput["outputs"] = map[string]any{"owner": `{{catalog("team", "core").name}}`}
+	_, catalogDraft, _ := gateCall(t, session, "drafts.save", map[string]any{"workflowId": workflowID, "workflow": catalogOutput})
+	if ok, _, text := gateCall(t, session, "workflows.test", map[string]any{"draftId": catalogDraft["draftId"]}); ok || !strings.Contains(text, "catalog_unstubbable") {
+		t.Fatalf("an output read the catalog in a test: %s", text)
+	}
 
 	// A workflow other workflows call cannot change without a person.
 	caller := map[string]any{"id": tenant.org + "-caller", "name": "Caller", "dslVersion": "1.0", "edges": []any{},
