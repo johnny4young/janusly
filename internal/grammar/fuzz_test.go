@@ -34,6 +34,12 @@ func FuzzValidateAndEvaluateExpression(f *testing.F) {
 		"context.a.output.v === 'unterminated",
 		"\x00\x01\x02",
 		"context.a.output.emoji === '🔥'",
+		`catalog("service", context.a.output.name, "owner_team.approver") === "alice"`,
+		`catalog("service", context.a.output.name).tier === "tier-1"`,
+		`coalesce(catalog("service", context.a.output.name, "owner"), "oncall") === "oncall"`,
+		`catalog("service", process.exit())`,
+		`coalesce()`,
+		`catalog("service", "a").__proto__`,
 	}
 	for _, seed := range seeds {
 		f.Add(seed)
@@ -79,6 +85,11 @@ func FuzzRenderTemplate(f *testing.F) {
 		"{{env.HOME}}",
 		"plain text without tokens",
 		"{{context.a.output.emoji}} 🔥 {{context.a.output.emoji}}",
+		`{{catalog("service", context.a.output.name, "owner_team.approver")}}`,
+		`{{catalog("service", context.a.output.name).owner_team.approver}}`,
+		`{{coalesce(catalog("service", context.a.output.name, "owner"), "oncall-lead")}}`,
+		`{{coalesce(catalog("service", "x"), )}}`,
+		`{{catalog(}}`,
 	}
 	for _, seed := range seeds {
 		f.Add(seed)

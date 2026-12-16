@@ -81,3 +81,29 @@ func TestEdgeConditionsValidateThroughTheGrammar(t *testing.T) {
 		t.Fatal("operator-contract violations must be rejected at save")
 	}
 }
+
+func TestCatalogAndCoalesceValidateThroughDomainSeam(t *testing.T) {
+	validDoc := `{"nodes":[
+		{"id":"trigger","type":"noop","config":{}},
+		{"id":"check","type":"condition","config":{"expression":"catalog(\"service\", context.trigger.output.service).tier === \"tier-1\""}},
+		{"id":"approve","type":"approval","config":{"message":"Approve deploy","assignee":"{{coalesce(catalog(\"service\", context.trigger.output.service, \"owner_team.approver\"), \"oncall-lead\")}}"}}
+	],"edges":[
+		{"from":"trigger","to":"check"},
+		{"from":"check","to":"approve","condition":"coalesce(catalog(\"service\", context.trigger.output.service, \"tier\"), \"tier-3\") === \"tier-1\""}
+	]}`
+	wf, issues := domain.Parse([]byte(validDoc))
+	if len(issues) > 0 {
+		t.Fatalf("fixture must parse: %+v", issues)
+	}
+	if got := domain.ValidateWithOptions(wf, grammar.DomainValidator, nil, domain.ValidationOptions{}); !got.Valid {
+		t.Fatalf("workflow using catalog/coalesce must validate cleanly: %+v", got.Issues)
+	}
+
+	invalidDoc := `{"nodes":[
+		{"id":"a","type":"condition","config":{"expression":"catalog(\"service\", process.exit())"}}
+	],"edges":[]}`
+	badWF, _ := domain.Parse([]byte(invalidDoc))
+	if got := domain.ValidateWithOptions(badWF, grammar.DomainValidator, nil, domain.ValidationOptions{}); got.Valid {
+		t.Fatal("invalid inner token inside catalog() must be rejected at save")
+	}
+}

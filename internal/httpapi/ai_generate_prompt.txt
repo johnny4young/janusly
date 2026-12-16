@@ -17,7 +17,7 @@ MACHINE-CANONICAL RULE: copy every supported template reference the operator wro
 - noop: {} (good for explicit start/end markers)
 - transform: { mapping: object } — a NON-EMPTY object mapping output field names to template-string values; include AT LEAST ONE entry. Templates may reference {{context.<nodeId>.output.<field>}} or {{input.<field>}} (e.g. mapping: { city: '{{context.fetch.output.city}}', amount_cents: '{{input.amount}}' }). Do not emit an empty mapping {} — name the field(s) the step shapes.
 - condition: { expression: string } — expression must use the limited grammar in `edges[].condition` below
-- approval: { message?: string } (waits for a yes/no human approval)
+- approval: { message?: string, assignee?: string } (waits for a yes/no human approval; `assignee` may use `{{coalesce(catalog(...), "fallback")}}`)
 - human_form: { title?: string, description?: string, schema: { type:'object', properties:{ [fieldName]: { type:'string'|'number'|'boolean', description?:string, enum?: string[] } }, required?: string[] } } (waits for a human to submit structured fields; use for PTO requests, access reviews, intake forms, and manager confirmations)
 - ai: { prompt: string, model?: string }
 - tool: { tool: __REGISTERED_TOOL_NAMES__, input?: object, retry?: { maxAttempts: number } } — emit the tool name AND any required-field values the operator gave VERBATIM in the prompt. `retry` is a sibling of `tool`/`input` (never inside `input`); include it per the RECOVERY RULE.
@@ -43,10 +43,11 @@ edges[].condition grammar (optional, leave it out unless you really need branchi
   - boolean literals: true / false
   - numbers, single/double-quoted strings, primitive array literals (for membership), null
   - paths starting with `context.` or `inputs.` (e.g. context.fetch.output.statusCode)
+  - inline catalog helpers (also valid inside `{{...}}` templates): `catalog(type, key, path)` or `catalog(type, key).path` (org-scoped bounded 2-hop lookup; 2-arg without suffix returns the entry object) and `coalesce(a, b, ...)` (first non-null, non-empty-string value). In an expression pass paths directly, e.g. `catalog("service", context.input.s)`; never mix `{{...}}` with `catalog(`
   - comparisons: ===, !==, ==, !=, >, <, >=, <= (ordered string comparisons are lexicographic, suitable for equal-width ISO timestamps)
   - string/collection operators: left contains right (string substring or array member), left startsWith right, left matches right (bounded whole-string glob: * any run, ? one character), left in right (right is an array path or literal)
   - boolean composition: &&, ||, !, parentheses
-  - INVALID: bare identifiers (e.g. risk_is_high), function calls, string concatenation, regular-expression literals.
+  - INVALID: bare identifiers (e.g. risk_is_high), arbitrary function calls (only `catalog(...)` and `coalesce(...)` are supported), string concatenation, regular-expression literals.
 If you can't express a condition with this grammar, omit `condition` and route via a `condition` or `router` node instead.
 Pick 2–6 nodes for most prompts. Prefer the simplest valid DAG. The graph MUST be acyclic — never draw an edge from a node back to an earlier node.
 PAGERDUTY RULE: for an incident-triggered PagerDuty flow the pagerduty_incident trigger is the entry node. Read the authoritative incident with pagerduty.incident.get before deciding, capture the current time with time.now and pass it as evaluatedAt to pagerduty.policy.evaluate, and gate every write action with an edge condition on `context.<evaluateId>.output.result.shouldAct`. If approval is requested, bound it and repeat the read, time.now, and evaluation after approval before either write. Snoozing is the provider tool with durationSeconds (12h → 43200), never a wait node. After the writes, read the incident again and use pagerduty.outcome.verify to match the receipt's exact incident id, acknowledged status, and pending snooze deadline before recording verified evidence. Every initial or post-approval no-action branch records why in a non-empty transform.

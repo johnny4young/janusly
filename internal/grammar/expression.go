@@ -3,7 +3,8 @@
 // recursive-descent parser: boolean composition (||, &&, !, parens),
 // comparisons (===, !==, ==, !=, >, <, >=, <=), string/collection operators
 // (contains, startsWith, matches, in), boolean/number/string/array literals,
-// null, and dotted paths rooted at context. or inputs.
+// null, dotted paths rooted at context. or inputs., and bounded inline
+// catalog(...) / coalesce(...) helpers.
 //
 // The evaluator never does template substitution — template values resolve
 // before an expression is evaluated. Don't expand the grammar without
@@ -17,10 +18,15 @@ import (
 	"strings"
 )
 
-// Scope carries the two path roots an expression may read.
+// Scope carries the path roots and optional org-scoped catalog lookup seam
+// an expression may read.
 type Scope struct {
-	Context any
-	Inputs  any
+	Context       any
+	Inputs        any
+	LookupCatalog CatalogLookupFunc
+	// CatalogRefused fails every catalog() call, even one whose arguments are
+	// missing, so a refused call never reads as a missing entry.
+	CatalogRefused error
 }
 
 // ValidationResult mirrors the contract's wire shape for authoring-side
@@ -157,11 +163,11 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 		if parts == nil {
 			continue
 		}
-		left, err := readValue(parts[0], scope)
+		left, err := readValue(parts[0], scope, validateOnly)
 		if err != nil {
 			return nil, err
 		}
-		right, err := readValue(parts[1], scope)
+		right, err := readValue(parts[1], scope, validateOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -187,10 +193,14 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 		}
 	}
 
-	return readValue(trimmed, scope)
+	return readValue(trimmed, scope, validateOnly)
 }
 
-func readValue(token string, scope Scope) (any, error) {
+func readValue(token string, scope Scope, validateOnly bool) (any, error) {
+	return readValueDepth(token, scope, validateOnly, 0)
+}
+
+func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (any, error) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
 	if trimmed == "" {
 		return nil, fmt.Errorf("Expression value cannot be empty")
@@ -205,20 +215,7 @@ func readValue(token string, scope Scope) (any, error) {
 	}
 
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-		if inner == "" {
-			return []any{}, nil
-		}
-		items := splitTopLevel(inner, ",")
-		out := make([]any, 0, len(items))
-		for _, item := range items {
-			parsed, err := readPrimitiveArrayItem(item)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, parsed)
-		}
-		return out, nil
+		return parsePrimitiveArray(trimmed)
 	}
 
 	if numberLiteralPattern.MatchString(trimmed) {
@@ -227,6 +224,10 @@ func readValue(token string, scope Scope) (any, error) {
 
 	if isQuoted(trimmed) {
 		return trimmed[1 : len(trimmed)-1], nil
+	}
+
+	if hasGrammarCallPrefix(trimmed) {
+		return evalExpressionCall(trimmed, scope, validateOnly, depth)
 	}
 
 	if safePathPattern.MatchString(trimmed) {

@@ -1,6 +1,7 @@
 package workflowvalidation
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -88,6 +89,20 @@ func TestValidateUsesDefinitionSpecificToolSemantics(t *testing.T) {
 	if !templated.Valid {
 		t.Fatalf("whole references should defer semantic values until render: %+v", templated.Issues)
 	}
+
+	catalogWorkflow := Validate(parseWorkflow(t, `{"templatePolicy":"strict","nodes":[
+		{"id":"trigger","type":"noop","config":{}},
+		{"id":"check","type":"condition","config":{"expression":"catalog(\"service\", context.trigger.output.service).tier === \"tier-1\""}},
+		{"id":"approve","type":"approval","config":{"message":"Approve deploy","assignee":"{{coalesce(catalog(\"service\", context.trigger.output.service, \"owner_team.approver\"), \"oncall-lead\")}}"}},
+		{"id":"notify","type":"tool","config":{"tool":"slack.post","input":{"credential":"slack_ops","text":"Approver: {{coalesce(catalog(\"service\", context.trigger.output.service).owner_team.approver, \"oncall-lead\")}}"}}}
+	],"edges":[
+		{"from":"trigger","to":"check"},
+		{"from":"check","to":"approve","condition":"context.check.output.result === true"},
+		{"from":"approve","to":"notify"}
+	]}`))
+	if !catalogWorkflow.Valid {
+		t.Fatalf("workflow with inline catalog()/coalesce() must validate cleanly: %+v", catalogWorkflow.Issues)
+	}
 }
 
 func TestValidateRejectsUnknownForEachTool(t *testing.T) {
@@ -145,5 +160,38 @@ func TestApprovalNudgeFloorIsAuthoringOnly(t *testing.T) {
 	}
 	if result := ValidateStored(legacy); !result.Valid {
 		t.Fatalf("a stored interval below the floor must still run: %+v", result.Issues)
+	}
+}
+
+func TestValidateRejectsBrokenTemplateCalls(t *testing.T) {
+	workflow := parseWorkflow(t, `{"nodes":[
+		{"id":"call","type":"transform","config":{"mapping":{"v":["{{coalesce(env.TOKEN, \"x\")}}"]}}},
+		{"id":"plain","type":"transform","config":{"mapping":{"v":"{{env.TOKEN}}"}}}
+	],"edges":[{"from":"call","to":"plain"}],"outputs":{"o":"{{coalesce(env.TOKEN)}}"}}`)
+	got := Validate(workflow)
+	if got.Valid || len(got.Issues) != 2 || got.Issues[0].NodeID != "call" ||
+		got.Issues[0].Code != "template_call_invalid" || got.Issues[1].Code != "template_call_invalid" {
+		t.Fatalf("want the node and the output rejected, got %+v", got.Issues)
+	}
+	if stored := ValidateStored(workflow); !stored.Valid {
+		t.Fatalf("stored versions must keep running: %+v", stored.Issues)
+	}
+}
+
+func TestValidateRejectsCatalogInTemplatedCondition(t *testing.T) {
+	for expression, valid := range map[string]bool{
+		`catalog("service", "{{context.input.s}}").tier === "a"`:                      false,
+		`"{{context.input.v}}" === "a" || coalesce(catalog("service", "p"), 1) === 1`: false,
+		`"{{catalog("service", context.input.s)}}" === "a"`:                           false,
+		`catalog("service", context.input.s).tier === "a"`:                            true,
+		`"{{context.input.v}}" === "a"`:                                               true,
+		`"{{context.input.v}}" === "catalog(old)"`:                                    true,
+	} {
+		workflow := parseWorkflow(t, `{"nodes":[{"id":"gate","type":"condition","config":{}}],"edges":[]}`)
+		workflow.Nodes[0].Config["expression"] = expression
+		got := Validate(workflow)
+		if got.Valid != valid || !valid && !strings.Contains(got.Issues[0].Message, `catalog("service", context.input.s)`) {
+			t.Errorf("%s: valid = %v, want %v: %+v", expression, got.Valid, valid, got.Issues)
+		}
 	}
 }

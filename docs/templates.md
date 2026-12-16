@@ -5,6 +5,8 @@ Janusly templates are deterministic data projection, not executable code.
 ```text
 {{context.input.customerId}}
 {{context.fetch.output.json.total}}
+{{catalog("service", context.trigger.output.service, "owner_team.approver")}}
+{{coalesce(catalog("service", context.trigger.output.service).owner_team.approver, "oncall-lead")}}
 {{secret.billing_token}}
 {{env.JANUSLY_CRED_PARTNER}}
 ```
@@ -29,7 +31,31 @@ secret exists; tenant-owned process values should use the `JANUSLY_CRED_`
 prefix or an explicitly allowlisted ordinary variable.
 
 Condition expressions support a bounded set of boolean, equality, ordered, and
-membership operators. They do not execute functions or arbitrary code.
+membership operators plus inline `catalog(...)` and `coalesce(...)` lookups.
+They do not execute arbitrary functions or code.
+
+Inline `catalog(type, key, path)` and `catalog(type, key).path` resolve
+org-scoped organization-catalog metadata within the same 2-hop bound as
+`catalog.lookup` (2-arg form without a suffix returns the entry object).
+`coalesce(a, b, ...)` returns the first non-null, non-empty-string value; inside
+templates, unresolved earlier arguments do not fail `templatePolicy: "strict"`
+when a later fallback resolves. Lookup errors fail closed: an invalid lookup
+fails the node or skips the edge, and a catalog outage on an edge or a declared
+output rolls the completion back for retry instead of skipping the branch.
+A call that could never resolve is rejected on save. Call arguments cannot read
+`env.*` or `secret.*`; use `{{env.NAME}}` or `{{secret.NAME}}` on its own.
+Recovery detectors (`passWhen`) cannot use either call.
+
+A condition node renders `{{...}}` before it parses its expression, so run data
+could add a call there. Saving a condition that mixes `{{...}}` with `catalog(`
+is rejected; pass the path directly, as in
+`catalog("service", context.input.s).tier === "tier-1"`. While a condition runs,
+a `catalog()` call in an expression written with `{{...}}` fails the step.
+
+Edge conditions and outputs read the run input as `context.input`. It was always
+missing there in earlier versions, so a saved workflow can now evaluate
+differently: with input `{"v": "a"}`, `context.input.v === "a"` was false and is
+now true, and `!context.input.v` was true and is now false.
 
 `templatePolicy: "strict"` fails a task when an ordinary path is unresolved.
 The default policy records a bounded `template.unresolved_path` event and

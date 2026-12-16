@@ -101,7 +101,7 @@ func executeMapLoop(in Input, items []any) (any, error) {
 		rendered, err := grammar.RenderTemplateWithRedactions(mapping, map[string]any{
 			"context": in.Context, "inputs": in.Config,
 			"item": item, "index": float64(index),
-		}, grammar.RenderOptions{})
+		}, in.secondPass("mapping"))
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +242,7 @@ func renderForEachInputs(in Input, items []any) ([]map[string]any, error) {
 		rendered, err := grammar.RenderTemplateWithRedactions(inputTemplate, map[string]any{
 			"context": in.Context, "inputs": in.Config,
 			"item": item, "index": float64(index),
-		}, grammar.RenderOptions{})
+		}, in.secondPass("input"))
 		if err != nil {
 			return nil, err
 		}

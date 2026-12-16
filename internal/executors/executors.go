@@ -50,6 +50,14 @@ type Input struct {
 	// Catalog carries the org-scoped lookup seam for catalog.lookup; nil
 	// behaves as an empty catalog (found=false or caller default).
 	Catalog *CatalogDeps
+	// LookupCatalog resolves org-scoped inline catalog(...) calls in condition
+	// expressions and deferred templates (loop mapping/input, crew goals).
+	LookupCatalog grammar.CatalogLookupFunc
+	// CatalogRefused, when set, fails any catalog() a condition evaluates.
+	CatalogRefused error
+	// DeferredCalls are the authored calls the dispatcher's render left for the
+	// executor; nil means none.
+	DeferredCalls map[string]bool
 	// Mcp carries the dispatcher-built MCP client seam (mcp_tool nodes).
 	Mcp *McpDeps
 	// Integrations carries the engine-built chokepoint seams (credential
@@ -165,12 +173,21 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 		return nil, fmt.Errorf("condition expression must be a string")
 	}
 	result, err := grammar.EvaluateExpression(expression, grammar.Scope{
-		Context: in.Context, Inputs: in.Config,
+		Context: in.Context, Inputs: in.Config, LookupCatalog: in.LookupCatalog, CatalogRefused: in.CatalogRefused,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"result": result}, nil
+}
+
+// secondPass renders config the dispatcher already rendered, at the given
+// position in it.
+func (in Input) secondPass(path ...any) grammar.RenderOptions {
+	return grammar.RenderOptions{
+		LookupCatalog: in.LookupCatalog,
+		SecondPass:    &grammar.SecondPass{DeferredCalls: in.DeferredCalls, Path: grammar.ConfigPath(path...)},
+	}
 }
 
 // executeTransform renders config.mapping against {context, inputs: own

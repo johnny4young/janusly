@@ -172,11 +172,12 @@ func StaticChecks(wf *domain.Workflow, document map[string]any, fixtures []Fixtu
 		for _, nodeID := range required {
 			if _, stubbed := fixture.Stubs[nodeID]; !stubbed {
 				checks = append(checks, failed("stub_required", fmt.Sprintf("/fixtures/%d/stubs/%s", index, nodeID),
-					"this step reaches outside Janusly or reads a secret, so a fixture may not run it before a person approves the workflow",
+					"this step reaches outside Janusly, or reads a secret or the organization catalog, so a fixture may not run it before a person approves the workflow",
 					"Stub its output in this fixture."))
 			}
 		}
 	}
+	checks = append(checks, CatalogReadChecks(wf)...)
 	if mentionsSensitive(wf.Outputs) {
 		checks = append(checks, failed("secret_in_outputs", "/outputs",
 			"a declared output references a secret or the environment, which would put it in the run's output", "Remove the reference from outputs."))
@@ -314,7 +315,7 @@ func sortedKeys[V any](values map[string]V) []string {
 
 // Step classes for the gate. Logic and person steps reach nothing outside the
 // run; pure tools only transform their input. Anything else, or any step that
-// mentions a secret or the environment, reaches outside Janusly.
+// mentions a secret, the environment or the catalog, reaches outside it.
 var (
 	logicTypes = map[string]bool{
 		"transform": true, "condition": true, "noop": true, "router": true,
@@ -339,8 +340,35 @@ func mentionsSensitive(value any) bool {
 	return strings.Contains(text, "secret") || strings.Contains(text, "env.")
 }
 
+// mentionsCatalog spots an inline catalog() read, held to the same rule as a
+// catalog.lookup step.
+func mentionsCatalog(value any) bool {
+	raw, _ := json.Marshal(value)
+	return strings.Contains(string(raw), "catalog(")
+}
+
+// CatalogReadChecks refuses catalog() where no stub can stand in for it: edge
+// conditions and outputs evaluate in every fixture and test run.
+func CatalogReadChecks(wf *domain.Workflow) []Check {
+	checks := []Check{}
+	refuse := func(path string) {
+		checks = append(checks, failed("catalog_unstubbable", path,
+			"this reads the organization catalog, and no fixture can stub it here",
+			"Read the value in a catalog.lookup step, stub that step, and use its output."))
+	}
+	for index, edge := range wf.Edges {
+		if mentionsCatalog(edge.Condition) {
+			refuse(fmt.Sprintf("/edges/%d/condition", index))
+		}
+	}
+	if mentionsCatalog(wf.Outputs) {
+		refuse("/outputs")
+	}
+	return checks
+}
+
 func pureStep(node domain.Node) bool {
-	if mentionsSensitive(node.Config) {
+	if mentionsSensitive(node.Config) || mentionsCatalog(node.Config) {
 		return false
 	}
 	if node.Type == "tool" {
@@ -356,30 +384,34 @@ func pureStep(node domain.Node) bool {
 func StubRequired(wf *domain.Workflow) []string {
 	ids := []string{}
 	for _, node := range wf.Nodes {
-		if !pureStep(node) && (!triggerTypes[node.Type] || mentionsSensitive(node.Config)) {
+		if !pureStep(node) && (!triggerTypes[node.Type] || mentionsSensitive(node.Config) || mentionsCatalog(node.Config)) {
 			ids = append(ids, node.ID)
 		}
 	}
 	return ids
 }
 
-// OutputsReachOut reports declared outputs that mention a secret or the
-// environment, the outputs entry of ReachesOut.
+// OutputsReachOut reports declared outputs that mention a secret, the
+// environment or the catalog, the outputs entry of ReachesOut.
 func OutputsReachOut(wf *domain.Workflow) bool {
-	return mentionsSensitive(wf.Outputs)
+	return mentionsSensitive(wf.Outputs) || mentionsCatalog(wf.Outputs)
 }
 
 // ReachesOut lists what keeps a publication from going live on its receipt
-// alone: every step that is not pure, triggers included, and declared
-// outputs that mention a secret.
+// alone: every step that is not pure or branches on the catalog, triggers
+// included, and declared outputs that reach out.
 func ReachesOut(wf *domain.Workflow) []string {
 	ids := []string{}
+	branches := map[string]bool{}
+	for _, edge := range wf.Edges {
+		branches[edge.From] = branches[edge.From] || mentionsCatalog(edge.Condition)
+	}
 	for _, node := range wf.Nodes {
-		if !pureStep(node) {
+		if !pureStep(node) || branches[node.ID] {
 			ids = append(ids, node.ID)
 		}
 	}
-	if mentionsSensitive(wf.Outputs) {
+	if OutputsReachOut(wf) {
 		ids = append(ids, "/outputs")
 	}
 	return ids

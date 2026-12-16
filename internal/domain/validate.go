@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,9 @@ var ExecutableNodeTypes = map[string]bool{
 var (
 	quotedLiteralPattern = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 	inputsScopePattern   = regexp.MustCompile(`\binputs(\.|\[)`)
+	grammarCallPattern   = regexp.MustCompile(`\b(?:catalog|coalesce)\(`)
+	templatePattern      = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	catalogCallPattern   = regexp.MustCompile(`\bcatalog\(`)
 )
 
 // ValidateWithOptions is the fully composed workflow gate. Product surfaces
@@ -444,6 +448,21 @@ func validateConditionNode(node Node, ctx nodeContext) {
 		}
 		push(Issue{Code: CodeConditionInvalidExpr, Message: msg, NodeID: node.ID})
 	}
+	if templatedCatalogCall(jsString(node.Config["expression"])) {
+		push(Issue{Code: CodeConditionInvalidExpr, NodeID: node.ID,
+			Message: `A condition cannot mix {{...}} with catalog(). Pass the path directly, for example catalog("service", context.input.s)`})
+	}
+}
+
+// templatedCatalogCall reports an expression that mixes {{...}} with a
+// catalog() call, inside or outside the template; quoted text is no call.
+func templatedCatalogCall(expression string) bool {
+	templates := templatePattern.FindAllString(expression, -1)
+	if len(templates) == 0 {
+		return false
+	}
+	rest := quotedLiteralPattern.ReplaceAllString(templatePattern.ReplaceAllString(expression, ""), "")
+	return catalogCallPattern.MatchString(rest) || slices.ContainsFunc(templates, catalogCallPattern.MatchString)
 }
 
 func validateTransformNode(node Node, ctx nodeContext) {

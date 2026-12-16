@@ -330,6 +330,12 @@ func TestStubsAndReachAreFailClosed(t *testing.T) {
 		"subworkflow": func(w *domain.Workflow) {
 			w.Nodes = append(w.Nodes, domain.Node{ID: "c", Type: "subworkflow", Config: map[string]any{"workflowId": "x"}})
 		},
+		"catalog in a transform": func(w *domain.Workflow) {
+			w.Nodes = append(w.Nodes, domain.Node{ID: "t", Type: "transform", Config: map[string]any{"mapping": map[string]any{"k": `{{catalog("team", "core")}}`}}})
+		},
+		"catalog in a condition": func(w *domain.Workflow) {
+			w.Nodes = append(w.Nodes, domain.Node{ID: "c", Type: "condition", Config: map[string]any{"expression": `catalog("team", "core").tier === "a"`}})
+		},
 		"unknown type": func(w *domain.Workflow) {
 			w.Nodes = append(w.Nodes, domain.Node{ID: "z", Type: "future_step", Config: map[string]any{}})
 		},
@@ -352,6 +358,21 @@ func TestStubsAndReachAreFailClosed(t *testing.T) {
 	secretOutput.Outputs = map[string]string{"k": "{{secret.KEY}}"}
 	if !slices.Contains(ReachesOut(secretOutput), "/outputs") {
 		t.Fatal("an output reading a secret publishes without a person")
+	}
+	// No stub covers an edge condition or an output, so the draft is refused.
+	catalogEdge, catalogOutput := readWorkflow("p"), readWorkflow("p")
+	source := catalogEdge.Nodes[0].ID
+	catalogEdge.Edges = append(catalogEdge.Edges, domain.Edge{From: source, To: source, Condition: `catalog("team", "core").tier === "a"`})
+	catalogOutput.Outputs = map[string]string{"k": `{{catalog("team", "core")}}`}
+	for reach, wf := range map[string]*domain.Workflow{source: catalogEdge, "/outputs": catalogOutput} {
+		checks := runGate(t, gateCase{name: reach, wf: wf, fixtures: readFixture()})
+		refused := slices.ContainsFunc(checks, func(check Check) bool { return check.Code == "catalog_unstubbable" })
+		if !refused || !slices.Contains(ReachesOut(wf), reach) {
+			t.Fatalf("%s reads the catalog unchecked: checks %v, reach %v", reach, checks, ReachesOut(wf))
+		}
+	}
+	if checks := CatalogReadChecks(pure); len(checks) != 0 {
+		t.Fatalf("pure workflow refused: %v", checks)
 	}
 }
 
