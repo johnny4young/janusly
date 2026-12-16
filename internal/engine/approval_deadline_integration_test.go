@@ -255,6 +255,13 @@ func TestLegacyApprovalNudgeIntervalRunsAtFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
+	// The nudge below re-arms a minute out: left open, the run would come due
+	// inside a later test's sweep, which spans every org.
+	t.Cleanup(func() {
+		if err := eng.CancelRun(ctx, runID, "operator", nil); err != nil {
+			t.Errorf("cancel run: %v", err)
+		}
+	})
 	stop := startPool(t, eng)
 	waitForNodeStatus(t, ctx, pool, runID, "gate", "waiting", 10*time.Second)
 	stop()
