@@ -149,4 +149,15 @@ func TestSemanticContractDAGRules(t *testing.T) {
 	if !strings.Contains(codes, "semantic_detector_invalid_expression") {
 		t.Fatalf("malformed expression must surface at save: %s", codes)
 	}
+
+	// 8. A detector has no catalog behind it, so a call there is refused too.
+	calls := dagContract("observe", "calc", nil)
+	calls.Failure.Semantic.Detectors[0].PassWhen = `coalesce(context.calc.output.ok, true) === true`
+	codes = issueCodes(validate(dagWorkflow(calls,
+		[]domain.Node{{ID: "calc", Type: "transform", Config: map[string]any{"mapping": map[string]any{"ok": "true"}}}},
+		[]domain.Edge{},
+	)))
+	if !strings.Contains(codes, "semantic_detector_invalid_expression") {
+		t.Fatalf("a call in passWhen must surface at save: %s", codes)
+	}
 }

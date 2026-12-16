@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Saved workflows may route differently.** Edge conditions and declared outputs
+  now read the run input as `context.input`, as steps already did. It was always
+  missing there before. With input `{"v": "a"}`, an edge on
+  `context.input.v === "a"` was never taken and now is; an edge on
+  `!context.input.v` was always taken and now is not. An output of
+  `{{context.input.v}}` was empty and is now `a`. Review edges and outputs that
+  mention `context.input` before upgrading.
+
+- Expressions and templates can read the organization catalog inline with
+  `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A
+  condition cannot mix `{{...}}` with `catalog(`: pass the path directly, as in
+  `catalog("service", context.input.s)`.
+
 - Stopping or restarting Janusly while a worker was claiming a step no longer
   leaves that step `running` with nobody working on it, to be failed later as
   stalled. The worker waits up to five seconds for the claim to finish and then

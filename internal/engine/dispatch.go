@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/ai"
@@ -35,7 +37,10 @@ import (
 	"github.com/johnny4young/janusly/internal/writegate"
 )
 
-const executorEventTimeout = 5 * time.Second
+const (
+	executorEventTimeout       = 5 * time.Second
+	inlineCatalogLookupTimeout = 5 * time.Second
+)
 
 // Dispatcher resolves and executes one claimed node at a time.
 type Dispatcher struct {
@@ -174,6 +179,9 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	if renderOpts.LookupSecret == nil {
 		secrets = d.engine.newTemplateSecretLookup(ctx, claim.OrgID)
 		renderOpts.LookupSecret = secrets.find
+	}
+	if renderOpts.LookupCatalog == nil {
+		renderOpts.LookupCatalog = newCatalogLookupFunc(ctx, orgcatalog.NewStoreReader(q), claim.OrgID)
 	}
 	if node.Type == "loop" {
 		// The loop's item/index scopes bind per iteration inside the
@@ -378,7 +386,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: redactedValues,
-		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, Mcp: mcpDeps, Integrations: integrationDeps,
+		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, CatalogRefused: refuseCatalog(node), DeferredCalls: rendered.DeferredCalls, Mcp: mcpDeps, Integrations: integrationDeps,
 		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,
@@ -606,6 +614,91 @@ func (d *Dispatcher) buildMemoryDeps(ctx context.Context, claim ClaimedNode, wor
 			}
 			return out
 		},
+	}
+}
+
+// catalogUnavailableError keeps a store outage distinct from a rejected
+// lookup. Its text hides the driver error but names the fault, which is what
+// a step's retryOn matches.
+type catalogUnavailableError struct{ cause error }
+
+func (e *catalogUnavailableError) Error() string {
+	pgErr, answered := errors.AsType[*pgconn.PgError](e.cause)
+	netErr, isNet := errors.AsType[net.Error](e.cause)
+	switch {
+	case isNet && netErr.Timeout(), answered && pgErr.Code == "57014":
+		return "catalog lookup failed: timeout"
+	case transientPersistenceError(e.cause) && (!answered || strings.HasPrefix(pgErr.Code, "08")):
+		return "catalog lookup failed: network error"
+	}
+	return "catalog lookup failed"
+}
+
+func (e *catalogUnavailableError) Unwrap() error { return e.cause }
+
+func isCatalogUnavailable(err error) bool {
+	_, ok := errors.AsType[*catalogUnavailableError](err)
+	return ok
+}
+
+// newCatalogLookupFunc adapts an org-scoped catalog Reader into
+// grammar.CatalogLookupFunc with a bounded per-lookup timeout. Inside a
+// transaction the reader must use it: a second pool connection can starve.
+func newCatalogLookupFunc(ctx context.Context, reader orgcatalog.Reader, orgID string) grammar.CatalogLookupFunc {
+	if orgID == "" {
+		return nil
+	}
+	return func(typeSlug, key, path string) (any, bool, error) {
+		lookupCtx, cancel := context.WithTimeout(ctx, inlineCatalogLookupTimeout)
+		defer cancel()
+		res, err := orgcatalog.Lookup(lookupCtx, reader, orgID, typeSlug, key, path)
+		if err != nil {
+			if errors.Is(err, orgcatalog.ErrInvalidInput) || errors.Is(err, orgcatalog.ErrHopLimitExceeded) {
+				return nil, false, err
+			}
+			slog.Warn("inline catalog lookup failed", "orgId", orgID, "error", err)
+			return nil, false, &catalogUnavailableError{cause: err}
+		}
+		if !res.Found {
+			return nil, false, nil
+		}
+		return res.EngineValue(), true, nil
+	}
+}
+
+var errTemplatedConditionCatalog = errors.New("catalog() cannot run in a condition that contains {{...}}; pass the path directly")
+
+// refuseCatalog stops catalog() in a condition whose authored text has a
+// template: run data rendered into it is parsed as part of the expression.
+func refuseCatalog(node domain.Node) error {
+	expression, _ := node.Config["expression"].(string)
+	if node.Type == "condition" && strings.Contains(expression, "{{") {
+		return errTemplatedConditionCatalog
+	}
+	return nil
+}
+
+// snapshotCatalog answers a repeated lookup from the first read, so one scan
+// cannot see both sides of a concurrent catalog sync.
+func snapshotCatalog(lookup grammar.CatalogLookupFunc) grammar.CatalogLookupFunc {
+	if lookup == nil {
+		return nil
+	}
+	type answer struct {
+		value any
+		found bool
+	}
+	seen := map[[3]string]answer{}
+	return func(typeSlug, key, path string) (any, bool, error) {
+		ref := [3]string{typeSlug, key, path}
+		if known, ok := seen[ref]; ok {
+			return known.value, known.found, nil
+		}
+		value, found, err := lookup(typeSlug, key, path)
+		if err == nil {
+			seen[ref] = answer{value, found}
+		}
+		return value, found, err
 	}
 }
 

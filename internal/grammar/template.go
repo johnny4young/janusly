@@ -1,9 +1,10 @@
 // Template engine for node configs and tool inputs, implements the
 // reference: substitutes {{context.<nodeId>.output.<path>}},
-// {{context.input.<name>}}, {{inputs.<name>}}, {{secret.NAME}} and
-// {{env.NAME}}. Every resolved secret AND env value (length >= 4) lands in a
-// redaction list so callers can strip plaintext from outputs and errors
-// before persistence — the renderer itself never persists anything.
+// {{context.input.<name>}}, {{inputs.<name>}}, {{secret.NAME}},
+// {{env.NAME}}, and inline {{catalog(...)}} / {{coalesce(...)}} calls.
+// Every resolved secret AND env value (length >= 4) lands in a redaction
+// list so callers can strip plaintext from outputs and errors before
+// persistence — the renderer itself never persists anything.
 //
 // Contract inherited from the contract:
 //   - a string that is exactly one {{...}} reference returns the resolved
@@ -55,8 +56,31 @@ type RenderOptions struct {
 	// LookupSecret resolves a secret by UPPERCASED name; a false return is
 	// the hard "Missing secret" failure. Nil behaves as all-missing.
 	LookupSecret func(name string) (string, bool)
+	// LookupCatalog resolves org-scoped catalog(...) lookups; nil behaves as
+	// not-found, and a non-nil error fails closed.
+	LookupCatalog CatalogLookupFunc
 	// DeferredRoots are path roots left verbatim for a later render pass.
 	DeferredRoots []string
+	// SecondPass marks a render over an already rendered value. Only calls the
+	// first pass deferred run there; any other call came from run data.
+	SecondPass *SecondPass
+}
+
+// SecondPass carries the first pass's DeferredCalls and where the value now
+// rendered sits in the config that pass rendered.
+type SecondPass struct {
+	DeferredCalls map[string]bool
+	Path          string
+}
+
+// ConfigPath names a position in a rendered value; segments are map keys and
+// slice indexes.
+func ConfigPath(segments ...any) string {
+	var path strings.Builder
+	for _, segment := range segments {
+		fmt.Fprintf(&path, "/%#v", segment)
+	}
+	return path.String()
 }
 
 // RenderResult carries the rendered value plus the redaction and
@@ -65,6 +89,8 @@ type RenderResult struct {
 	Rendered        any
 	RedactedValues  []string
 	UnresolvedPaths []string
+	// DeferredCalls locates each authored call left for the second pass.
+	DeferredCalls map[string]bool
 }
 
 // MissingSecretError is the hard failure for an unresolvable {{secret.X}};
@@ -113,6 +139,7 @@ type renderState struct {
 	unresolved    []string
 	unresolvedSet map[string]bool
 	deferredRoots map[string]bool
+	deferredCalls map[string]bool
 }
 
 // RenderTemplate renders without redaction tracking; a lone {{...}} string
@@ -134,11 +161,16 @@ func RenderTemplateWithRedactions(value any, scope map[string]any, opts RenderOp
 		redactedSeen:  map[string]bool{},
 		unresolvedSet: map[string]bool{},
 		deferredRoots: map[string]bool{},
+		deferredCalls: map[string]bool{},
+	}
+	path := ""
+	if opts.SecondPass != nil {
+		path = opts.SecondPass.Path
 	}
 	for _, root := range opts.DeferredRoots {
 		state.deferredRoots[root] = true
 	}
-	rendered, err := renderValue(value, scope, state)
+	rendered, err := renderValue(value, path, scope, state)
 	if err != nil {
 		return RenderResult{}, err
 	}
@@ -150,6 +182,7 @@ func RenderTemplateWithRedactions(value any, scope map[string]any, opts RenderOp
 		Rendered:        rendered,
 		RedactedValues:  state.redacted,
 		UnresolvedPaths: state.unresolved,
+		DeferredCalls:   state.deferredCalls,
 	}, nil
 }
 
@@ -176,14 +209,14 @@ func GetByPath(source any, path string) (any, bool) {
 	return current, true
 }
 
-func renderValue(value any, scope map[string]any, state *renderState) (any, error) {
+func renderValue(value any, path string, scope map[string]any, state *renderState) (any, error) {
 	switch v := value.(type) {
 	case string:
-		return renderString(v, scope, state)
+		return renderString(v, path, scope, state)
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
-			rendered, err := renderValue(item, scope, state)
+			rendered, err := renderValue(item, state.childPath(path, i), scope, state)
 			if err != nil {
 				return nil, err
 			}
@@ -193,7 +226,7 @@ func renderValue(value any, scope map[string]any, state *renderState) (any, erro
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for key, item := range v {
-			rendered, err := renderValue(item, scope, state)
+			rendered, err := renderValue(item, state.childPath(path, key), scope, state)
 			if err != nil {
 				return nil, err
 			}
@@ -205,11 +238,25 @@ func renderValue(value any, scope map[string]any, state *renderState) (any, erro
 	}
 }
 
-func renderString(value string, scope map[string]any, state *renderState) (any, error) {
+func renderString(value, path string, scope map[string]any, state *renderState) (any, error) {
 	// Single-template-contract shape: the whole string is one {{...}}, so
 	// the resolved value keeps its native type — without this, a templated
 	// array would degrade into its JSON string form.
 	if expr, wholeReference := WholeTemplateReference(value); wholeReference {
+		if hasGrammarCallPrefix(expr) {
+			offset := strings.Index(value, "{{")
+			resolved, deferred, err := renderCall(expr, callSite{path, offset}, callSite{path, offset}, scope, state)
+			if err != nil {
+				return nil, err
+			}
+			if deferred {
+				return value, nil
+			}
+			if resolved == nil {
+				return "", nil
+			}
+			return resolved, nil
+		}
 		if state.deferredRoots[pathRoot(expr)] {
 			return value, nil
 		}
@@ -231,11 +278,29 @@ func renderString(value string, scope map[string]any, state *renderState) (any, 
 	}
 
 	var firstErr error
-	rendered := multiRefPattern.ReplaceAllStringFunc(value, func(match string) string {
+	matches := multiRefPattern.FindAllStringIndex(value, -1)
+	next, consumed, written := 0, 0, 0
+	rendered := multiRefPattern.ReplaceAllStringFunc(value, func(match string) (replacement string) {
+		start, end := matches[next][0], matches[next][1]
+		next++
+		written += start - consumed
+		consumed = end
+		defer func() { written += len(replacement) }()
 		if firstErr != nil {
 			return match
 		}
 		expr := strings.TrimSpace(multiRefPattern.FindStringSubmatch(match)[1])
+		if hasGrammarCallPrefix(expr) {
+			resolved, deferred, err := renderCall(expr, callSite{path, start}, callSite{path, written}, scope, state)
+			if err != nil {
+				firstErr = err
+				return match
+			}
+			if deferred {
+				return match
+			}
+			return formatInterpolatedValue(resolved)
+		}
 		if state.deferredRoots[pathRoot(expr)] {
 			return match
 		}
@@ -255,27 +320,72 @@ func renderString(value string, scope map[string]any, state *renderState) (any, 
 			state.trackUnresolved(expr)
 			return ""
 		}
-		if resolved == nil {
-			return ""
-		}
-		switch resolved.(type) {
-		case map[string]any, []any:
-			// Interpolated objects serialize as JSON. Go marshals map keys
-			// alphabetically where JS keeps insertion order — an accepted
-			// divergence recorded in the plan.
-			raw, err := json.Marshal(resolved)
-			if err != nil {
-				return ""
-			}
-			return string(raw)
-		default:
-			return jsString(resolved)
-		}
+		return formatInterpolatedValue(resolved)
 	})
 	if firstErr != nil {
 		return nil, firstErr
 	}
 	return rendered, nil
+}
+
+// childPath extends path only when a pass has to locate calls.
+func (s *renderState) childPath(path string, segment any) string {
+	if len(s.deferredRoots) == 0 && s.opts.SecondPass == nil {
+		return ""
+	}
+	return path + ConfigPath(segment)
+}
+
+// callSite is where a call starts: its string's config path and byte offset.
+type callSite struct {
+	path   string
+	offset int
+}
+
+func (c callSite) key() string { return fmt.Sprintf("%s@%d", c.path, c.offset) }
+
+// renderCall evaluates one call read at in. A deferred call is recorded at out,
+// its position after this pass; nil stands for an unresolved or null result.
+func renderCall(expr string, in, out callSite, scope map[string]any, state *renderState) (resolved any, deferred bool, err error) {
+	if second := state.opts.SecondPass; second != nil && !second.DeferredCalls[in.key()] {
+		state.trackUnresolved(expr)
+		return nil, false, nil
+	}
+	deferred, invalid := inspectTemplateCall(expr, state.deferredRoots, 0)
+	if deferred {
+		state.deferredCalls[out.key()] = true
+		return nil, true, nil
+	}
+	found := false
+	if invalid == nil {
+		if resolved, found, err = evalTemplateValue(expr, scope, state, 0); err != nil {
+			return nil, false, err
+		}
+	}
+	if !found {
+		state.trackUnresolved(expr)
+		return nil, false, nil
+	}
+	return resolved, false, nil
+}
+
+func formatInterpolatedValue(resolved any) string {
+	if resolved == nil {
+		return ""
+	}
+	switch resolved.(type) {
+	case map[string]any, []any:
+		// Interpolated objects serialize as JSON. Go marshals map keys
+		// alphabetically where JS keeps insertion order — an accepted
+		// divergence recorded in the plan.
+		raw, err := json.Marshal(resolved)
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	default:
+		return jsString(resolved)
+	}
 }
 
 func resolveSecret(expr string, state *renderState) (any, error) {
@@ -329,8 +439,13 @@ func (s *renderState) trackUnresolved(path string) {
 		safe = "secret.*"
 	case strings.HasPrefix(path, "env."):
 		safe = "env.*"
-	case len(path) > 160:
-		safe = path[:160]
+	default:
+		if hasGrammarCallPrefix(path) {
+			safe = envRefInlinePattern.ReplaceAllString(path, "$1.*")
+		}
+		if len(safe) > 160 {
+			safe = safe[:160]
+		}
 	}
 	if s.unresolvedSet[safe] {
 		return

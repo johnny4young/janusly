@@ -6,6 +6,9 @@ package workflowvalidation
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -54,5 +57,26 @@ func validate(workflow *domain.Workflow, options domain.ValidationOptions) domai
 		}
 		return registry.ValidatePartialInput(name, input)
 	}
-	return domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
+	result := domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
+	// A stored version still runs: the renderer leaves a broken call empty.
+	if !options.StoredWorkflow {
+		result.Issues = append(result.Issues, templateCallIssues(workflow)...)
+		result.Valid = len(result.Issues) == 0
+	}
+	return result
+}
+
+func templateCallIssues(workflow *domain.Workflow) []domain.Issue {
+	var issues []domain.Issue
+	for _, node := range workflow.Nodes {
+		if err := grammar.ValidateTemplateCalls(node.Config); err != nil {
+			issues = append(issues, domain.Issue{Code: "template_call_invalid", Message: fmt.Sprintf("Node %s: %v", node.ID, err), NodeID: node.ID})
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(workflow.Outputs)) {
+		if err := grammar.ValidateTemplateCalls(workflow.Outputs[key]); err != nil {
+			issues = append(issues, domain.Issue{Code: "template_call_invalid", Message: fmt.Sprintf("Output %s: %v", key, err)})
+		}
+	}
+	return issues
 }

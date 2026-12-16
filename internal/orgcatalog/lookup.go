@@ -342,6 +342,12 @@ func LookupCoalesce(ctx context.Context, reader Reader, orgID, typeSlug string, 
 	return last, nil
 }
 
+// EngineValue returns Value normalized to plain JSON primitives (json.Number
+// replaced by float64) for inline grammar expressions and templates.
+func (r LookupResult) EngineValue() any {
+	return numbersToFloat(r.Value)
+}
+
 // EngineMap is the workflow-node projection of a lookup result. Templates,
 // expressions, and schema detectors operate on plain JSON primitives, so
 // json.Number, *EntrySummary, *string, and int normalize here.

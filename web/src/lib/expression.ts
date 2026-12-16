@@ -4,7 +4,9 @@
  * boolean composition (`||`, `&&`, `!`, parens), comparisons (`===`, `!==`,
  * `==`, `!=`, `>`, `<`, `>=`, `<=`), string/collection operators
  * (`contains`, `startsWith`, `matches`, `in`), boolean / number / string / array
- * literals, `null`, and dotted paths starting with `context.` or `inputs.`.
+ * literals, `null`, dotted paths starting with `context.` or `inputs.`, and
+ * `catalog(...)` / `coalesce(...)` calls. Only the server resolves a call: here
+ * its shape is checked and its value is unknown.
  *
  * Used by the engine (`condition` executor + edge guard), API workflow
  * sanitization, and the web Inspector's branch-rule editor. Keeping this
@@ -60,6 +62,7 @@ const wordComparisonOperators = new Set<ComparisonOperator>(["contains", "starts
 const MAX_GLOB_PATTERN_CHARS = 256;
 const MAX_GLOB_VALUE_CHARS = 16_384;
 const safePathPattern = /^(context|inputs)(\.[A-Za-z0-9_$-]+|\[\d+\])*$/;
+const callPattern = /^(?:catalog|coalesce)(\(.*\))[\w.-]*$/s;
 const simpleComparisonPattern = /^((?:context|inputs)(?:\.[A-Za-z0-9_$-]+|\[\d+\])*)\s*(===|!==|>=|<=|>|<)\s*(true|false|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*")$/;
 
 /**
@@ -232,34 +235,29 @@ function readValue(token: string, scope: ExpressionScope): unknown {
   const trimmed = stripOuterParens(token.trim());
 
   if (!trimmed) throw new Error("Expression value cannot be empty");
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (trimmed === "null") return null;
 
   if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
     const inner = trimmed.slice(1, -1).trim();
     if (!inner) return [];
-    return splitTopLevel(inner, ",").map(readPrimitiveArrayItem);
-  }
-
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
+    return splitTopLevel(inner, ",").map(readPrimitive);
   }
 
   if (safePathPattern.test(trimmed)) {
     return getBySafePath(scope, trimmed);
   }
 
-  throw new Error(`Unsupported expression token: ${trimmed}`);
+  // The server checks argument counts, names and the suffix on save.
+  const call = callPattern.exec(trimmed);
+  if (call && wrapsWholeExpression(call[1]!)) {
+    splitTopLevel(call[1]!.slice(1, -1), ",").forEach((arg) => readValue(arg, scope));
+    return undefined;
+  }
+
+  return readPrimitive(trimmed);
 }
 
-/** Parse one published primitive-array item; paths and nested arrays stay out. */
-function readPrimitiveArrayItem(token: string): string | number | boolean | null {
+/** Parse one literal or array item; paths and nested arrays stay out. */
+function readPrimitive(token: string): string | number | boolean | null {
   const trimmed = stripOuterParens(token.trim());
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;

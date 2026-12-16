@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/orgcatalog"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -60,6 +62,7 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 	}
 	statuses := map[string]string{}
 	var runContext map[string]any
+	var lookupCatalog grammar.CatalogLookupFunc
 	if needFull {
 		rows, err := q.ListRunNodesByRun(ctx, runID)
 		if err != nil {
@@ -69,6 +72,13 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 		for nodeID, entry := range runContext {
 			statuses[nodeID] = entry.(map[string]any)["status"].(string)
 		}
+		if _, taken := runContext["input"]; !taken {
+			if runInput == nil {
+				runInput = map[string]any{}
+			}
+			runContext["input"] = runInput
+		}
+		lookupCatalog = snapshotCatalog(newCatalogLookupFunc(ctx, orgcatalog.NewStoreReader(q), header.OrgID))
 	} else {
 		statuses, err = e.nodeStatuses(ctx, q, runID)
 		if err != nil {
@@ -87,7 +97,13 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 			if !doomed && !depsSatisfied(wf, node.ID, statuses) {
 				continue
 			}
-			if doomed || !edgeAllowsRun(wf, node.ID, runContext) {
+			allowed := false
+			if !doomed {
+				if allowed, err = edgeAllowsRun(wf, node.ID, runContext, lookupCatalog); err != nil {
+					return false, fmt.Errorf("evaluate edges into %s: %w", node.ID, err)
+				}
+			}
+			if !allowed {
 				skippedAt := e.eventNow()
 				stateJSON, payload, reason := skippedEdgeState, skippedEdgePayload, "Condition not met"
 				if doomed {
@@ -165,7 +181,11 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 	if total > 0 && !anyOpen {
 		var outputJSON json.RawMessage
 		if len(wf.Outputs) > 0 {
-			outputJSON, _ = json.Marshal(projectOutputs(wf.Outputs, runContext, runInput))
+			projected, err := projectOutputs(wf.Outputs, runContext, runInput, lookupCatalog)
+			if err != nil {
+				return false, fmt.Errorf("project outputs: %w", err)
+			}
+			outputJSON, _ = json.Marshal(projected)
 		}
 		payload := map[string]any{"nodes": total}
 		if handledFailures > 0 {
@@ -196,8 +216,9 @@ func (e *Engine) appendStatusChecked(events *runEventBuffer, runID string, cause
 // otherwise any truthy condition does. An evaluation error reads as false —
 // the authoring validator rejects out-of-grammar conditions at save, so a
 // runtime error can only mean data-driven drift, and a deterministic skip
-// beats a stuck run.
-func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any) bool {
+// beats a stuck run. A catalog outage is the exception: it returns an error so
+// the completion rolls back instead of committing a wrong branch.
+func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any, lookupCatalog grammar.CatalogLookupFunc) (bool, error) {
 	incoming := 0
 	for _, edge := range wf.Edges {
 		if edge.To != nodeID {
@@ -205,16 +226,23 @@ func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any
 		}
 		incoming++
 		if edge.Condition == "" {
-			return true
+			return true, nil
 		}
 		result, err := grammar.EvaluateExpression(edge.Condition, grammar.Scope{
-			Context: runContext, Inputs: map[string]any{},
+			Context: runContext, Inputs: map[string]any{}, LookupCatalog: lookupCatalog,
 		})
-		if err == nil && result {
-			return true
+		if err != nil {
+			if isCatalogUnavailable(err) {
+				return false, err
+			}
+			slog.Warn("edge condition evaluation failed", "nodeId", nodeID, "error", err)
+			continue
+		}
+		if result {
+			return true, nil
 		}
 	}
-	return incoming == 0
+	return incoming == 0, nil
 }
 
 // flipRunTerminal transitions the run out of running and, only when this

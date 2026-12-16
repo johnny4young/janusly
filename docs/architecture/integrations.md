@@ -326,13 +326,18 @@ targets without hardcoding IDs.
 - **Numbers.** Sync bodies and stored attributes keep integers exactly, so HTTP
   and MCP reads return every digit. Workflow steps receive JSON numbers as
   float64, like any other input, so integers above 2^53 round there.
-- **Bounded 2-hop lookup.** `GET /v1/catalog/lookup` (`workflows.read`) and the
-  read-side built-in workflow tool `catalog.lookup` (`WriteSide: false`) resolve
-  `(type, key)` with optional `fallbackKey`, `path`, and (in workflow steps)
-  `default`. Traversal follows at most 2 directed relation hops plus an optional
-  top-level attribute or metadata field, tracks visited entry IDs to stop
-  cycles safely without looping, and never evaluates arbitrary scripts. Within
-  the 2-hop budget, a segment resolves as a relation when the entry has links of
-  that name and as an attribute otherwise, including at the last position (after
-  2 hops, only an attribute or metadata field can resolve).
-  Cross-org lookups answer identically to missing entries.
+- **Bounded 2-hop lookup.** `GET /v1/catalog/lookup` (`workflows.read`), the
+  read-side built-in workflow tool `catalog.lookup` (`WriteSide: false`), and
+  inline grammar helpers `catalog(type, key, path)` / `catalog(type, key).path`
+  paired with `coalesce(a, b, ...)` (in condition expressions, edge conditions,
+  and `{{...}}` node/output templates) resolve `(type, key)` within the run's
+  organization. Traversal follows at most 2 directed relation hops plus an
+  optional top-level attribute or metadata field, tracks visited entry IDs to
+  stop cycles safely without looping, and never evaluates arbitrary scripts.
+  Within the 2-hop budget, a segment resolves as a relation when the entry has
+  links of that name and as an attribute otherwise, including at the last
+  position (after 2 hops, only an attribute or metadata field can resolve).
+  Lookup errors fail closed, missing standalone template lookups record
+  unresolved-path evidence (failing under `templatePolicy: "strict"` unless
+  covered by a `coalesce(...)` fallback), and cross-org lookups answer
+  identically to missing entries.
