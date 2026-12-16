@@ -184,27 +184,37 @@ func note(stderr io.Writer, message string) {
 	}
 }
 
-// Endpoint resolves the ingest URL. Plain http is accepted only for loopback,
-// so the bearer never crosses a network in clear.
+// Endpoint resolves the ingest URL.
 func Endpoint(base string) (string, error) {
 	if base == "" {
 		return "", errors.New("JANUSLY_URL is not set")
 	}
+	base, err := BaseURL(base)
+	if err != nil {
+		return "", err
+	}
+	return base + hookwire.Path, nil
+}
+
+// BaseURL validates a Janusly server URL that will receive a bearer token.
+// Plain http is accepted only for loopback, so the bearer never crosses a
+// network in clear.
+func BaseURL(base string) (string, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return "", errors.New("JANUSLY_URL must be an absolute URL without credentials or query")
+		return "", errors.New("server URL (JANUSLY_URL) must be an absolute URL without credentials or query")
 	}
 	switch parsed.Scheme {
 	case "https":
 	case "http":
 		// An IP literal, not "localhost": name resolution could send the token elsewhere.
 		if ip := net.ParseIP(parsed.Hostname()); ip == nil || !ip.IsLoopback() {
-			return "", errors.New("JANUSLY_URL must use https unless it is a loopback address such as http://127.0.0.1")
+			return "", errors.New("server URL (JANUSLY_URL) must use https unless it is a loopback address such as http://127.0.0.1")
 		}
 	default:
-		return "", errors.New("JANUSLY_URL must use https")
+		return "", errors.New("server URL (JANUSLY_URL) must use https")
 	}
-	return strings.TrimRight(parsed.String(), "/") + hookwire.Path, nil
+	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
 // Send posts one signed body, never retries and never follows redirects.

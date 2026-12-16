@@ -133,19 +133,34 @@ func ListTypes(ctx context.Context, q *store.Queries, orgID string) ([]TypeView,
 	return out, nil
 }
 
+func prepareUpsertType(in UpsertTypeInput) (string, string, error) {
+	if err := ValidateSlug(in.Slug); err != nil {
+		return "", "", err
+	}
+	name, err := ValidateTypeName(in.Name)
+	if err != nil {
+		return "", "", err
+	}
+	description, err := ValidateDescription(in.Description)
+	if err != nil {
+		return "", "", err
+	}
+	return name, description, nil
+}
+
+// ValidateUpsertType checks a catalog type slug, name, and description without
+// touching the database.
+func ValidateUpsertType(in UpsertTypeInput) error {
+	_, _, err := prepareUpsertType(in)
+	return err
+}
+
 // UpsertType creates or updates one org-scoped catalog type.
 func UpsertType(ctx context.Context, q *store.Queries, orgID string, newID func() string, in UpsertTypeInput) (TypeView, error) {
 	if orgID == "" {
 		return TypeView{}, fmt.Errorf("%w: orgID is required", ErrInvalidInput)
 	}
-	if err := ValidateSlug(in.Slug); err != nil {
-		return TypeView{}, err
-	}
-	name, err := ValidateTypeName(in.Name)
-	if err != nil {
-		return TypeView{}, err
-	}
-	description, err := ValidateDescription(in.Description)
+	name, description, err := prepareUpsertType(in)
 	if err != nil {
 		return TypeView{}, err
 	}
@@ -337,6 +352,13 @@ func prepareSyncBatch(in SyncInput) (string, []validatedEntry, int, error) {
 		})
 	}
 	return source, prepared, totalRedacted, nil
+}
+
+// ValidateSyncBatch runs the same validation and secret-redaction check as
+// SyncEntries without touching the database.
+func ValidateSyncBatch(in SyncInput) (string, int, error) {
+	source, _, redacted, err := prepareSyncBatch(in)
+	return source, redacted, err
 }
 
 // SyncEntries atomically upserts entries, optionally prunes the source's own

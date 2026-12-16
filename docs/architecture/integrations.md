@@ -341,3 +341,52 @@ targets without hardcoding IDs.
   unresolved-path evidence (failing under `templatePolicy: "strict"` unless
   covered by a `coalesce(...)` fallback), and cross-org lookups answer
   identically to missing entries.
+- **Declarative CLI sync (`janusly catalog sync`).** Dispatched from the same
+  `janusly` executable (`internal/catalogcli`) before server config or database
+  boot, so CI runners can sync YAML or JSON manifests with zero database
+  credentials. Manifests are validated locally against `internal/orgcatalog`
+  rules before any HTTP request is issued, require `https` unless the
+  server is a loopback IP literal (`127.0.0.1`, `[::1]`), authenticate via `Authorization: Bearer`
+  (`--token-file`, `--token`, `JANUSLY_TOKEN_FILE`, or `JANUSLY_TOKEN`), and
+  reject empty manifests, unknown or duplicate keys, types over the server's
+  body limit, and YAML numbers that are not valid JSON (quote those). A failed
+  bundle still reports the types it already applied (`partial: true` with `--json`).
+  Types in a bundle sync after the bundle types they link to, otherwise in
+  declared order; `--dry-run` shows the result. Types that link to each other are
+  refused: sync them in two runs, the first without those links. `--prune` is only
+  a default: a type that sets `pruneMissing`, `false` included, keeps its value.
+  With no organization set, the command warns on stderr that a service token would
+  target `default`.
+
+```yaml
+# catalog.yaml (multi-type bundle; single-type manifests use top-level `type` + `entries`)
+source: git-ci
+pruneMissing: true
+types:
+  - slug: team
+    name: Teams
+    entries:
+      - externalKey: checkout
+        name: Checkout Engineering
+        attributes:
+          slack_channel: "#checkout-oncall"
+  - slug: service
+    name: Services
+    entries:
+      - externalKey: payments
+        name: Payments API
+        attributes:
+          tier: tier-1
+        links:
+          - relation: owned_by
+            targetType: team
+            targetKey: checkout
+```
+
+```bash
+# Validate locally without HTTP writes
+janusly catalog sync -f catalog.yaml --dry-run --json
+
+# Sync from CI (reads JANUSLY_URL and JANUSLY_TOKEN_FILE / JANUSLY_TOKEN)
+janusly catalog sync -f catalog.yaml --source git-ci --prune
+```
