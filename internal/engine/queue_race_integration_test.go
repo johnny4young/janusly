@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/johnny4young/janusly/internal/domain"
 )
 
@@ -302,6 +304,140 @@ func TestShutdownDrainsClaimedWorkAndResumes(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("node %s executed %d times across drain+resume", nodeID, n)
 		}
+	}
+}
+
+// stalledClaim is one worker whose claim waits inside COMMIT until release.
+type stalledClaim struct {
+	runID   string
+	stop    context.CancelFunc
+	release func()
+	done    <-chan struct{}
+}
+
+// stallClaimCommit starts a one-node run and a worker, and returns once the
+// worker's claim is inside COMMIT. A cancel request does not undo that commit,
+// as with any COMMIT the server can no longer abort.
+func stallClaimCommit(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org string, execute ExecuteFunc) stalledClaim {
+	t.Helper()
+	dropOrgRuns(t, pool, org)
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, `{"nodes":[{"id":"only","type":"noop","config":{}}],"edges":[]}`)})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	gate, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire gate connection: %v", err)
+	}
+	release := sync.OnceFunc(func() {
+		_, _ = gate.Exec(context.Background(), `SELECT pg_advisory_unlock_all()`)
+		gate.Release()
+	})
+	name := "stall_claim_" + strings.ReplaceAll(newEventID(), "-", "")
+	workerCtx, stop := context.WithCancel(ctx)
+	var worker sync.WaitGroup
+	t.Cleanup(func() {
+		stop()
+		release()
+		worker.Wait()
+		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+name+` ON run_nodes`)
+		_, _ = pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+name+`()`)
+	})
+	for _, statement := range []string{
+		`SELECT pg_advisory_lock(hashtextextended('` + name + `', 0))`,
+		`CREATE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			PERFORM pg_advisory_xact_lock(hashtextextended('` + name + `', 0));
+			RETURN NULL;
+		EXCEPTION WHEN query_canceled THEN RETURN NULL; END $$`,
+		`CREATE CONSTRAINT TRIGGER ` + name + ` AFTER UPDATE ON run_nodes DEFERRABLE INITIALLY DEFERRED
+			FOR EACH ROW WHEN (OLD.status = 'queued' AND NEW.status = 'running' AND NEW.run_id = '` + runID + `')
+			EXECUTE FUNCTION ` + name + `()`,
+	} {
+		if _, err := gate.Exec(ctx, statement); err != nil {
+			t.Fatalf("stall claim commit: %v", err)
+		}
+	}
+
+	done := make(chan struct{})
+	worker.Go(func() {
+		defer close(done)
+		_ = eng.RunWorkers(workerCtx, 1, 20*time.Millisecond, execute, quietLogger())
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var committing bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND query = 'commit' AND wait_event = 'advisory')`).Scan(&committing); err != nil {
+			t.Fatalf("read claim commit: %v", err)
+		}
+		if committing {
+			return stalledClaim{runID: runID, stop: stop, release: release, done: done}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the claim never reached its commit")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// PostgreSQL can finish a claim's COMMIT after the worker was told to stop.
+// The worker still owns that node and must run it before the drain ends.
+func TestShutdownDuringClaimCommitRunsTheClaimedNode(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	counter := newExecCounter()
+	claim := stallClaimCommit(t, ctx, pool, eng, org, func(_ context.Context, claim ClaimedNode, _ domain.Node, _ *domain.Workflow, _ map[string]any) (any, error) {
+		if claim.OrgID == org {
+			counter.bump(claim.NodeID)
+		}
+		return nil, nil
+	})
+
+	claim.stop()
+	select {
+	case <-claim.done:
+		t.Error("the worker stopped while its claim was still committing")
+	case <-time.After(250 * time.Millisecond):
+	}
+	claim.release()
+	select {
+	case <-claim.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("drain must return once the claimed node finishes")
+	}
+
+	// The row lock waits out a claim transaction the worker walked away from.
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1 FOR UPDATE`, claim.runID).Scan(&status); err != nil {
+		t.Fatalf("read node: %v", err)
+	}
+	var runningEvents int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'node.running'`, claim.runID).Scan(&runningEvents); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if calls := counter.snapshot()["only"]; status != "succeeded" || calls != 1 || runningEvents != 1 {
+		t.Fatalf("want the claimed node run once, got status=%s calls=%d node.running=%d", status, calls, runningEvents)
+	}
+}
+
+// A claim COMMIT that never answers cannot hold shutdown open, and the grace
+// period starts only at shutdown.
+func TestShutdownBoundsAStalledClaimCommit(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	eng.claimCommitGrace = 200 * time.Millisecond
+	claim := stallClaimCommit(t, ctx, pool, eng, org, func(context.Context, ClaimedNode, domain.Node, *domain.Workflow, map[string]any) (any, error) {
+		return nil, nil
+	})
+
+	time.Sleep(2 * eng.claimCommitGrace)
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1`, claim.runID).Scan(&status); err != nil || status != "queued" {
+		t.Fatalf("a slow commit was cut short before shutdown: status=%s err=%v", status, err)
+	}
+	claim.stop()
+	select {
+	case <-claim.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled claim commit held shutdown open")
 	}
 }
 

@@ -54,6 +54,7 @@ type Engine struct {
 	// Test seams for fast deadline/heartbeat integration tests; zero uses defaults.
 	nodeHeartbeatInterval time.Duration
 	nodeExecutionDeadline time.Duration
+	claimCommitGrace      time.Duration
 	onCancelListenReady   func()
 }
 
