@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Saved workflows may route differently.** Edge conditions and declared outputs
+  now read the run input as `context.input`, as steps already did. It was always
+  missing there before. With input `{"v": "a"}`, an edge on
+  `context.input.v === "a"` was never taken and now is; an edge on
+  `!context.input.v` was always taken and now is not. An output of
+  `{{context.input.v}}` was empty and is now `a`. Review edges and outputs that
+  mention `context.input` before upgrading.
+
+- Expressions and templates can read the organization catalog inline with
+  `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A
+  condition cannot mix `{{...}}` with `catalog(`: pass the path directly, as in
+  `catalog("service", context.input.s)`.
+
 - The retention sweep now deletes expired `recovery_feedback` and
   `memory_entries`, which it never did before, so the first pass after an
   upgrade may remove a large backlog. Memory goes once its per-kind deadline

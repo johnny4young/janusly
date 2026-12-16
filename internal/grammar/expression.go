@@ -24,6 +24,9 @@ type Scope struct {
 	Context       any
 	Inputs        any
 	LookupCatalog CatalogLookupFunc
+	// CatalogRefused fails every catalog() call, even one whose arguments are
+	// missing, so a refused call never reads as a missing entry.
+	CatalogRefused error
 }
 
 // ValidationResult mirrors the contract's wire shape for authoring-side

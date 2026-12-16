@@ -46,6 +46,17 @@ A call that could never resolve is rejected on save. Call arguments cannot read
 `env.*` or `secret.*`; use `{{env.NAME}}` or `{{secret.NAME}}` on its own.
 Recovery detectors (`passWhen`) cannot use either call.
 
+A condition node renders `{{...}}` before it parses its expression, so run data
+could add a call there. Saving a condition that mixes `{{...}}` with `catalog(`
+is rejected; pass the path directly, as in
+`catalog("service", context.input.s).tier === "tier-1"`. While a condition runs,
+a `catalog()` call in an expression written with `{{...}}` fails the step.
+
+Edge conditions and outputs read the run input as `context.input`. It was always
+missing there in earlier versions, so a saved workflow can now evaluate
+differently: with input `{"v": "a"}`, `context.input.v === "a"` was false and is
+now true, and `!context.input.v` was true and is now false.
+
 `templatePolicy: "strict"` fails a task when an ordinary path is unresolved.
 The default policy records a bounded `template.unresolved_path` event and
 returns an empty value. Stream values cannot be persisted or interpolated.

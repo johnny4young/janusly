@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -162,5 +163,38 @@ func TestLoopMappingRunsAuthoredCatalogCallsOnly(t *testing.T) {
 	}
 	if tier != "tier-1" || note != "#0" {
 		t.Fatalf("tier=%q note=%q, want tier-1 and #0", tier, note)
+	}
+}
+
+// Run data rendered into a condition may add a call to it. The call must not
+// read the catalog, nor pass for a missing entry and flip the branch.
+func TestTemplatedConditionNeverReadsTheCatalog(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	seedPaymentsTier(t, ctx, pool, org)
+	for _, tc := range []struct{ value, status, result string }{
+		{`" === "z" || catalog("service", "payments", "tier") === "tier-1" || "`, "failed", ""},
+		{`" === "z" || catalog("service", "missing", "tier") === null || "`, "failed", ""},
+		{`" === "z" || coalesce(catalog("service", "missing"), "x") === "x" || "`, "failed", ""},
+		{`" === "z" || catalog("service", context.input.none) === null || "`, "failed", ""},
+		{`say catalog("a", "b")`, "succeeded", "false"},
+		{"a", "succeeded", "true"},
+		{"b", "succeeded", "false"},
+	} {
+		runID, err := eng.StartRun(ctx, StartInput{
+			OrgID: org, Input: map[string]any{"v": tc.value},
+			Workflow: mustParse(t, `{"nodes":[{"id":"gate","type":"condition","config":{"expression":"\"{{context.input.v}}\" === \"a\""}}],"edges":[]}`),
+		})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		runDispatcherToTerminal(t, eng, pool, runID, tc.status)
+		var result, message string
+		if err := pool.QueryRow(ctx, `SELECT coalesce(state_json #>> '{output,result}', ''), coalesce(error_json ->> 'message', '')
+			FROM run_nodes WHERE run_id = $1`, runID).Scan(&result, &message); err != nil {
+			t.Fatalf("gate: %v", err)
+		}
+		if result != tc.result || (tc.status == "failed") != strings.Contains(message, "catalog()") {
+			t.Fatalf("%s: result %q, error %q", tc.value, result, message)
+		}
 	}
 }

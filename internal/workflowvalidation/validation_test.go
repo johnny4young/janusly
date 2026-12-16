@@ -1,6 +1,7 @@
 package workflowvalidation
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -174,5 +175,23 @@ func TestValidateRejectsBrokenTemplateCalls(t *testing.T) {
 	}
 	if stored := ValidateStored(workflow); !stored.Valid {
 		t.Fatalf("stored versions must keep running: %+v", stored.Issues)
+	}
+}
+
+func TestValidateRejectsCatalogInTemplatedCondition(t *testing.T) {
+	for expression, valid := range map[string]bool{
+		`catalog("service", "{{context.input.s}}").tier === "a"`:                      false,
+		`"{{context.input.v}}" === "a" || coalesce(catalog("service", "p"), 1) === 1`: false,
+		`"{{catalog("service", context.input.s)}}" === "a"`:                           false,
+		`catalog("service", context.input.s).tier === "a"`:                            true,
+		`"{{context.input.v}}" === "a"`:                                               true,
+		`"{{context.input.v}}" === "catalog(old)"`:                                    true,
+	} {
+		workflow := parseWorkflow(t, `{"nodes":[{"id":"gate","type":"condition","config":{}}],"edges":[]}`)
+		workflow.Nodes[0].Config["expression"] = expression
+		got := Validate(workflow)
+		if got.Valid != valid || !valid && !strings.Contains(got.Issues[0].Message, `catalog("service", context.input.s)`) {
+			t.Errorf("%s: valid = %v, want %v: %+v", expression, got.Valid, valid, got.Issues)
+		}
 	}
 }

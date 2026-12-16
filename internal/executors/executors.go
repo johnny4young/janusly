@@ -53,6 +53,8 @@ type Input struct {
 	// LookupCatalog resolves org-scoped inline catalog(...) calls in condition
 	// expressions and deferred templates (loop mapping/input, crew goals).
 	LookupCatalog grammar.CatalogLookupFunc
+	// CatalogRefused, when set, fails any catalog() a condition evaluates.
+	CatalogRefused error
 	// DeferredCalls are the authored calls the dispatcher's render left for the
 	// executor; nil means none.
 	DeferredCalls map[string]bool
@@ -171,7 +173,7 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 		return nil, fmt.Errorf("condition expression must be a string")
 	}
 	result, err := grammar.EvaluateExpression(expression, grammar.Scope{
-		Context: in.Context, Inputs: in.Config, LookupCatalog: in.LookupCatalog,
+		Context: in.Context, Inputs: in.Config, LookupCatalog: in.LookupCatalog, CatalogRefused: in.CatalogRefused,
 	})
 	if err != nil {
 		return nil, err

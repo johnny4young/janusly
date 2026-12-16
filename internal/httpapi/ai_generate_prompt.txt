@@ -43,7 +43,7 @@ edges[].condition grammar (optional, leave it out unless you really need branchi
   - boolean literals: true / false
   - numbers, single/double-quoted strings, primitive array literals (for membership), null
   - paths starting with `context.` or `inputs.` (e.g. context.fetch.output.statusCode)
-  - inline catalog helpers (also valid inside `{{...}}` templates): `catalog(type, key, path)` or `catalog(type, key).path` (org-scoped bounded 2-hop lookup; 2-arg without suffix returns the entry object) and `coalesce(a, b, ...)` (first non-null, non-empty-string value)
+  - inline catalog helpers (also valid inside `{{...}}` templates): `catalog(type, key, path)` or `catalog(type, key).path` (org-scoped bounded 2-hop lookup; 2-arg without suffix returns the entry object) and `coalesce(a, b, ...)` (first non-null, non-empty-string value). In an expression pass paths directly, e.g. `catalog("service", context.input.s)`; never mix `{{...}}` with `catalog(`
   - comparisons: ===, !==, ==, !=, >, <, >=, <= (ordered string comparisons are lexicographic, suitable for equal-width ISO timestamps)
   - string/collection operators: left contains right (string substring or array member), left startsWith right, left matches right (bounded whole-string glob: * any run, ? one character), left in right (right is an array path or literal)
   - boolean composition: &&, ||, !, parentheses

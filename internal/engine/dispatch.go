@@ -386,7 +386,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: redactedValues,
-		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, DeferredCalls: rendered.DeferredCalls, Mcp: mcpDeps, Integrations: integrationDeps,
+		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, CatalogRefused: refuseCatalog(node), DeferredCalls: rendered.DeferredCalls, Mcp: mcpDeps, Integrations: integrationDeps,
 		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,
@@ -664,6 +664,18 @@ func newCatalogLookupFunc(ctx context.Context, reader orgcatalog.Reader, orgID s
 		}
 		return res.EngineValue(), true, nil
 	}
+}
+
+var errTemplatedConditionCatalog = errors.New("catalog() cannot run in a condition that contains {{...}}; pass the path directly")
+
+// refuseCatalog stops catalog() in a condition whose authored text has a
+// template: run data rendered into it is parsed as part of the expression.
+func refuseCatalog(node domain.Node) error {
+	expression, _ := node.Config["expression"].(string)
+	if node.Type == "condition" && strings.Contains(expression, "{{") {
+		return errTemplatedConditionCatalog
+	}
+	return nil
 }
 
 // snapshotCatalog answers a repeated lookup from the first read, so one scan

@@ -240,6 +240,9 @@ func evalExpressionCall(trimmed string, scope Scope, validateOnly bool, depth in
 
 	switch call.name {
 	case "catalog":
+		if scope.CatalogRefused != nil {
+			return nil, scope.CatalogRefused
+		}
 		typeVal, err := readValueDepth(call.args[0], scope, validateOnly, depth+1)
 		if err != nil {
 			return nil, err
