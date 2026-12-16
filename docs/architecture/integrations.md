@@ -343,7 +343,9 @@ targets without hardcoding IDs.
   rules before any HTTP request is issued, require `https` unless the
   server is a loopback IP literal (`127.0.0.1`, `[::1]`), authenticate via `Authorization: Bearer`
   (`--token-file`, `--token`, `JANUSLY_TOKEN_FILE`, or `JANUSLY_TOKEN`), and
-  reject empty manifests or unknown keys.
+  reject empty manifests, unknown or duplicate keys, types over the server's
+  body limit, and YAML numbers that are not valid JSON (quote those). A failed
+  bundle still reports the types it already applied (`partial: true` with `--json`).
 
 ```yaml
 # catalog.yaml (multi-type bundle; single-type manifests use top-level `type` + `entries`)

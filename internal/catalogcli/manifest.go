@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/orgcatalog"
 )
 
@@ -37,6 +38,7 @@ type TypePlan struct {
 	Entries        []orgcatalog.SyncEntryInput
 	PlannedLinks   int
 	RedactedFields int
+	syncBody       []byte
 }
 
 type rawManifest struct {
@@ -87,13 +89,17 @@ func BuildPlan(raw []byte, opts PlanOptions) ([]TypePlan, error) {
 }
 
 func decodeManifest(raw []byte) (rawManifest, error) {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
+	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return rawManifest{}, errors.New("manifest is empty")
 	}
 	if json.Valid(trimmed) {
 		if trimmed[0] != '{' {
 			return rawManifest{}, errors.New("manifest must be a YAML or JSON object")
+		}
+		if err := rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(trimmed))); err != nil {
+			return rawManifest{}, fmt.Errorf("parse JSON manifest: %w", err)
 		}
 		var doc rawManifest
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -109,7 +115,7 @@ func decodeManifest(raw []byte) (rawManifest, error) {
 		return doc, nil
 	}
 	var doc rawManifest
-	dec := yaml.NewDecoder(bytes.NewReader(trimmed))
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -122,6 +128,34 @@ func decodeManifest(raw []byte) (rawManifest, error) {
 		return rawManifest{}, errors.New("YAML manifest must contain a single document")
 	}
 	return doc, nil
+}
+
+// rejectDuplicateKeys refuses what encoding/json resolves by keeping the last
+// value: a dropped entries list would be pruned. The YAML decoder already does.
+func rejectDuplicateKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	open, nested := tok.(json.Delim)
+	if err != nil || !nested {
+		return err
+	}
+	seen := map[json.Token]bool{}
+	for dec.More() {
+		if open == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = true
+		}
+		if err := rejectDuplicateKeys(dec); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
 }
 
 func buildMultiTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, error) {
@@ -232,6 +266,18 @@ func validateTypePlan(
 	if err != nil {
 		return TypePlan{}, err
 	}
+	body, err := json.Marshal(syncEntriesPayload{
+		Source:         normalizedSource,
+		PruneMissing:   pruneMissing,
+		ReassignSource: reassignSource,
+		Entries:        entries,
+	})
+	if err != nil {
+		return TypePlan{}, fmt.Errorf("encode entries: %w", err)
+	}
+	if int64(len(body)) > httpkit.DefaultBodyLimit {
+		return TypePlan{}, fmt.Errorf("entries take %d bytes as JSON; the server accepts at most %d per type", len(body), httpkit.DefaultBodyLimit)
+	}
 	return TypePlan{
 		Slug:           slug,
 		UpsertType:     upsertType,
@@ -243,6 +289,7 @@ func validateTypePlan(
 		Entries:        entries,
 		PlannedLinks:   plannedLinks,
 		RedactedFields: redactedFields,
+		syncBody:       body,
 	}, nil
 }
 
@@ -278,29 +325,67 @@ func convertEntries(rawEntries []rawEntry) ([]orgcatalog.SyncEntryInput, int) {
 // format the manifest uses.
 type rawAttributes map[string]any
 
-// UnmarshalYAML round-trips values through JSON so numbers stay exact and
-// values JSON cannot hold are rejected.
-func (a *rawAttributes) UnmarshalYAML(node *yaml.Node) error {
-	keepDatesAsWritten(node)
-	var decoded map[string]any
-	if err := node.Decode(&decoded); err != nil {
+func (a *rawAttributes) UnmarshalYAML(unmarshal func(any) error) error {
+	var fields map[string]attributeValue
+	if err := unmarshal(&fields); err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(decoded)
-	if err != nil {
-		return fmt.Errorf("line %d: attributes must be valid JSON", node.Line)
-	}
-	dec := json.NewDecoder(bytes.NewReader(encoded))
-	dec.UseNumber()
-	return dec.Decode((*map[string]any)(a))
+	*a = plainMap(fields)
+	return nil
 }
 
-// keepDatesAsWritten stops YAML from expanding 2026-01-31 to a full timestamp.
-func keepDatesAsWritten(node *yaml.Node) {
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!timestamp" {
-		node.Tag = "!!str"
+// attributeValue decodes one YAML value without changing how it was written:
+// dates stay text and numbers keep every digit. The callback form of
+// UnmarshalYAML keeps the decoder's alias-cycle and expansion limits.
+type attributeValue struct{ value any }
+
+type capturedNode struct{ *yaml.Node }
+
+func (c *capturedNode) UnmarshalYAML(node *yaml.Node) error {
+	c.Node = node
+	return nil
+}
+
+func (v *attributeValue) UnmarshalYAML(unmarshal func(any) error) error {
+	var node capturedNode
+	if err := unmarshal(&node); err != nil {
+		return err
 	}
-	for _, child := range node.Content {
-		keepDatesAsWritten(child)
+	switch {
+	case node.Kind == yaml.MappingNode:
+		var fields map[string]attributeValue
+		if err := unmarshal(&fields); err != nil {
+			return err
+		}
+		v.value = plainMap(fields)
+	case node.Kind == yaml.SequenceNode:
+		var items []attributeValue
+		if err := unmarshal(&items); err != nil {
+			return err
+		}
+		list := make([]any, len(items))
+		for i, item := range items {
+			list[i] = item.value
+		}
+		v.value = list
+	case node.ShortTag() == "!!timestamp":
+		v.value = node.Value
+	case node.ShortTag() == "!!int", node.ShortTag() == "!!float":
+		// YAML reads 0123 as octal and JSON has no .inf.
+		if !json.Valid([]byte(node.Value)) {
+			return fmt.Errorf("line %d: number is not valid JSON; quote this value", node.Line)
+		}
+		v.value = json.Number(node.Value)
+	default:
+		return unmarshal(&v.value)
 	}
+	return nil
+}
+
+func plainMap(fields map[string]attributeValue) map[string]any {
+	out := make(map[string]any, len(fields))
+	for key, field := range fields {
+		out[key] = field.value
+	}
+	return out
 }

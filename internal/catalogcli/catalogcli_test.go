@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,9 @@ entries:
       launched: 2026-01-31
       reviews: [2026-02-01T10:00:00Z]
       account: 9007199254740993
+      version: 1.10
+      serial: &serial 12345678901234567890123
+      copy: {of: *serial}
 `), PlanOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -55,12 +59,55 @@ entries:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"account":9007199254740993,"launched":"2026-01-31","reviews":["2026-02-01T10:00:00Z"]}`; string(got) != want {
+	if want := `{"account":9007199254740993,"copy":{"of":12345678901234567890123},"launched":"2026-01-31",` +
+		`"reviews":["2026-02-01T10:00:00Z"],"serial":12345678901234567890123,"version":1.10}`; string(got) != want {
 		t.Fatalf("attributes = %s, want %s", got, want)
 	}
-	_, err = BuildPlan([]byte("type: service\nentries:\n  - externalKey: a\n    name: A\n    attributes: {ratio: .inf}\n"), PlanOptions{})
-	if err == nil || !strings.Contains(err.Error(), "attributes must be valid JSON") {
-		t.Fatalf("non-JSON value: %v", err)
+	for attributes, want := range map[string]string{
+		"{ratio: .inf}":           "quote this value",
+		"{account: 012345670123}": "quote this value",
+		"&loop {self: *loop}":     "contains itself",
+	} {
+		_, err = BuildPlan([]byte("type: service\nentries:\n  - externalKey: a\n    name: A\n    attributes: "+attributes+"\n"), PlanOptions{})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", attributes, err)
+		}
+	}
+}
+
+func TestUniformlyIndentedYAMLIsAccepted(t *testing.T) {
+	if _, err := BuildPlan([]byte("\n  type: service\n  entries:\n    - externalKey: a\n      name: A\n"), PlanOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPositionalArgumentsAreNotEchoed(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Main(t.Context(), []string{"sync", "-f", "-", "--prune", "false", "--token", "tok_secret"}, nil, &stdout, &stderr, envMap(nil))
+	if code != 2 || strings.Contains(stdout.String()+stderr.String(), "tok_secret") {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestFailedBundleReportsAppliedTypes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/service/") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"typeSlug":"team","upserted":1,"pruned":3}}`))
+	}))
+	defer server.Close()
+	const manifest = `{"types":[{"slug":"team","entries":[{"externalKey":"a","name":"A"}]},{"slug":"service","entries":[{"externalKey":"b","name":"B"}]}]}`
+	var stdout, stderr bytes.Buffer
+	code := Main(t.Context(), []string{"sync", "-f", "-", "--prune", "--json", "--url", server.URL, "--token", "t"},
+		strings.NewReader(manifest), &stdout, &stderr, envMap(nil))
+	var out SyncOutput
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("no summary of applied types: %v", err)
+	}
+	if code != 1 || !out.Partial || len(out.Types) != 1 || *out.Types[0].Pruned != 3 || !strings.Contains(stderr.String(), `sync "service" failed`) {
+		t.Fatalf("code=%d out=%+v stderr=%q", code, out, stderr.String())
 	}
 }
 
@@ -164,7 +211,7 @@ entries:
 	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, stdout.String())
 	}
-	if parsed.DryRun || len(parsed.Types) != 1 || parsed.Types[0].Slug != "service" || parsed.Types[0].TypeUpserted || parsed.Types[0].Upserted != 2 || parsed.Types[0].Pruned != 1 {
+	if parsed.DryRun || len(parsed.Types) != 1 || parsed.Types[0].Slug != "service" || parsed.Types[0].TypeUpserted || parsed.Types[0].Upserted != 2 || *parsed.Types[0].Pruned != 1 {
 		t.Fatalf("unexpected json summary: %+v", parsed)
 	}
 }
@@ -296,16 +343,26 @@ entries:
 	// Human-readable dry-run output.
 	stdout.Reset()
 	code = Main(context.Background(),
-		[]string{"sync", "-f", "-", "--dry-run", "--url", server.URL},
+		[]string{"sync", "-f", "-", "--dry-run", "--prune", "--reassign-source", "--url", server.URL},
 		strings.NewReader(manifest), &stdout, &stderr,
 		envMap(nil),
 	)
 	if code != 0 || called {
 		t.Fatalf("human dry-run failed: code=%d called=%v stderr=%q", code, called, stderr.String())
 	}
-	if got := strings.TrimSpace(stdout.String()); got != "[dry-run] service: upserted=1 pruned=0 links=1 redacted=1" {
+	if got := strings.TrimSpace(stdout.String()); got != "[dry-run] service: upserted=1 pruned=unknown links=1 redacted=1 reassigned=unknown" {
 		t.Fatalf("human dry-run stdout = %q", got)
 	}
+}
+
+func oversizedEntries() string {
+	link := fmt.Sprintf(`{"relation":"uses","targetType":"team","targetKey":"%s"}`, strings.Repeat("k", 120))
+	links := strings.TrimSuffix(strings.Repeat(link+",", 50), ",")
+	entries := make([]string, 300)
+	for i := range entries {
+		entries[i] = fmt.Sprintf(`{"externalKey":"k%d","name":"N","links":[%s]}`, i, links)
+	}
+	return strings.Join(entries, ",")
 }
 
 func TestStrictFailureOnEmptyAndInvalidManifests(t *testing.T) {
@@ -327,6 +384,19 @@ func TestStrictFailureOnEmptyAndInvalidManifests(t *testing.T) {
 			manifest: "",
 			wantErr:  "manifest is empty",
 		},
+		{
+			name:     "duplicate JSON key",
+			manifest: `{"type":"service","entries":[{"externalKey":"a","name":"A"}],"entries":[{"externalKey":"b","name":"B"}]}`,
+			wantErr:  `duplicate key "entries"`,
+		},
+		{
+			name:     "over the server body limit",
+			manifest: `{"type":"service","entries":[` + oversizedEntries() + `]}`,
+			wantErr:  "the server accepts at most",
+		},
+		{name: "blank type flag", args: []string{"--type", ""}, wantErr: "--type must not be empty"},
+		{name: "blank source flag", args: []string{"--source", " "}, wantErr: "--source must not be empty"},
+		{name: "blank org flag", args: []string{"--org", ""}, wantErr: "--org must not be empty"},
 		{
 			name:     "whitespace and comments only",
 			manifest: "# just a comment\n   \n",

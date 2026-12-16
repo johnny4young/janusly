@@ -133,9 +133,7 @@ func runHook() (code int) {
 
 // runCatalog serves `janusly catalog` without server configuration or database boot.
 func runCatalog() int {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	return catalogcli.Main(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	return catalogcli.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 }
 
 func run() error {

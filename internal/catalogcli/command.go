@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -79,7 +82,7 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "janusly catalog sync: unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		_, _ = fmt.Fprintf(stderr, "janusly catalog sync: unexpected positional arguments: %d (boolean flags take --flag=false)\n", fs.NArg())
 		printSyncUsage(stderr)
 		return 2
 	}
@@ -90,6 +93,14 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if strings.TrimSpace(filePath) == "" {
 		_, _ = fmt.Fprintln(stderr, "janusly catalog sync: -f/--file is required")
 		return 2
+	}
+	// A blank value usually means an unset CI variable; ignoring it would sync,
+	// and prune, under a default source or organization.
+	for _, name := range []string{"type", "source", "org", "user"} {
+		if visited[name] && strings.TrimSpace(fs.Lookup(name).Value.String()) == "" {
+			_, _ = fmt.Fprintf(stderr, "janusly catalog sync: --%s must not be empty\n", name)
+			return 2
+		}
 	}
 	if timeout <= 0 {
 		_, _ = fmt.Fprintln(stderr, "janusly catalog sync: --timeout must be positive")
@@ -154,6 +165,9 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return 1
 	}
 
+	// Signals are captured only here, so Ctrl-C still stops a blocked manifest read.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	out, err := ExecutePlan(ctx, ClientConfig{
 		BaseURL: baseURL,
 		Token:   resolvedToken,
@@ -163,6 +177,9 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}, plans)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "janusly catalog sync: %s\n", scrubSecret(err.Error(), resolvedToken))
+		if out.Partial {
+			_ = writeOutput(stdout, out, jsonOut)
+		}
 		return 1
 	}
 	if err := writeOutput(stdout, out, jsonOut); err != nil {
@@ -240,12 +257,18 @@ func readTokenFile(path string) (string, error) {
 func dryRunOutput(plans []TypePlan) SyncOutput {
 	results := make([]TypeResult, 0, len(plans))
 	for _, plan := range plans {
+		var pruned *int
+		if !plan.PruneMissing {
+			pruned = new(int)
+		}
 		results = append(results, TypeResult{
 			Slug:           plan.Slug,
 			Source:         plan.Source,
 			TypeUpserted:   plan.UpsertType,
 			Upserted:       len(plan.Entries),
-			Pruned:         0,
+			PruneMissing:   plan.PruneMissing,
+			Pruned:         pruned,
+			ReassignSource: plan.ReassignSource,
 			Links:          plan.PlannedLinks,
 			RedactedFields: plan.RedactedFields,
 			DryRun:         true,
@@ -265,8 +288,15 @@ func writeOutput(w io.Writer, out SyncOutput, jsonOut bool) error {
 		if item.DryRun {
 			prefix = "[dry-run] "
 		}
-		line := fmt.Sprintf("%s%s: upserted=%d pruned=%d links=%d redacted=%d",
-			prefix, item.Slug, item.Upserted, item.Pruned, item.Links, item.RedactedFields)
+		pruned := "unknown"
+		if item.Pruned != nil {
+			pruned = strconv.Itoa(*item.Pruned)
+		}
+		line := fmt.Sprintf("%s%s: upserted=%d pruned=%s links=%d redacted=%d",
+			prefix, item.Slug, item.Upserted, pruned, item.Links, item.RedactedFields)
+		if item.DryRun && item.ReassignSource {
+			line += " reassigned=unknown"
+		}
 		if item.Reassigned > 0 {
 			line += fmt.Sprintf(" reassigned=%d", item.Reassigned)
 		}

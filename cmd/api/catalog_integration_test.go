@@ -146,6 +146,34 @@ types:
 		t.Fatalf("stdin dry-run: code=%d out=%q err=%q", code, out, errOut)
 	}
 
+	// Ctrl-C stops a blocked manifest read. A write larger than any pipe buffer
+	// returns only once the command is reading.
+	blocked := exec.CommandContext(ctx, binary, "catalog", "sync", "-f", "-", "--dry-run")
+	stdin, err := blocked.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := blocked.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Write(bytes.Repeat([]byte("#"), 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocked.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- blocked.Wait() }()
+	select {
+	case err := <-exited:
+		if err == nil {
+			t.Fatal("interrupted read exited zero")
+		}
+	case <-time.After(10 * time.Second):
+		_ = blocked.Process.Kill()
+		t.Fatal("interrupt did not stop a blocked manifest read")
+	}
+
 	// Empty manifest fails non-zero.
 	emptyFile := filepath.Join(t.TempDir(), "empty.yaml")
 	if err := os.WriteFile(emptyFile, nil, 0o600); err != nil {

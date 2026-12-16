@@ -32,22 +32,27 @@ type ClientConfig struct {
 
 // TypeResult is the outcome of syncing one catalog type.
 type TypeResult struct {
-	Slug               string `json:"slug"`
-	Source             string `json:"source"`
-	TypeUpserted       bool   `json:"typeUpserted"`
-	Upserted           int    `json:"upserted"`
-	Pruned             int    `json:"pruned"`
-	PrunedInboundLinks int    `json:"prunedInboundLinks,omitempty"`
-	Reassigned         int    `json:"reassigned,omitempty"`
-	Links              int    `json:"links"`
-	RedactedFields     int    `json:"redactedFields"`
-	DryRun             bool   `json:"dryRun"`
+	Slug         string `json:"slug"`
+	Source       string `json:"source"`
+	TypeUpserted bool   `json:"typeUpserted"`
+	Upserted     int    `json:"upserted"`
+	PruneMissing bool   `json:"pruneMissing"`
+	// Pruned is nil when a dry run would prune: only the server knows the count.
+	Pruned             *int `json:"pruned"`
+	PrunedInboundLinks int  `json:"prunedInboundLinks,omitempty"`
+	ReassignSource     bool `json:"reassignSource"`
+	Reassigned         int  `json:"reassigned,omitempty"`
+	Links              int  `json:"links"`
+	RedactedFields     int  `json:"redactedFields"`
+	DryRun             bool `json:"dryRun"`
 }
 
 // SyncOutput is the structured summary returned in --json mode.
 type SyncOutput struct {
-	DryRun bool         `json:"dryRun"`
-	Types  []TypeResult `json:"types"`
+	DryRun bool `json:"dryRun"`
+	// Partial marks a run that failed after the listed types were applied.
+	Partial bool         `json:"partial,omitempty"`
+	Types   []TypeResult `json:"types"`
 }
 
 func resolveBaseURL(raw string) (string, error) {
@@ -59,6 +64,7 @@ func resolveBaseURL(raw string) (string, error) {
 }
 
 // ExecutePlan runs each validated type plan in declared order against Janusly.
+// On error the output still lists the types already applied.
 func ExecutePlan(ctx context.Context, cfg ClientConfig, plans []TypePlan) (SyncOutput, error) {
 	baseURL, err := resolveBaseURL(cfg.BaseURL)
 	if err != nil {
@@ -73,20 +79,22 @@ func ExecutePlan(ctx context.Context, cfg ClientConfig, plans []TypePlan) (SyncO
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	results := make([]TypeResult, 0, len(plans))
+	out := SyncOutput{Types: make([]TypeResult, 0, len(plans))}
 	for _, plan := range plans {
 		if plan.UpsertType {
 			if err := upsertType(ctx, &httpClient, baseURL, cfg, plan); err != nil {
-				return SyncOutput{}, err
+				out.Partial = len(out.Types) > 0
+				return out, err
 			}
 		}
 		res, err := syncEntries(ctx, &httpClient, baseURL, cfg, plan)
 		if err != nil {
-			return SyncOutput{}, err
+			out.Partial = len(out.Types) > 0
+			return out, err
 		}
-		results = append(results, res)
+		out.Types = append(out.Types, res)
 	}
-	return SyncOutput{DryRun: false, Types: results}, nil
+	return out, nil
 }
 
 type upsertTypePayload struct {
@@ -122,16 +130,7 @@ func upsertType(ctx context.Context, client *http.Client, baseURL string, cfg Cl
 
 func syncEntries(ctx context.Context, client *http.Client, baseURL string, cfg ClientConfig, plan TypePlan) (TypeResult, error) {
 	endpoint := baseURL + "/v1/catalog/types/" + url.PathEscape(plan.Slug) + "/entries/sync"
-	body, err := json.Marshal(syncEntriesPayload{
-		Source:         plan.Source,
-		PruneMissing:   plan.PruneMissing,
-		ReassignSource: plan.ReassignSource,
-		Entries:        plan.Entries,
-	})
-	if err != nil {
-		return TypeResult{}, fmt.Errorf("encode entries for %q: %w", plan.Slug, err)
-	}
-	status, reply, err := doJSONPut(ctx, client, endpoint, cfg, body)
+	status, reply, err := doJSONPut(ctx, client, endpoint, cfg, plan.syncBody)
 	if err != nil {
 		return TypeResult{}, fmt.Errorf("sync %q: %w", plan.Slug, err)
 	}
@@ -147,8 +146,10 @@ func syncEntries(ctx context.Context, client *http.Client, baseURL string, cfg C
 		Source:             plan.Source,
 		TypeUpserted:       plan.UpsertType,
 		Upserted:           parsed.Upserted,
-		Pruned:             parsed.Pruned,
+		PruneMissing:       plan.PruneMissing,
+		Pruned:             &parsed.Pruned,
 		PrunedInboundLinks: parsed.PrunedInboundLinks,
+		ReassignSource:     plan.ReassignSource,
 		Reassigned:         parsed.Reassigned,
 		Links:              parsed.Links,
 		RedactedFields:     parsed.RedactedFields,
