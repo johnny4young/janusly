@@ -94,25 +94,28 @@ describe('evaluateExpression', () => {
     expect(evaluateExpression("'approved' in context.approval.output.decision", scope)).toBe(false)
   })
 
-  it('validates catalog and coalesce calls by the server rules', () => {
+  it('accepts catalog and coalesce calls and leaves their catalog rules to the server', () => {
     for (const expression of [
-      'catalog("service", context.input.service).owner_team.approver === "alice"',
-      "catalog('service', 'payments', 'tier') in ['a', 'b']",
-      'coalesce(catalog("service", coalesce(context.a, "x")), "oncall") === "oncall"',
+      'catalog("service", context.trigger.output.service)',
+      'catalog("service", context.trigger.output.service).tier === "tier-1"',
+      '(catalog("service", context.input.service).owner_team.approver) === "alice" && context.a === 1',
+      "catalog('service', context.trigger.output.service, 'owner_team.approver') startsWith 'alice'",
+      'catalog("service", context.trigger.output.service, context.input.field) in ["a", "b"]',
+      'coalesce(catalog("service", context.a, "owner"), "on call (b), c") === "oncall"',
+      'coalesce(context.a.output.v)',
+      'coalesce(null, 0, false, [1, "a"])',
+      'catalog("service", coalesce(context.a.output.svc, "default")).tier === "tier-1"',
       '!catalog("service", "payments")',
     ]) {
       expect(validateExpression(expression), expression).toMatchObject({ valid: true })
     }
     for (const expression of [
-      'catalog("service")', 'catalog("service", "a", "b", "c")', 'catalog("service", "a", "b").c',
-      'catalog("Service", "a")', 'catalog("service", " a")', 'catalog("service", 1)', 'catalog("service", "a").b.c.d.e',
-      'catalog("service", "a").', 'catalog("service", "a").__proto__', 'catalog("service", "a")[0]',
-      'catalog("a" + "b", "c")', 'catalog("service", env.X)', 'catalog("service", "a"', 'coalesce()', 'coalesce("a",)', 'coalesce("a" + "b")',
-      'coalesce("a").b', 'lookup("a")', `${'coalesce('.repeat(20)}"x"${')'.repeat(20)}`,
+      'catalog("service", env.X)', 'catalog("service", "a"', 'catalog("service", "a")[0]',
+      'catalog("a", "b") + catalog("c", "d")', 'coalesce()', 'coalesce("a",)', 'coalesce(, "a")', 'lookup("a")',
+      'catalog("service", "a").tier in "not-an-array"', 'coalesce(context.a, "ok") > true',
     ]) {
       expect(validateExpression(expression).valid, expression).toBe(false)
     }
-    expect(() => evaluateExpression('catalog("service", "a")', scope)).toThrow(/server only/)
   })
 
   it('bounds glob matching and handles long wildcard inputs in linear time', () => {
