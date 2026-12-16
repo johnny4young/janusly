@@ -207,12 +207,20 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 	if err != nil {
 		return nil, err
 	}
+	// Nothing is committed yet: shutdown gives these nodes back to the queue.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// PostgreSQL may apply a COMMIT whose wait was cancelled, leaving the node
 	// running with no owner, so shutdown waits for the answer and the caller
 	// executes what was claimed.
 	commitCtx, cancelCommit := e.claimCommitContext(ctx)
 	defer cancelCommit()
 	if err := tx.Commit(commitCtx); err != nil {
+		for _, row := range rows {
+			slog.Error("claim commit not confirmed; the node may be running with no owner",
+				"runId", row.RunID, "nodeId", row.NodeID, "error", err)
+		}
 		return nil, err
 	}
 	metricClaims.Add(float64(len(rows)))

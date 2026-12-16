@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/domain"
@@ -424,6 +426,10 @@ func TestShutdownDuringClaimCommitRunsTheClaimedNode(t *testing.T) {
 func TestShutdownBoundsAStalledClaimCommit(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	eng.claimCommitGrace = 200 * time.Millisecond
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	claim := stallClaimCommit(t, ctx, pool, eng, org, func(context.Context, ClaimedNode, domain.Node, *domain.Workflow, map[string]any) (any, error) {
 		return nil, nil
 	})
@@ -438,6 +444,57 @@ func TestShutdownBoundsAStalledClaimCommit(t *testing.T) {
 	case <-claim.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a stalled claim commit held shutdown open")
+	}
+	if got := logs.String(); !strings.Contains(got, "runId="+claim.runID) || !strings.Contains(got, "nodeId=only") {
+		t.Fatalf("an unconfirmed claim must name its node in the log, got %q", got)
+	}
+}
+
+// cancelAfterQuery cancels a context as soon as one named query has finished.
+type cancelAfterQuery struct {
+	name   string
+	cancel context.CancelFunc
+}
+
+type cancelAfterQueryKey struct{}
+
+func (c cancelAfterQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, cancelAfterQueryKey{}, strings.HasPrefix(data.SQL, "-- name: "+c.name+" "))
+}
+
+func (c cancelAfterQuery) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if matched, _ := ctx.Value(cancelAfterQueryKey{}).(bool); matched {
+		c.cancel()
+	}
+}
+
+// Shutdown that lands before a claim's COMMIT starts gives the node back
+// instead of starting new work in the drain.
+func TestShutdownBeforeClaimCommitLeavesTheNodeQueued(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	dropOrgRuns(t, pool, org)
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, `{"nodes":[{"id":"only","type":"noop","config":{}}],"edges":[]}`)})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	workerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	config := pool.Config()
+	config.ConnConfig.Tracer = cancelAfterQuery{name: "MarkLockedNodesRunning", cancel: stop}
+	workerPool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("worker pool: %v", err)
+	}
+	defer workerPool.Close()
+
+	claims, err := New(workerPool).claimBatch(workerCtx, 1)
+	if len(claims) != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a claim not yet committed must be given up: claims=%+v err=%v", claims, err)
+	}
+	// The row lock waits out the abandoned claim transaction.
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1 FOR UPDATE`, runID).Scan(&status); err != nil || status != "queued" {
+		t.Fatalf("the node must stay queued: status=%s err=%v", status, err)
 	}
 }
 
