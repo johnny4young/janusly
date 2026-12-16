@@ -66,7 +66,7 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	fs.StringVar(&orgID, "org", "", "organization scope header x-org-id (default: JANUSLY_ORG_ID)")
 	fs.StringVar(&userID, "user", "", "user scope header x-user-id (default: JANUSLY_USER_ID)")
 	fs.StringVar(&source, "source", "", "default provenance label (overrides manifest-level source)")
-	fs.BoolVar(&prune, "prune", false, "prune entries owned by this source that are omitted from the manifest")
+	fs.BoolVar(&prune, "prune", false, "prune entries owned by this source that are omitted from the manifest, unless the type sets pruneMissing")
 	fs.BoolVar(&reassignSource, "reassign-source", false, "take over entries currently owned by another source")
 	fs.BoolVar(&dryRun, "dry-run", false, "validate manifest and print planned sync without sending HTTP writes")
 	fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON summary to stdout")
@@ -122,7 +122,7 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		SourceOverride: source,
 	}
 	if visited["prune"] {
-		planOpts.PruneOverride = &prune
+		planOpts.PruneDefault = &prune
 	}
 	if visited["reassign-source"] {
 		planOpts.ReassignOverride = &reassignSource
@@ -142,6 +142,9 @@ func runSync(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if !visited["user"] {
 		userID = getenv("JANUSLY_USER_ID")
+	}
+	if strings.TrimSpace(orgID) == "" {
+		_, _ = fmt.Fprintln(stderr, "janusly catalog sync: warning: no organization set (--org or JANUSLY_ORG_ID); a service token would target \"default\"")
 	}
 
 	if dryRun {
@@ -331,7 +334,7 @@ Flags:
       --org <org-id>         Organization scope header x-org-id (default: $JANUSLY_ORG_ID)
       --user <user-id>       User scope header x-user-id (default: $JANUSLY_USER_ID)
       --source <label>       Default provenance label (overrides manifest-level source)
-      --prune                Prune omitted entries owned by this source
+      --prune                Prune omitted entries owned by this source; a type's own pruneMissing wins
       --reassign-source      Take over entries currently owned by another source
       --dry-run              Validate manifest locally and print planned sync without HTTP writes
       --json                 Emit machine-readable JSON summary to stdout

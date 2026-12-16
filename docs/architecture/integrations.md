@@ -346,6 +346,12 @@ targets without hardcoding IDs.
   reject empty manifests, unknown or duplicate keys, types over the server's
   body limit, and YAML numbers that are not valid JSON (quote those). A failed
   bundle still reports the types it already applied (`partial: true` with `--json`).
+  Types in a bundle sync after the bundle types they link to, otherwise in
+  declared order; `--dry-run` shows the result. Types that link to each other are
+  refused: sync them in two runs, the first without those links. `--prune` is only
+  a default: a type that sets `pruneMissing`, `false` included, keeps its value.
+  With no organization set, the command warns on stderr that a service token would
+  target `default`.
 
 ```yaml
 # catalog.yaml (multi-type bundle; single-type manifests use top-level `type` + `entries`)

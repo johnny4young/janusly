@@ -63,7 +63,7 @@ func resolveBaseURL(raw string) (string, error) {
 	return hookbridge.BaseURL(base)
 }
 
-// ExecutePlan runs each validated type plan in declared order against Janusly.
+// ExecutePlan runs each validated type plan in order against Janusly.
 // On error the output still lists the types already applied.
 func ExecutePlan(ctx context.Context, cfg ClientConfig, plans []TypePlan) (SyncOutput, error) {
 	baseURL, err := resolveBaseURL(cfg.BaseURL)

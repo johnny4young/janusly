@@ -184,7 +184,7 @@ entries:
 		t.Fatalf("headers: auth=%q org=%q user=%q", lastAuth, lastOrg, lastUser)
 	}
 	if !strings.Contains(string(lastSyncBody), `"source":"git-ci"`) ||
-		!strings.Contains(string(lastSyncBody), `"pruneMissing":true`) ||
+		!strings.Contains(string(lastSyncBody), `"pruneMissing":false`) ||
 		!strings.Contains(string(lastSyncBody), `9007199254740993`) {
 		t.Fatalf("unexpected sync payload: %s", lastSyncBody)
 	}
@@ -216,7 +216,7 @@ entries:
 	}
 }
 
-func TestSyncMultiTypeBundlePreservesOrderAndOverrides(t *testing.T) {
+func TestSyncMultiTypeBundleFollowsLinksAndTypeSettings(t *testing.T) {
 	var calls []string
 	var syncBodies []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -240,14 +240,7 @@ func TestSyncMultiTypeBundlePreservesOrderAndOverrides(t *testing.T) {
 
 	bundle := `
 source: git-ci
-pruneMissing: true
 types:
-  - slug: team
-    name: Teams
-    description: Ownership teams
-    entries:
-      - externalKey: checkout
-        name: Checkout
   - slug: service
     name: Services
     source: terraform
@@ -259,10 +252,16 @@ types:
           - relation: owned_by
             targetType: team
             targetKey: checkout
+  - slug: team
+    name: Teams
+    description: Ownership teams
+    entries:
+      - externalKey: checkout
+        name: Checkout
 `
 	var stdout, stderr bytes.Buffer
 	code := Main(context.Background(),
-		[]string{"sync", "-f", "-", "--json"},
+		[]string{"sync", "-f", "-", "--prune", "--json"},
 		strings.NewReader(bundle), &stdout, &stderr,
 		envMap(map[string]string{"JANUSLY_URL": server.URL, "JANUSLY_TOKEN": "tok-bundle"}),
 	)
@@ -291,6 +290,53 @@ types:
 	}
 	if len(out.Types) != 2 || !out.Types[0].TypeUpserted || !out.Types[1].TypeUpserted || out.Types[0].Slug != "team" || out.Types[1].Slug != "service" {
 		t.Fatalf("unexpected output: %+v", out)
+	}
+}
+
+func TestBundleOrderKeepsDeclaredOrderAndNamesCycles(t *testing.T) {
+	bundle := func(links ...string) []byte {
+		types := make([]string, len(links))
+		for i, link := range links {
+			slug, target, _ := strings.Cut(link, ">")
+			types[i] = fmt.Sprintf(`{"slug":%q,"entries":[{"externalKey":"k","name":"N","links":[{"relation":"uses","targetType":%q,"targetKey":"k"}]}]}`, slug, target)
+		}
+		return []byte(`{"types":[` + strings.Join(types, ",") + `]}`)
+	}
+	// Self links and links outside the bundle do not move a type.
+	plans, err := BuildPlan(bundle("a>d", "b>b", "c>elsewhere", "d>elsewhere"), PlanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(plans))
+	for i, plan := range plans {
+		got[i] = plan.Slug
+	}
+	if strings.Join(got, "") != "dabc" {
+		t.Fatalf("order = %v, want d a b c", got)
+	}
+	_, err = BuildPlan(bundle("x>a", "a>b", "b>a"), PlanOptions{})
+	if err == nil || !strings.Contains(err.Error(), "a -> b -> a; sync them in two runs") || strings.Contains(err.Error(), "x") {
+		t.Fatalf("cycle error = %v", err)
+	}
+}
+
+func TestMissingOrganizationWarnsOnlyOnStderr(t *testing.T) {
+	const manifest = `{"type":"service","entries":[{"externalKey":"api","name":"API"}]}`
+	run := func(env map[string]string) (string, string) {
+		var stdout, stderr bytes.Buffer
+		if code := Main(t.Context(), []string{"sync", "-f", "-", "--dry-run", "--json", "--token", "tok_secret"},
+			strings.NewReader(manifest), &stdout, &stderr, envMap(env)); code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+	withOrg, quiet := run(map[string]string{"JANUSLY_ORG_ID": "org-acme"})
+	without, warning := run(nil)
+	if quiet != "" || without != withOrg {
+		t.Fatalf("stderr with org = %q; stdout %q vs %q", quiet, withOrg, without)
+	}
+	if strings.Count(warning, "\n") != 1 || !strings.Contains(warning, `"default"`) || strings.Contains(warning, "tok_secret") {
+		t.Fatalf("warning = %q", warning)
 	}
 }
 

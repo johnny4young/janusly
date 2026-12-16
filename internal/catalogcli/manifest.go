@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -18,11 +19,12 @@ import (
 
 const maxManifestBytes = 10 << 20
 
-// PlanOptions are CLI flag overrides applied on top of a manifest.
+// PlanOptions are CLI flags applied on top of a manifest. PruneDefault yields
+// to a type that states pruneMissing itself.
 type PlanOptions struct {
 	TypeOverride     string
 	SourceOverride   string
-	PruneOverride    *bool
+	PruneDefault     *bool
 	ReassignOverride *bool
 }
 
@@ -188,7 +190,7 @@ func buildMultiTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, err
 		if strings.TrimSpace(item.Source) != "" {
 			source = item.Source
 		}
-		prune := resolveBool(manifest.PruneMissing, item.PruneMissing, opts.PruneOverride)
+		prune := resolveBool(manifest.PruneMissing, opts.PruneDefault, item.PruneMissing)
 		reassign := resolveBool(manifest.ReassignSource, item.ReassignSource, opts.ReassignOverride)
 
 		plan, err := validateTypePlan(slug, item.Name, item.Description, source, prune, reassign, item.Entries)
@@ -197,7 +199,50 @@ func buildMultiTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, err
 		}
 		plans = append(plans, plan)
 	}
-	return plans, nil
+	return orderByLinks(plans)
+}
+
+// orderByLinks moves a type ahead of the bundle types that link to it, because
+// the server refuses links to entries it does not have yet. Declared order is
+// kept otherwise.
+func orderByLinks(plans []TypePlan) ([]TypePlan, error) {
+	bySlug := make(map[string]TypePlan, len(plans))
+	for _, plan := range plans {
+		bySlug[plan.Slug] = plan
+	}
+	ordered := make([]TypePlan, 0, len(plans))
+	done := make(map[string]bool, len(plans))
+	var visit func(plan TypePlan, path []string) error
+	visit = func(plan TypePlan, path []string) error {
+		if done[plan.Slug] {
+			return nil
+		}
+		if at := slices.Index(path, plan.Slug); at >= 0 {
+			return fmt.Errorf("catalog types link to each other: %s; sync them in two runs, the first without those links",
+				strings.Join(append(path[at:], plan.Slug), " -> "))
+		}
+		path = append(path, plan.Slug)
+		for _, entry := range plan.Entries {
+			for _, link := range entry.Links {
+				target, inBundle := bySlug[link.TargetType]
+				if !inBundle || link.TargetType == plan.Slug {
+					continue
+				}
+				if err := visit(target, path); err != nil {
+					return err
+				}
+			}
+		}
+		done[plan.Slug] = true
+		ordered = append(ordered, plan)
+		return nil
+	}
+	for _, plan := range plans {
+		if err := visit(plan, nil); err != nil {
+			return nil, err
+		}
+	}
+	return ordered, nil
 }
 
 func buildSingleTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, error) {
@@ -212,7 +257,7 @@ func buildSingleTypePlan(manifest rawManifest, opts PlanOptions) ([]TypePlan, er
 	if strings.TrimSpace(opts.SourceOverride) != "" {
 		source = opts.SourceOverride
 	}
-	prune := resolveBool(manifest.PruneMissing, opts.PruneOverride)
+	prune := resolveBool(opts.PruneDefault, manifest.PruneMissing)
 	reassign := resolveBool(manifest.ReassignSource, opts.ReassignOverride)
 
 	plan, err := validateTypePlan(slug, manifest.Name, manifest.Description, source, prune, reassign, manifest.Entries)
