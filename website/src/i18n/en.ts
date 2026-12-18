@@ -232,6 +232,7 @@ export const en = {
     emailLabel: 'Email address',
     emailPlaceholder: 'you@company.com',
     crossPromo: 'Also notify me when new apps launch',
+    privacy: 'We use your email only for Janusly updates, and new-app news if you tick the box. Every email has an unsubscribe link.',
     submit: 'Join waitlist',
     submitting: 'Joining…',
     invalidEmail: 'Enter a valid email address.',

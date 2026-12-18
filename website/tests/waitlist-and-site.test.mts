@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { en } from '../src/i18n/en.ts';
+import { es } from '../src/i18n/es.ts';
 import { SITE } from '../src/lib/site.ts';
 
 const WEBSITE_DIR = resolve(import.meta.dirname, '..');
@@ -77,4 +79,18 @@ test('Base layout, Footer, CSP headers, and deploy workflow expose RSS and Turns
   assert.match(headers, /connect-src[^;]*https:\/\/updates\.johnny4young\.dev/);
 
   assert.match(deployWorkflow, /PUBLIC_TURNSTILE_SITE_KEY:\s*\$\{\{\s*vars\.PUBLIC_TURNSTILE_SITE_KEY\s*\}\}/);
+});
+
+test('the waitlist form states how the email is used in both locales', async () => {
+  const component = await readFile(resolve(WEBSITE_DIR, 'src/components/WaitlistForm.astro'), 'utf8');
+
+  assert.match(component, /<p class="waitlist-privacy">\{w\.privacy\}<\/p>/);
+  assert.equal(
+    en.waitlist.privacy,
+    'We use your email only for Janusly updates, and new-app news if you tick the box. Every email has an unsubscribe link.',
+  );
+  assert.equal(
+    es.waitlist.privacy,
+    'Solo usamos tu correo para novedades de Janusly y, si marcas la casilla, avisos de nuevas apps. Cada correo incluye un enlace para darte de baja.',
+  );
 });

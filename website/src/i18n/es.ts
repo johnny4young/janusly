@@ -234,6 +234,8 @@ export const es: Dictionary = {
     emailLabel: 'Correo electrónico',
     emailPlaceholder: 'tu@empresa.com',
     crossPromo: 'También avísame cuando lance nuevas apps',
+    privacy:
+      'Solo usamos tu correo para novedades de Janusly y, si marcas la casilla, avisos de nuevas apps. Cada correo incluye un enlace para darte de baja.',
     submit: 'Unirme a la lista',
     submitting: 'Registrando…',
     invalidEmail: 'Ingresa un correo electrónico válido.',

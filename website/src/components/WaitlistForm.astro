@@ -82,6 +82,8 @@ const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(
           <label for="waitlist-cross-promo" class="waitlist-checkbox-label">{w.crossPromo}</label>
         </div>
 
+        <p class="waitlist-privacy">{w.privacy}</p>
+
         <div class="waitlist-turnstile" data-turnstile-slot hidden></div>
 
         <div
@@ -213,6 +215,12 @@ const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(
     line-height: 1.4;
     color: var(--color-ink-soft);
     cursor: pointer;
+  }
+  .waitlist-privacy {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--color-muted);
   }
   .waitlist-turnstile {
     min-height: 65px;
