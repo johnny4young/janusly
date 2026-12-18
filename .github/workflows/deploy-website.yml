@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'CHANGELOG.md'
       - '.nvmrc'
       - '.github/workflows/deploy-website.yml'
 
@@ -42,6 +43,7 @@ jobs:
       - name: Build
         env:
           PUBLIC_CF_ANALYTICS_TOKEN: ${{ vars.PUBLIC_CF_ANALYTICS_TOKEN }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
         run: npm run build
       - name: Deploy to Cloudflare Pages
         if: github.event_name != 'pull_request'

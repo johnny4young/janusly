@@ -16,6 +16,9 @@ export const SITE = {
   },
   docsUrl: 'https://github.com/johnny4young/janusly/tree/main/docs',
   securityUrl: 'https://github.com/johnny4young/janusly#security-posture',
+  rssPath: '/rss.xml',
+  subscribeUrl: 'https://updates.johnny4young.dev/api/subscribe',
+  productSlug: 'janusly',
 } as const;
 
 export const NAV = [
