@@ -25,7 +25,6 @@ const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(
       <form
         class="waitlist-form"
         method="post"
-        action={SITE.subscribeUrl}
         aria-labelledby="waitlist-heading"
         novalidate
         data-waitlist-form
@@ -65,7 +64,7 @@ const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(
               data-error="waitlist-email-error"
               placeholder={w.emailPlaceholder}
             />
-            <button type="submit" class="btn btn-primary waitlist-submit" data-waitlist-submit>
+            <button type="submit" class="btn btn-primary waitlist-submit" data-waitlist-submit disabled>
               <span data-waitlist-submit-label>{w.submit}</span>
               <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
             </button>
@@ -99,7 +98,8 @@ const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim(
 </section>
 
 <!-- External on purpose: the CSP allows script-src 'self' only, and the
-     postbuild hash step refuses executable inline scripts. -->
+     postbuild hash step refuses executable inline scripts. The submit button
+     stays disabled until it runs, so the form never posts natively. -->
 <script is:inline defer src="/scripts/waitlist.js"></script>
 
 <style>

@@ -29,14 +29,32 @@ function assertWellFormedRssXml(xml: string) {
 }
 
 test('builds a valid non-empty RSS 2.0 feed from the repository CHANGELOG.md', async () => {
+  // Only shape checks here: the release that adds a version heading must not break the deploy.
   const markdown = await readFile(REPO_CHANGELOG_PATH, 'utf8');
-  const fixedNow = new Date('2026-12-18T00:00:00Z');
-  const xml = buildRssFromChangelog(markdown, { ...FEED, now: fixedNow });
+  const xml = buildRssFromChangelog(markdown, FEED);
 
   assertWellFormedRssXml(xml);
   assert.match(xml, /<title>Janusly Releases<\/title>/);
+});
+
+test('publishes Unreleased as the upcoming v0.1 item before any release', () => {
+  const sample = [
+    '# Changelog',
+    '',
+    '## Unreleased',
+    '',
+    '- Draft feature.',
+    '',
+    '## New baseline — 2026-08-03',
+    '',
+    '- Baseline.',
+  ].join('\n');
+  const xml = buildRssFromChangelog(sample, { ...FEED, now: new Date('2026-12-18T00:00:00Z') });
+
+  assertWellFormedRssXml(xml);
   assert.match(xml, /<title>Upcoming v0\.1 \(Unreleased\)<\/title>/);
   assert.match(xml, /<pubDate>Fri, 18 Dec 2026 00:00:00 GMT<\/pubDate>/);
+  assert.match(xml, /<pubDate>Mon, 03 Aug 2026 00:00:00 GMT<\/pubDate>/);
 });
 
 test('prefers released semver sections over Unreleased once releases exist', () => {
@@ -66,7 +84,13 @@ test('prefers released semver sections over Unreleased once releases exist', () 
   assert.match(xml, /<pubDate>Sun, 20 Dec 2026 00:00:00 GMT<\/pubDate>/);
   assert.match(xml, /<title>Janusly v0\.1\.0<\/title>/);
   assert.match(xml, /<pubDate>Sun, 01 Nov 2026 00:00:00 GMT<\/pubDate>/);
-  assert.match(xml, /a &lt; b &amp;&amp; c &gt; d in expressions &amp; &quot;quoted&quot; &apos;values&apos;/);
+  // HTML-escaped inside an XML-escaped description, so readers show the text literally.
+  assert.ok(
+    xml.includes(
+      '&lt;li&gt;Added: Support a &amp;lt; b &amp;amp;&amp;amp; c &amp;gt; d in expressions &amp;amp; ' +
+        '&amp;quot;quoted&amp;quot; &amp;apos;values&amp;apos;.&lt;/li&gt;',
+    ),
+  );
 });
 
 test('escapeXml escapes all XML special characters and strips control characters', () => {

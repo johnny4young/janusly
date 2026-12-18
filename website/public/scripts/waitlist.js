@@ -26,6 +26,8 @@
       }
 
       function onError() {
+        // Drop the failed tag so a retry requests the script again.
+        script.remove();
         turnstileLoader = null;
         reject(new Error('Failed to load Turnstile script'));
       }
@@ -71,6 +73,7 @@
     var emailErrorEl = emailInput ? document.getElementById(emailInput.getAttribute('data-error') || '') : null;
 
     if (!emailInput || !submitBtn || !statusEl) return;
+    submitBtn.disabled = false;
 
     function attr(name) {
       return (form.getAttribute(name) || '').trim();
@@ -181,7 +184,8 @@
             theme: theme,
             callback: function (token) {
               turnstileToken = token || '';
-              if (statusEl.getAttribute('data-tone') === 'info') {
+              turnstileState = 'ready';
+              if (statusEl.getAttribute('data-tone') !== 'success') {
                 clearStatus();
               }
             },
@@ -242,14 +246,14 @@
         return;
       }
 
-      if (turnstileState === 'idle') {
-        ensureTurnstile();
+      if (turnstileState === 'idle' || turnstileState === 'error') {
+        if (turnstileWidgetId !== null) {
+          resetTurnstile();
+          turnstileState = 'ready';
+        } else {
+          ensureTurnstile();
+        }
         showStatus('info', msg.challengePending);
-        return;
-      }
-
-      if (turnstileState === 'error') {
-        showStatus('error', msg.challengeError);
         return;
       }
 

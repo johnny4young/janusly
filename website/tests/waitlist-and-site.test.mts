@@ -21,6 +21,10 @@ test('WaitlistForm wires the subscribe API, accessibility attributes, lazy Turns
   assert.match(component, /aria-live="polite"/);
   assert.match(component, /src="\/scripts\/waitlist\.js"/);
 
+  // Without the script the form must not post natively to the API.
+  assert.doesNotMatch(component, /\baction=/);
+  assert.match(component, /data-waitlist-submit disabled>/);
+
   // Privacy-first: Turnstile must never be embedded statically in HTML.
   assert.doesNotMatch(component, /challenges\.cloudflare\.com/);
 

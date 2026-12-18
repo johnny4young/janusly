@@ -162,13 +162,15 @@ export function parseChangelogSections(markdown: string): ChangelogSection[] {
   return sections;
 }
 
+// Readers render <description> as HTML, so entries are escaped once as HTML here
+// and again as XML when the item is written.
 function summarizeBullets(bullets: string[], maxBullets: number): string {
-  const shown = bullets.slice(0, maxBullets).map((item) => `- ${item}`);
+  const shown = bullets.slice(0, maxBullets);
   const remaining = bullets.length - shown.length;
   if (remaining > 0) {
-    shown.push(`- (+${remaining} more entries in CHANGELOG.md)`);
+    shown.push(`(+${remaining} more entries in CHANGELOG.md)`);
   }
-  return shown.join('\n');
+  return `<ul>${shown.map((item) => `<li>${escapeXml(item)}</li>`).join('')}</ul>`;
 }
 
 interface FeedItem {
