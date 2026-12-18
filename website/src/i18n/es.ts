@@ -227,6 +227,26 @@ export const es: Dictionary = {
       },
     ],
   },
+  waitlist: {
+    kicker: 'Lista de espera v0.1',
+    title: 'Recibe aviso cuando salga Janusly v0.1.',
+    body: 'Un solo correo cuando el primer binario Go y la imagen Docker self-hosted bajo AGPLv3 estén listos para evaluar en local.',
+    emailLabel: 'Correo electrónico',
+    emailPlaceholder: 'tu@empresa.com',
+    crossPromo: 'También avísame cuando lance nuevas apps',
+    privacy:
+      'Solo usamos tu correo para novedades de Janusly y, si marcas la casilla, avisos de nuevas apps. Cada correo incluye un enlace para darte de baja.',
+    submit: 'Unirme a la lista',
+    submitting: 'Registrando…',
+    invalidEmail: 'Ingresa un correo electrónico válido.',
+    challengePending: 'Completa la verificación para continuar.',
+    challengeError: 'No se pudo cargar la verificación. Recarga e intenta de nuevo, o sigue los releases por RSS.',
+    unavailablePrefix: 'El registro por correo no está activo en esta compilación. Sigue los releases por ',
+    unavailableLink: 'RSS',
+    unavailableSuffix: '.',
+    success: 'Ya estás en la lista. Revisa tu bandeja para confirmar tu correo.',
+    errorGeneric: 'No se pudo completar el registro ahora. Intenta de nuevo en unos minutos.',
+  },
   finalCta: {
     title: 'Empieza con un workflow cuyo resultado puedas verificar.',
     body: 'Revisa el recorrido sin proveedores reales y sus límites de evidencia antes de autorizar acciones sobre un servicio real.',
@@ -238,5 +258,6 @@ export const es: Dictionary = {
     github: 'GitHub',
     security: 'Seguridad',
     contact: 'Contacto',
+    rss: 'RSS',
   },
 };

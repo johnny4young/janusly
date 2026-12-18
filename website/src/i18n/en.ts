@@ -225,6 +225,25 @@ export const en = {
       },
     ],
   },
+  waitlist: {
+    kicker: 'v0.1 release waitlist',
+    title: 'Get notified when Janusly v0.1 ships.',
+    body: 'One email when the first self-hostable Go binary and Docker image under AGPLv3 are ready to evaluate locally.',
+    emailLabel: 'Email address',
+    emailPlaceholder: 'you@company.com',
+    crossPromo: 'Also notify me when new apps launch',
+    privacy: 'We use your email only for Janusly updates, and new-app news if you tick the box. Every email has an unsubscribe link.',
+    submit: 'Join waitlist',
+    submitting: 'Joining…',
+    invalidEmail: 'Enter a valid email address.',
+    challengePending: 'Complete the verification check to continue.',
+    challengeError: 'Verification could not load. Reload and try again, or follow releases via RSS.',
+    unavailablePrefix: 'Email signup is not active on this build. Follow releases via ',
+    unavailableLink: 'RSS',
+    unavailableSuffix: '.',
+    success: 'You are on the list. Check your inbox to confirm your email.',
+    errorGeneric: 'Could not complete signup right now. Try again shortly.',
+  },
   finalCta: {
     title: 'Start with one workflow you can verify.',
     body: 'Review the provider-free walkthrough and its evidence limits before authorizing actions against a real service.',
@@ -236,6 +255,7 @@ export const en = {
     github: 'GitHub',
     security: 'Security',
     contact: 'Contact',
+    rss: 'RSS',
   },
 } as const;
 

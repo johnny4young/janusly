@@ -40,6 +40,7 @@ const organization = {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="canonical" href={canonicalHref} />
+    <link rel="alternate" type="application/rss+xml" title="Janusly Releases" href={SITE.rssPath} />
     {alternates.map((alternate) => <link rel="alternate" hreflang={alternate.hreflang} href={alternate.href} />)}
     {noindex && <meta name="robots" content="noindex, nofollow" />}
     <title>{pageTitle}</title>

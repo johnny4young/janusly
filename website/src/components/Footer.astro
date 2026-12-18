@@ -22,6 +22,7 @@ const copy = t(locale);
       <a href={SITE.social.githubUrl} rel="external noopener">{copy.footer.github}</a>
       <a href={SITE.securityUrl} rel="external noopener">{copy.footer.security}</a>
       <a href={SITE.contactUrl} rel="external noopener">{copy.footer.contact}</a>
+      <a href={SITE.rssPath}>{copy.footer.rss}</a>
     </nav>
     <LanguageSelect locale={locale} currentPath={Astro.url.pathname} />
   </div>
