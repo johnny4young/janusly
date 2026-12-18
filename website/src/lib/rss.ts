@@ -13,18 +13,15 @@ export interface ChangelogSection {
 }
 
 export interface RssFeedOptions {
-  siteUrl?: string;
-  repoUrl?: string;
-  feedPath?: string;
+  siteUrl: string;
+  repoUrl: string;
+  feedPath: string;
   title?: string;
   description?: string;
   now?: Date;
   maxBulletsPerItem?: number;
 }
 
-const DEFAULT_SITE_URL = 'https://janusly.app';
-const DEFAULT_REPO_URL = 'https://github.com/johnny4young/janusly';
-const DEFAULT_FEED_PATH = '/rss.xml';
 const DEFAULT_TITLE = 'Janusly Releases';
 const DEFAULT_DESCRIPTION =
   'Release notes and upcoming v0.1 changes for Janusly — the self-hosted AI operator for business workflows.';
@@ -183,7 +180,7 @@ interface FeedItem {
   description: string;
 }
 
-export function buildRssFromChangelog(markdown: string, options: RssFeedOptions = {}): string {
+export function buildRssFromChangelog(markdown: string, options: RssFeedOptions): string {
   if (typeof markdown !== 'string' || markdown.trim().length === 0) {
     throw new Error('Cannot build RSS feed: CHANGELOG.md is empty.');
   }
@@ -193,9 +190,9 @@ export function buildRssFromChangelog(markdown: string, options: RssFeedOptions 
     throw new Error('Cannot build RSS feed: CHANGELOG.md has no sections with bullet entries.');
   }
 
-  const siteUrl = (options.siteUrl ?? DEFAULT_SITE_URL).replace(/\/$/, '');
-  const repoUrl = (options.repoUrl ?? DEFAULT_REPO_URL).replace(/\/$/, '');
-  const feedPath = options.feedPath ?? DEFAULT_FEED_PATH;
+  const siteUrl = options.siteUrl.replace(/\/$/, '');
+  const repoUrl = options.repoUrl.replace(/\/$/, '');
+  const feedPath = options.feedPath;
   const feedUrl = `${siteUrl}${feedPath.startsWith('/') ? feedPath : `/${feedPath}`}`;
   const title = options.title ?? DEFAULT_TITLE;
   const description = options.description ?? DEFAULT_DESCRIPTION;

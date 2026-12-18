@@ -72,25 +72,28 @@
 
     if (!emailInput || !submitBtn || !statusEl) return;
 
-    var endpoint = form.getAttribute('data-endpoint') || 'https://updates.johnny4young.dev/api/subscribe';
-    var product = form.getAttribute('data-product') || 'janusly';
-    var lang = form.getAttribute('data-lang') || 'en';
-    var source = form.getAttribute('data-source') || 'waitlist';
-    var rssUrl = form.getAttribute('data-rss-url') || '/rss.xml';
-    var siteKey = (form.getAttribute('data-turnstile-site-key') || '').trim();
+    function attr(name) {
+      return (form.getAttribute(name) || '').trim();
+    }
+
+    var endpoint = attr('data-endpoint');
+    var product = attr('data-product');
+    var lang = attr('data-lang');
+    var source = attr('data-source');
+    var rssUrl = attr('data-rss-url');
+    var siteKey = attr('data-turnstile-site-key');
 
     var msg = {
-      submit: form.getAttribute('data-msg-submit') || 'Join waitlist',
-      submitting: form.getAttribute('data-msg-submitting') || 'Joining…',
-      invalidEmail: form.getAttribute('data-msg-invalid-email') || 'Enter a valid email address.',
-      challengePending: form.getAttribute('data-msg-challenge-pending') || 'Complete the verification check to continue.',
-      challengeError: form.getAttribute('data-msg-challenge-error') || 'Verification could not load.',
-      unavailablePrefix: form.getAttribute('data-msg-unavailable-prefix') || 'Email signup is not active on this build. Follow releases via ',
-      unavailableLink: form.getAttribute('data-msg-unavailable-link') || 'RSS',
-      unavailableSuffix: form.getAttribute('data-msg-unavailable-suffix') || '.',
-      success: form.getAttribute('data-msg-success') || 'You are on the list.',
-      alreadySubscribed: form.getAttribute('data-msg-already-subscribed') || 'This email is already on the waitlist.',
-      errorGeneric: form.getAttribute('data-msg-error-generic') || 'Could not complete signup right now.',
+      submit: attr('data-msg-submit'),
+      submitting: attr('data-msg-submitting'),
+      invalidEmail: attr('data-msg-invalid-email'),
+      challengePending: attr('data-msg-challenge-pending'),
+      challengeError: attr('data-msg-challenge-error'),
+      unavailablePrefix: form.getAttribute('data-msg-unavailable-prefix') || '',
+      unavailableLink: attr('data-msg-unavailable-link'),
+      unavailableSuffix: attr('data-msg-unavailable-suffix'),
+      success: attr('data-msg-success'),
+      errorGeneric: attr('data-msg-error-generic'),
     };
 
     var turnstileToken = '';
@@ -286,20 +289,6 @@
             });
         })
         .then(function (result) {
-          var already =
-            result.status === 409 ||
-            Boolean(
-              result.data &&
-                (result.data.alreadySubscribed === true ||
-                  result.data.status === 'already_subscribed')
-            );
-
-          if (already) {
-            showStatus('info', msg.alreadySubscribed);
-            resetTurnstile();
-            return;
-          }
-
           if (result.ok) {
             showStatus('success', msg.success);
             emailInput.value = '';

@@ -241,7 +241,6 @@ export const en = {
     unavailableLink: 'RSS',
     unavailableSuffix: '.',
     success: 'You are on the list. Check your inbox to confirm your email.',
-    alreadySubscribed: 'This email is already on the waitlist.',
     errorGeneric: 'Could not complete signup right now. Try again shortly.',
   },
   finalCta: {

@@ -52,6 +52,8 @@ test('waitlist.js loads Turnstile lazily only on interaction and falls back clea
   assert.match(script, /crossPromo:\s*Boolean/);
   assert.match(script, /showUnavailableStatus/);
   assert.doesNotMatch(script, /innerHTML/);
+  // The subscribe API never reveals whether an address is already on the list.
+  assert.doesNotMatch(script, /already/i);
 });
 
 test('Base layout, Footer, CSP headers, and deploy workflow expose RSS and Turnstile cleanly', async () => {

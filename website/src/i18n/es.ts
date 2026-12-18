@@ -243,7 +243,6 @@ export const es: Dictionary = {
     unavailableLink: 'RSS',
     unavailableSuffix: '.',
     success: 'Ya estás en la lista. Revisa tu bandeja para confirmar tu correo.',
-    alreadySubscribed: 'Este correo ya está en la lista de espera.',
     errorGeneric: 'No se pudo completar el registro ahora. Intenta de nuevo en unos minutos.',
   },
   finalCta: {

@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { buildRssFromChangelog, escapeXml, parseChangelogSections } from '../src/lib/rss.ts';
+import { SITE } from '../src/lib/site.ts';
 
+const FEED = { siteUrl: SITE.url, repoUrl: SITE.social.githubUrl, feedPath: SITE.rssPath };
 const REPO_CHANGELOG_PATH = resolve(import.meta.dirname, '..', '..', 'CHANGELOG.md');
 
 function assertWellFormedRssXml(xml: string) {
@@ -29,7 +31,7 @@ function assertWellFormedRssXml(xml: string) {
 test('builds a valid non-empty RSS 2.0 feed from the repository CHANGELOG.md', async () => {
   const markdown = await readFile(REPO_CHANGELOG_PATH, 'utf8');
   const fixedNow = new Date('2026-12-18T00:00:00Z');
-  const xml = buildRssFromChangelog(markdown, { now: fixedNow });
+  const xml = buildRssFromChangelog(markdown, { ...FEED, now: fixedNow });
 
   assertWellFormedRssXml(xml);
   assert.match(xml, /<title>Janusly Releases<\/title>/);
@@ -55,7 +57,7 @@ test('prefers released semver sections over Unreleased once releases exist', () 
     '- Initial self-hostable Go binary and Docker image.',
   ].join('\n');
 
-  const xml = buildRssFromChangelog(sample, { now: new Date('2026-12-21T00:00:00Z') });
+  const xml = buildRssFromChangelog(sample, { ...FEED, now: new Date('2026-12-21T00:00:00Z') });
 
   assertWellFormedRssXml(xml);
   assert.doesNotMatch(xml, /Upcoming v0\.1 \(Unreleased\)/);
@@ -75,11 +77,11 @@ test('escapeXml escapes all XML special characters and strips control characters
 });
 
 test('fails closed when CHANGELOG.md is empty or contains zero sections/bullets', () => {
-  assert.throws(() => buildRssFromChangelog(''), /empty/i);
-  assert.throws(() => buildRssFromChangelog('   \n\t\n  '), /empty/i);
-  assert.throws(() => buildRssFromChangelog('# Changelog\n\n## Unreleased\n\n'), /no sections with bullet/i);
+  assert.throws(() => buildRssFromChangelog('', FEED), /empty/i);
+  assert.throws(() => buildRssFromChangelog('   \n\t\n  ', FEED), /empty/i);
+  assert.throws(() => buildRssFromChangelog('# Changelog\n\n## Unreleased\n\n', FEED), /no sections with bullet/i);
   assert.throws(
-    () => buildRssFromChangelog('# Changelog\n\nProse without any sections or list entries.\n'),
+    () => buildRssFromChangelog('# Changelog\n\nProse without any sections or list entries.\n', FEED),
     /no sections with bullet/i,
   );
   assert.deepEqual(parseChangelogSections('# Changelog\n\n## Unreleased\n'), []);
