@@ -117,7 +117,7 @@ export function AgentsAccessPanel({ permissions }: { permissions: AgentsAccessPe
   const setSelected = (selection: Selection) => {
     setSelectedState(selection)
     if (window.matchMedia?.('(max-width: 1100px)').matches) {
-      requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: 'start' }))
+      requestAnimationFrame(() => detailRef.current?.scrollIntoView?.({ block: 'start' }))
     }
   }
   const [creating, setCreating] = useState(false)
