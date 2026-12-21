@@ -54,7 +54,7 @@
     "oxlint": "1.74.0",
     "playwright": "1.61.1",
     "playwright-core": "1.61.1",
-    "supabase": "2.115.0",
+    "supabase": "3.7.0",
     "tailwindcss": "4.3.3",
     "terser": "5.51.4",
     "typescript": "7.0.2",
