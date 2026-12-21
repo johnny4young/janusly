@@ -6,7 +6,6 @@ package tokenhmac
 import (
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -57,14 +56,7 @@ func VerifyJSON(token string, out any) error {
 	if err != nil {
 		return err
 	}
-	matched := false
-	for _, key := range keys {
-		expectedSignature := signPayloadWithKey(key, parts[1])
-		if hmac.Equal([]byte(parts[2]), []byte(expectedSignature)) {
-			matched = true
-		}
-	}
-	if !matched {
+	if !anyKeyMatches(keys, parts[2], func(key string) string { return signPayloadWithKey(key, parts[1]) }) {
 		return ErrInvalid
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -104,14 +96,9 @@ func VerifyDigest(purpose string, data []byte, stored string) (bool, error) {
 	if stored == "" {
 		return false, nil
 	}
-	matched := false
-	for _, key := range keys {
-		expected := base64.RawURLEncoding.EncodeToString(digestBytesWithKey(key, purpose, data))
-		if hmac.Equal([]byte(stored), []byte(expected)) {
-			matched = true
-		}
-	}
-	return matched, nil
+	return anyKeyMatches(keys, stored, func(key string) string {
+		return base64.RawURLEncoding.EncodeToString(digestBytesWithKey(key, purpose, data))
+	}), nil
 }
 
 // DigestHex returns the domain-separated HMAC-SHA256 digest as lowercase hex
@@ -134,14 +121,9 @@ func VerifyDigestHex(purpose string, data []byte, expectedHex string) (bool, err
 	if expectedHex == "" {
 		return false, nil
 	}
-	matched := false
-	for _, key := range keys {
-		expected := hex.EncodeToString(digestBytesWithKey(key, purpose, data))
-		if subtle.ConstantTimeCompare([]byte(expectedHex), []byte(expected)) == 1 {
-			matched = true
-		}
-	}
-	return matched, nil
+	return anyKeyMatches(keys, expectedHex, func(key string) string {
+		return hex.EncodeToString(digestBytesWithKey(key, purpose, data))
+	}), nil
 }
 
 // ValidateStartup enforces boot-time signing-secret invariants: production
@@ -176,23 +158,31 @@ func ValidateStartup(production bool, httpHost string) error {
 // Status reports whether a primary signing secret is configured and how many
 // distinct previous secrets are active for rotation verification.
 func Status() (configured bool, previousCount int) {
-	primary := strings.TrimSpace(os.Getenv(secretEnv))
-	if primary == "" {
+	if strings.TrimSpace(os.Getenv(secretEnv)) == "" {
 		return false, 0
 	}
-	seen := map[string]bool{primary: true}
-	for _, key := range parsePreviousKeys(os.Getenv(previousSecretsEnv)) {
-		if !seen[key] {
-			seen[key] = true
-			previousCount++
-		}
+	keys, err := signingKeys()
+	if err != nil {
+		return false, 0
 	}
-	return true, previousCount
+	return true, len(keys) - 1
 }
 
 // DevFallbackExplicit reports whether JANUSLY_ALLOW_DEV_SIGNING_SECRET=true is set.
 func DevFallbackExplicit() bool {
 	return os.Getenv(allowDevSecretEnv) == "true"
+}
+
+// anyKeyMatches compares stored with every key's value without stopping early,
+// so timing does not reveal which key matched.
+func anyKeyMatches(keys []string, stored string, valueFor func(key string) string) bool {
+	matched := false
+	for _, key := range keys {
+		if hmac.Equal([]byte(stored), []byte(valueFor(key))) {
+			matched = true
+		}
+	}
+	return matched
 }
 
 func signPayloadWithKey(key, encodedPayload string) string {
