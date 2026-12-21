@@ -238,8 +238,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 	}
 	runID, err := s.Engine.StartRun(ctx, startInput)
 	if err != nil {
-		var replay *engine.ErrStartIdempotencyReplay
-		if errors.As(err, &replay) {
+		if replay, ok := errors.AsType[*engine.ErrStartIdempotencyReplay](err); ok {
 			if !idempotencyMatches(replay.RequestHash, replay.Actor, reqHash, actor) {
 				return Result{}, idempotencyMismatch()
 			}

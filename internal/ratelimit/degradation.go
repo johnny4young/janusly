@@ -237,10 +237,8 @@ func (t *Tracker) Admin() AdminHealth {
 	buckets := make([]AdminBucket, 0, len(t.state))
 	for _, entry := range t.state {
 		buckets = append(buckets, AdminBucket{
-			PublicBucket: PublicBucket{
-				Bucket: entry.bucket, ErrorCount: entry.errorCount,
-				FirstObservedAt: entry.firstObservedAt, LastObservedAt: entry.lastObservedAt,
-			},
+			Bucket: entry.bucket, ErrorCount: entry.errorCount,
+			FirstObservedAt: entry.firstObservedAt, LastObservedAt: entry.lastObservedAt,
 			LastError: entry.lastError, LastObservedKey: entry.lastObservedKey,
 		})
 	}

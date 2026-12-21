@@ -227,8 +227,7 @@ func (s *V1Server) servePublicStatusPage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.ClientAddress(r), publicStatusPageLimit); err != nil {
-		var limited *ratelimit.LimitError
-		if errors.As(err, &limited) {
+		if limited, ok := errors.AsType[*ratelimit.LimitError](err); ok {
 			w.Header().Set("Retry-After", strconv.Itoa(limited.RetryAfterSec))
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return

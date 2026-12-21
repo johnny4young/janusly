@@ -88,8 +88,7 @@ func (d Deps) limitFailedAuth(ctx context.Context, key string) *ratelimit.LimitE
 	// A caller that hangs up must still be counted before it is audited.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	var limited *ratelimit.LimitError
-	if errors.As(d.Limiter.Enforce(ctx, key, failedAuthLimit), &limited) {
+	if limited, ok := errors.AsType[*ratelimit.LimitError](d.Limiter.Enforce(ctx, key, failedAuthLimit)); ok {
 		return limited
 	}
 	return nil
@@ -103,8 +102,7 @@ func (d Deps) auditTokenRejection(ctx context.Context, err error, address string
 		return
 	}
 	orgID, clientID, reason := ratelimit.SystemOrgID, "", "invalid"
-	var rejection *agentclient.RejectedError
-	if errors.As(err, &rejection) {
+	if rejection, ok := errors.AsType[*agentclient.RejectedError](err); ok {
 		reason, clientID = rejection.Reason, rejection.ClientID
 		if rejection.OrgID != "" {
 			orgID = rejection.OrgID

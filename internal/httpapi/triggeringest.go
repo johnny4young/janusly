@@ -178,8 +178,8 @@ func (s *V1Server) emailIngestCore(r *http.Request, rc v1Request) opResult {
 	// Optional sender-domain allow-list.
 	if rawDomains, ok := resolved.nodeConfig["fromDomains"].([]any); ok && len(rawDomains) > 0 {
 		senderDomain := ""
-		if at := strings.LastIndex(from, "@"); at >= 0 {
-			senderDomain = strings.ToLower(from[at+1:])
+		if _, after, ok := strings.CutLast(from, "@"); ok {
+			senderDomain = strings.ToLower(after)
 		}
 		allowed := false
 		for _, rawDomain := range rawDomains {
@@ -362,8 +362,8 @@ func (s *V1Server) fileIngestCore(r *http.Request, rc v1Request) opResult {
 		}
 		if rawExtensions, ok := config["extensions"].([]any); ok && len(rawExtensions) > 0 {
 			extension := ""
-			if dot := strings.LastIndex(key, "."); dot >= 0 {
-				extension = strings.ToLower(key[dot+1:])
+			if _, after, ok := strings.CutLast(key, "."); ok {
+				extension = strings.ToLower(after)
 			}
 			for _, rawExtension := range rawExtensions {
 				if listed, ok := rawExtension.(string); ok && strings.EqualFold(listed, extension) {

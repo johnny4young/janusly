@@ -575,8 +575,7 @@ func classify(err error) *AIError {
 	if errors.Is(err, errProviderResponseTooLarge) {
 		return &AIError{Class: "unknown", Message: errProviderResponseTooLarge.Error()}
 	}
-	var apiErr *anthropic.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*anthropic.Error](err); ok {
 		switch apiErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return &AIError{Class: "auth", Message: compact(apiErr.Error())}

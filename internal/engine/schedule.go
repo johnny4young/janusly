@@ -248,8 +248,7 @@ func (e *Engine) fireScheduleEntry(ctx context.Context, entry store.ClaimDueSche
 	// tick so a retry lands on the same arm. A version the rollout cannot run
 	// drops the tick loudly; a read failure retries it.
 	assignment, err := e.resolveRolloutAssignment(ctx, entry.OrgID, entry.WorkflowID, tick, versions)
-	var unavailable *RolloutVersionUnavailableError
-	if errors.As(err, &unavailable) {
+	if unavailable, ok := errors.AsType[*RolloutVersionUnavailableError](err); ok {
 		return drop("workflow_rollout", unavailable.RolloutID, map[string]any{
 			"reason": "rollout_version_unavailable", "workflowId": entry.WorkflowID, "versionId": unavailable.VersionID,
 		})
@@ -269,14 +268,12 @@ func (e *Engine) fireScheduleEntry(ctx context.Context, entry store.ClaimDueSche
 	}
 	runID, err := e.StartRun(ctx, start)
 	if err != nil {
-		var replay *ErrStartIdempotencyReplay
-		if errors.As(err, &replay) {
+		if replay, ok := errors.AsType[*ErrStartIdempotencyReplay](err); ok {
 			// Another holder started this tick between the replay check and here.
 			_, err := advance(replay.RunID)
 			return false, err
 		}
-		var invalid *InputValidationError
-		if errors.As(err, &invalid) {
+		if _, ok := errors.AsType[*InputValidationError](err); ok {
 			return drop("workflow", entry.WorkflowID, map[string]any{"reason": "input_invalid"})
 		}
 		return false, fmt.Errorf("start scheduled run for %s: %w", entry.WorkflowID, err)

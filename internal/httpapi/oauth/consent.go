@@ -152,8 +152,7 @@ func (s *service) decide(r *http.Request, rc httpkit.Request) httpkit.Result {
 		OrgID: rc.OrgID, CreatedBy: rc.UserID, Name: request.ClientName, Capabilities: body.Capabilities,
 		ScopeWorkflowIDs: body.Scope.WorkflowIDs, ScopeTags: body.Scope.Tags, ExpiresInDays: body.ExpiresInDays,
 	}, held)
-	var input *agentclient.InputError
-	if errors.As(err, &input) {
+	if input, ok := errors.AsType[*agentclient.InputError](err); ok {
 		return httpkit.Error(http.StatusBadRequest, input.Code, input.Message, input.Params)
 	}
 	if err != nil {

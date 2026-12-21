@@ -158,7 +158,9 @@ cleanup. The ten-minute Go timeout emits goroutine stacks; the larger job budget
 leaves room to upload the HA log. `make test-ha` uses the isolated local harness;
 `test-ha-current-db` is the internal target for callers that already own a
 migrated test database. Product artifacts run only on product-changing pushes
-after CI gate succeeds, not website- or documentation-only pushes.
+after CI gate succeeds, not website- or documentation-only pushes. The `go-rc`
+job is an advisory (`continue-on-error: true`) Go release-candidate lane
+intentionally excluded from **CI gate**.
 
 These choices follow GitHub's guidance on
 [required check skips and dependent jobs](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
@@ -192,7 +194,7 @@ When reviewing and merging Dependabot PRs:
 
 ## Lint gates
 
-Go: `golangci-lint` with the standard set plus `bodyclose`, `depguard`,
+Go: `golangci-lint` (`>= v2.16.0`, built with Go 1.27) with the standard set plus `bodyclose`, `depguard`,
 `modernize`, `rowserrcheck` and `unparam` (`.golangci.yml`). `depguard`
 keeps the workflow core free of transport and persistence, forbids importing
 `internal/httpapi` from services, and keeps the feature packages under
