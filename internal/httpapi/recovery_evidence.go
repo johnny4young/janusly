@@ -377,8 +377,7 @@ func decodeEvidencePackageBody(w http.ResponseWriter, r *http.Request) (map[stri
 	budget := maxEvidenceJSONValues
 	parsed, err := decodeStrictJSONValue(decoder, 0, &budget)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			rejection := opError(http.StatusRequestEntityTooLarge, "server_request_failed",
 				fmt.Sprintf("Request body too large. Limit is %d bytes", recoveryEvidenceVerifyMaxBytes), nil)
 			return nil, &rejection
@@ -391,8 +390,7 @@ func decodeEvidencePackageBody(w http.ResponseWriter, r *http.Request) (map[stri
 		return nil, &rejection
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			rejection := opError(http.StatusRequestEntityTooLarge, "server_request_failed",
 				fmt.Sprintf("Request body too large. Limit is %d bytes", recoveryEvidenceVerifyMaxBytes), nil)
 			return nil, &rejection

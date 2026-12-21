@@ -353,8 +353,7 @@ func (s *V1Server) callbackSso(w http.ResponseWriter, r *http.Request) {
 	profile, err := s.workos.ExchangeCode(r.Context(), code, callbackURL)
 	if err != nil {
 		reason := "exchange_failed"
-		var exchangeErr *workos.ExchangeError
-		if errors.As(err, &exchangeErr) {
+		if exchangeErr, ok := errors.AsType[*workos.ExchangeError](err); ok {
 			reason = fmt.Sprintf("workos_%d", exchangeErr.StatusCode)
 		}
 		s.failedSsoCallback(r.Context(), state.OrgID, "sso", connection.ID, reason, nil)

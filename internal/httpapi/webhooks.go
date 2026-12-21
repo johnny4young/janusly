@@ -404,8 +404,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 		Max:    ratePerMin,
 		Window: time.Minute,
 	}); limitErr != nil {
-		var settled *ratelimit.TriggerEventSettledError
-		if errors.As(limitErr, &settled) {
+		if _, ok := errors.AsType[*ratelimit.TriggerEventSettledError](limitErr); ok {
 			existing, getErr := q.GetTriggerEvent(ctx, store.GetTriggerEventParams{
 				OrgID: in.orgID, ID: triggerEventID,
 			})
@@ -418,8 +417,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 				"triggerEventId": existing.ID, "runId": textOrNull(existing.RunID),
 			})
 		}
-		var limited *ratelimit.LimitError
-		if !errors.As(limitErr, &limited) {
+		if _, ok := errors.AsType[*ratelimit.LimitError](limitErr); !ok {
 			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 		}
 		s.audit.Write(ctx, s.pool, in.authContext, "trigger.event.skipped", audit.Options{
@@ -497,8 +495,7 @@ func (s *V1Server) ingestTriggerEventCore(ctx context.Context, in triggerIngestR
 	}
 	runID, err := s.engine.StartRun(ctx, ingestStart)
 	if err != nil {
-		var conflict *engine.TriggerEventStartConflictError
-		if errors.As(err, &conflict) {
+		if _, ok := errors.AsType[*engine.TriggerEventStartConflictError](err); ok {
 			claimed, err := q.GetTriggerEvent(ctx, store.GetTriggerEventParams{OrgID: in.orgID, ID: triggerEventID})
 			if err != nil {
 				return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)

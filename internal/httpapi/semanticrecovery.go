@@ -65,9 +65,8 @@ func recoveryMutationError(err error) opResult {
 		return opError(http.StatusForbidden, "recovery_policy_blocked",
 			"The workflow recovery contract does not permit this action", nil)
 	case errors.Is(err, engine.ErrRecoverySemanticOutputInvalid):
-		var outputErr *engine.RecoverySemanticOutputError
 		params := map[string]any{}
-		if errors.As(err, &outputErr) {
+		if outputErr, ok := errors.AsType[*engine.RecoverySemanticOutputError](err); ok {
 			params["reason"] = outputErr.Reason
 			params["violations"] = outputErr.Violations
 		}

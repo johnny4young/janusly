@@ -45,8 +45,7 @@ func executeRegisteredTool(ctx context.Context, registry *tools.Registry, httpEx
 		output, err := httpExec(ctx, httpInput)
 		if err != nil {
 			result := map[string]any{"ok": false, "error": err.Error()}
-			var shape *ExecErrorShape
-			if errors.As(err, &shape) {
+			if shape, ok := errors.AsType[*ExecErrorShape](err); ok {
 				if shape.Code != "" {
 					result["code"] = shape.Code
 				}

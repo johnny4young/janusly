@@ -172,8 +172,8 @@ func (s *Service) scimUserCreated(ctx context.Context, directory store.ScimDirec
 	// allowedEmailDomains policy gate (org config; empty = no restriction).
 	if allow := scimAllowedDomains(ctx, s.pool, orgID); len(allow) > 0 {
 		domain := ""
-		if at := strings.LastIndex(email, "@"); at >= 0 {
-			domain = strings.ToLower(email[at+1:])
+		if _, after, ok := strings.CutLast(email, "@"); ok {
+			domain = strings.ToLower(after)
 		}
 		if domain == "" || !containsString(allow, domain) {
 			s.scimAudit(ctx, orgID, "scim.user.provision_rejected", "scim_user", providerUserID, map[string]any{

@@ -102,8 +102,7 @@ type upsertCatalogTypeRequest struct {
 func (s *V1Server) upsertCatalogTypeCore(r *http.Request, rc v1Request, slug string) opResult {
 	var body upsertCatalogTypeRequest
 	if err := decodeBodyBounded(r, &body, 32<<10); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return opError(http.StatusRequestEntityTooLarge, "server_request_failed", "Request body too large", nil)
 		}
 		return opError(http.StatusBadRequest, "catalog_type_invalid", "Invalid JSON body", nil)
@@ -186,8 +185,7 @@ type syncCatalogEntriesRequest struct {
 func (s *V1Server) syncCatalogEntriesCore(r *http.Request, rc v1Request, slug string) opResult {
 	var body syncCatalogEntriesRequest
 	if err := httpkit.DecodeBodyNumbers(r, &body); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return opError(http.StatusRequestEntityTooLarge, "server_request_failed", "Request body too large", nil)
 		}
 		return opError(http.StatusBadRequest, "catalog_sync_invalid", "Invalid JSON body", nil)

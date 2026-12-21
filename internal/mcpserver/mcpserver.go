@@ -354,8 +354,7 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 		VersionRequested: versionRequested, Input: startInput, IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
-		var rejection *runstart.Rejection
-		if errors.As(err, &rejection) {
+		if rejection, ok := errors.AsType[*runstart.Rejection](err); ok {
 			if rejection.Code == runstart.CodeValidationFailed {
 				return expectedReport("workflow validation failed", d.validationReport(ctx, document))
 			}
@@ -365,8 +364,7 @@ func (d Deps) startRun(ctx context.Context, args startArgs) (*mcp.CallToolResult
 			}
 			return expected(rejection.Code + ": " + rejection.Message)
 		}
-		var invalid *engine.InputValidationError
-		if errors.As(err, &invalid) {
+		if _, ok := errors.AsType[*engine.InputValidationError](err); ok {
 			return expected(err.Error())
 		}
 		return nil, nil, err

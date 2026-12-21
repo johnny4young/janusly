@@ -127,8 +127,7 @@ func enforce(r *http.Request, limiter *ratelimit.Limiter, principal *agentclient
 	}{
 		{principal.ClientID, clientBurst}, {principal.ClientID, clientMinute}, {principal.OrgID, orgMinute},
 	} {
-		var limited *ratelimit.LimitError
-		if errors.As(limiter.Enforce(r.Context(), bucket.key, bucket.opts), &limited) {
+		if limited, ok := errors.AsType[*ratelimit.LimitError](limiter.Enforce(r.Context(), bucket.key, bucket.opts)); ok {
 			return limited
 		}
 	}

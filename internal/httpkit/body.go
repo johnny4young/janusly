@@ -59,8 +59,7 @@ func ReadRawBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte
 	if err == nil {
 		return raw, true
 	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		WriteUnversioned(w, Error(http.StatusRequestEntityTooLarge, "server_request_failed",
 			fmt.Sprintf("Request body too large. Limit is %d bytes", maxBytes), nil))
 		return nil, false
