@@ -202,6 +202,7 @@ silently promoted to valid tenant writes. Boolean fallbacks accept exact
 | `JANUSLY_WEBHOOK_RATE_LIMIT_PER_MIN` | Tenant | `webhook.rateLimitPerMin` | number | `120` | 1..unbounded |
 | `JANUSLY_PDF_RATE_LIMIT_PER_MIN` | Tenant | `pdf.rateLimitPerMin` | number | `30` | 1..unbounded |
 | `JANUSLY_DB_TOOL_RATE_LIMIT_PER_MIN` | Tenant | `db.rateLimitPerMin` | number | `60` | 1..unbounded |
+| `JANUSLY_HTTP_RATE_LIMIT_PER_MIN` | Tenant | `http.rateLimitPerMin` | number | `600` | 1..60000 |
 | `JANUSLY_OBJECT_STORE_PROVIDER` | Tenant | `objectstore.provider` | string | `"noop"` | s3, local, noop |
 | `JANUSLY_EMBEDDING_MODEL` | Tenant | `memory.embeddingModel` | string | `""` | catalog validator |
 | `OLLAMA_BASE_URL` | Tenant | `memory.embeddingBaseUrl` | string | `""` | catalog validator |

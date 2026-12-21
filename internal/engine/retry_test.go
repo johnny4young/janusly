@@ -294,3 +294,20 @@ func longString(n int) string {
 	}
 	return string(b)
 }
+
+func TestRetryDelayMsHonoursHTTPAuthRetryAfter(t *testing.T) {
+	zero := func() float64 { return 0 }
+	policy := policyFromConfig(t, map[string]any{"retry": map[string]any{"maxAttempts": float64(3), "delayMs": float64(10)}})
+	limited := map[string]any{"code": "HTTP_AUTH_RATE_LIMITED", "details": map[string]any{"retryAfterSec": 42}}
+	if got := retryDelayMs(limited, 2, policy, zero); got != 42000 {
+		t.Fatalf("retry-after must floor the delay, got %v", got)
+	}
+	slow := policyFromConfig(t, map[string]any{"retry": map[string]any{"maxAttempts": float64(3), "delayMs": float64(60000)}})
+	if got := retryDelayMs(limited, 2, slow, zero); got != 60000 {
+		t.Fatalf("a longer authored delay wins, got %v", got)
+	}
+	other := map[string]any{"code": "ECONNRESET", "details": map[string]any{"retryAfterSec": 42}}
+	if got := retryDelayMs(other, 2, policy, zero); got != 10 {
+		t.Fatalf("other failures keep the authored delay, got %v", got)
+	}
+}
