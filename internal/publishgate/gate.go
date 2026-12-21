@@ -78,8 +78,7 @@ func (g Gate) StartFixtureRuns(ctx context.Context, orgID, actor string, wf *dom
 			OrgID: orgID, CreatedBy: actor, ServicePrincipal: actor, Workflow: wf, Input: input, DraftTest: &test,
 		})
 		if err != nil {
-			var rejection *runstart.Rejection
-			if errors.As(err, &rejection) {
+			if rejection, ok := errors.AsType[*runstart.Rejection](err); ok {
 				runs = append(runs, FixtureRun{Fixture: fixture.Name, Status: "failed", Detail: rejection.Code + ": " + rejection.Message})
 				continue
 			}

@@ -106,8 +106,7 @@ func envelopeError(code, message string) error { return &envelopeIssue{code: cod
 // IssueCode returns the closed envelope code for a Parse or
 // NormalizeEnrichment error; the message itself may echo provider field names.
 func IssueCode(err error) string {
-	var issue *envelopeIssue
-	if errors.As(err, &issue) {
+	if issue, ok := errors.AsType[*envelopeIssue](err); ok {
 		return issue.code
 	}
 	return "unknown"

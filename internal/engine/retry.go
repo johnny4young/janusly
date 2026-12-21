@@ -53,8 +53,7 @@ type detailedError interface {
 
 // serializeError projects any error into the persisted error_json shape.
 func serializeError(err error) map[string]any {
-	var exec *ExecError
-	if errors.As(err, &exec) {
+	if exec, ok := errors.AsType[*ExecError](err); ok {
 		out := map[string]any{"message": exec.Message, "name": "Error"}
 		if exec.Name != "" {
 			out["name"] = exec.Name
@@ -73,8 +72,7 @@ func serializeError(err error) map[string]any {
 		}
 		return out
 	}
-	var rich richError
-	if errors.As(err, &rich) {
+	if rich, ok := errors.AsType[richError](err); ok {
 		out := map[string]any{"message": rich.Error(), "name": rich.ErrorName()}
 		if code := rich.ErrorCode(); code != "" {
 			out["code"] = code

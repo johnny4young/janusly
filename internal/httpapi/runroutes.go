@@ -37,8 +37,7 @@ func (s *V1Server) startRun(w http.ResponseWriter, r *http.Request, rc v1Request
 // limitedResult maps a limiter failure to its response: 429 with Retry-After
 // for an exhausted bucket, 500 when the limiter's storage failed.
 func limitedResult(err error) opResult {
-	var limited *ratelimit.LimitError
-	if errors.As(err, &limited) {
+	if limited, ok := errors.AsType[*ratelimit.LimitError](err); ok {
 		result := opError(http.StatusTooManyRequests, "rate_limited", limited.Error(), nil)
 		result.retryAfterSec = limited.RetryAfterSec
 		return result
@@ -187,8 +186,7 @@ func (s *V1Server) startCore(r *http.Request, rc v1Request) opResult {
 
 // runStartFailure maps the shared admission path's refusals to their responses.
 func runStartFailure(err error) opResult {
-	var rejection *runstart.Rejection
-	if errors.As(err, &rejection) {
+	if rejection, ok := errors.AsType[*runstart.Rejection](err); ok {
 		switch rejection.Code {
 		case runstart.CodeValidationFailed:
 			result := opError(http.StatusBadRequest, rejection.Code,
@@ -206,8 +204,7 @@ func runStartFailure(err error) opResult {
 			return opError(http.StatusForbidden, rejection.Code, rejection.Message, nil)
 		}
 	}
-	var invalid *engine.InputValidationError
-	if errors.As(err, &invalid) {
+	if invalid, ok := errors.AsType[*engine.InputValidationError](err); ok {
 		return opError(http.StatusBadRequest, "runs_input_invalid",
 			err.Error(), map[string]any{"errors": invalid.Errors})
 	}
