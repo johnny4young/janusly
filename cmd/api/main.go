@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -41,6 +40,7 @@ import (
 	"github.com/johnny4young/janusly/internal/observability"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/secretstore"
+	"github.com/johnny4young/janusly/internal/tokenhmac"
 	"github.com/johnny4young/janusly/internal/tools"
 	"github.com/johnny4young/janusly/internal/upstream"
 	"github.com/johnny4young/janusly/internal/usage"
@@ -87,14 +87,8 @@ func refuseDevBypassInProduction(production bool) error {
 	return nil
 }
 
-func requireSigningSecret(production bool) error {
-	if !production {
-		return nil
-	}
-	if strings.TrimSpace(os.Getenv("JANUSLY_RESUME_TOKEN_SECRET")) == "" {
-		return errors.New("JANUSLY_RESUME_TOKEN_SECRET is required when JANUSLY_ENV=production")
-	}
-	return nil
+func requireSigningSecret(production bool, httpHost string) error {
+	return tokenhmac.ValidateStartup(production, httpHost)
 }
 
 func requireBuildProvenance(production bool, identity buildinfo.Identity) error {
@@ -166,7 +160,7 @@ func run() error {
 	if err := requireBuildProvenance(cfg.Production, identity); err != nil {
 		return err
 	}
-	if err := requireSigningSecret(cfg.Production); err != nil {
+	if err := requireSigningSecret(cfg.Production, cfg.HTTPHost); err != nil {
 		return err
 	}
 	if err := refuseDevBypassInProduction(cfg.Production); err != nil {
@@ -174,6 +168,12 @@ func run() error {
 	}
 	logger := boot.NewLogger()
 	slog.SetDefault(logger)
+	if configured, previousCount := tokenhmac.Status(); !configured {
+		slog.Warn("signing secret not configured; using development fallback secret",
+			"httpHost", cfg.HTTPHost, "allowDevSigningSecret", tokenhmac.DevFallbackExplicit())
+	} else {
+		slog.Info("signing secret configured", "previousKeys", previousCount)
+	}
 
 	// Tracing exports nothing unless console or OTLP/HTTP is explicitly selected.
 	// Shutdown flushes the batch queue so spans are not dropped on SIGTERM.

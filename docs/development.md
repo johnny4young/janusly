@@ -15,7 +15,11 @@ One executable serves the API, the React assets, the workers and the
 maintenance loops. `JANUSLY_ENV=production` is the only production gate. The
 web package is `web/` (pnpm); run its commands from that directory. In a
 nested worktree use `pnpm --ignore-workspace` so a parent checkout cannot
-capture the project.
+capture the project. When running the full stack via `docker compose up`, set
+`JANUSLY_RESUME_TOKEN_SECRET` in `.env` (or pass
+`JANUSLY_ALLOW_DEV_SIGNING_SECRET=true` explicitly for local development)
+because the container binds `0.0.0.0`; `make dev` binds `127.0.0.1` and keeps
+the local fallback automatically.
 
 Reset the development database (destroys the `janusly` compose volume only):
 

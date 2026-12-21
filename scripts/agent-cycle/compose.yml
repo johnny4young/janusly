@@ -12,6 +12,7 @@ services:
       JANUSLY_MCP_WRITES_ENABLED: "true"
       ALLOW_PRIVATE_HTTP_TARGETS: "true"
       ALLOW_DEV_AUTH_HEADERS: "true"
+      JANUSLY_RESUME_TOKEN_SECRET: "agent-cycle-throwaway-resume-token-secret"
       # The measured client's key never reaches the server.
       ANTHROPIC_API_KEY: ""
 

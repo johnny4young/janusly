@@ -154,6 +154,7 @@ resolve_build_identity() {
 # one the seeder's credential writes are refused, which would leave the
 # documented first-run path untested.
 e2e_master_key="e2e0000000000000000000000000000000000000000000000000000000000000"
+e2e_signing_secret="e2e-throwaway-resume-token-secret-not-for-production"
 
 compose() {
   COMPOSE_PROJECT_NAME="$project" \
@@ -162,6 +163,7 @@ compose() {
   JANUSLY_INTERNAL_HOST_PORT="$internal_port" \
   ALLOW_PRIVATE_HTTP_TARGETS=true \
   JANUSLY_CREDENTIAL_MASTER_KEY="$e2e_master_key" \
+  JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
   ANTHROPIC_API_KEY='' \
   JANUSLY_AUTHORING_EXPERIENCE_ENABLED="$experience_enabled" \
   JANUSLY_AUTHORING_EXPERIENCE_MODE="$experience_mode" \

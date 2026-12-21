@@ -85,7 +85,8 @@ impact attribution, and feedback.
   to verify, keeps its earliest and latest rows; `auditTrailTruncated`,
   `auditTrailTotal` and `auditTrailGapAfter` say what is missing and where.
   `POST /v1/recovery/evidence/verify` checks the JSON package against its
-  SHA-256 and an HMAC keyed by `JANUSLY_RESUME_TOKEN_SECRET` and scoped to the
+  SHA-256 and an HMAC keyed by `JANUSLY_RESUME_TOKEN_SECRET` (or any prior key
+  retained in `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS`) and scoped to the
   organization.
 - Recovery Contract V1 describes technical failure, evidence, effect, repair,
   approval, autonomy, verification, and recurrence boundaries. V1 semantic
