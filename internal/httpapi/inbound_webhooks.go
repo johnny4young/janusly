@@ -135,24 +135,31 @@ func verifyInboundWebhookCredential(
 	now time.Time,
 	headers http.Header,
 	rawBody []byte,
-) (bool, error) {
+) (string, error) {
 	secret, err := resolveInboundWebhookSecret(ctx, q, orgID, adapter.CredentialKind(), credentialName, now)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if secret == "" {
-		return false, nil
+		return "credential_unavailable", nil
 	}
-	return adapter.Verify(headers, rawBody, secret, now) == nil, nil
+	if adapter.Verify(headers, rawBody, secret, now) != nil {
+		return "invalid_signature", nil
+	}
+	return "", nil
 }
+
+// webhookRejectionLogFieldMaxBytes bounds caller-controlled path values so an
+// unauthenticated flood cannot inflate each log line.
+const webhookRejectionLogFieldMaxBytes = 128
 
 // logWebhookRejection keeps the rejection reason server-side; callers only see
 // the uniform response. Never log secrets, signature headers, or bodies here.
 func logWebhookRejection(provider, workflowID, nodeID, reason string) {
 	slog.Warn("inbound webhook rejected",
-		"provider", provider,
-		"workflowId", workflowID,
-		"nodeId", nodeID,
+		"provider", truncateUTF8Preview(provider, webhookRejectionLogFieldMaxBytes),
+		"workflowId", truncateUTF8Preview(workflowID, webhookRejectionLogFieldMaxBytes),
+		"nodeId", truncateUTF8Preview(nodeID, webhookRejectionLogFieldMaxBytes),
 		"reason", reason,
 	)
 }
@@ -162,12 +169,14 @@ func rejectWebhook(w http.ResponseWriter, resp opResult, provider, workflowID, n
 	writeUnversioned(w, resp)
 }
 
-func webhookVerificationRejectReason(configured, invalid bool) string {
+func webhookVerificationRejectReason(configured, invalid bool, verifyReason string) string {
 	switch {
 	case invalid:
 		return "invalid_config"
 	case !configured:
 		return "node_not_found"
+	case verifyReason != "":
+		return verifyReason
 	default:
 		return "invalid_signature"
 	}
@@ -181,10 +190,9 @@ func capturedInboundWebhookCredential(
 	workflowID string,
 	nodeID string,
 	providerEventID string,
-	rejected opResult,
-) (string, bool, opResult, string) {
+) (string, bool, opResult) {
 	if providerEventID == "" {
-		return "", false, opResult{}, ""
+		return "", false, opResult{}
 	}
 	existing, err := q.FindTriggerEventByDedupe(ctx, store.FindTriggerEventByDedupeParams{
 		OrgID: orgID,
@@ -194,33 +202,27 @@ func capturedInboundWebhookCredential(
 		},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, opResult{}, ""
+		return "", false, opResult{}
 	}
 	if err != nil {
-		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil), ""
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	if existing.OrgID != orgID || !existing.WorkflowID.Valid || existing.WorkflowID.String != workflowID ||
 		existing.TriggerType != "webhook_received" || existing.NodeID != nodeID {
-		return "", false, rejected, "captured_mismatch"
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	version, err := q.GetWorkflowVersionAnyWorkflow(ctx, store.GetWorkflowVersionAnyWorkflowParams{
 		ID: existing.WorkflowVersionID, OrgID: orgID,
 	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", false, rejected, "captured_version_not_found"
-		}
-		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil), ""
-	}
-	if version.WorkflowID != workflowID {
-		return "", false, rejected, "captured_mismatch"
+	if err != nil || version.WorkflowID != workflowID {
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	wf, _ := domain.Parse(version.DagJson)
 	credential, _, ok := inboundWebhookNodeConfig(wf, nodeID, providerName)
 	if !ok {
-		return "", false, rejected, "captured_node_not_found"
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	return credential, true, opResult{}, ""
+	return credential, true, opResult{}
 }
 
 // inboundWebhookCallbackHandler handles public signature-authorized webhooks:
@@ -247,7 +249,7 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 	// cannot act as a workflow-existence oracle.
 	rawBodyBytes, ok := readRawBody(w, r, inboundWebhookBodyMaxBytes)
 	if !ok {
-		logWebhookRejection(adapter.Name(), workflowID, nodeID, "body_too_large")
+		logWebhookRejection(adapter.Name(), workflowID, nodeID, "body_read_failed")
 		return
 	}
 
@@ -296,47 +298,46 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 	}
 
 	currentVerified := false
+	currentReason := ""
 	if currentCredential != "" {
-		currentVerified, err = verifyInboundWebhookCredential(
+		currentReason, err = verifyInboundWebhookCredential(
 			ctx, q, orgID, adapter, currentCredential, now, r.Header, rawBodyBytes,
 		)
 		if err != nil {
 			currentResolutionFailed = true
 		}
+		currentVerified = err == nil && currentReason == ""
 	}
 
 	// Preserve captured logical credential binding for retries of already-accepted deliveries.
-	capturedCredential, accepted, capturedResult, capturedReason := capturedInboundWebhookCredential(
-		ctx, q, orgID, adapter.Name(), workflowID, nodeID, adapter.RoutingEventID(r.Header, rawBodyBytes), rejected,
+	capturedCredential, accepted, capturedResult := capturedInboundWebhookCredential(
+		ctx, q, orgID, adapter.Name(), workflowID, nodeID, adapter.RoutingEventID(r.Header, rawBodyBytes),
 	)
 	if capturedResult.status != 0 {
-		if capturedReason != "" {
-			rejectWebhook(w, capturedResult, adapter.Name(), workflowID, nodeID, capturedReason)
-		} else {
-			writeUnversioned(w, capturedResult)
-		}
+		writeUnversioned(w, capturedResult)
 		return
 	}
 
 	verifiedCredential := currentCredential
 	if accepted {
 		verifiedCredential = capturedCredential
-		verified, verifyErr := verifyInboundWebhookCredential(
+		capturedReason, verifyErr := verifyInboundWebhookCredential(
 			ctx, q, orgID, adapter, capturedCredential, now, r.Header, rawBodyBytes,
 		)
 		if verifyErr != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		if !verified {
-			rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
+		if capturedReason != "" {
+			rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, "captured_"+capturedReason)
 			return
 		}
 	} else if currentResolutionFailed {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	} else if !currentVerified {
-		rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
+		rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID,
+			webhookVerificationRejectReason(currentConfigured, currentInvalid, currentReason))
 		return
 	}
 	if verifiedCredential == "" {

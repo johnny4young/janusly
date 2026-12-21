@@ -42,13 +42,10 @@ func precheckPagerDutySignatureHeader(h http.Header) error {
 	if len(values) != 1 {
 		return errors.New("missing or duplicate X-PagerDuty-Signature header")
 	}
-	_, candidates := webhooksig.ParseHeader(values[0], "", "v1")
-	for _, candidate := range candidates {
-		if len(candidate) == 64 && isValidSHA256Hex(candidate) {
-			return nil
-		}
+	if _, candidates := webhooksig.ParseHeader(values[0], "", "v1"); !webhooksig.HasSHA256Candidate(candidates) {
+		return errors.New("malformed X-PagerDuty-Signature header")
 	}
-	return errors.New("malformed X-PagerDuty-Signature header")
+	return nil
 }
 
 // verifyPagerDutySignature checks PagerDuty's official V3 contract: one or
@@ -260,12 +257,18 @@ func verifyPagerDutyCredential(
 	now time.Time,
 	rawBody string,
 	signatureHeader string,
-) (bool, error) {
+) (string, error) {
 	secret, err := resolvePagerDutyWebhookSecret(ctx, q, orgID, credentialName, now)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return verifyPagerDutySignature(rawBody, signatureHeader, secret), nil
+	if secret == "" {
+		return "credential_unavailable", nil
+	}
+	if !verifyPagerDutySignature(rawBody, signatureHeader, secret) {
+		return "invalid_signature", nil
+	}
+	return "", nil
 }
 
 // capturedPagerDutyCredential returns the immutable logical credential binding
@@ -282,10 +285,9 @@ func capturedPagerDutyCredential(
 	workflowID string,
 	nodeID string,
 	providerEventID string,
-	rejected opResult,
-) (string, bool, opResult, string) {
+) (string, bool, opResult) {
 	if providerEventID == "" {
-		return "", false, opResult{}, ""
+		return "", false, opResult{}
 	}
 	existing, err := q.FindTriggerEventByDedupe(ctx, store.FindTriggerEventByDedupeParams{
 		OrgID: orgID,
@@ -295,33 +297,27 @@ func capturedPagerDutyCredential(
 		},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, opResult{}, ""
+		return "", false, opResult{}
 	}
 	if err != nil {
-		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil), ""
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	if existing.OrgID != orgID || !existing.WorkflowID.Valid || existing.WorkflowID.String != workflowID ||
 		existing.TriggerType != "pagerduty_incident" || existing.NodeID != nodeID {
-		return "", false, rejected, "captured_mismatch"
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	version, err := q.GetWorkflowVersionAnyWorkflow(ctx, store.GetWorkflowVersionAnyWorkflowParams{
 		ID: existing.WorkflowVersionID, OrgID: orgID,
 	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", false, rejected, "captured_version_not_found"
-		}
-		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil), ""
-	}
-	if version.WorkflowID != workflowID {
-		return "", false, rejected, "captured_mismatch"
+	if err != nil || version.WorkflowID != workflowID {
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	wf, _ := domain.Parse(version.DagJson)
 	credential, ok := pagerDutyWebhookCredentialForNode(wf, nodeID)
 	if !ok {
-		return "", false, rejected, "captured_node_not_found"
+		return "", false, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	return credential, true, opResult{}, ""
+	return credential, true, opResult{}
 }
 
 // pagerDutyCallbackHandler is the public (signature-authorized) route:
@@ -341,7 +337,7 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 	// cannot act as a workflow-existence oracle.
 	rawBodyBytes, ok := readRawBody(w, r, pagerDutyWebhookBodyMaxBytes)
 	if !ok {
-		logWebhookRejection("pagerduty", workflowID, nodeID, "body_too_large")
+		logWebhookRejection("pagerduty", workflowID, nodeID, "body_read_failed")
 		return
 	}
 
@@ -387,13 +383,15 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		currentResolutionFailed = true
 	}
 	currentVerified := false
+	currentReason := ""
 	if currentCredential != "" {
-		currentVerified, err = verifyPagerDutyCredential(
+		currentReason, err = verifyPagerDutyCredential(
 			ctx, q, orgID, currentCredential, now, rawBody, signatureHeader,
 		)
 		if err != nil {
 			currentResolutionFailed = true
 		}
+		currentVerified = err == nil && currentReason == ""
 	}
 
 	// An already accepted event owns its logical credential binding. A save or
@@ -401,37 +399,34 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 	// Rotation within the same binding revokes the old secret, so verification
 	// below deliberately resolves its current live secret. The untrusted ID
 	// selects only the scoped dedupe row.
-	capturedCredential, accepted, capturedResult, capturedReason := capturedPagerDutyCredential(
-		ctx, q, orgID, workflowID, nodeID, parsePagerDutyRoutingEventID(rawBody), rejected,
+	capturedCredential, accepted, capturedResult := capturedPagerDutyCredential(
+		ctx, q, orgID, workflowID, nodeID, parsePagerDutyRoutingEventID(rawBody),
 	)
 	if capturedResult.status != 0 {
-		if capturedReason != "" {
-			rejectWebhook(w, capturedResult, "pagerduty", workflowID, nodeID, capturedReason)
-		} else {
-			writeUnversioned(w, capturedResult)
-		}
+		writeUnversioned(w, capturedResult)
 		return
 	}
 
 	verifiedCredential := currentCredential
 	if accepted {
 		verifiedCredential = capturedCredential
-		verified, verifyErr := verifyPagerDutyCredential(
+		capturedReason, verifyErr := verifyPagerDutyCredential(
 			ctx, q, orgID, capturedCredential, now, rawBody, signatureHeader,
 		)
 		if verifyErr != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		if !verified {
-			rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
+		if capturedReason != "" {
+			rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, "captured_"+capturedReason)
 			return
 		}
 	} else if currentResolutionFailed {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	} else if !currentVerified {
-		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID,
+			webhookVerificationRejectReason(currentConfigured, currentInvalid, currentReason))
 		return
 	}
 	if verifiedCredential == "" {

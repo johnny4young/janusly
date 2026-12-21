@@ -223,11 +223,14 @@ A request without a single well-formed signature header is refused with `403`
 before reading the body or touching PostgreSQL (both `/webhooks/inbound/*` and
 `/webhooks/pagerduty/*` precheck signature headers first). Every
 pre-authentication rejection (unknown provider, failed precheck, unknown or
-tombstoned workflow, unknown node, invalid trigger config, invalid signature, or
-rollout `noMatch`) returns the exact same opaque `403` response so callers
-cannot probe trigger existence or configuration; detailed `reason` diagnostics
-are emitted only to server `slog.Warn` logs without secret material or raw
-bodies. Both handlers enforce the 2 MiB body cap before the database lookup so
+tombstoned workflow, unknown node, invalid trigger config, missing or expired
+credential, invalid signature, or rollout `noMatch`) returns the exact same
+opaque `403` response so callers cannot probe trigger existence or
+configuration; detailed `reason` diagnostics are emitted only to server
+`slog.Warn` logs, with caller-supplied path values truncated and without secret
+material, signature headers, or raw bodies. A damaged captured snapshot for an
+already accepted event is an integrity failure and stays a retryable `500`.
+Both handlers enforce the 2 MiB body cap before the database lookup so
 `413` responses cannot act as a workflow-existence oracle; public deployments
 should place edge rate limiting (per `IP + path`, plus a `<= 2 MiB` body cap)
 in front of `/webhooks/inbound/*` and `/webhooks/pagerduty/*` to bound

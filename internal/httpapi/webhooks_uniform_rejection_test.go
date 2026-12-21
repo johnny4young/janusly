@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,17 +53,41 @@ func TestPrecheckPagerDutySignatureHeader(t *testing.T) {
 	}
 }
 
-func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
-	// Nil pool proves precheck rejects before touching PostgreSQL; trackingReader
-	// proves zero bytes are read from r.Body on missing/malformed headers.
-	var logs bytes.Buffer
+// captureWebhookRejectionLogs routes slog to a buffer and returns a reader of
+// what was logged since the last call.
+func captureWebhookRejectionLogs(t *testing.T) func() string {
+	t.Helper()
+	var mu sync.Mutex
+	var buf bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(lockedWriter{mu: &mu, w: &buf}, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := buf.String()
+		buf.Reset()
+		return out
+	}
+}
 
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
+	// Nil pool proves precheck rejects before touching PostgreSQL; countingReader
+	// proves zero bytes are read from r.Body on missing/malformed headers.
+	logs := captureWebhookRejectionLogs(t)
 	server := &V1Server{}
 	for _, headerVal := range []string{"", "v1=short", "v2=" + strings.Repeat("a", 64)} {
-		logs.Reset()
 		var readBytes int
 		body := io.NopCloser(countingReader{r: bytes.NewReader(bytes.Repeat([]byte("x"), 4096)), count: &readBytes})
 		req := httptest.NewRequest(http.MethodPost, "/webhooks/pagerduty/wf-1/on_pd", body)
@@ -79,14 +104,52 @@ func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
 		if readBytes != 0 {
 			t.Fatalf("header %q: read %d bytes before precheck rejected", headerVal, readBytes)
 		}
-		if !strings.Contains(logs.String(), `"reason":"precheck_failed"`) {
-			t.Fatalf("header %q: rejection reason not logged: %s", headerVal, logs.String())
+		logged := logs()
+		if !strings.Contains(logged, `"reason":"precheck_failed"`) {
+			t.Fatalf("header %q: rejection reason not logged: %s", headerVal, logged)
 		}
-		if headerVal != "" && strings.Contains(logs.String(), headerVal) {
-			t.Fatalf("header %q: signature header leaked into logs: %s", headerVal, logs.String())
+		if headerVal != "" && strings.Contains(logged, headerVal) {
+			t.Fatalf("header %q: signature header leaked into logs: %s", headerVal, logged)
 		}
 	}
 }
+
+func TestWebhookRejectionLogBoundsCallerValues(t *testing.T) {
+	logs := captureWebhookRejectionLogs(t)
+	long := strings.Repeat("w", 64*1024)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/inbound/x/y/z", strings.NewReader("{}"))
+	req.SetPathValue("provider", long)
+	req.SetPathValue("workflowId", long)
+	req.SetPathValue("nodeId", long)
+	(&V1Server{}).inboundWebhookCallbackHandler(httptest.NewRecorder(), req)
+	logged := logs()
+	if !strings.Contains(logged, `"reason":"unknown_provider"`) {
+		t.Fatalf("rejection not logged: %.200s", logged)
+	}
+	if limit := 2048; len(logged) > limit {
+		t.Fatalf("rejection log line is %d bytes, want <= %d", len(logged), limit)
+	}
+}
+
+func TestPagerDutyBodyReadFailureIsNotLoggedAsTooLarge(t *testing.T) {
+	logs := captureWebhookRejectionLogs(t)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/pagerduty/wf-1/on_pd", io.NopCloser(failingReader{}))
+	req.SetPathValue("workflowId", "wf-1")
+	req.SetPathValue("nodeId", "on_pd")
+	req.Header.Set("X-PagerDuty-Signature", "v1="+strings.Repeat("a", 64))
+	rec := httptest.NewRecorder()
+	(&V1Server{}).pagerDutyCallbackHandler(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d want 500", rec.Code)
+	}
+	if logged := logs(); !strings.Contains(logged, `"reason":"body_read_failed"`) {
+		t.Fatalf("read failure reason not logged: %s", logged)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 type countingReader struct {
 	r     io.Reader

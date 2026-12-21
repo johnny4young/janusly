@@ -197,7 +197,21 @@ func TestInboundWebhookGitHubAndGenericHMACIntegration(t *testing.T) {
 		t.Fatalf("generic replay with a new X-Event-Id must dedupe, got %d %v", st, genReplay)
 	}
 
-	// 8. A missing signature header is refused before any lookup.
+	// 8. A damaged captured snapshot is an integrity failure, not a rejection:
+	// the accepted delivery's retry must stay retryable.
+	if _, err := testPool(t).Exec(t.Context(), `UPDATE workflow_versions
+		SET dag_json=jsonb_set(dag_json, '{nodes}', '[]'::jsonb)
+		WHERE org_id=$1 AND workflow_id=$2`, h.org, ghWfID); err != nil {
+		t.Fatalf("corrupt captured snapshot: %v", err)
+	}
+	if st, _ := postRawWebhook(t, ghCallback, prBody, map[string]string{
+		"X-GitHub-Event":      "pull_request",
+		"X-Hub-Signature-256": signInboundSHA256(ghSecret, prBody),
+	}); st != http.StatusInternalServerError {
+		t.Fatalf("damaged captured snapshot must return retryable 500, got %d", st)
+	}
+
+	// 9. A missing signature header is refused before any lookup.
 	if st, _ := postRawWebhook(t, h.server.URL+"/webhooks/inbound/github/wf-missing-"+suffix+"/on_github", prBody, map[string]string{
 		"X-GitHub-Event": "pull_request",
 	}); st != http.StatusForbidden {
@@ -275,6 +289,7 @@ func TestInboundWebhookAllowedEventsFollowAssignedVersion(t *testing.T) {
 func TestWebhookUniformRejectionMatrix(t *testing.T) {
 	h := newAPIHarness(t)
 	pool := testPool(t)
+	logs := captureWebhookRejectionLogs(t)
 	secretstore.ResetForTests()
 	t.Cleanup(secretstore.ResetForTests)
 	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
@@ -343,16 +358,25 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 	if res := h.call("DELETE", "/workflows/"+ghDeletedID, nil, ""); res.status != http.StatusOK {
 		t.Fatalf("delete %s: %d %+v", ghDeletedID, res.status, res.body)
 	}
-	saveWorkflow(ghInvalidID, map[string]any{
-		"id": "on_gh", "type": "webhook_received",
-		"config": map[string]any{"provider": "github", "webhookCredential": "matrix-gh"},
-	})
-	if _, err := pool.Exec(t.Context(), `
-		UPDATE workflow_versions
-		SET dag_json = jsonb_set(dag_json, '{nodes,0,config,webhookCredential}', '""'::jsonb)
-		WHERE org_id = $1 AND workflow_id = $2`, h.org, ghInvalidID); err != nil {
-		t.Fatalf("corrupt ghInvalidID: %v", err)
+	// Saved workflows are validated, so point the stored credential reference
+	// at an empty or unknown name directly.
+	setCredentialRef := func(id, credential string) {
+		if _, err := pool.Exec(t.Context(), `
+			UPDATE workflow_versions
+			SET dag_json = jsonb_set(dag_json, '{nodes,0,config,webhookCredential}', to_jsonb($3::text))
+			WHERE org_id = $1 AND workflow_id = $2`, h.org, id, credential); err != nil {
+			t.Fatalf("set credential ref on %s: %v", id, err)
+		}
 	}
+	ghNoCredID := "wf-mat-gh-nocred-" + suffix
+	for _, id := range []string{ghInvalidID, ghNoCredID} {
+		saveWorkflow(id, map[string]any{
+			"id": "on_gh", "type": "webhook_received",
+			"config": map[string]any{"provider": "github", "webhookCredential": "matrix-gh"},
+		})
+	}
+	setCredentialRef(ghInvalidID, "")
+	setCredentialRef(ghNoCredID, "matrix-gh-missing")
 
 	saveWorkflow(pdLiveID, map[string]any{
 		"id": "on_pd", "type": "pagerduty_incident",
@@ -365,16 +389,15 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 	if res := h.call("DELETE", "/workflows/"+pdDeletedID, nil, ""); res.status != http.StatusOK {
 		t.Fatalf("delete %s: %d %+v", pdDeletedID, res.status, res.body)
 	}
-	saveWorkflow(pdInvalidID, map[string]any{
-		"id": "on_pd", "type": "pagerduty_incident",
-		"config": map[string]any{"webhookCredential": "matrix-pd"},
-	})
-	if _, err := pool.Exec(t.Context(), `
-		UPDATE workflow_versions
-		SET dag_json = jsonb_set(dag_json, '{nodes,0,config,webhookCredential}', '""'::jsonb)
-		WHERE org_id = $1 AND workflow_id = $2`, h.org, pdInvalidID); err != nil {
-		t.Fatalf("corrupt pdInvalidID: %v", err)
+	pdNoCredID := "wf-mat-pd-nocred-" + suffix
+	for _, id := range []string{pdInvalidID, pdNoCredID} {
+		saveWorkflow(id, map[string]any{
+			"id": "on_pd", "type": "pagerduty_incident",
+			"config": map[string]any{"webhookCredential": "matrix-pd"},
+		})
 	}
+	setCredentialRef(pdInvalidID, "")
+	setCredentialRef(pdNoCredID, "matrix-pd-missing")
 
 	// Inbound webhook matrix (all pre-auth failures must produce byte-identical 403).
 	ghBody := []byte(`{"zen":"ok"}`)
@@ -389,22 +412,28 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 		name    string
 		url     string
 		headers http.Header
+		reason  string
 	}{
-		{"unknown_provider", h.server.URL + "/webhooks/inbound/unknown/" + ghLiveID + "/on_gh", ghGoodSig},
-		{"missing_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", http.Header{}},
-		{"malformed_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", http.Header{"X-Hub-Signature-256": {"sha256=not-hex"}}},
-		{"duplicate_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", ghDupHeader},
-		{"workflow_not_found", h.server.URL + "/webhooks/inbound/github/wf-ghost-" + suffix + "/on_gh", ghGoodSig},
-		{"workflow_tombstoned", h.server.URL + "/webhooks/inbound/github/" + ghDeletedID + "/on_gh", ghGoodSig},
-		{"node_not_found", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/ghost_node", ghGoodSig},
-		{"invalid_config", h.server.URL + "/webhooks/inbound/github/" + ghInvalidID + "/on_gh", ghGoodSig},
-		{"invalid_signature", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", ghBadSig},
+		{"unknown_provider", h.server.URL + "/webhooks/inbound/unknown/" + ghLiveID + "/on_gh", ghGoodSig, "unknown_provider"},
+		{"missing_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", http.Header{}, "precheck_failed"},
+		{"malformed_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", http.Header{"X-Hub-Signature-256": {"sha256=not-hex"}}, "precheck_failed"},
+		{"duplicate_header", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", ghDupHeader, "precheck_failed"},
+		{"workflow_not_found", h.server.URL + "/webhooks/inbound/github/wf-ghost-" + suffix + "/on_gh", ghGoodSig, "workflow_not_found"},
+		{"workflow_tombstoned", h.server.URL + "/webhooks/inbound/github/" + ghDeletedID + "/on_gh", ghGoodSig, "workflow_not_found"},
+		{"node_not_found", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/ghost_node", ghGoodSig, "node_not_found"},
+		{"invalid_config", h.server.URL + "/webhooks/inbound/github/" + ghInvalidID + "/on_gh", ghGoodSig, "invalid_config"},
+		{"credential_unavailable", h.server.URL + "/webhooks/inbound/github/" + ghNoCredID + "/on_gh", ghGoodSig, "credential_unavailable"},
+		{"invalid_signature", h.server.URL + "/webhooks/inbound/github/" + ghLiveID + "/on_gh", ghBadSig, "invalid_signature"},
 	}
 	var wantInboundBody []byte
 	for _, tc := range inboundCases {
+		logs()
 		st, body := postRaw(tc.url, ghBody, tc.headers)
 		if st != http.StatusForbidden {
 			t.Fatalf("inbound %s: status=%d want 403 body=%s", tc.name, st, body)
+		}
+		if logged := logs(); !strings.Contains(logged, `"reason":"`+tc.reason+`"`) {
+			t.Fatalf("inbound %s: want logged reason %q, got %s", tc.name, tc.reason, logged)
 		}
 		if wantInboundBody == nil {
 			wantInboundBody = body
@@ -444,22 +473,28 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 		name    string
 		url     string
 		headers http.Header
+		reason  string
 	}{
-		{"missing_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", http.Header{}},
-		{"malformed_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", http.Header{"X-PagerDuty-Signature": {"v1=not-hex"}}},
-		{"duplicate_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdDupSig},
-		{"workflow_not_found", h.server.URL + "/webhooks/pagerduty/wf-ghost-" + suffix + "/on_pd", pdGoodSig},
-		{"workflow_tombstoned", h.server.URL + "/webhooks/pagerduty/" + pdDeletedID + "/on_pd", pdGoodSig},
-		{"node_not_found", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/ghost_node", pdGoodSig},
-		{"invalid_config", h.server.URL + "/webhooks/pagerduty/" + pdInvalidID + "/on_pd", pdGoodSig},
-		{"invalid_signature", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdBadSig},
-		{"multi_version_invalid_v1", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdMultiBadSig},
+		{"missing_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", http.Header{}, "precheck_failed"},
+		{"malformed_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", http.Header{"X-PagerDuty-Signature": {"v1=not-hex"}}, "precheck_failed"},
+		{"duplicate_header", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdDupSig, "precheck_failed"},
+		{"workflow_not_found", h.server.URL + "/webhooks/pagerduty/wf-ghost-" + suffix + "/on_pd", pdGoodSig, "workflow_not_found"},
+		{"workflow_tombstoned", h.server.URL + "/webhooks/pagerduty/" + pdDeletedID + "/on_pd", pdGoodSig, "workflow_not_found"},
+		{"node_not_found", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/ghost_node", pdGoodSig, "node_not_found"},
+		{"invalid_config", h.server.URL + "/webhooks/pagerduty/" + pdInvalidID + "/on_pd", pdGoodSig, "invalid_config"},
+		{"credential_unavailable", h.server.URL + "/webhooks/pagerduty/" + pdNoCredID + "/on_pd", pdGoodSig, "credential_unavailable"},
+		{"invalid_signature", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdBadSig, "invalid_signature"},
+		{"multi_version_invalid_v1", h.server.URL + "/webhooks/pagerduty/" + pdLiveID + "/on_pd", pdMultiBadSig, "invalid_signature"},
 	}
 	var wantPDBody []byte
 	for _, tc := range pdCases {
+		logs()
 		st, body := postRaw(tc.url, pdBody, tc.headers)
 		if st != http.StatusForbidden {
 			t.Fatalf("pagerduty %s: status=%d want 403 body=%s", tc.name, st, body)
+		}
+		if logged := logs(); !strings.Contains(logged, `"reason":"`+tc.reason+`"`) {
+			t.Fatalf("pagerduty %s: want logged reason %q, got %s", tc.name, tc.reason, logged)
 		}
 		if wantPDBody == nil {
 			wantPDBody = body

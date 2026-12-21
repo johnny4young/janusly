@@ -464,6 +464,7 @@ func TestPagerDutyConcurrentRateLimitSettlementNeverStartsRun(t *testing.T) {
 func TestPagerDutyCrashWindowUsesPersistedWorkflowSnapshot(t *testing.T) {
 	h := newAPIHarness(t)
 	pool := testPool(t)
+	logs := captureWebhookRejectionLogs(t)
 	secretstore.ResetForTests()
 	t.Cleanup(secretstore.ResetForTests)
 	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
@@ -580,8 +581,12 @@ func TestPagerDutyCrashWindowUsesPersistedWorkflowSnapshot(t *testing.T) {
 	if rotation.status != http.StatusOK {
 		t.Fatalf("rotate captured credential: %d %+v", rotation.status, rotation.body)
 	}
+	logs()
 	if status, _ := post(body, capturedSigningSecret); status != http.StatusForbidden {
 		t.Fatalf("revoked secret retained accepted-event authority: %d", status)
+	}
+	if logged := logs(); !strings.Contains(logged, `"reason":"captured_invalid_signature"`) {
+		t.Fatalf("captured binding rejection logged the wrong reason: %s", logged)
 	}
 
 	// Current authority cannot take ownership of the accepted event, even
@@ -637,6 +642,17 @@ func TestPagerDutyCrashWindowUsesPersistedWorkflowSnapshot(t *testing.T) {
 	}
 	if status, _ := post(freshBody, rotatedCapturedSigningSecret); status != http.StatusForbidden {
 		t.Fatalf("captured credential authenticated a fresh event after rotation: %d", status)
+	}
+
+	// A damaged captured snapshot is an integrity failure, not a rejection: the
+	// accepted event's retry must stay retryable.
+	if _, err := pool.Exec(t.Context(), `UPDATE workflow_versions
+		SET dag_json=jsonb_set(dag_json, '{nodes}', '[]'::jsonb)
+		WHERE org_id=$1 AND id=$2`, h.org, capturedVersionID); err != nil {
+		t.Fatalf("corrupt captured snapshot: %v", err)
+	}
+	if status, _ := post(body, rotatedCapturedSigningSecret); status != http.StatusInternalServerError {
+		t.Fatalf("damaged captured snapshot must return retryable 500: %d", status)
 	}
 }
 
