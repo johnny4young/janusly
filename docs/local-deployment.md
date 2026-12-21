@@ -68,6 +68,10 @@ docker compose run --rm janusly migrate
 docker compose up -d janusly
 ```
 
+The container binds `0.0.0.0`, so `docker compose up` needs
+`JANUSLY_RESUME_TOKEN_SECRET` in `.env` (or `JANUSLY_ALLOW_DEV_SIGNING_SECRET=true`
+for local development); `migrate` runs without it.
+
 The migration command is intentionally explicit. A serving process refuses to
 start on an empty or incomplete schema.
 

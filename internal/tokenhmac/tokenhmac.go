@@ -126,33 +126,35 @@ func VerifyDigestHex(purpose string, data []byte, expectedHex string) (bool, err
 	}), nil
 }
 
-// ValidateStartup enforces boot-time signing-secret invariants: production
-// always requires a dedicated secret and refuses the dev escape hatch;
-// non-loopback listeners outside production require either a secret or
-// explicit JANUSLY_ALLOW_DEV_SIGNING_SECRET=true; previous keys require a
-// primary secret.
-func ValidateStartup(production bool, httpHost string) error {
-	allowDev := DevFallbackExplicit()
-	if production && allowDev {
+// ValidateStartup enforces the signing-secret invariants every command shares:
+// production requires a dedicated secret and refuses the dev escape hatch, and
+// previous keys require a primary secret.
+func ValidateStartup(production bool) error {
+	if production && DevFallbackExplicit() {
 		return fmt.Errorf("%s must not be set when JANUSLY_ENV=production", allowDevSecretEnv)
 	}
-	primary := strings.TrimSpace(os.Getenv(secretEnv))
-	previous := parsePreviousKeys(os.Getenv(previousSecretsEnv))
-	if primary == "" && len(previous) > 0 {
+	if strings.TrimSpace(os.Getenv(secretEnv)) != "" {
+		return nil
+	}
+	if len(parsePreviousKeys(os.Getenv(previousSecretsEnv))) > 0 {
 		return fmt.Errorf("%s cannot be set when %s is empty", previousSecretsEnv, secretEnv)
 	}
-	if primary == "" {
-		if production {
-			return fmt.Errorf("%s is required when JANUSLY_ENV=production", secretEnv)
-		}
-		if httpHost != "127.0.0.1" && httpHost != "::1" && !allowDev {
-			return fmt.Errorf(
-				"%s is required when listening on %q (set it in .env, bind JANUSLY_HTTP_HOST=127.0.0.1, or set %s=true for local development)",
-				secretEnv, httpHost, allowDevSecretEnv,
-			)
-		}
+	if production {
+		return fmt.Errorf("%s is required when JANUSLY_ENV=production", secretEnv)
 	}
 	return nil
+}
+
+// ValidateListener refuses to serve on a non-loopback address with the
+// development fallback secret unless JANUSLY_ALLOW_DEV_SIGNING_SECRET=true.
+func ValidateListener(httpHost string) error {
+	if strings.TrimSpace(os.Getenv(secretEnv)) != "" || DevFallbackExplicit() || httpHost == "127.0.0.1" || httpHost == "::1" {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s is required when listening on %q (set it in .env, bind JANUSLY_HTTP_HOST=127.0.0.1, or set %s=true for local development)",
+		secretEnv, httpHost, allowDevSecretEnv,
+	)
 }
 
 // Status reports whether a primary signing secret is configured and how many
@@ -209,9 +211,11 @@ func parsePreviousKeys(raw string) []string {
 }
 
 func signingKeys() ([]string, error) {
-	primary := strings.TrimSpace(os.Getenv(secretEnv))
+	// The primary keys the HMAC as set, as earlier releases did, so a value
+	// with surrounding whitespace keeps verifying what they signed.
+	primary := os.Getenv(secretEnv)
 	previous := parsePreviousKeys(os.Getenv(previousSecretsEnv))
-	if primary == "" {
+	if strings.TrimSpace(primary) == "" {
 		if len(previous) > 0 {
 			return nil, fmt.Errorf("%s cannot be set when %s is empty", previousSecretsEnv, secretEnv)
 		}

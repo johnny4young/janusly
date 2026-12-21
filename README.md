@@ -103,6 +103,10 @@ docker compose run --rm janusly migrate
 docker compose up -d janusly
 ```
 
+The container binds `0.0.0.0`, so `docker compose up` needs
+`JANUSLY_RESUME_TOKEN_SECRET` in `.env` (or `JANUSLY_ALLOW_DEV_SIGNING_SECRET=true`
+for local development); `migrate` runs without it.
+
 Open <http://127.0.0.1:3001>. Production should set `JANUSLY_ENV=production`,
 inject exact Git commit/tree build arguments, and provide the required secrets.
 See [development](docs/development.md), [local deployment](docs/local-deployment.md),

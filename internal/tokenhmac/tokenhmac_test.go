@@ -1,6 +1,9 @@
 package tokenhmac
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -106,7 +109,7 @@ func TestKeyRotationPreservesTokensAndDigestsUntilRetire(t *testing.T) {
 	}
 
 	// Rotate to beta while retaining alpha in PREVIOUS (with whitespace, newlines, trailing comma, duplicates).
-	t.Setenv(secretEnv, "  secret-beta-1111  ")
+	t.Setenv(secretEnv, "secret-beta-1111")
 	t.Setenv(previousSecretsEnv, " secret-alpha-0000 ,\n secret-alpha-0000 , secret-beta-1111 , ")
 
 	configured, prevCount := Status()
@@ -126,7 +129,7 @@ func TestKeyRotationPreservesTokensAndDigestsUntilRetire(t *testing.T) {
 		t.Fatalf("VerifyDigestHex(alpha under beta+alpha): ok=%v err=%v", ok, err)
 	}
 
-	// New artifacts sign with beta and verify cleanly under beta alone (rolling-deploy / rollback safe).
+	// New artifacts sign with beta and verify under beta alone once alpha is retired.
 	tokBeta, err := SignJSON(claims{OrgID: "org-2", RunID: "run-2"})
 	if err != nil {
 		t.Fatalf("SignJSON(beta): %v", err)
@@ -185,5 +188,27 @@ func TestVerifyDigestProductionWithoutSecretReturnsError(t *testing.T) {
 	}
 	if _, err := VerifyDigestHex("purpose", []byte("data"), ""); err == nil {
 		t.Fatal("VerifyDigestHex in production without secret must return error even for empty digest")
+	}
+}
+
+// Earlier releases keyed the HMAC with the raw variable, so a secret mounted
+// with a trailing newline must keep verifying what they signed.
+func TestPrimarySecretKeysTheRawValue(t *testing.T) {
+	t.Setenv("JANUSLY_ENV", "production")
+	t.Setenv(secretEnv, "old-secret\n")
+	t.Setenv(previousSecretsEnv, "")
+
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(`{"a":"b"}`))
+	mac := hmac.New(sha256.New, []byte("old-secret\n"))
+	mac.Write([]byte(version + "." + encoded))
+	legacy := version + "." + encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	var out map[string]string
+	if err := VerifyJSON(legacy, &out); err != nil || out["a"] != "b" {
+		t.Fatalf("token signed with the raw secret must verify: %v", err)
+	}
+	digest := hmac.New(sha256.New, []byte("old-secret\n"))
+	digest.Write([]byte("purpose\x00data"))
+	if ok, err := VerifyDigest("purpose", []byte("data"), base64.RawURLEncoding.EncodeToString(digest.Sum(nil))); err != nil || !ok {
+		t.Fatalf("digest keyed with the raw secret must verify: ok=%v err=%v", ok, err)
 	}
 }

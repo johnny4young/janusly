@@ -87,8 +87,8 @@ func refuseDevBypassInProduction(production bool) error {
 	return nil
 }
 
-func requireSigningSecret(production bool, httpHost string) error {
-	return tokenhmac.ValidateStartup(production, httpHost)
+func requireSigningSecret(production bool) error {
+	return tokenhmac.ValidateStartup(production)
 }
 
 func requireBuildProvenance(production bool, identity buildinfo.Identity) error {
@@ -160,7 +160,7 @@ func run() error {
 	if err := requireBuildProvenance(cfg.Production, identity); err != nil {
 		return err
 	}
-	if err := requireSigningSecret(cfg.Production, cfg.HTTPHost); err != nil {
+	if err := requireSigningSecret(cfg.Production); err != nil {
 		return err
 	}
 	if err := refuseDevBypassInProduction(cfg.Production); err != nil {
@@ -195,6 +195,10 @@ func run() error {
 		}
 		logger.Info("migrations applied")
 		return nil
+	}
+	// Only serving listens, so `migrate` keeps working on a wildcard bind.
+	if err := tokenhmac.ValidateListener(cfg.HTTPHost); err != nil {
+		return err
 	}
 	if err := migrate.AssertMigrated(ctx, cfg.DatabaseURL); err != nil {
 		return err

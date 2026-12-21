@@ -3,48 +3,57 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/johnny4young/janusly/internal/tokenhmac"
 )
 
 // The signer falls back to a constant that ships in the source tree when
 // no dedicated secret is configured. Production and non-loopback listeners
 // must refuse to START in that state unless explicitly acknowledged in dev.
 func TestRequireSigningSecret(t *testing.T) {
-	t.Run("loopback dev keeps fallback", func(t *testing.T) {
+	reset := func(t *testing.T) {
+		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
+		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+		t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
+	}
+
+	t.Run("development keeps the fallback until it serves", func(t *testing.T) {
+		reset(t)
+		if err := requireSigningSecret(false); err != nil {
+			t.Fatalf("development must keep its local fallback: %v", err)
+		}
 		for _, host := range []string{"127.0.0.1", "::1"} {
-			t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
-			t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
-			t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
-			if err := requireSigningSecret(false, host); err != nil {
-				t.Fatalf("development on %q must keep its local fallback: %v", host, err)
+			if err := tokenhmac.ValidateListener(host); err != nil {
+				t.Fatalf("loopback %q must keep the fallback: %v", host, err)
 			}
 		}
 	})
 
-	t.Run("non-loopback dev requires secret or explicit escape hatch", func(t *testing.T) {
+	t.Run("non-loopback listener requires secret or explicit escape hatch", func(t *testing.T) {
 		for _, host := range []string{"", "0.0.0.0", "::"} {
-			t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
-			t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
-			t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
-			err := requireSigningSecret(false, host)
+			reset(t)
+			err := tokenhmac.ValidateListener(host)
 			if err == nil {
-				t.Fatalf("non-loopback %q without signing secret must refuse to start", host)
+				t.Fatalf("non-loopback %q without signing secret must refuse to serve", host)
 			}
 			if !strings.Contains(err.Error(), "JANUSLY_RESUME_TOKEN_SECRET") || !strings.Contains(err.Error(), "JANUSLY_ALLOW_DEV_SIGNING_SECRET") {
 				t.Fatalf("error must name both secret and escape hatch: %v", err)
 			}
-
 			t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "true")
-			if err := requireSigningSecret(false, host); err != nil {
-				t.Fatalf("explicit dev escape hatch on %q must start: %v", host, err)
+			if err := tokenhmac.ValidateListener(host); err != nil {
+				t.Fatalf("explicit dev escape hatch on %q must serve: %v", host, err)
+			}
+			t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
+			t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "a-real-deployment-secret")
+			if err := tokenhmac.ValidateListener(host); err != nil {
+				t.Fatalf("a configured secret on %q must serve: %v", host, err)
 			}
 		}
 	})
 
 	t.Run("production enforces secret and refuses dev escape hatch", func(t *testing.T) {
-		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
-		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
-		t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
-		err := requireSigningSecret(true, "127.0.0.1")
+		reset(t)
+		err := requireSigningSecret(true)
 		if err == nil {
 			t.Fatal("production without a signing secret must refuse to start")
 		}
@@ -53,27 +62,26 @@ func TestRequireSigningSecret(t *testing.T) {
 		}
 
 		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "a-real-deployment-secret")
-		if err := requireSigningSecret(true, "0.0.0.0"); err != nil {
+		if err := requireSigningSecret(true); err != nil {
 			t.Fatalf("a configured production deployment must start: %v", err)
 		}
 
 		t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "true")
-		if err := requireSigningSecret(true, "0.0.0.0"); err == nil || !strings.Contains(err.Error(), "JANUSLY_ALLOW_DEV_SIGNING_SECRET") {
+		if err := requireSigningSecret(true); err == nil || !strings.Contains(err.Error(), "JANUSLY_ALLOW_DEV_SIGNING_SECRET") {
 			t.Fatalf("production must refuse JANUSLY_ALLOW_DEV_SIGNING_SECRET even with a secret: %v", err)
 		}
 
 		t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
 		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "   ")
-		if requireSigningSecret(true, "127.0.0.1") == nil {
+		if requireSigningSecret(true) == nil {
 			t.Fatal("blank secret must be rejected")
 		}
 	})
 
 	t.Run("previous keys require primary secret", func(t *testing.T) {
-		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "")
+		reset(t)
 		t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "old-secret-a")
-		t.Setenv("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "")
-		err := requireSigningSecret(false, "127.0.0.1")
+		err := requireSigningSecret(false)
 		if err == nil || !strings.Contains(err.Error(), "JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS") {
 			t.Fatalf("previous keys without primary secret must fail: %v", err)
 		}

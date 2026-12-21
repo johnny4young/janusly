@@ -78,18 +78,22 @@ requires a non-empty secret, and non-loopback listeners outside production also
 require a secret unless `JANUSLY_ALLOW_DEV_SIGNING_SECRET=true` is explicitly
 set for local development (always refused in production).
 
-To rotate `JANUSLY_RESUME_TOKEN_SECRET` without downtime or rolling-deploy
-lockout:
+To rotate `JANUSLY_RESUME_TOKEN_SECRET` without downtime, give every replica
+the new key before any replica signs with it, so a rolling deploy or a
+rollback never meets a replica that rejects the other's signatures:
 
 1. Generate a new high-entropy secret `B`.
-2. Deploy with `JANUSLY_RESUME_TOKEN_SECRET=B` and
-   `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS=A` (comma- or newline-separated for
-   multiple prior keys). New tokens, approval digests, and evidence seals are
-   signed with `B` in the existing `v1` format while verification accepts both
-   `B` and `A` in constant time.
-3. Wait until existing sessions, SSO states, pending tool approvals, and
+2. Deploy with `JANUSLY_RESUME_TOKEN_SECRET=A` and
+   `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS=B` (comma- or newline-separated for
+   multiple keys; each entry is trimmed). Every replica still signs with `A`
+   and now also accepts `B`.
+3. Once that deploy has fully rolled out, deploy with
+   `JANUSLY_RESUME_TOKEN_SECRET=B` and `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS=A`.
+   New tokens, approval digests, and evidence seals are signed with `B` in the
+   existing `v1` format while verification accepts both keys in constant time.
+4. Wait until existing sessions, SSO states, pending tool approvals, and
    human-form resume links signed with `A` have expired (or keep `A` listed if
    previously exported recovery evidence packages still need `hmacMatch`).
-4. Remove `A` from `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` and redeploy. Setting
+5. Remove `A` from `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` and redeploy. Setting
    `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` while `JANUSLY_RESUME_TOKEN_SECRET`
    is empty is rejected at startup.
