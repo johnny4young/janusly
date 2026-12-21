@@ -231,11 +231,12 @@ configuration; detailed `reason` diagnostics are emitted only to server
 material, signature headers, or raw bodies. A damaged captured snapshot for an
 already accepted event is an integrity failure and stays a retryable `500`.
 Both handlers enforce the 2 MiB body cap before the database lookup so
-`413` responses cannot act as a workflow-existence oracle; public deployments
-should place edge rate limiting (per `IP + path`, plus a `<= 2 MiB` body cap)
-in front of `/webhooks/inbound/*` and `/webhooks/pagerduty/*` to bound
-unauthenticated flood cost (and note that response timing still differs between
-a nonexistent workflow and a signature HMAC check). `allowedEvents` is evaluated
+`413` responses cannot act as a workflow-existence oracle. The app has no
+in-process limit on these unauthenticated reads, so production deployments must
+put edge rate limiting (per `IP + path`, plus a `<= 2 MiB` body cap) in front of
+`/webhooks/inbound/*` and `/webhooks/pagerduty/*`. Rejections decided before any
+database lookup log at Debug; later ones log at Warn. Response timing still
+differs between a nonexistent workflow and a signature HMAC check. `allowedEvents` is evaluated
 on the version that serves the delivery, so during a rollout each variant
 applies its own filter.
 

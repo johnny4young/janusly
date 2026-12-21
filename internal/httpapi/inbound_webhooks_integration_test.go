@@ -432,8 +432,12 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 		if st != http.StatusForbidden {
 			t.Fatalf("inbound %s: status=%d want 403 body=%s", tc.name, st, body)
 		}
-		if logged := logs(); !strings.Contains(logged, `"reason":"`+tc.reason+`"`) {
-			t.Fatalf("inbound %s: want logged reason %q, got %s", tc.name, tc.reason, logged)
+		wantLevel := "WARN"
+		if tc.reason == "unknown_provider" || tc.reason == "precheck_failed" {
+			wantLevel = "DEBUG"
+		}
+		if logged := logs(); rejectionLogLevel(logged, tc.reason) != wantLevel {
+			t.Fatalf("inbound %s: want reason %q logged at %s, got %s", tc.name, tc.reason, wantLevel, logged)
 		}
 		if wantInboundBody == nil {
 			wantInboundBody = body
@@ -493,8 +497,12 @@ func TestWebhookUniformRejectionMatrix(t *testing.T) {
 		if st != http.StatusForbidden {
 			t.Fatalf("pagerduty %s: status=%d want 403 body=%s", tc.name, st, body)
 		}
-		if logged := logs(); !strings.Contains(logged, `"reason":"`+tc.reason+`"`) {
-			t.Fatalf("pagerduty %s: want logged reason %q, got %s", tc.name, tc.reason, logged)
+		wantLevel := "WARN"
+		if tc.reason == "unknown_provider" || tc.reason == "precheck_failed" {
+			wantLevel = "DEBUG"
+		}
+		if logged := logs(); rejectionLogLevel(logged, tc.reason) != wantLevel {
+			t.Fatalf("pagerduty %s: want reason %q logged at %s, got %s", tc.name, tc.reason, wantLevel, logged)
 		}
 		if wantPDBody == nil {
 			wantPDBody = body

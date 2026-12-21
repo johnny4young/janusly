@@ -585,7 +585,7 @@ func TestPagerDutyCrashWindowUsesPersistedWorkflowSnapshot(t *testing.T) {
 	if status, _ := post(body, capturedSigningSecret); status != http.StatusForbidden {
 		t.Fatalf("revoked secret retained accepted-event authority: %d", status)
 	}
-	if logged := logs(); !strings.Contains(logged, `"reason":"captured_invalid_signature"`) {
+	if logged := logs(); rejectionLogLevel(logged, "captured_invalid_signature") != "WARN" {
 		t.Fatalf("captured binding rejection logged the wrong reason: %s", logged)
 	}
 

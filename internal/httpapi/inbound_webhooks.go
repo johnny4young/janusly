@@ -153,10 +153,21 @@ func verifyInboundWebhookCredential(
 // unauthenticated flood cannot inflate each log line.
 const webhookRejectionLogFieldMaxBytes = 128
 
+// webhookRejectionLevel logs rejections decided before any database lookup at
+// Debug: anyone can trigger them for free, so Warn would let a flood fill logs.
+func webhookRejectionLevel(reason string) slog.Level {
+	switch reason {
+	case "unknown_provider", "precheck_failed", "body_read_failed":
+		return slog.LevelDebug
+	default:
+		return slog.LevelWarn
+	}
+}
+
 // logWebhookRejection keeps the rejection reason server-side; callers only see
 // the uniform response. Never log secrets, signature headers, or bodies here.
 func logWebhookRejection(provider, workflowID, nodeID, reason string) {
-	slog.Warn("inbound webhook rejected",
+	slog.Log(context.Background(), webhookRejectionLevel(reason), "inbound webhook rejected",
 		"provider", truncateUTF8Preview(provider, webhookRejectionLogFieldMaxBytes),
 		"workflowId", truncateUTF8Preview(workflowID, webhookRejectionLogFieldMaxBytes),
 		"nodeId", truncateUTF8Preview(nodeID, webhookRejectionLogFieldMaxBytes),

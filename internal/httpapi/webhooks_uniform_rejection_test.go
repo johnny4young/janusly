@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -60,7 +61,7 @@ func captureWebhookRejectionLogs(t *testing.T) func() string {
 	var mu sync.Mutex
 	var buf bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(lockedWriter{mu: &mu, w: &buf}, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(lockedWriter{mu: &mu, w: &buf}, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return func() string {
 		mu.Lock()
@@ -69,6 +70,21 @@ func captureWebhookRejectionLogs(t *testing.T) func() string {
 		buf.Reset()
 		return out
 	}
+}
+
+// rejectionLogLevel returns the level of the logged rejection with reason, or ""
+// when none was logged.
+func rejectionLogLevel(logged, reason string) string {
+	for line := range strings.Lines(logged) {
+		var entry struct {
+			Level  string `json:"level"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Reason == reason {
+			return entry.Level
+		}
+	}
+	return ""
 }
 
 type lockedWriter struct {
@@ -105,8 +121,8 @@ func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
 			t.Fatalf("header %q: read %d bytes before precheck rejected", headerVal, readBytes)
 		}
 		logged := logs()
-		if !strings.Contains(logged, `"reason":"precheck_failed"`) {
-			t.Fatalf("header %q: rejection reason not logged: %s", headerVal, logged)
+		if level := rejectionLogLevel(logged, "precheck_failed"); level != "DEBUG" {
+			t.Fatalf("header %q: precheck rejection level=%q want DEBUG: %s", headerVal, level, logged)
 		}
 		if headerVal != "" && strings.Contains(logged, headerVal) {
 			t.Fatalf("header %q: signature header leaked into logs: %s", headerVal, logged)
@@ -123,8 +139,8 @@ func TestWebhookRejectionLogBoundsCallerValues(t *testing.T) {
 	req.SetPathValue("nodeId", long)
 	(&V1Server{}).inboundWebhookCallbackHandler(httptest.NewRecorder(), req)
 	logged := logs()
-	if !strings.Contains(logged, `"reason":"unknown_provider"`) {
-		t.Fatalf("rejection not logged: %.200s", logged)
+	if level := rejectionLogLevel(logged, "unknown_provider"); level != "DEBUG" {
+		t.Fatalf("unknown provider rejection level=%q want DEBUG: %.200s", level, logged)
 	}
 	if limit := 2048; len(logged) > limit {
 		t.Fatalf("rejection log line is %d bytes, want <= %d", len(logged), limit)
@@ -142,8 +158,8 @@ func TestPagerDutyBodyReadFailureIsNotLoggedAsTooLarge(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d want 500", rec.Code)
 	}
-	if logged := logs(); !strings.Contains(logged, `"reason":"body_read_failed"`) {
-		t.Fatalf("read failure reason not logged: %s", logged)
+	if logged := logs(); rejectionLogLevel(logged, "body_read_failed") != "DEBUG" {
+		t.Fatalf("read failure must log reason body_read_failed at DEBUG: %s", logged)
 	}
 }
 
