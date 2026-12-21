@@ -495,8 +495,7 @@ func inputFailure(err error) (httpkit.Result, bool) {
 	if err == nil {
 		return httpkit.Result{}, false
 	}
-	var input *agentclient.InputError
-	if errors.As(err, &input) {
+	if input, ok := errors.AsType[*agentclient.InputError](err); ok {
 		params := map[string]any{"field": input.Field}
 		maps.Copy(params, input.Params)
 		return httpkit.Error(http.StatusBadRequest, input.Code, input.Message, params), true

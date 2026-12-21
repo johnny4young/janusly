@@ -316,8 +316,7 @@ func markHTTPWriteSide(err error) error {
 	if err == nil {
 		return nil
 	}
-	var shape *ExecErrorShape
-	if errors.As(err, &shape) {
+	if shape, ok := errors.AsType[*ExecErrorShape](err); ok {
 		return &ExecErrorShape{
 			Message: err.Error(), Name: shape.Name, Code: shape.Code,
 			StatusCode: shape.StatusCode, Details: shape.Details, WriteSide: true,

@@ -434,8 +434,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 // retry ladder reads those fields to match retryOn patterns like "5xx".
 func redactExecError(execErr error, redactedValues []string) error {
 	message := grammar.RedactString(execErr.Error(), redactedValues)
-	var rich richError
-	if errors.As(execErr, &rich) {
+	if rich, ok := errors.AsType[richError](execErr); ok {
 		out := &ExecError{
 			Message: message, Name: rich.ErrorName(),
 			Code: rich.ErrorCode(), StatusCode: rich.ErrorStatusCode(),
@@ -450,8 +449,7 @@ func redactExecError(execErr error, redactedValues []string) error {
 		out.WriteSide = out.WriteSide || errorCarriesWriteSide(execErr)
 		return out
 	}
-	var config *executors.ConfigError
-	if errors.As(execErr, &config) {
+	if config, ok := errors.AsType[*executors.ConfigError](execErr); ok {
 		return &ExecError{Message: message, Name: "WaitingConfigError", Code: config.Code}
 	}
 	return errors.New(message)

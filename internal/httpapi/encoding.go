@@ -46,8 +46,7 @@ func decodeJSONRecord(r *http.Request) (map[string]any, *opResult) {
 	const maxBytes = jsonRecordMaxBytes
 	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBytes))
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			rejection := opError(http.StatusRequestEntityTooLarge, "server_request_failed",
 				fmt.Sprintf("Request body too large. Limit is %d bytes", maxBytes), nil)
 			return nil, &rejection

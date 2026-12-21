@@ -95,7 +95,7 @@ func HandlerFor(dist fs.FS) http.Handler {
 		// Without this boundary, an undeclared API probe would receive the
 		// HTML shell with HTTP 200, hiding route/configuration mistakes behind
 		// an apparently successful response.
-		firstSegment := strings.SplitN(name, "/", 2)[0]
+		firstSegment, _, _ := strings.Cut(name, "/")
 		switch firstSegment {
 		case "api", "internal", "v1":
 			http.NotFound(w, r)

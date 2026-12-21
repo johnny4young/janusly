@@ -349,16 +349,14 @@ func (e *Engine) startBackfillPage(ctx context.Context, page backfillPage, userI
 		}
 		start := backfillStart(ctx, q, orgID, userID, wf, version.ID, event)
 		if _, err := e.StartRun(ctx, start); err != nil {
-			var conflict *TriggerEventStartConflictError
-			if errors.As(err, &conflict) {
+			if _, ok := errors.AsType[*TriggerEventStartConflictError](err); ok {
 				// Another actor consumed the event — not a failure.
 				continue
 			}
 			outcome.Failed++
 			// An input the workflow rejects never starts; back in the buffer it
 			// would block newer events on every resume.
-			var invalid *InputValidationError
-			if errors.As(err, &invalid) {
+			if _, ok := errors.AsType[*InputValidationError](err); ok {
 				if err := q.FailClaimedTriggerEvent(context.WithoutCancel(ctx), store.FailClaimedTriggerEventParams{
 					OrgID: orgID, ID: event.ID, ClaimToken: page.claimToken, Reason: "input_invalid",
 				}); err == nil {

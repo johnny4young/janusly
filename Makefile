@@ -7,6 +7,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME)
 DB_URL ?= postgres://janusly:janusly-local@127.0.0.1:$(JANUSLY_POSTGRES_HOST_PORT)/janusly?sslmode=disable
 PNPM ?= pnpm --ignore-workspace
 IMAGE ?= janusly:local
+GOLANGCI_LINT_MIN := 2.16.0
 ARTIFACT_DIR ?= artifacts
 GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || printf '%040d' 0)
 GIT_TREE := $(shell git rev-parse 'HEAD^{tree}' 2>/dev/null || printf '%040d' 0)
@@ -81,6 +82,8 @@ frontend-audit:
 lint:
 	@unformatted=$$(gofmt -l $$(find cmd internal e2e -name '*.go' -type f)); \
 		test -z "$$unformatted" || { echo "Go files need gofmt:"; echo "$$unformatted"; exit 1; }
+	@have=$$(golangci-lint version --short 2>/dev/null); \
+		test "$$(printf '%s\n%s\n' $(GOLANGCI_LINT_MIN) "$$have" | sort -V | head -n1)" = "$(GOLANGCI_LINT_MIN)" || { echo "golangci-lint >= $(GOLANGCI_LINT_MIN) is required (found: $${have:-none}); upgrade it"; exit 1; }
 	golangci-lint run ./...
 	cd web && $(PNPM) lint && $(PNPM) typecheck
 

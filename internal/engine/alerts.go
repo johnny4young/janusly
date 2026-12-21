@@ -250,8 +250,7 @@ func (e *Engine) claimAlertDispatch(
 // slackDeliveryError names a failed Slack delivery without echoing the
 // transport error, which embeds the secret webhook URL.
 func slackDeliveryError(err error) string {
-	var shaped *executors.ExecErrorShape
-	if errors.As(err, &shaped) {
+	if shaped, ok := errors.AsType[*executors.ExecErrorShape](err); ok {
 		if shaped.Code == "ETIMEDOUT" {
 			return "delivery_timeout"
 		}

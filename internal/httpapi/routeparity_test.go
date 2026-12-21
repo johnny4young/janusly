@@ -350,7 +350,7 @@ func contractPathMatchesOperation(call webCall) bool {
 	if !call.hasConcretePath {
 		return true // Dynamic values are still checked by contractApi at runtime.
 	}
-	path := strings.SplitN(call.concretePath, "?", 2)[0]
+	path, _, _ := strings.Cut(call.concretePath, "?")
 	if !strings.HasPrefix(path, "/") || strings.Contains(path, "#") {
 		return false
 	}
