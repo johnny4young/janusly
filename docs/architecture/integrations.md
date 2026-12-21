@@ -20,10 +20,11 @@ Credential health and workflow readiness are conservative authority surfaces:
 they share the MCP environment-reference parser with discovery and execution,
 and fail rather than present an empty healthy projection when their
 tenant-scoped persistence reads are unavailable. A malformed MCP reference row
-is unhealthy and cannot authorize an execution. Last use and last error come from integration tool calls and from HTTP node
-`auth` resolutions (`http.auth` usage events). HTTP node `auth` resolutions are
-rate-limited per `(org, credentialName)` in bucket `http.auth.<credentialName>`
-over a 1-minute window using `http.rateLimitPerMin` (env fallback
+is unhealthy and cannot authorize an execution. Last use and last error come
+from integration tool calls and from HTTP node `auth` resolutions (`http.auth`
+usage events). HTTP node `auth` resolutions are rate-limited per
+`(org, credentialName)` in bucket `http.auth.<credentialName>` over a 1-minute
+window using `http.rateLimitPerMin` (env fallback
 `JANUSLY_HTTP_RATE_LIMIT_PER_MIN`, default `600`, range `1..60000`). Exceeding
 the limit fails the step before outbound egress with `HTTP_AUTH_RATE_LIMITED`
 (`statusCode: 429`), records `ok: false` in `http.auth` credential health, and

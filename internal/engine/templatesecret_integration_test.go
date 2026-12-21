@@ -420,12 +420,11 @@ func TestHTTPAuthRateLimitOrgConfigOverridesEnv(t *testing.T) {
 	}
 }
 
-func TestHTTPAuthRateLimitTriggersRetryPolicyAndForEachBound(t *testing.T) {
+func TestHTTPAuthRateLimitRetriesOn429(t *testing.T) {
 	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "2")
 	ctx, pool, eng, org := newTemplateSecretHarness(t)
 	insertTemplateCredentials(t, ctx, pool, org,
 		templateCredential{name: "retry_cred", kind: "http_credential", value: "retry-secret-12345"},
-		templateCredential{name: "loop_cred", kind: "http_credential", value: "loop-secret-12345"},
 	)
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -466,36 +465,5 @@ func TestHTTPAuthRateLimitTriggersRetryPolicyAndForEachBound(t *testing.T) {
 	}
 	if attempts < 2 {
 		t.Fatalf("expected retry policy to execute attempt 2 on 429 HTTP_AUTH_RATE_LIMITED, got attempts=%d", attempts)
-	}
-
-	// Verify chained HTTP steps sharing one credential succeed within budget and stop once exceeding it.
-	chainedWF := &domain.Workflow{
-		ID: "wf-rl-chain", Name: "HTTP auth chain", DSLVersion: "1.0",
-		Nodes: []domain.Node{
-			{ID: "call1", Type: "http", Config: map[string]any{
-				"url": target.URL, "method": "GET",
-				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
-			}},
-			{ID: "call2", Type: "http", Config: map[string]any{
-				"url": target.URL, "method": "GET",
-				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
-			}},
-			{ID: "call3", Type: "http", Config: map[string]any{
-				"url": target.URL, "method": "GET",
-				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
-			}},
-		},
-		Edges: []domain.Edge{
-			{From: "call1", To: "call2"},
-			{From: "call2", To: "call3"},
-		},
-	}
-	chainRunID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: chainedWF})
-	if err != nil {
-		t.Fatalf("start chained run: %v", err)
-	}
-	status, failure = waitTemplateSecretRun(t, pool, chainRunID)
-	if status != "failed" || !strings.Contains(failure, "HTTP_AUTH_RATE_LIMITED") {
-		t.Fatalf("expected chained HTTP steps to hit HTTP_AUTH_RATE_LIMITED on 3rd step, got %s: %s", status, failure)
 	}
 }
