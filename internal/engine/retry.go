@@ -184,6 +184,25 @@ func shouldRetry(serr map[string]any, policy *RetryPolicy) bool {
 	return matchesAny(policy.RetryOn)
 }
 
+// retryDelayMs is computeRetryDelay raised to the limiter's retry-after when
+// the failure is an HTTP auth rate limit, so a retry does not land in the same
+// window and burn another count.
+func retryDelayMs(serr map[string]any, attempt int, policy *RetryPolicy, rand func() float64) float64 {
+	delay := computeRetryDelay(attempt, policy, rand)
+	if serr["code"] != "HTTP_AUTH_RATE_LIMITED" {
+		return delay
+	}
+	details, _ := serr["details"].(map[string]any)
+	var seconds float64
+	switch v := details["retryAfterSec"].(type) {
+	case int:
+		seconds = float64(v)
+	case float64:
+		seconds = v
+	}
+	return math.Min(math.Max(delay, seconds*1000), domain.RetryMaxDelayMS)
+}
+
 // computeRetryDelay returns the next delay in milliseconds; rand supplies
 // the jitter sample so tests stay deterministic.
 func computeRetryDelay(attempt int, policy *RetryPolicy, rand func() float64) float64 {

@@ -27,7 +27,7 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 	}
 
 	nextAttempt := claim.Attempt + 1
-	delayMs := computeRetryDelay(int(nextAttempt), policy, e.randFloat)
+	delayMs := retryDelayMs(serr, int(nextAttempt), policy, e.randFloat)
 	wakeAt := e.now().UTC().Add(time.Duration(delayMs) * time.Millisecond)
 	eventJSON, err := json.Marshal(map[string]any{
 		"attempt": nextAttempt, "delayMs": delayMs, "error": serr,

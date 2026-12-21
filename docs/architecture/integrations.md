@@ -28,9 +28,10 @@ window using `http.rateLimitPerMin` (env fallback
 `JANUSLY_HTTP_RATE_LIMIT_PER_MIN`, default `600`, range `1..60000`). Exceeding
 the limit fails the step before outbound egress with `HTTP_AUTH_RATE_LIMITED`
 (`statusCode: 429`), records `ok: false` in `http.auth` credential health, and
-lets nodes with `retryOn` matching `429` or `HTTP_AUTH_RATE_LIMITED` back off;
-high-volume `for_each` HTTP loops sharing one credential should declare a retry
-policy or raise `http.rateLimitPerMin`.
+lets nodes with `retryOn` matching `429` or `HTTP_AUTH_RATE_LIMITED` retry
+after at least the limiter's `retryAfterSec`; high-volume `for_each` HTTP loops
+sharing one credential should declare a retry policy or raise
+`http.rateLimitPerMin`.
 
 All outbound HTTP uses the shared policy: scheme and target validation, DNS
 pinning, redirect revalidation, timeout, and response byte limits. Streamed

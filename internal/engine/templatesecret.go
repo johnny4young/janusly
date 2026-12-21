@@ -109,9 +109,7 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 	}
 	if limit := e.rateLimitPerMin(ctx, orgID, "http", defaultHTTPRateLimitPerMin); limit > 0 {
 		limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
-		if e.now != nil {
-			limiter.SetNow(e.now)
-		}
+		limiter.SetNow(e.now)
 		if err := limiter.Enforce(ctx, orgID, ratelimit.Options{
 			Name: "http.auth." + name, Max: limit, Window: time.Minute,
 		}); err != nil {

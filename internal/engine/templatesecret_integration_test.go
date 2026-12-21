@@ -149,12 +149,22 @@ func TestTemplateSecretsKeepPlatformNamesUnresolved(t *testing.T) {
 
 func newTemplateSecretHarness(t *testing.T) (context.Context, *pgxpool.Pool, *Engine, string) {
 	t.Helper()
+	return newTemplateSecretHarnessAt(t, nil)
+}
+
+// newTemplateSecretHarnessAt pins the engine clock so a rate-limit window never
+// rolls over mid-test; a nil pin keeps the wall clock.
+func newTemplateSecretHarnessAt(t *testing.T, pin *time.Time) (context.Context, *pgxpool.Pool, *Engine, string) {
+	t.Helper()
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	secretstore.ResetForTests()
 	t.Cleanup(secretstore.ResetForTests)
 	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY",
 		base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 	ctx, pool, eng, org := newHarness(t)
+	if pin != nil {
+		eng.now = func() time.Time { return *pin }
+	}
 	dispatcher := eng.NewDispatcher(grammar.RenderOptions{})
 	workerCtx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -296,9 +306,13 @@ func TestHTTPAuthRecordsCredentialUsage(t *testing.T) {
 	}
 }
 
+// rateLimitTestNow sits mid-window so a retry delay derived from the limiter's
+// retry-after lands in the past for the DB-side wake-up check.
+var rateLimitTestNow = time.Date(2026, 1, 1, 12, 0, 30, 0, time.UTC)
+
 func TestHTTPAuthRateLimitScopedByOrgAndCredential(t *testing.T) {
 	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "2")
-	ctx, pool, eng, orgA := newTemplateSecretHarness(t)
+	ctx, pool, eng, orgA := newTemplateSecretHarnessAt(t, &rateLimitTestNow)
 	orgB := "org-b-" + fmt.Sprintf("%d", time.Now().UnixNano())
 	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, owner_user_id, name) VALUES ($1, 'owner-b', $1)`, orgB); err != nil {
 		t.Fatalf("insert orgB: %v", err)
@@ -381,7 +395,7 @@ func TestHTTPAuthRateLimitScopedByOrgAndCredential(t *testing.T) {
 
 func TestHTTPAuthRateLimitOrgConfigOverridesEnv(t *testing.T) {
 	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "5")
-	ctx, pool, eng, org := newTemplateSecretHarness(t)
+	ctx, pool, eng, org := newTemplateSecretHarnessAt(t, &rateLimitTestNow)
 	insertTemplateCredentials(t, ctx, pool, org,
 		templateCredential{name: "api_key", kind: "http_credential", value: "override-secret-1234"},
 	)
@@ -422,7 +436,7 @@ func TestHTTPAuthRateLimitOrgConfigOverridesEnv(t *testing.T) {
 
 func TestHTTPAuthRateLimitRetriesOn429(t *testing.T) {
 	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "2")
-	ctx, pool, eng, org := newTemplateSecretHarness(t)
+	ctx, pool, eng, org := newTemplateSecretHarnessAt(t, &rateLimitTestNow)
 	insertTemplateCredentials(t, ctx, pool, org,
 		templateCredential{name: "retry_cred", kind: "http_credential", value: "retry-secret-12345"},
 	)
@@ -465,5 +479,13 @@ func TestHTTPAuthRateLimitRetriesOn429(t *testing.T) {
 	}
 	if attempts < 2 {
 		t.Fatalf("expected retry policy to execute attempt 2 on 429 HTTP_AUTH_RATE_LIMITED, got attempts=%d", attempts)
+	}
+	// The pinned clock sits 30s into the window, so the retry waits out the rest of it.
+	var delayMs float64
+	if err := pool.QueryRow(ctx, `SELECT (payload->>'delayMs')::float8 FROM run_events WHERE run_id = $1 AND type = 'node.retry'`, retryRunID).Scan(&delayMs); err != nil {
+		t.Fatal(err)
+	}
+	if delayMs != 31000 {
+		t.Fatalf("retry delay must honour the limiter's retry-after, got %vms", delayMs)
 	}
 }
