@@ -109,24 +109,15 @@ function sanitizeRetryPolicy(value: unknown): JsonObject | null {
 }
 
 /**
- * React Flow's change-appliers, registered lazily by `CanvasWorkspace` when
- * the editor canvas chunk first loads. They live in the deferred
- * `@xyflow/react` chunk, so importing them statically here would drag the
- * (heavy) React Flow renderer back onto the boot path. The canvas must be
- * mounted before any node-drag / edge-connect can fire a reducer, so
- * `flowOps` is always populated by the time the three change reducers run;
- * the `return state` guard is a defensive no-op for the impossible
- * "change before canvas mount" case.
+ * React Flow's `addEdge`, registered lazily by `CanvasWorkspace` when the
+ * editor canvas chunk first loads. It lives in the deferred `@xyflow/react`
+ * chunk, so importing it statically here would drag the (heavy) React Flow
+ * renderer back onto the boot path. The canvas must be mounted before any
+ * edge-connect can fire the reducer, so `flowOps` is always populated by the
+ * time it runs; the `return state` guard is a defensive no-op for the
+ * impossible "change before canvas mount" case.
  */
 type FlowOps = {
-  applyNodeChanges: (
-    changes: Parameters<OnNodesChange<WorkflowGraphNode>>[0],
-    nodes: WorkflowGraphNode[],
-  ) => WorkflowGraphNode[]
-  applyEdgeChanges: (
-    changes: Parameters<OnEdgesChange<WorkflowGraphEdge>>[0],
-    edges: WorkflowGraphEdge[],
-  ) => WorkflowGraphEdge[]
   addEdge: (edge: Connection | WorkflowGraphEdge, edges: WorkflowGraphEdge[]) => WorkflowGraphEdge[]
 }
 let flowOps: FlowOps | null = null
@@ -707,24 +698,20 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   setEdges: (edges) => set((state) => ({ edges, workflowDirty: true, workflowRevision: state.workflowRevision + 1 })),
   // A completed position change is persisted and marks the draft dirty, but it
   // does not invalidate semantic readiness/AI findings. Removal does both.
-  onNodesChange: (changes) => set((state) => (flowOps
-    ? {
-        nodes: flowOps.applyNodeChanges(changes, state.nodes),
-        ...(changes.some((c) => c.type === 'remove')
-          ? { workflowDirty: true, workflowRevision: state.workflowRevision + 1 }
-          : changes.some((c) => c.type === 'position' && c.dragging !== true)
-            ? { workflowDirty: true }
-          : {}),
-      }
-    : state)),
-  onEdgesChange: (changes) => set((state) => (flowOps
-    ? {
-        edges: flowOps.applyEdgeChanges(changes, state.edges),
-        ...(changes.some((c) => c.type === 'remove')
-          ? { workflowDirty: true, workflowRevision: state.workflowRevision + 1 }
-          : {}),
-      }
-    : state)),
+  onNodesChange: (changes) => set((state) => ({
+    nodes: changes.applyTo(state.nodes),
+    ...(changes.getByType('remove').length > 0
+      ? { workflowDirty: true, workflowRevision: state.workflowRevision + 1 }
+      : changes.getByType('position').some((c) => c.dragging !== true)
+        ? { workflowDirty: true }
+        : {}),
+  })),
+  onEdgesChange: (changes) => set((state) => ({
+    edges: changes.applyTo(state.edges),
+    ...(changes.getByType('remove').length > 0
+      ? { workflowDirty: true, workflowRevision: state.workflowRevision + 1 }
+      : {}),
+  })),
   connect: (connection) => set((state) => (flowOps
     ? {
         edges: flowOps.addEdge({ ...connection, data: {} }, state.edges),
