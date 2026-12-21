@@ -271,7 +271,9 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
     }
   }
 
-  const triggerLabel = open ? t('layout.closeMenu') : t('layout.openMenu')
+  const triggerAction = open ? t('layout.closeMenu') : t('layout.openMenu')
+  // The visible name and role must be part of the accessible name.
+  const triggerLabel = compact ? triggerAction : `${triggerAction}, ${name}, ${roleLabel}`
 
   return (
     <div className="user-menu" ref={popoverRef}>
@@ -286,10 +288,11 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
         title={`${name} · ${currentOrganization?.name ?? orgId ?? 'default'}`}
         data-testid="user-menu-trigger"
       >
-        <span className="user-menu__trigger-avatar" aria-hidden="true">{initials(email)}</span>
+        <span className="user-menu__trigger-avatar" data-initials={initials(email)} aria-hidden="true" />
         {!compact && (
           <>
             <span className="user-menu__trigger-name">{name}</span>
+            {' '}
             <small className="user-menu__trigger-role">{roleLabel}</small>
           </>
         )}

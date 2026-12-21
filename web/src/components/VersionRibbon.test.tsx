@@ -101,7 +101,7 @@ describe('<VersionRibbon />', () => {
     renderRibbon()
     await waitFor(() => expect(chipLabels()).toEqual(['2', '3', '4']))
     const [v2, v3, v4] = screen.getAllByTestId('version-ribbon-chip')
-    expect(v2).toHaveAccessibleName('v2, saved by ana.ruiz@example.com, editor')
+    expect(v2).toHaveAccessibleName('v2 ana.ruiz@example.com · editor')
     expect(v3).toHaveTextContent('ops-claude')
     expect(v3).toHaveTextContent('MCP save')
     expect(v4).toHaveTextContent('marco.diaz@example.com')

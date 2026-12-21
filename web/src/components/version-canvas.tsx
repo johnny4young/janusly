@@ -91,6 +91,7 @@ export function VersionSavedBy({ actor, note, source, testId }: {
   return (
     <span className="version-saved-by" data-testid={testId}>
       <ActorGlyph actor={actor} size="sm" withName short />
+      {' '}
       <span className="version-saved-by__note" data-source={source}>· {note}</span>
     </span>
   )

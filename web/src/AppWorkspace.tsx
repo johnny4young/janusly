@@ -354,7 +354,7 @@ function WorkspaceContent(props: AppWorkspaceProps) {
             >
               <Search size={13} aria-hidden="true" />
               <span>{t('topbar.cmdkLabel')}</span>
-              <kbd>⌘K</kbd>
+              <kbd data-shortcut="⌘K" aria-hidden="true" />
             </button>
             <UserMenu
               aiHealth={header.aiHealth}

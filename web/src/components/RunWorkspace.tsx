@@ -124,7 +124,7 @@ export function RunWorkspaceNavigation({
               onKeyDown={handleTabKeyDown}
             >
               {t(`runWorkspace.tab.${tab}`)}
-              {count !== undefined && <span aria-hidden="true">{count}</span>}
+              {count !== undefined && <>{' '}<span aria-hidden="true">{count}</span></>}
             </button>
           )
         })}

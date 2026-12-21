@@ -29,11 +29,11 @@
     "verify": "pnpm audit:ci && pnpm lint && pnpm typecheck && pnpm test && pnpm test:scripts && pnpm test:browser && pnpm test:auth-e2e && pnpm build && pnpm bundle-check"
   },
   "dependencies": {
-    "@supabase/auth-js": "2.120.1",
+    "@supabase/auth-js": "2.110.7",
     "@xyflow/react": "12.11.2",
     "lucide-react": "1.94.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
     "zod": "4.6.7",
     "zustand": "5.1.0"
   },

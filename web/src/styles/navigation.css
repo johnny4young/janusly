@@ -81,6 +81,10 @@
   margin-left: auto;
 }
 
+/* Drawn from the attribute so the hint stays out of the button's visible label text. */
+.shell-sidebar__shortcut::after { content: attr(data-shortcut); }
+.shell-sidebar__count-value::after { content: attr(data-count); }
+
 .shell-sidebar__item[data-active="true"] .shell-sidebar__shortcut { color: inherit; opacity: 0.75; }
 
 .shell-sidebar__count {

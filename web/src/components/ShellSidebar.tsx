@@ -67,11 +67,11 @@ export function ShellSidebar({
                 <span className="shell-sidebar__label">{label}</span>
                 {count > 0 ? (
                   <span className="shell-sidebar__count" data-testid="shell-nav-home-count">
-                    <span aria-hidden="true">{count}</span>
+                    <span className="shell-sidebar__count-value" data-count={count} aria-hidden="true" />
                     <span id={countId} className="we-sr-only">{t('topbar.needsYou', { count })}</span>
                   </span>
                 ) : (
-                  <kbd className="shell-sidebar__shortcut" aria-hidden="true">{destination.shortcut}</kbd>
+                  <kbd className="shell-sidebar__shortcut" data-shortcut={destination.shortcut} aria-hidden="true" />
                 )}
               </button>
             </li>

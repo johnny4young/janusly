@@ -523,6 +523,8 @@ a { color: var(--we-primary-text); }
   color: var(--we-on-navy);
 }
 
+.top-bar-cmdk kbd::after { content: attr(data-shortcut); }
+
 .brand-mark-lockup {
   display: inline-flex;
   align-items: center;
