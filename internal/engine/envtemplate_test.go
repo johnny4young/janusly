@@ -27,6 +27,7 @@ func TestNodeTemplateCannotReadPlatformEnv(t *testing.T) {
 	dispatcher := (&Engine{}).NewDispatcher(grammar.RenderOptions{})
 	for _, name := range []string{
 		"JANUSLY_RESUME_TOKEN_SECRET",
+		"JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS",
 		"JANUSLY_CREDENTIAL_MASTER_KEY",
 		"DATABASE_URL",
 		"ANTHROPIC_API_KEY",

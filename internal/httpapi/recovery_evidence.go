@@ -283,21 +283,20 @@ func verifyRecoveryEvidence(orgID string, payload map[string]any) (map[string]an
 	}
 	sum := sha256.Sum256(canonical)
 	actualSHA256 := hex.EncodeToString(sum[:])
-	actualHMAC, err := tokenhmac.DigestHex(recoveryEvidenceHMACPurposePrefix+orgID, canonical)
-	if err != nil {
-		return nil, err
-	}
 	var algorithm, expectedSHA256, expectedHMAC string
 	if integrity, ok := payload["integrity"].(map[string]any); ok {
 		algorithm, _ = integrity["algorithm"].(string)
 		expectedSHA256, _ = integrity["sha256"].(string)
 		expectedHMAC, _ = integrity["hmacSha256"].(string)
 	}
+	hmacValid, err := tokenhmac.VerifyDigestHex(recoveryEvidenceHMACPurposePrefix+orgID, canonical, expectedHMAC)
+	if err != nil {
+		return nil, err
+	}
 	algorithmOK := algorithm == recoveryEvidenceHashAlgorithm
 	sha256Match := algorithmOK && expectedSHA256 != "" &&
 		subtle.ConstantTimeCompare([]byte(expectedSHA256), []byte(actualSHA256)) == 1
-	hmacMatch := algorithmOK && expectedHMAC != "" &&
-		subtle.ConstantTimeCompare([]byte(expectedHMAC), []byte(actualHMAC)) == 1
+	hmacMatch := algorithmOK && expectedHMAC != "" && hmacValid
 	reportedExpected := ""
 	if isValidSHA256Hex(expectedSHA256) {
 		reportedExpected = expectedSHA256

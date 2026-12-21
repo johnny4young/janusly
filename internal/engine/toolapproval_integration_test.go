@@ -978,9 +978,12 @@ func TestToolApprovalPinsTheOrgDefaultEmailCredential(t *testing.T) {
 		t.Fatalf("implicit credential = %q", implicit)
 	}
 	q := store.New(pool)
-	before, pinned, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
+	before, rawBefore, pinned, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(rawBefore) == 0 {
+		t.Fatal("toolParamsDigest must return canonical payload bytes")
 	}
 	if _, ok := pinned["mailer"]; !ok {
 		t.Fatalf("the org default credential must be pinned: %+v", pinned)
@@ -988,7 +991,7 @@ func TestToolApprovalPinsTheOrgDefaultEmailCredential(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE credentials SET secret_ref = 'env:B', updated_at = now() WHERE id = $1`, org+"-mail"); err != nil {
 		t.Fatal(err)
 	}
-	after, _, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
+	after, _, _, err := toolParamsDigest(ctx, q, org, "email.send", input, implicit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -997,5 +1000,59 @@ func TestToolApprovalPinsTheOrgDefaultEmailCredential(t *testing.T) {
 	}
 	if eng.implicitToolCredential(ctx, org, "text.uppercase") != "" {
 		t.Fatal("only email.send has an implicit credential")
+	}
+}
+
+func TestToolApprovalDigestSurvivesSigningSecretRotation(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	requireApprovalFor(t, ctx, pool, org, "text.uppercase")
+	runToolApprovalWorkers(t, eng)
+
+	// Part 1: approve under alpha, rotate to beta + previous(alpha), verify run succeeds.
+	t.Setenv("JANUSLY_ENV", "production")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "approval-secret-alpha-0001")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+
+	input := map[string]any{"value": "hello"}
+	runID := startToolApprovalRun(t, ctx, eng, org, "alice", []domain.Node{approvalTool(input)}, nil)
+	waitForSQL(t, ctx, pool, "waiting", `SELECT status FROM run_nodes WHERE run_id = $1`, runID)
+	live, err := store.New(pool).GetLiveToolApproval(ctx, store.GetLiveToolApprovalParams{RunID: runID, NodeID: "call"})
+	if err != nil {
+		t.Fatalf("get live tool approval: %v", err)
+	}
+
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "approval-secret-beta-0002")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "approval-secret-alpha-0001")
+	if _, _, err := eng.DecideToolApproval(ctx, ToolApprovalDecision{
+		OrgID: org, ApprovalID: live.ID, Actor: "bob", ParamsDigest: live.ParamsDigest, Status: ToolApprovalApproved,
+	}); err != nil {
+		t.Fatalf("decide approval under beta+alpha: %v", err)
+	}
+	waitForSQL(t, ctx, pool, "succeeded", `SELECT status FROM runs WHERE id = $1`, runID)
+
+	// Part 2: create approval under alpha, retire alpha completely, verify run fails with TOOL_APPROVAL_PARAMS_CHANGED.
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "approval-secret-alpha-0001")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+	runID2 := startToolApprovalRun(t, ctx, eng, org, "alice", []domain.Node{approvalTool(input)}, nil)
+	waitForSQL(t, ctx, pool, "waiting", `SELECT status FROM run_nodes WHERE run_id = $1`, runID2)
+	live2, err := store.New(pool).GetLiveToolApproval(ctx, store.GetLiveToolApprovalParams{RunID: runID2, NodeID: "call"})
+	if err != nil {
+		t.Fatalf("get live2: %v", err)
+	}
+
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "approval-secret-beta-0002")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+	if _, _, err := eng.DecideToolApproval(ctx, ToolApprovalDecision{
+		OrgID: org, ApprovalID: live2.ID, Actor: "bob", ParamsDigest: live2.ParamsDigest, Status: ToolApprovalApproved,
+	}); err != nil {
+		t.Fatalf("decide approval 2: %v", err)
+	}
+	waitForSQL(t, ctx, pool, "failed", `SELECT status FROM runs WHERE id = $1`, runID2)
+	var errJSON string
+	if err := pool.QueryRow(ctx, `SELECT coalesce(error_json::text, '') FROM run_nodes WHERE run_id = $1 AND node_id = 'call'`, runID2).Scan(&errJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errJSON, "TOOL_APPROVAL_PARAMS_CHANGED") {
+		t.Fatalf("expected TOOL_APPROVAL_PARAMS_CHANGED after retiring alpha, got %s", errJSON)
 	}
 }

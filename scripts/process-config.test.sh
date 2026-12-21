@@ -67,6 +67,14 @@ JANUSLY_AUTHORING_EXPERIENCE_ENABLED='' JANUSLY_AUTHORING_EXPERIENCE_MODE='' ren
 render | jq -e '.services.janusly |
   .environment.JANUSLY_HTTP_HOST == "0.0.0.0" and
   .environment.ALLOW_DEV_AUTH_HEADERS_ON_NETWORK == "true" and
+  .environment.JANUSLY_ALLOW_DEV_SIGNING_SECRET == "false" and
+  .environment.JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS == "" and
   all(.ports[] | select(.target == 3001); .host_ip == "127.0.0.1") and
   any(.ports[]; .target == 3001)' >/dev/null
+for value in false true; do
+  JANUSLY_ALLOW_DEV_SIGNING_SECRET="$value" render |
+    jq -e --arg value "$value" '.services.janusly.environment.JANUSLY_ALLOW_DEV_SIGNING_SECRET == $value' >/dev/null
+done
+JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS='prev-a,prev-b' render |
+  jq -e '.services.janusly.environment.JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS == "prev-a,prev-b"' >/dev/null
 printf 'Process configuration forwarding passed\n'
