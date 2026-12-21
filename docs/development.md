@@ -166,6 +166,30 @@ and Cloudflare's recommendation to
 [install Wrangler locally](https://developers.cloudflare.com/workers/wrangler/install-and-update/).
 Local fixture and lane results do not replace exact-head GitHub Actions results.
 
+### Automated dependency updates
+
+`.github/dependabot.yml` schedules weekly (Monday) grouped PRs for minor and
+patch version updates across Go modules (`/`), npm/pnpm (`/web`, `/website`),
+Docker (`/`, `/scripts/agent-cycle`), and GitHub Actions (`/`), leaving major
+updates and security advisories as individual PRs (`applies-to: version-updates`).
+Enabling Dependabot alerts and Dependabot security updates in GitHub repository
+settings is a repository-owner action separate from committing
+`.github/dependabot.yml`.
+
+When reviewing and merging Dependabot PRs:
+- Require a green **CI gate** before merging.
+- Re-run `make generate` if a generator or contract dependency changes and
+  confirm no drift.
+- `node` images and `@types/node` major updates are ignored in Dependabot; Node
+  lines move together with `.nvmrc` and `engines.node` (enforced by `make test-ci`).
+- `golang` semver updates in the root `Dockerfile` are ignored in Dependabot so
+  `Dockerfile` never drifts from `go.mod`; when `govulncheck` (`make vuln` in
+  `Backend checks`) or a new Go release requires a Go bump, update `go.mod`,
+  `Dockerfile`, and `README.md` together in one PR (enforced by `make test-ci`).
+- `scripts/agent-cycle/*` is excluded from product CI lanes, so PRs updating
+  `scripts/agent-cycle/Dockerfile` require a local
+  `docker build -f scripts/agent-cycle/Dockerfile scripts/agent-cycle` check.
+
 ## Lint gates
 
 Go: `golangci-lint` with the standard set plus `bodyclose`, `depguard`,
