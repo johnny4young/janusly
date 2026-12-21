@@ -35,6 +35,9 @@ export default defineConfig({
       enabled: true,
       provider: playwright(),
       headless: true,
+      // Vitest 5.1 defaults to import-map mocks; keep request interception so the
+      // interception probe test still guards the mock path.
+      importMapMocks: false,
       instances: [{ browser: 'chromium' }],
     },
     css: true,
