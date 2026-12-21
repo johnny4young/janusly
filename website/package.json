@@ -15,20 +15,20 @@
     "check": "npm test && astro check"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.3",
-    "@fontsource-variable/inter-tight": "^5.2.8",
-    "@fontsource-variable/jetbrains-mono": "^5.2.8",
-    "@iconify-json/lucide": "^1.2.116",
-    "@tailwindcss/vite": "^4.3.2",
-    "astro": "^7.3.8",
+    "@astrojs/sitemap": "^3.7.8",
+    "@fontsource-variable/inter-tight": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@iconify-json/lucide": "^1.2.167",
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.5.2",
     "astro-icon": "^1.1.5",
     "tailwindcss": "^4.3.2"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.9",
-    "@types/node": "^26.1.0",
+    "@astrojs/check": "^0.9.12",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3",
-    "wrangler": "4.136.1"
+    "wrangler": "4.176.0"
   },
   "overrides": {
     "sharp": "0.35.5",
