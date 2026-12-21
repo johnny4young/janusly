@@ -34,6 +34,21 @@ func ParseHeader(header, timestampKey, sigKey string) (timestampRaw string, cand
 	return timestampRaw, candidates
 }
 
+// HasSHA256Candidate reports whether any candidate is a 64-character hex
+// digest, the only shape Verify can match; prechecks use it to refuse a
+// malformed header before reading the body.
+func HasSHA256Candidate(candidates []string) bool {
+	for _, candidate := range candidates {
+		if len(candidate) != hex.EncodedLen(sha256.Size) {
+			continue
+		}
+		if _, err := hex.DecodeString(candidate); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Posture is one provider's verification contract.
 type Posture struct {
 	// Compose builds the exact signed payload from the raw timestamp

@@ -66,3 +66,21 @@ func TestVerifyLadder(t *testing.T) {
 		t.Fatalf("timestampless: %q", reason)
 	}
 }
+
+func TestHasSHA256Candidate(t *testing.T) {
+	valid := sign("shh", "raw")
+	for _, tc := range []struct {
+		candidates []string
+		want       bool
+	}{
+		{nil, false},
+		{[]string{"y"}, false},
+		{[]string{valid[:62]}, false},
+		{[]string{"zz" + valid[2:]}, false},
+		{[]string{"y", valid}, true},
+	} {
+		if got := HasSHA256Candidate(tc.candidates); got != tc.want {
+			t.Fatalf("HasSHA256Candidate(%q)=%v want %v", tc.candidates, got, tc.want)
+		}
+	}
+}

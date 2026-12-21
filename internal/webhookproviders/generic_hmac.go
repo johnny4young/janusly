@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +32,8 @@ func (genericHMACProvider) Precheck(headers http.Header) error {
 		if !ok || januslySig == "" {
 			return ErrInvalidSignature
 		}
-		if ts, candidates := webhooksig.ParseHeader(januslySig, "t", "v1"); ts == "" || len(candidates) == 0 {
+		ts, candidates := webhooksig.ParseHeader(januslySig, "t", "v1")
+		if seconds, err := strconv.ParseInt(ts, 10, 64); err != nil || seconds <= 0 || !webhooksig.HasSHA256Candidate(candidates) {
 			return ErrInvalidSignature
 		}
 		return nil

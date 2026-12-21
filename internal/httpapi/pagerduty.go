@@ -33,6 +33,21 @@ import (
 
 const pagerDutyWebhookBodyMaxBytes = 2 * 1024 * 1024
 
+// precheckPagerDutySignatureHeader rejects missing, duplicate, or syntactically
+// invalid X-PagerDuty-Signature headers before body reads or database lookups.
+// At least one valid v1=<64-hex> entry is required; other version prefixes
+// (such as future v2= entries) are ignored to match webhooksig.ParseHeader.
+func precheckPagerDutySignatureHeader(h http.Header) error {
+	values := h.Values("X-PagerDuty-Signature")
+	if len(values) != 1 {
+		return errors.New("missing or duplicate X-PagerDuty-Signature header")
+	}
+	if _, candidates := webhooksig.ParseHeader(values[0], "", "v1"); !webhooksig.HasSHA256Candidate(candidates) {
+		return errors.New("malformed X-PagerDuty-Signature header")
+	}
+	return nil
+}
+
 // verifyPagerDutySignature checks PagerDuty's official V3 contract: one or
 // more comma-separated `v1=<hex HMAC-SHA256(raw-body)>` values, each
 // compared constant-time. The raw body is verified before JSON parsing.
@@ -242,12 +257,18 @@ func verifyPagerDutyCredential(
 	now time.Time,
 	rawBody string,
 	signatureHeader string,
-) (bool, error) {
+) (string, error) {
 	secret, err := resolvePagerDutyWebhookSecret(ctx, q, orgID, credentialName, now)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return verifyPagerDutySignature(rawBody, signatureHeader, secret), nil
+	if secret == "" {
+		return "credential_unavailable", nil
+	}
+	if !verifyPagerDutySignature(rawBody, signatureHeader, secret) {
+		return "invalid_signature", nil
+	}
+	return "", nil
 }
 
 // capturedPagerDutyCredential returns the immutable logical credential binding
@@ -305,30 +326,34 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	q := store.New(s.pool)
 	workflowID, nodeID := r.PathValue("workflowId"), r.PathValue("nodeId")
-	notFound := opError(http.StatusNotFound, "pagerduty_trigger_not_found", "PagerDuty trigger not found", nil)
+	rejected := opError(http.StatusForbidden, "pagerduty_webhook_rejected", "Webhook request rejected", nil)
 
-	// Resolve the target workflow + trigger node. Unknown and tombstoned
-	// answer the same opaque 404.
+	if precheckPagerDutySignatureHeader(r.Header) != nil {
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, "precheck_failed")
+		return
+	}
+
+	// Read the bounded body before database lookup so body-size rejections (413)
+	// cannot act as a workflow-existence oracle.
+	rawBodyBytes, ok := readRawBody(w, r, pagerDutyWebhookBodyMaxBytes)
+	if !ok {
+		logWebhookRejection("pagerduty", workflowID, nodeID, "body_read_failed")
+		return
+	}
+
 	orgID, err := q.ResolvePublicCallbackWorkflowOrg(ctx, workflowID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeUnversioned(w, notFound)
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, "workflow_not_found")
 		return
 	}
 	if err != nil {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	}
-	rawBodyBytes, ok := readRawBody(w, r, pagerDutyWebhookBodyMaxBytes)
-	if !ok {
-		return
-	}
 	rawBody := string(rawBodyBytes)
 	signatureHeader := r.Header.Get("x-pagerduty-signature")
 	now := time.Now().UTC()
 
-	// Try current configuration first for the normal first-delivery path.
-	// Missing or invalid latest configuration remains distinguishable only as
-	// the existing opaque not-found/unconfigured responses.
 	currentCredential := ""
 	currentConfigured := false
 	currentInvalid := false
@@ -358,13 +383,15 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		currentResolutionFailed = true
 	}
 	currentVerified := false
+	currentReason := ""
 	if currentCredential != "" {
-		currentVerified, err = verifyPagerDutyCredential(
+		currentReason, err = verifyPagerDutyCredential(
 			ctx, q, orgID, currentCredential, now, rawBody, signatureHeader,
 		)
 		if err != nil {
 			currentResolutionFailed = true
 		}
+		currentVerified = err == nil && currentReason == ""
 	}
 
 	// An already accepted event owns its logical credential binding. A save or
@@ -379,37 +406,31 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		writeUnversioned(w, capturedResult)
 		return
 	}
+
 	verifiedCredential := currentCredential
 	if accepted {
 		verifiedCredential = capturedCredential
-		verified, verifyErr := verifyPagerDutyCredential(
+		capturedReason, verifyErr := verifyPagerDutyCredential(
 			ctx, q, orgID, capturedCredential, now, rawBody, signatureHeader,
 		)
 		if verifyErr != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		if !verified {
-			writeUnversioned(w, opError(http.StatusForbidden, "pagerduty_invalid_signature", "invalid PagerDuty signature", nil))
+		if capturedReason != "" {
+			rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, "captured_"+capturedReason)
 			return
 		}
 	} else if currentResolutionFailed {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	} else if !currentVerified {
-		switch {
-		case currentInvalid:
-			writeUnversioned(w, opError(http.StatusUnprocessableEntity, "pagerduty_invalid_request",
-				"PagerDuty trigger is not configured", nil))
-		case !currentConfigured:
-			writeUnversioned(w, notFound)
-		default:
-			writeUnversioned(w, opError(http.StatusForbidden, "pagerduty_invalid_signature", "invalid PagerDuty signature", nil))
-		}
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID,
+			webhookVerificationRejectReason(currentConfigured, currentInvalid, currentReason))
 		return
 	}
 	if verifiedCredential == "" {
-		writeUnversioned(w, opError(http.StatusForbidden, "pagerduty_invalid_signature", "invalid PagerDuty signature", nil))
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, "invalid_signature")
 		return
 	}
 
@@ -445,10 +466,13 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		eventPayload: eventPayload,
 		eventID:      pagerDutyTriggerEventID(orgID, workflowID, nodeID, event.eventID),
 		dedupeKey:    "pagerduty:" + workflowID + ":" + nodeID + ":" + event.eventID,
-		noMatch:      notFound,
+		noMatch:      rejected,
 		matchNode: func(candidate *domain.Workflow, noMatch opResult) (string, opResult) {
 			return matchPagerDutyTriggerNode(candidate, nodeID, verifiedCredential, noMatch)
 		},
 	})
+	if result.status == rejected.status && result.code == rejected.code {
+		logWebhookRejection("pagerduty", workflowID, nodeID, "no_match")
+	}
 	writeUnversioned(w, result)
 }

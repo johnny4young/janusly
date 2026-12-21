@@ -207,4 +207,10 @@ func TestGenericHMACIdentityComesFromSignedMaterial(t *testing.T) {
 	if p.Precheck(signed(plain, now.Unix())) != nil || p.Precheck(http.Header{"X-Janusly-Signature": {"v1=abc"}}) == nil {
 		t.Fatal("precheck must require t and v1")
 	}
+	hexSig := strings.Repeat("a", 64)
+	for _, header := range []string{"t=x,v1=y", "t=x,v1=" + hexSig, "t=0,v1=" + hexSig, "t=1700000000,v1=abc"} {
+		if p.Precheck(http.Header{"X-Janusly-Signature": {header}}) == nil {
+			t.Fatalf("precheck must refuse malformed header %q", header)
+		}
+	}
 }
