@@ -121,10 +121,14 @@ handler may extract only the bounded provider event ID from the untrusted body;
 that value can select only the tenant/workflow/node-scoped dedupe row and never
 enters policy, audit, persistence, or run input until the captured credential
 verifies the raw body. Revoked or expired webhook secrets are never valid,
-including for retries. Unknown/tombstoned triggers remain opaque `404` and
-missing or invalid authority remains opaque `403`; workflow, current-snapshot,
-credential-store, root-key, or decryption availability failures return an
-opaque retryable `500` instead of masquerading as permanent provider errors.
+including for retries. Every pre-authentication rejection (missing, duplicate,
+or malformed `X-PagerDuty-Signature` header, unknown or tombstoned workflow,
+unknown node, invalid trigger config, expired/missing credential, invalid
+signature, or rollout `noMatch`) returns the same opaque `403` response;
+workflow, current-snapshot, credential-store, root-key, or decryption
+availability failures return an opaque retryable `500` instead of masquerading
+as permanent provider errors. Malformed JSON payloads return `400` only after
+cryptographic signature verification succeeds.
 An already accepted event may still use its captured immutable version when
 only the mutable latest snapshot is unavailable. The accepted event's
 storm-limit counter increment and
@@ -215,9 +219,22 @@ replayed with fresh headers dedupes to the first delivery:
   body; the event type is the body's top-level `type` (default `webhook`).
   `X-Event-Id` and `X-Event-Type` headers are ignored.
 
-A request without a well-formed signature header is refused with `403` before
-any database lookup. `allowedEvents` is evaluated on the version that serves
-the delivery, so during a rollout each variant applies its own filter.
+A request without a single well-formed signature header is refused with `403`
+before reading the body or touching PostgreSQL (both `/webhooks/inbound/*` and
+`/webhooks/pagerduty/*` precheck signature headers first). Every
+pre-authentication rejection (unknown provider, failed precheck, unknown or
+tombstoned workflow, unknown node, invalid trigger config, invalid signature, or
+rollout `noMatch`) returns the exact same opaque `403` response so callers
+cannot probe trigger existence or configuration; detailed `reason` diagnostics
+are emitted only to server `slog.Warn` logs without secret material or raw
+bodies. Both handlers enforce the 2 MiB body cap before the database lookup so
+`413` responses cannot act as a workflow-existence oracle; public deployments
+should place edge rate limiting (per `IP + path`, plus a `<= 2 MiB` body cap)
+in front of `/webhooks/inbound/*` and `/webhooks/pagerduty/*` to bound
+unauthenticated flood cost (and note that response timing still differs between
+a nonexistent workflow and a signature HMAC check). `allowedEvents` is evaluated
+on the version that serves the delivery, so during a rollout each variant
+applies its own filter.
 
 ### Resource-scoped trigger deduplication and validation replay
 

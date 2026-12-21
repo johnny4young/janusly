@@ -207,8 +207,11 @@ immutable image and the platform-specific network/secret controls instead.
    `JANUSLY_CREDENTIAL_MASTER_KEY` before storing managed credentials. Keep
    service-role and provider secrets runtime-only, never in image build args.
 5. Terminate TLS in front of public port `3001`, set `JANUSLY_WEB_BASE_URL`
-   and `API_ALLOWED_ORIGINS` to the final HTTPS origin. Keep `9464` (metrics,
-   build identity, pprof) on a private collector network with no public domain.
+   and `API_ALLOWED_ORIGINS` to the final HTTPS origin, and apply edge rate
+   limiting (per `IP + path`) plus a `<= 2 MiB` body limit in front of
+   `/webhooks/inbound/*` and `/webhooks/pagerduty/*` to bound unauthenticated
+   bad-signature flood cost. Keep `9464` (metrics, build identity, pprof) on a
+   private collector network with no public domain.
 6. Run as the image's built-in non-root user. Configure readiness with
    `/readyz`, not only process liveness `/healthz`; retain a termination grace
    period long enough for the supervised workers and accepted optional tasks

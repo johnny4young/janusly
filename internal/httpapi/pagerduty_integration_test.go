@@ -244,8 +244,8 @@ func TestPagerDutySignedV3Flow(t *testing.T) {
 		t.Fatalf("missing signature must 403: %d", status)
 	}
 	if status, _ := post(h.server.URL+"/webhooks/pagerduty/"+wfID+"/ghost-node",
-		offHours, pagerDutySign(signingSecret, offHours)); status != 404 {
-		t.Fatalf("unknown node must 404: %d", status)
+		offHours, pagerDutySign(signingSecret, offHours)); status != http.StatusForbidden {
+		t.Fatalf("unknown node must return uniform 403: %d", status)
 	}
 	if status, _ := post(callback, `{"event":{}}`,
 		pagerDutySign(signingSecret, `{"event":{}}`)); status != 400 {
