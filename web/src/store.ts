@@ -108,15 +108,7 @@ function sanitizeRetryPolicy(value: unknown): JsonObject | null {
   return retry
 }
 
-/**
- * React Flow's `addEdge`, registered lazily by `CanvasWorkspace` when the
- * editor canvas chunk first loads. It lives in the deferred `@xyflow/react`
- * chunk, so importing it statically here would drag the (heavy) React Flow
- * renderer back onto the boot path. The canvas must be mounted before any
- * edge-connect can fire the reducer, so `flowOps` is always populated by the
- * time it runs; the `return state` guard is a defensive no-op for the
- * impossible "change before canvas mount" case.
- */
+/** `addEdge` is registered by the lazy canvas chunk so React Flow stays off the boot path. */
 type FlowOps = {
   addEdge: (edge: Connection | WorkflowGraphEdge, edges: WorkflowGraphEdge[]) => WorkflowGraphEdge[]
 }
