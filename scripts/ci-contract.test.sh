@@ -6,6 +6,128 @@ trap 'rm -rf -- "$tmp"' EXIT
 bash -n "$root/scripts/ci-changes.sh" "$root/scripts/ci-gate.sh"
 tcp_healthchecks=$(grep -Fc -- '--health-cmd "pg_isready -h 127.0.0.1 -p 5432 -U janusly -d janusly"' "$root/.github/workflows/ci.yml" || true)
 [[ "$tcp_healthchecks" == 2 ]] || { printf 'CI PostgreSQL services must probe the final TCP listener\n' >&2; exit 1; }
+
+check_go_version_sync() {
+  local go_mod=$1 dockerfile=$2 readme=$3
+  local mod_ver docker_ver readme_ver
+  mod_ver=$(awk '/^toolchain go[0-9]+\.[0-9]+\.[0-9]+$/ { sub(/^toolchain go/, "", $0); print; exit }' "$go_mod")
+  docker_ver=$(awk '
+    toupper($1) == "FROM" {
+      idx = 2
+      while (idx <= NF && $idx ~ /^--/) idx++
+      img = $idx
+      if (img ~ /^golang:/) {
+        sub(/^golang:/, "", img)
+        sub(/-.*/, "", img)
+        print img
+        exit
+      }
+    }
+  ' "$dockerfile")
+  readme_ver=$(awk '/^- Go [0-9]+\.[0-9]+\.[0-9]+$/ { print $3; exit }' "$readme")
+  [[ -n "$mod_ver" ]] || { printf 'missing toolchain directive in %s\n' "$go_mod" >&2; return 1; }
+  [[ "$docker_ver" == "$mod_ver" ]] || { printf 'Dockerfile Go version (%s) != go.mod toolchain (%s)\n' "$docker_ver" "$mod_ver" >&2; return 1; }
+  [[ "$readme_ver" == "$mod_ver" ]] || { printf 'README Go version (%s) != go.mod toolchain (%s)\n' "$readme_ver" "$mod_ver" >&2; return 1; }
+}
+
+check_workflow_setup_go() {
+  local wf_dir=$1 expected_count=$2
+  local actual_count
+  actual_count=$(awk '
+    /^[[:space:]]*-[[:space:]]+uses:[[:space:]]*actions\/setup-go@/ {
+      count++
+      in_step = 1
+      has_file = 0
+      next
+    }
+    in_step && /^[[:space:]]*-[[:space:]]/ {
+      if (!has_file) { print "MISSING_FILE:" FILENAME ":" FNR > "/dev/stderr"; bad = 1 }
+      in_step = 0
+    }
+    in_step && /^[^[:space:]]/ {
+      if (!has_file) { print "MISSING_FILE:" FILENAME ":" FNR > "/dev/stderr"; bad = 1 }
+      in_step = 0
+    }
+    in_step && /^[[:space:]]+go-version-file:[[:space:]]*go\.mod([[:space:]]|$)/ {
+      has_file = 1
+    }
+    /^[[:space:]]+go-version:[[:space:]]*/ {
+      print "HARDCODED_GO_VERSION:" FILENAME ":" FNR > "/dev/stderr"
+      bad = 1
+    }
+    END {
+      if (in_step && !has_file) { print "MISSING_FILE:EOF" > "/dev/stderr"; bad = 1 }
+      if (bad) exit 1
+      print count + 0
+    }
+  ' "$wf_dir"/*.yml) || return 1
+  [[ "$actual_count" == "$expected_count" ]] || { printf 'setup-go step count %s != %s\n' "$actual_count" "$expected_count" >&2; return 1; }
+}
+
+check_dockerfile_digests() {
+  local dockerfile=$1
+  awk '
+    toupper($1) == "FROM" {
+      idx = 2
+      while (idx <= NF && $idx ~ /^--/) idx++
+      img = $idx
+      if (!(tolower(img) in stages)) {
+        external++
+        if (!match(img, /@sha256:[0-9a-f]+$/) || RLENGTH != 72) {
+          printf "unpinned FROM in %s:%d: %s\n", FILENAME, FNR, img > "/dev/stderr"
+          bad = 1
+        }
+      }
+      if (toupper($(idx + 1)) == "AS" && $(idx + 2) != "") {
+        stages[tolower($(idx + 2))] = 1
+      }
+    }
+    END {
+      if (bad || external == 0) exit 1
+    }
+  ' "$dockerfile"
+}
+
+check_go_version_sync "$root/go.mod" "$root/Dockerfile" "$root/README.md"
+check_workflow_setup_go "$root/.github/workflows" 7
+check_dockerfile_digests "$root/Dockerfile"
+check_dockerfile_digests "$root/scripts/agent-cycle/Dockerfile"
+
+# Negative and positive fixtures for Go-version sync, setup-go, and digest pinning.
+mkdir -p "$tmp/contracts/wf"
+printf 'module example.com/test\n\ngo 1.26.0\n\ntoolchain go1.26.12\n' > "$tmp/contracts/go.mod"
+printf 'FROM golang:1.26.12-bookworm@sha256:%064d AS go-build\n' 0 > "$tmp/contracts/Dockerfile.ok"
+printf 'FROM golang:1.27.5-bookworm@sha256:%064d AS go-build\n' 0 > "$tmp/contracts/Dockerfile.mismatch"
+printf 'FROM golang:1.27.5-bookworm AS go-build\n' > "$tmp/contracts/Dockerfile.unpinned"
+printf 'FROM node:26-bookworm@sha256:%064d AS web-deps\nFROM web-deps AS web-build\n' 0 > "$tmp/contracts/Dockerfile.multistage"
+printf 'FROM web-deps AS web-build\n' > "$tmp/contracts/Dockerfile.forward_alias"
+printf '## Requirements\n\n- Go 1.26.12\n' > "$tmp/contracts/README.ok"
+printf '## Requirements\n\n- Go 1.26.11\n' > "$tmp/contracts/README.mismatch"
+
+check_go_version_sync "$tmp/contracts/go.mod" "$tmp/contracts/Dockerfile.ok" "$tmp/contracts/README.ok"
+if check_go_version_sync "$tmp/contracts/go.mod" "$tmp/contracts/Dockerfile.mismatch" "$tmp/contracts/README.ok" 2>/dev/null; then
+  echo 'Dockerfile Go version mismatch passed' >&2; exit 1
+fi
+if check_go_version_sync "$tmp/contracts/go.mod" "$tmp/contracts/Dockerfile.ok" "$tmp/contracts/README.mismatch" 2>/dev/null; then
+  echo 'README Go version mismatch passed' >&2; exit 1
+fi
+check_dockerfile_digests "$tmp/contracts/Dockerfile.multistage"
+if check_dockerfile_digests "$tmp/contracts/Dockerfile.unpinned" 2>/dev/null; then
+  echo 'unpinned FROM with AS passed' >&2; exit 1
+fi
+if check_dockerfile_digests "$tmp/contracts/Dockerfile.forward_alias" 2>/dev/null; then
+  echo 'undeclared stage alias passed' >&2; exit 1
+fi
+
+printf 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      go-version: 1.26.12\n' > "$tmp/contracts/wf/bad.yml"
+if check_workflow_setup_go "$tmp/contracts/wf" 1 2>/dev/null; then
+  echo 'hardcoded go-version passed' >&2; exit 1
+fi
+printf 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      go-version-file: go.mod\n' > "$tmp/contracts/wf/bad.yml"
+check_workflow_setup_go "$tmp/contracts/wf" 1
+if check_workflow_setup_go "$tmp/contracts/wf" 2 2>/dev/null; then
+  echo 'wrong setup-go count passed' >&2; exit 1
+fi
 git init -q "$tmp/repo"
 cd "$tmp/repo"
 git config user.name 'CI fixture'
