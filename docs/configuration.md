@@ -133,7 +133,7 @@ existing database → environment → default resolution at runtime.
 When `JANUSLY_ENV=production`:
 
 - the binary must contain valid commit and tree provenance;
-- `JANUSLY_RESUME_TOKEN_SECRET` must be set;
+- `JANUSLY_RESUME_TOKEN_SECRET` must be set (and `JANUSLY_ALLOW_DEV_SIGNING_SECRET` is refused; use `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` for zero-downtime rotation);
 - development SSO bypass is refused;
 - local-stack and integration-simulator gates are refused;
 - development auth headers require explicit `ALLOW_DEV_AUTH_HEADERS=true` when

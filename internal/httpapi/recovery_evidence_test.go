@@ -179,6 +179,50 @@ func TestSealAndVerifyRecoveryEvidence(t *testing.T) {
 	if _, err := sealRecoveryEvidence("org-a", pkg); err == nil {
 		t.Fatal("production without secret must fail sealing")
 	}
+	if _, err := verifyRecoveryEvidence("org-a", pkg); err == nil {
+		t.Fatal("production without secret must fail verification")
+	}
+}
+
+func TestRecoveryEvidenceVerificationSurvivesSigningSecretRotation(t *testing.T) {
+	t.Setenv("JANUSLY_ENV", "production")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "evidence-secret-alpha-0001")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+
+	pkg := map[string]any{
+		"generatedAt": "2026-12-21T18:00:00.000Z",
+		"incident":    map[string]any{"id": "inc-rot-1", "orgId": "org-rot", "status": "resolved"},
+	}
+	seal, err := sealRecoveryEvidence("org-rot", pkg)
+	if err != nil {
+		t.Fatalf("seal under alpha: %v", err)
+	}
+	pkg["integrity"] = map[string]any{
+		"algorithm":  seal.Algorithm,
+		"sha256":     seal.SHA256,
+		"hmacSha256": seal.HMACSHA256,
+	}
+
+	// Rotate to beta with alpha in PREVIOUS: previously exported evidence stays valid.
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET", "evidence-secret-beta-0002")
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "evidence-secret-alpha-0001")
+	res, err := verifyRecoveryEvidence("org-rot", pkg)
+	if err != nil {
+		t.Fatalf("verify under beta+alpha: %v", err)
+	}
+	if res["valid"] != true || res["sha256Match"] != true || res["hmacMatch"] != true {
+		t.Fatalf("expected valid evidence during rotation, got %+v", res)
+	}
+
+	// Retire alpha: SHA-256 still matches, HMAC fails.
+	t.Setenv("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "")
+	res, err = verifyRecoveryEvidence("org-rot", pkg)
+	if err != nil {
+		t.Fatalf("verify after retiring alpha: %v", err)
+	}
+	if res["valid"] != false || res["sha256Match"] != true || res["hmacMatch"] != false {
+		t.Fatalf("expected hmacMatch=false after retiring alpha, got %+v", res)
+	}
 }
 
 func TestVerifyRecoveryEvidenceCoreRejectsBadInputs(t *testing.T) {

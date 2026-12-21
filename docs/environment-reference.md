@@ -105,7 +105,9 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_SHEET_RATE_LIMIT_PER_MIN` | Process | positive integer; `60`; invalid → default; no catalog tenant override | `engine/integrationdeps.go; tools/sheet.go` |
 | `JANUSLY_PAGERDUTY_RATE_LIMIT_PER_MIN` | Process | positive integer; `120`; invalid → default; no catalog tenant override | `engine/integrationdeps.go; tools/pagerduty.go` |
 | `JANUSLY_DATABASE_URL` | Secret | PostgreSQL18 DSN; local janusly DB on 127.0.0.1:15473; boot connects/probes; may contain a password | `internal/config/config.go; boot/boot.go` |
-| `JANUSLY_RESUME_TOKEN_SECRET` | Secret | opaque signing secret; required in production; development fallback only; rotation invalidates old tokens, and incident evidence packages exported before it then fail `hmacMatch` (their SHA-256 still checks) | `internal/tokenhmac/tokenhmac.go` |
+| `JANUSLY_RESUME_TOKEN_SECRET` | Secret | opaque signing secret; required in production and on non-loopback listeners unless `JANUSLY_ALLOW_DEV_SIGNING_SECRET=true` in dev; signs browser sessions, SSO state, human-form resume tokens, tool-approval digests, and recovery evidence HMACs | `internal/tokenhmac/tokenhmac.go; cmd/api/main.go` |
+| `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` | Secret | comma- or newline-separated previous signing secrets accepted during zero-downtime rotation; empty; rejected at startup if `JANUSLY_RESUME_TOKEN_SECRET` is empty; new signatures always use the primary secret | `internal/tokenhmac/tokenhmac.go; cmd/api/main.go` |
+| `JANUSLY_ALLOW_DEV_SIGNING_SECRET` | Process | exact `true`; default false; allows the development fallback signing secret on non-loopback listeners outside production; always refused in production | `internal/tokenhmac/tokenhmac.go; cmd/api/main.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY` | Secret | 32-byte key encoded as base64 or 64 hex digits; empty; inline wins over file; loaded key is cached | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_MASTER_KEY_FILE` | Secret | path to encoded 32-byte key; empty; only used without inline key; back up separately from database | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | Secret | comma/whitespace-separated previous 32-byte master keys (base64 or 64 hex) accepted for decryption during zero-downtime key rotation; empty; new writes always use `JANUSLY_CREDENTIAL_MASTER_KEY` | `internal/secretstore/secretstore.go` |
@@ -202,6 +204,7 @@ silently promoted to valid tenant writes. Boolean fallbacks accept exact
 | `JANUSLY_WEBHOOK_RATE_LIMIT_PER_MIN` | Tenant | `webhook.rateLimitPerMin` | number | `120` | 1..unbounded |
 | `JANUSLY_PDF_RATE_LIMIT_PER_MIN` | Tenant | `pdf.rateLimitPerMin` | number | `30` | 1..unbounded |
 | `JANUSLY_DB_TOOL_RATE_LIMIT_PER_MIN` | Tenant | `db.rateLimitPerMin` | number | `60` | 1..unbounded |
+| `JANUSLY_HTTP_RATE_LIMIT_PER_MIN` | Tenant | `http.rateLimitPerMin` | number | `600` | 1..60000 |
 | `JANUSLY_OBJECT_STORE_PROVIDER` | Tenant | `objectstore.provider` | string | `"noop"` | s3, local, noop |
 | `JANUSLY_EMBEDDING_MODEL` | Tenant | `memory.embeddingModel` | string | `""` | catalog validator |
 | `OLLAMA_BASE_URL` | Tenant | `memory.embeddingBaseUrl` | string | `""` | catalog validator |

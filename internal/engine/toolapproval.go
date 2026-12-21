@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,7 +52,7 @@ func toolApprovalError(code, message string) *ExecError {
 // It also returns the credential revision the integration must still find
 // when it resolves the secret. implicitCredential names an org default the
 // tool falls back to when the input names none.
-func toolParamsDigest(ctx context.Context, q *store.Queries, orgID, tool string, input map[string]any, implicitCredential string) (string, map[string]tools.CredentialRevision, error) {
+func toolParamsDigest(ctx context.Context, q *store.Queries, orgID, tool string, input map[string]any, implicitCredential string) (string, []byte, map[string]tools.CredentialRevision, error) {
 	credentials := map[string]any{}
 	pinned := map[string]tools.CredentialRevision{}
 	credentialNames := []string{}
@@ -77,15 +76,15 @@ func toolParamsDigest(ctx context.Context, q *store.Queries, orgID, tool string,
 			credentials[name] = nil
 			pinned[name] = tools.CredentialRevision{} // absent: creating it later changes the call
 		default:
-			return "", nil, fmt.Errorf("read credential for tool approval: %w", err)
+			return "", nil, nil, fmt.Errorf("read credential for tool approval: %w", err)
 		}
 	}
 	raw, err := json.Marshal(map[string]any{"tool": tool, "input": input, "credentials": credentials})
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	digest, err := tokenhmac.Digest("janusly.tool-approval.v1", raw)
-	return digest, pinned, err
+	return digest, raw, pinned, err
 }
 
 // implicitToolCredential returns the org default credential a tool resolves
@@ -143,7 +142,7 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 	var pinned map[string]tools.CredentialRevision
 	implicitCredential := e.implicitToolCredential(ctx, claim.OrgID, tool)
 	err = e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, _ *runEventBuffer) error {
-		digest, revisions, err := toolParamsDigest(ctx, q, claim.OrgID, tool, input, implicitCredential)
+		digest, raw, revisions, err := toolParamsDigest(ctx, q, claim.OrgID, tool, input, implicitCredential)
 		if err != nil {
 			outcome = toolApprovalError("TOOL_APPROVAL_UNREVIEWABLE", "Tool parameters cannot be bound to an approval")
 			return errSkipCommit
@@ -193,8 +192,14 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 			outcome = toolApprovalError("TOOL_APPROVAL_DENIED", "An approver denied this tool call")
 		case live.Status != ToolApprovalApproved || !inTime.Bool:
 			outcome = toolApprovalError("TOOL_APPROVAL_EXPIRED", "No approver decided before the request expired")
-		case !hmac.Equal([]byte(live.ParamsDigest), []byte(digest)):
-			outcome = toolApprovalError("TOOL_APPROVAL_PARAMS_CHANGED", "Tool parameters differ from the approved ones")
+		default:
+			matched, verifyErr := tokenhmac.VerifyDigest("janusly.tool-approval.v1", raw, live.ParamsDigest)
+			if verifyErr != nil {
+				return fmt.Errorf("verify tool approval digest: %w", verifyErr)
+			}
+			if !matched {
+				outcome = toolApprovalError("TOOL_APPROVAL_PARAMS_CHANGED", "Tool parameters differ from the approved ones")
+			}
 		}
 		return nil
 	})

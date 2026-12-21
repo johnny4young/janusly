@@ -58,6 +58,7 @@ compose() {
   JANUSLY_BUILD_TREE="$active_tree" \
   JANUSLY_BUILD_ID="${active_commit:0:8}" \
   JANUSLY_CREDENTIAL_MASTER_KEY="$credential_master_key" \
+  JANUSLY_RESUME_TOKEN_SECRET="pre-main-visual-throwaway-resume-token-secret" \
   ALLOW_PRIVATE_HTTP_TARGETS=true \
   ANTHROPIC_API_KEY= \
     "$docker_bin" compose -f "$active_source/docker-compose.yml" -p "$active_project" "$@"
