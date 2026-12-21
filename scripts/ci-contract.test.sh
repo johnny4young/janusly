@@ -10,7 +10,11 @@ tcp_healthchecks=$(grep -Fc -- '--health-cmd "pg_isready -h 127.0.0.1 -p 5432 -U
 check_go_version_sync() {
   local go_mod=$1 dockerfile=$2 readme=$3
   local mod_ver docker_ver readme_ver
-  mod_ver=$(awk '/^toolchain go[0-9]+\.[0-9]+\.[0-9]+$/ { sub(/^toolchain go/, "", $0); print; exit }' "$go_mod")
+  mod_ver=$(awk '
+    /^toolchain go[0-9]+\.[0-9]+\.[0-9]+$/ { sub(/^toolchain go/, ""); toolchain = $0 }
+    /^go [0-9]+\.[0-9]+\.[0-9]+$/ { directive = $2 }
+    END { print (toolchain != "" ? toolchain : directive) }
+  ' "$go_mod")
   docker_ver=$(awk '
     toupper($1) == "FROM" {
       idx = 2
@@ -18,6 +22,7 @@ check_go_version_sync() {
       img = $idx
       if (img ~ /^golang:/) {
         sub(/^golang:/, "", img)
+        sub(/@.*/, "", img)
         sub(/-.*/, "", img)
         print img
         exit
@@ -25,43 +30,53 @@ check_go_version_sync() {
     }
   ' "$dockerfile")
   readme_ver=$(awk '/^- Go [0-9]+\.[0-9]+\.[0-9]+$/ { print $3; exit }' "$readme")
-  [[ -n "$mod_ver" ]] || { printf 'missing toolchain directive in %s\n' "$go_mod" >&2; return 1; }
+  [[ -n "$mod_ver" ]] || { printf 'missing Go version in %s\n' "$go_mod" >&2; return 1; }
   [[ "$docker_ver" == "$mod_ver" ]] || { printf 'Dockerfile Go version (%s) != go.mod toolchain (%s)\n' "$docker_ver" "$mod_ver" >&2; return 1; }
   [[ "$readme_ver" == "$mod_ver" ]] || { printf 'README Go version (%s) != go.mod toolchain (%s)\n' "$readme_ver" "$mod_ver" >&2; return 1; }
 }
 
 check_workflow_setup_go() {
-  local wf_dir=$1 expected_count=$2
-  local actual_count
-  actual_count=$(awk '
-    /^[[:space:]]*-[[:space:]]+uses:[[:space:]]*actions\/setup-go@/ {
-      count++
-      in_step = 1
-      has_file = 0
-      next
+  local wf_dir=$1 count
+  count=$(find "$wf_dir" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -exec awk '
+    function finish() {
+      if (is_go) {
+        count++
+        if (!has_file) { print "MISSING_FILE:" step_file ":" step_line > "/dev/stderr"; bad = 1 }
+      }
+      is_go = 0; has_file = 0
     }
-    in_step && /^[[:space:]]*-[[:space:]]/ {
-      if (!has_file) { print "MISSING_FILE:" FILENAME ":" FNR > "/dev/stderr"; bad = 1 }
-      in_step = 0
+    FNR == 1 { finish(); step_ind = -1 }
+    /^[^[:space:]#]/ { finish(); step_ind = -1 }
+    /^[[:space:]]*-[[:space:]]/ {
+      match($0, /^[[:space:]]*/)
+      if (step_ind < 0 || RLENGTH <= step_ind) { finish(); step_ind = RLENGTH; step_file = FILENAME; step_line = FNR }
     }
-    in_step && /^[^[:space:]]/ {
-      if (!has_file) { print "MISSING_FILE:" FILENAME ":" FNR > "/dev/stderr"; bad = 1 }
-      in_step = 0
-    }
-    in_step && /^[[:space:]]+go-version-file:[[:space:]]*go\.mod([[:space:]]|$)/ {
-      has_file = 1
-    }
-    /^[[:space:]]+go-version:[[:space:]]*/ {
+    /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*actions\/setup-go@/ { is_go = 1 }
+    /^[[:space:]]*(-[[:space:]]+)?go-version-file:[[:space:]]*go\.mod([[:space:]]|$)/ { has_file = 1 }
+    /^[[:space:]]*(-[[:space:]]+)?go-version:[[:space:]]*/ {
       print "HARDCODED_GO_VERSION:" FILENAME ":" FNR > "/dev/stderr"
       bad = 1
     }
     END {
-      if (in_step && !has_file) { print "MISSING_FILE:EOF" > "/dev/stderr"; bad = 1 }
+      finish()
       if (bad) exit 1
       print count + 0
     }
-  ' "$wf_dir"/*.yml) || return 1
-  [[ "$actual_count" == "$expected_count" ]] || { printf 'setup-go step count %s != %s\n' "$actual_count" "$expected_count" >&2; return 1; }
+  ' {} +) || return 1
+  [[ "$count" -gt 0 ]] || { printf 'no setup-go steps found in %s\n' "$wf_dir" >&2; return 1; }
+}
+
+check_dependabot_node_ignores() {
+  local file=$1 eco ignored
+  for eco in docker:node npm:@types/node; do
+    local want
+    want=$(grep -Fc -- "package-ecosystem: \"${eco%%:*}\"" "$file" || true)
+    ignored=$(grep -Fc -- "dependency-name: \"${eco#*:}\"" "$file" || true)
+    [[ "$want" -gt 0 && "$ignored" == "$want" ]] || {
+      printf 'dependabot %s entries (%s) must each ignore %s (%s)\n' "${eco%%:*}" "$want" "${eco#*:}" "$ignored" >&2
+      return 1
+    }
+  done
 }
 
 check_dockerfile_digests() {
@@ -89,7 +104,8 @@ check_dockerfile_digests() {
 }
 
 check_go_version_sync "$root/go.mod" "$root/Dockerfile" "$root/README.md"
-check_workflow_setup_go "$root/.github/workflows" 7
+check_workflow_setup_go "$root/.github/workflows"
+check_dependabot_node_ignores "$root/.github/dependabot.yml"
 check_dockerfile_digests "$root/Dockerfile"
 check_dockerfile_digests "$root/scripts/agent-cycle/Dockerfile"
 
@@ -119,14 +135,38 @@ if check_dockerfile_digests "$tmp/contracts/Dockerfile.forward_alias" 2>/dev/nul
   echo 'undeclared stage alias passed' >&2; exit 1
 fi
 
-printf 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      go-version: 1.26.12\n' > "$tmp/contracts/wf/bad.yml"
-if check_workflow_setup_go "$tmp/contracts/wf" 1 2>/dev/null; then
-  echo 'hardcoded go-version passed' >&2; exit 1
+good_step='  - uses: actions/setup-go@abc\n    with:\n      go-version-file: go.mod\n'
+expect_setup_go_fail() {
+  local label=$1 content=$2 ext=${3:-yml}
+  rm -f "$tmp"/contracts/wf/*
+  printf '%b' "steps:\n$good_step" > "$tmp/contracts/wf/ok.yml"
+  printf '%b' "$content" > "$tmp/contracts/wf/case.$ext"
+  if check_workflow_setup_go "$tmp/contracts/wf" 2>/dev/null; then
+    echo "$label passed" >&2; exit 1
+  fi
+}
+printf '%b' "steps:\n$good_step" > "$tmp/contracts/wf/ok.yml"
+check_workflow_setup_go "$tmp/contracts/wf"
+expect_setup_go_fail 'hardcoded go-version' 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      go-version: 1.26.12\n'
+expect_setup_go_fail 'setup-go without go-version-file' 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      cache: true\n'
+expect_setup_go_fail 'named setup-go without go-version-file' "steps:\n$good_step  - name: Go\n    uses: actions/setup-go@abc\n    with:\n      cache: true\n"
+expect_setup_go_fail 'setup-go in .yaml without go-version-file' 'steps:\n  - uses: actions/setup-go@abc\n' yaml
+
+rm -f "$tmp"/contracts/wf/*
+printf 'steps:\n  - run: true\n' > "$tmp/contracts/wf/none.yml"
+if check_workflow_setup_go "$tmp/contracts/wf" 2>/dev/null; then
+  echo 'workflows without setup-go passed' >&2; exit 1
 fi
-printf 'steps:\n  - uses: actions/setup-go@abc\n    with:\n      go-version-file: go.mod\n' > "$tmp/contracts/wf/bad.yml"
-check_workflow_setup_go "$tmp/contracts/wf" 1
-if check_workflow_setup_go "$tmp/contracts/wf" 2 2>/dev/null; then
-  echo 'wrong setup-go count passed' >&2; exit 1
+
+printf 'module example.com/test\n\ngo 1.26.12\n' > "$tmp/contracts/go.notoolchain"
+printf 'FROM golang:1.26.12@sha256:%064d AS go-build\n' 0 > "$tmp/contracts/Dockerfile.nosuffix"
+check_go_version_sync "$tmp/contracts/go.notoolchain" "$tmp/contracts/Dockerfile.nosuffix" "$tmp/contracts/README.ok"
+
+printf 'updates:\n  - package-ecosystem: "docker"\n    ignore:\n      - dependency-name: "node"\n  - package-ecosystem: "npm"\n    ignore:\n      - dependency-name: "@types/node"\n' > "$tmp/contracts/dependabot.ok"
+printf 'updates:\n  - package-ecosystem: "docker"\n  - package-ecosystem: "npm"\n' > "$tmp/contracts/dependabot.bad"
+check_dependabot_node_ignores "$tmp/contracts/dependabot.ok"
+if check_dependabot_node_ignores "$tmp/contracts/dependabot.bad" 2>/dev/null; then
+  echo 'dependabot without node ignores passed' >&2; exit 1
 fi
 git init -q "$tmp/repo"
 cd "$tmp/repo"

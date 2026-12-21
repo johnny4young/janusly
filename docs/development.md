@@ -180,6 +180,8 @@ When reviewing and merging Dependabot PRs:
 - Require a green **CI gate** before merging.
 - Re-run `make generate` if a generator or contract dependency changes and
   confirm no drift.
+- `node` images and `@types/node` major updates are ignored in Dependabot; Node
+  lines move together with `.nvmrc` and `engines.node` (enforced by `make test-ci`).
 - `golang` semver updates in the root `Dockerfile` are ignored in Dependabot so
   `Dockerfile` never drifts from `go.mod`; when `govulncheck` (`make vuln` in
   `Backend checks`) or a new Go release requires a Go bump, update `go.mod`,
