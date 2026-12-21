@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
-import { JANUSLY_AI } from '../lib/actors'
+import { actorName, JANUSLY_AI } from '../lib/actors'
 import { currentSavedWorkflowAuthority, ownCanvas, ownsScope } from '../lib/canvas-authority'
 import { readWorkflowVersionPage, type WorkflowVersionRow } from '../lib/list-contract'
 import { useResourceRefresh } from '../lib/query-cache'
@@ -135,10 +135,10 @@ function ScopedVersionRibbon({ scope, active }: { scope: string; active: boolean
                 data-version={row.version}
                 aria-current={row.id === onCanvas?.id ? 'true' : undefined}
                 aria-pressed={comparing ? livePicked.includes(row.id) : undefined}
+                aria-label={t('canvas.versions.chipAria', { version: row.version, actor: actorName(actor, t), source })}
                 onClick={() => onChip(row)}
               >
                 <b>v{row.version}</b>
-                {' '}
                 <VersionSavedBy actor={actor} note={source} source={row.source} />
               </button>
             </li>

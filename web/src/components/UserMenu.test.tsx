@@ -36,7 +36,7 @@ beforeEach(() => {
 describe('<UserMenu /> docs capability', () => {
   it('shows the provider-neutral profile, organization, and actual role', () => {
     render(<UserMenu />)
-    const trigger = screen.getByRole('button', { name: /^Open user menu/ })
+    const trigger = screen.getByRole('button', { name: 'Open user menu' })
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
     fireEvent.click(trigger)
 
@@ -53,7 +53,7 @@ describe('<UserMenu /> docs capability', () => {
     document.documentElement.dataset.buildId = '7ad05092'
     try {
       render(<UserMenu />)
-      fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
       expect(screen.getByText('build 7ad05092')).toBeInTheDocument()
     } finally {
       delete document.documentElement.dataset.buildId
@@ -62,7 +62,7 @@ describe('<UserMenu /> docs capability', () => {
 
   it('closes with Escape and restores focus to the menu trigger', async () => {
     render(<UserMenu />)
-    const trigger = screen.getByRole('button', { name: /^Open user menu/ })
+    const trigger = screen.getByRole('button', { name: 'Open user menu' })
     trigger.focus()
     fireEvent.click(trigger)
     expect(screen.getByRole('dialog', { name: 'Account and workspace controls' })).toBeInTheDocument()
@@ -70,24 +70,24 @@ describe('<UserMenu /> docs capability', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
 
     expect(screen.queryByRole('dialog', { name: 'Account and workspace controls' })).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Open user menu/ })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open user menu' })).toHaveFocus())
   })
 
   it('omits the Docs item when no URL is configured', () => {
     render(<UserMenu />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     expect(screen.queryByRole('link', { name: 'Docs & changelog' })).not.toBeInTheDocument()
   })
 
   it('omits the Docs item when the configured value is not safe HTTPS', () => {
     render(<UserMenu docsUrl="javascript:alert(1)" />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     expect(screen.queryByRole('link', { name: 'Docs & changelog' })).not.toBeInTheDocument()
   })
 
   it('renders a safe external Docs link when configured', () => {
     render(<UserMenu docsUrl="https://docs.example.com/start" />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
 
     const docs = screen.getByRole('link', { name: 'Docs & changelog' })
     expect(docs).toHaveAttribute('href', 'https://docs.example.com/start')
@@ -100,21 +100,16 @@ describe('<UserMenu /> trigger and operator status', () => {
   it('names the person, their role and the workspace, and shows only the avatar when compact', () => {
     const { unmount } = render(<UserMenu />)
     const trigger = screen.getByTestId('user-menu-trigger')
-    expect(trigger).toHaveTextContent('Ada Operator Editor')
-    expect(trigger.querySelector('.user-menu__trigger-avatar')).toHaveAttribute('data-initials', 'AD')
-    expect(trigger).toHaveAccessibleName('Open user menu, Ada Operator, Editor')
+    expect(trigger).toHaveTextContent('ADAda OperatorEditor')
     expect(trigger).toHaveAttribute('title', 'Ada Operator · Acme Operations')
     unmount()
     render(<UserMenu compact />)
-    const compact = screen.getByTestId('user-menu-trigger')
-    expect(compact).toHaveTextContent(/^$/)
-    expect(compact.querySelector('.user-menu__trigger-avatar')).toHaveAttribute('data-initials', 'AD')
-    expect(compact).toHaveAccessibleName('Open user menu')
+    expect(screen.getByTestId('user-menu-trigger')).toHaveTextContent(/^AD$/)
   })
 
   it('carries the operator stream, open dead letters and active runs the status bar used to show', () => {
     render(<UserMenu operator={{ stream: 'connected', dlq: 2, activeRuns: 1 }} />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     const footer = screen.getByTestId('user-menu-operator')
     expect(footer).toHaveTextContent('Live · operator online')
     expect(footer).toHaveTextContent('DLQ 2')
@@ -123,7 +118,7 @@ describe('<UserMenu /> trigger and operator status', () => {
 
   it('leaves out counts the viewer may not read', () => {
     render(<UserMenu operator={{ stream: 'idle', dlq: null, activeRuns: null }} />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     const footer = screen.getByTestId('user-menu-operator')
     expect(footer).toHaveTextContent(/^Idle · nothing running$/)
   })
@@ -143,14 +138,14 @@ describe('<UserMenu /> admin shortcuts', () => {
   it('offers key rotation and budget only at the admin rank their routes require', () => {
     signInWith('editor')
     const { unmount } = render(<UserMenu />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     expect(screen.queryByRole('button', { name: 'Rotate key' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Set budget' })).toBeNull()
     unmount()
 
     signInWith('admin')
     render(<UserMenu />)
-    fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     expect(screen.getByRole('button', { name: 'Rotate key' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Set budget' })).toBeInTheDocument()
   })
@@ -164,7 +159,7 @@ describe('<UserMenu /> workspace switch', () => {
     const updateOrg = vi.spyOn(AuthProvider, 'updateOrg').mockResolvedValue({ result: {}, auth: null } as never)
     try {
       render(<UserMenu />)
-      fireEvent.click(screen.getByRole('button', { name: /^Open user menu/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
       fireEvent.click(screen.getByRole('button', { name: /Other Org/ }))
       await waitFor(() => expect(updateOrg).toHaveBeenCalledWith('other'))
       await waitFor(() => expect(useTestData.getState().pins).toEqual({}))

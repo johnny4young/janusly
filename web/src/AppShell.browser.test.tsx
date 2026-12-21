@@ -67,7 +67,7 @@ describe('responsive shell (browser)', () => {
     const chip = screen.getByTestId('top-bar-needs-you')
     expect(within(chip).getByText('3 need you')).not.toSatisfy(visible)
     expect(chip.querySelector('.top-bar-needs-you__count')).toSatisfy(visible)
-    expect(chip).toHaveAccessibleName('Open Home — 3 need you')
+    expect(chip).toHaveAccessibleName('Open Home — 3 decisions wait on you')
     expect(within(bar).getByText('Quick jump')).not.toSatisfy(visible)
     expect(bar.getBoundingClientRect().height).toBe(54)
   })

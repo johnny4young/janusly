@@ -75,10 +75,30 @@ export function RecoveryItemBadge({ item, onOpen }: Props): React.ReactElement |
   const severityLabel = t(`recoveryItems.severity.${item.severity}`)
   const occurrences = t('recoveryItems.occurrences.badge', { count: item.occurrenceCount })
 
-  // No aria-label: the name follows what is shown, and screen-reader-only words
-  // add what colour alone cannot say (the SLA band).
+  // Screen-reader urgency consistency. The SLA color band (red/amber/green) is the
+  // whole point of the badge, but color can't be perceived non-visually — and
+  // the aria-label previously announced raw enum codes ("severity p2, status
+  // acknowledged"). Announce the localized severity/status labels AND fold in a
+  // localized SLA descriptor (overdue / time-remaining) so a screen-reader user
+  // hears the same urgency a sighted operator reads from the color band.
   const slaTargetMs = new Date(item.slaTargetAtIso).getTime()
-  const overdue = item.status !== 'resolved' && Date.now() >= slaTargetMs
+  const slaDescriptor =
+    item.status === 'resolved' || Number.isNaN(slaTargetMs)
+      ? null
+      : Date.now() >= slaTargetMs
+        ? (t('recoveryItems.sla.overdue'))
+        : remaining
+  const ariaLabel =
+    slaDescriptor
+      ? t('recoveryItems.badge.openSla', {
+          severity: severityLabel,
+          status: t(`recoveryItems.status.${item.status}`),
+          sla: slaDescriptor,
+        })
+      : t('recoveryItems.badge.open', {
+          severity: severityLabel,
+          status: t(`recoveryItems.status.${item.status}`),
+        })
 
   return (
     <button
@@ -91,9 +111,8 @@ export function RecoveryItemBadge({ item, onOpen }: Props): React.ReactElement |
         event.stopPropagation()
         onOpen?.()
       }}
+      aria-label={ariaLabel}
     >
-      <span className="we-sr-only">{t('recoveryItems.badge.open')}</span>
-      {' '}
       <span
         className="we-pill we-recovery-item-badge__severity"
         data-tone={severityTone}
@@ -102,14 +121,12 @@ export function RecoveryItemBadge({ item, onOpen }: Props): React.ReactElement |
       >
         {severityLabel}
       </span>
-      {' '}
       <span
         className="we-pill we-recovery-item-badge__status" data-tone="neutral"
         data-testid="recovery-item-status"
       >
         {t(`recoveryItems.status.${item.status}`)}
       </span>
-      {' '}
       {item.occurrenceCount > 1 && (
         <span
           className="we-pill we-recovery-item-badge__occurrences" data-tone="warning"
@@ -119,23 +136,18 @@ export function RecoveryItemBadge({ item, onOpen }: Props): React.ReactElement |
           {occurrences}
         </span>
       )}
-      {' '}
       {item.owner && (
         <span className="we-recovery-item-badge__owner" title={item.owner}>
           <User size={12} aria-hidden /> {item.owner}
         </span>
       )}
-      {' '}
       {remaining && (
         <span
           className={`we-recovery-item-badge__sla we-recovery-item-badge__sla--${slaToneClass}`}
           data-testid="recovery-item-sla"
           data-tone={slaToneClass}
         >
-          <span className="we-sr-only">{t('recoveryItems.sla.label')}</span>
-          {' '}
           <Clock size={12} aria-hidden /> {remaining}
-          {overdue && <>{' '}<span className="we-sr-only">{t('recoveryItems.sla.overdue')}</span></>}
         </span>
       )}
     </button>

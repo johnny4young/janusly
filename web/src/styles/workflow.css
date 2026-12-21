@@ -346,8 +346,6 @@
   font-weight: 800;
 }
 
-.user-menu__trigger-avatar::after { content: attr(data-initials); }
-
 .user-menu__trigger-name {
   overflow: hidden;
   text-overflow: ellipsis;

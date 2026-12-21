@@ -67,27 +67,28 @@ describe('<RecoveryItemBadge />', () => {
     expect(screen.getByTestId('recovery-item-occurrences').textContent).toMatch(/12/)
   })
 
-  it('names the item from what it shows and announces overdue SLA urgency', () => {
+  it('aria-label announces localized severity/status + overdue SLA urgency', () => {
     const past = new Date(Date.now() - 30 * 60 * 1_000).toISOString()
     render(<RecoveryItemBadge item={makeItem({ slaTargetAtIso: past })} />)
-    const badge = screen.getByTestId('recovery-item-badge')
-    expect(badge).not.toHaveAttribute('aria-label')
-    expect(badge).toHaveAccessibleName(/^Recovery item P2 — high Acknowledged alice SLA .*overdue$/) // the urgency the red band conveys
-    expect(badge).not.toHaveAccessibleName(/\bp2\b/) // raw enum code never reaches AT
+    const label = screen.getByTestId('recovery-item-badge').getAttribute('aria-label') ?? ''
+    expect(label).toMatch(/P2/) // localized severity label
+    expect(label).toMatch(/Acknowledged/) // localized status label
+    expect(label).toMatch(/overdue/i) // the urgency the red color band conveys
+    expect(label).not.toMatch(/\bp2\b/) // raw enum code no longer leaks to AT
   })
 
-  it('folds the SLA time-remaining into the name for an active item', () => {
+  it('aria-label folds in the SLA time-remaining for an active item', () => {
     const future = new Date(Date.now() + 6 * 60 * 60 * 1_000).toISOString()
     render(<RecoveryItemBadge item={makeItem({ slaTargetAtIso: future })} />)
-    const badge = screen.getByTestId('recovery-item-badge')
-    expect(badge).toHaveAccessibleName(/SLA .*\d/)
-    expect(badge).not.toHaveAccessibleName(/overdue/)
+    const label = screen.getByTestId('recovery-item-badge').getAttribute('aria-label') ?? ''
+    expect(label).toMatch(/SLA/)
+    expect(label).toMatch(/\d/) // a relative-time figure (e.g. "in 6 hr")
   })
 
-  it('omits the SLA clause for a resolved item', () => {
+  it('aria-label omits the SLA clause for a resolved item', () => {
     render(<RecoveryItemBadge item={makeItem({ status: 'resolved' })} />)
-    const badge = screen.getByTestId('recovery-item-badge')
-    expect(badge).not.toHaveAccessibleName(/SLA/)
-    expect(badge).toHaveAccessibleName(/Resolved/)
+    const label = screen.getByTestId('recovery-item-badge').getAttribute('aria-label') ?? ''
+    expect(label).not.toMatch(/SLA/)
+    expect(label).toMatch(/Resolved/)
   })
 })

@@ -137,9 +137,7 @@ function VitalSignsTileCard({ tile }: { tile: VitalSignsTile }) {
           <span className="we-pill we-ops-metric-card__severity" data-tone={SEVERITY_TONE[tile.severity]}>{tile.severityLabel}</span>
         )}
       </div>
-      {' '}
       <div className="we-ops-metric-card__value">{animatedValue}</div>
-      {' '}
       {tile.severityLabel && tile.severity === 'neutral' && <span className="we-sr-only">{tile.severityLabel}</span>}
       {typeof tile.progressValue === 'number' && tile.progressValue !== null && (
         <div className="we-ops-progress" role="presentation">
