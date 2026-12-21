@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Builds now use Go 1.27.5 (`go 1.27.0`), picking up the Go 1.27 security fixes
-  in `encoding/json` and `encoding/json/v2` ahead of Go 1.26 end-of-support.
+  in `encoding/json` ahead of Go 1.26 end-of-support.
   Local linting requires `golangci-lint >= v2.16.0` (built with Go 1.27).
 
 - **Saved workflows may route differently.** Edge conditions and declared outputs

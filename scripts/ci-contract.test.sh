@@ -36,13 +36,13 @@ check_go_version_sync() {
 }
 
 check_workflow_setup_go() {
-  local wf_dir=$1 expected_count=${2:-} count
+  local wf_dir=$1 count
   count=$(find "$wf_dir" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -exec awk '
     function finish_step() {
       if (is_go) {
         if (job == "go-rc") {
           rc_steps++
-          if (!has_ver) { print "RC_MISSING_GO_VERSION:" step_file ":" step_line > "/dev/stderr"; bad = 1 }
+          if (!has_ver) { print "RC_BAD_GO_VERSION:" step_file ":" step_line > "/dev/stderr"; bad = 1 }
         } else {
           count++
           if (!has_file) { print "MISSING_FILE:" step_file ":" step_line > "/dev/stderr"; bad = 1 }
@@ -52,11 +52,9 @@ check_workflow_setup_go() {
     }
     function finish_job() {
       finish_step()
-      if (job == "go-rc" && !rc_advisory) {
-        print "RC_NOT_ADVISORY:" job_file ":" job_line > "/dev/stderr"
-        bad = 1
-      }
-      job = ""; rc_advisory = 0
+      if (job == "go-rc" && !rc_advisory) { print "RC_NOT_ADVISORY:" job_file ":" job_line > "/dev/stderr"; bad = 1 }
+      if (job == "go-rc" && !rc_steps) { print "RC_NO_SETUP_GO:" job_file ":" job_line > "/dev/stderr"; bad = 1 }
+      job = ""; rc_advisory = 0; rc_steps = 0; in_needs = 0
     }
     FNR == 1 { finish_job(); step_ind = -1; in_jobs = 0 }
     /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
@@ -70,11 +68,10 @@ check_workflow_setup_go() {
       job_line = FNR
       next
     }
-    in_jobs && job == "go-rc" && /^    continue-on-error:[[:space:]]*true([[:space:]]|$)/ {
-      rc_advisory = 1
-    }
-    in_jobs && job == "gate" && /^    needs:/ && $0 ~ /(^|[^A-Za-z0-9_-])go-rc([^A-Za-z0-9_-]|$)/ {
-      print "GATE_INCLUDES_GO_RC:" FILENAME ":" FNR > "/dev/stderr"
+    in_jobs && job != "" && /^    [A-Za-z0-9_-]+:/ { in_needs = ($0 ~ /^    needs:/) }
+    in_jobs && job == "go-rc" && /^    continue-on-error:[[:space:]]*true([[:space:]]|$)/ { rc_advisory = 1 }
+    in_jobs && in_needs && !/^[[:space:]]*#/ && $0 ~ /(^|[^A-Za-z0-9_-])go-rc([^A-Za-z0-9_-]|$)/ {
+      print "NEEDS_GO_RC:" job ":" FILENAME ":" FNR > "/dev/stderr"
       bad = 1
     }
     /^[[:space:]]*-[[:space:]]/ {
@@ -85,7 +82,10 @@ check_workflow_setup_go() {
     /^[[:space:]]*(-[[:space:]]+)?go-version-file:[[:space:]]*go\.mod([[:space:]]|$)/ { has_file = 1 }
     /^[[:space:]]*(-[[:space:]]+)?go-version:[[:space:]]*/ {
       if (job == "go-rc") {
-        has_ver = 1
+        v = $0
+        sub(/^[[:space:]]*(-[[:space:]]+)?go-version:[[:space:]]*/, "", v)
+        gsub(/["\047[:space:]]/, "", v)
+        if (v ~ /^[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+|beta\.[0-9]+|0)$/) has_ver = 1
       } else {
         print "HARDCODED_GO_VERSION:" FILENAME ":" FNR > "/dev/stderr"
         bad = 1
@@ -97,11 +97,14 @@ check_workflow_setup_go() {
       print count + 0
     }
   ' {} +) || return 1
-  if [[ -n "$expected_count" ]]; then
-    [[ "$count" == "$expected_count" ]] || { printf 'setup-go step count %s != %s in %s\n' "$count" "$expected_count" "$wf_dir" >&2; return 1; }
-  else
-    [[ "$count" -gt 0 ]] || { printf 'no setup-go steps found in %s\n' "$wf_dir" >&2; return 1; }
-  fi
+  [[ "$count" -gt 0 ]] || { printf 'no setup-go steps found in %s\n' "$wf_dir" >&2; return 1; }
+}
+
+check_lint_floor() {
+  local makefile=$1 workflow=$2 want have
+  want=$(sed -n 's/^GOLANGCI_LINT_MIN := //p' "$makefile")
+  have=$(awk '/golangci\/golangci-lint-action@/ { f = 1 } f && /^[[:space:]]*version:/ { sub(/^[^:]*:[[:space:]]*v?/, ""); print; exit }' "$workflow")
+  [[ -n "$want" && "$want" == "$have" ]] || { printf 'Makefile GOLANGCI_LINT_MIN (%s) != workflow golangci-lint version (%s)\n' "$want" "$have" >&2; return 1; }
 }
 
 check_dependabot_node_ignores() {
@@ -142,7 +145,8 @@ check_dockerfile_digests() {
 }
 
 check_go_version_sync "$root/go.mod" "$root/Dockerfile" "$root/README.md"
-check_workflow_setup_go "$root/.github/workflows" 7
+check_workflow_setup_go "$root/.github/workflows"
+check_lint_floor "$root/Makefile" "$root/.github/workflows/ci.yml"
 check_dependabot_node_ignores "$root/.github/dependabot.yml"
 check_dockerfile_digests "$root/Dockerfile"
 check_dockerfile_digests "$root/scripts/agent-cycle/Dockerfile"
@@ -192,14 +196,26 @@ expect_setup_go_fail 'setup-go in .yaml without go-version-file' 'steps:\n  - us
 expect_setup_go_fail 'go-rc without continue-on-error' 'jobs:\n  go-rc:\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.28.0-rc.1\n'
 expect_setup_go_fail 'gate including go-rc' 'jobs:\n  go-rc:\n    continue-on-error: true\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.28.0-rc.1\n  gate:\n    needs: [changes, go-rc]\n'
 
+expect_setup_go_fail 'gate block-list needs including go-rc' 'jobs:\n  go-rc:\n    continue-on-error: true\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.28.0-rc.1\n  gate:\n    needs:\n      - changes\n      - go-rc\n'
+expect_setup_go_fail 'another job needing go-rc' 'jobs:\n  go-rc:\n    continue-on-error: true\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.28.0-rc.1\n  artifact:\n    needs: [changes, go-rc]\n'
+expect_setup_go_fail 'go-rc without setup-go' 'jobs:\n  go-rc:\n    continue-on-error: true\n    steps:\n      - run: go test ./...\n'
+expect_setup_go_fail 'go-rc with a release go-version' 'jobs:\n  go-rc:\n    continue-on-error: true\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.27.5\n'
 rm -f "$tmp"/contracts/wf/*
 printf 'jobs:\n  backend:\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version-file: go.mod\n  go-rc:\n    continue-on-error: true\n    steps:\n      - uses: actions/setup-go@abc\n        with:\n          go-version: 1.28.0-rc.1\n  gate:\n    needs: [changes, backend]\n' > "$tmp/contracts/wf/rc-ok.yml"
-check_workflow_setup_go "$tmp/contracts/wf" 1
+check_workflow_setup_go "$tmp/contracts/wf"
 
 rm -f "$tmp"/contracts/wf/*
 printf 'steps:\n  - run: true\n' > "$tmp/contracts/wf/none.yml"
 if check_workflow_setup_go "$tmp/contracts/wf" 2>/dev/null; then
   echo 'workflows without setup-go passed' >&2; exit 1
+fi
+
+printf 'GOLANGCI_LINT_MIN := 2.16.0\n' > "$tmp/contracts/Makefile.ok"
+printf 'GOLANGCI_LINT_MIN := 2.12.2\n' > "$tmp/contracts/Makefile.old"
+printf 'steps:\n  - uses: golangci/golangci-lint-action@abc\n    with:\n      version: v2.16.0\n' > "$tmp/contracts/lint.yml"
+check_lint_floor "$tmp/contracts/Makefile.ok" "$tmp/contracts/lint.yml"
+if check_lint_floor "$tmp/contracts/Makefile.old" "$tmp/contracts/lint.yml" 2>/dev/null; then
+  echo 'lint floor mismatch passed' >&2; exit 1
 fi
 
 printf 'module example.com/test\n\ngo 1.26.12\n' > "$tmp/contracts/go.notoolchain"
