@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/tools"
@@ -20,7 +22,8 @@ const (
 	templateSecretKind = "template_secret"
 	httpCredentialKind = "http_credential"
 	// httpAuthUsageMetric is read by the credential health query.
-	httpAuthUsageMetric = "http.auth"
+	httpAuthUsageMetric        = "http.auth"
+	defaultHTTPRateLimitPerMin = 600
 )
 
 // errTemplateSecretUnavailable keeps a store or key outage distinct from a
@@ -103,6 +106,30 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 	}
 	if len(value) < grammar.MinRedactedLength {
 		return "", fmt.Errorf("credential secret missing or too short for %s", name)
+	}
+	if limit := e.rateLimitPerMin(ctx, orgID, "http", defaultHTTPRateLimitPerMin); limit > 0 {
+		limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
+		if e.now != nil {
+			limiter.SetNow(e.now)
+		}
+		if err := limiter.Enforce(ctx, orgID, ratelimit.Options{
+			Name: "http.auth." + name, Max: limit, Window: time.Minute,
+		}); err != nil {
+			if limitErr, ok := errors.AsType[*ratelimit.LimitError](err); ok {
+				return "", &executors.ExecErrorShape{
+					Name:       "HTTPRateLimitError",
+					Code:       "HTTP_AUTH_RATE_LIMITED",
+					StatusCode: 429,
+					Message:    limitErr.Error(),
+					Details: map[string]any{
+						"bucket":        limitErr.Bucket,
+						"retryAfterSec": limitErr.RetryAfterSec,
+					},
+					WriteSide: false,
+				}
+			}
+			return "", err
+		}
 	}
 	return value, nil
 }

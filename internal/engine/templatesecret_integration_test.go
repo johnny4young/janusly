@@ -295,3 +295,207 @@ func TestHTTPAuthRecordsCredentialUsage(t *testing.T) {
 		t.Fatalf("usage leaked a secret: %s", payloads)
 	}
 }
+
+func TestHTTPAuthRateLimitScopedByOrgAndCredential(t *testing.T) {
+	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "2")
+	ctx, pool, eng, orgA := newTemplateSecretHarness(t)
+	orgB := "org-b-" + fmt.Sprintf("%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, owner_user_id, name) VALUES ($1, 'owner-b', $1)`, orgB); err != nil {
+		t.Fatalf("insert orgB: %v", err)
+	}
+
+	insertTemplateCredentials(t, ctx, pool, orgA,
+		templateCredential{name: "cred_a", kind: "http_credential", value: "org-a-secret-aaaa"},
+		templateCredential{name: "cred_b", kind: "http_credential", value: "org-a-secret-bbbb"},
+	)
+	insertTemplateCredentials(t, ctx, pool, orgB,
+		templateCredential{name: "cred_a", kind: "http_credential", value: "org-b-secret-aaaa"},
+	)
+
+	var calls atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	runHTTPAuth := func(org, credential string) (string, string) {
+		wf := &domain.Workflow{
+			ID: "wf-rl-" + org + "-" + credential, Name: "HTTP auth RL", DSLVersion: "1.0",
+			Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET",
+				"auth": map[string]any{"type": "bearer", "credential": credential},
+			}}},
+			Edges: []domain.Edge{},
+		}
+		runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: wf})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		return waitTemplateSecretRun(t, pool, runID)
+	}
+
+	// Two calls with cred_a in orgA succeed; the third fails before egress.
+	for i := range 2 {
+		if status, failure := runHTTPAuth(orgA, "cred_a"); status != "succeeded" {
+			t.Fatalf("call %d with cred_a failed: %s %s", i+1, status, failure)
+		}
+	}
+	status, failure := runHTTPAuth(orgA, "cred_a")
+	if status != "failed" || !strings.Contains(failure, "HTTP_AUTH_RATE_LIMITED") || !strings.Contains(failure, `"statusCode": 429`) && !strings.Contains(failure, `"statusCode":429`) {
+		t.Fatalf("expected 429 HTTP_AUTH_RATE_LIMITED failure, got %s: %s", status, failure)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("rate-limited request still hit target: calls=%d", calls.Load())
+	}
+
+	// Another credential in orgA and the same credential name in orgB are unaffected.
+	if status, failure := runHTTPAuth(orgA, "cred_b"); status != "succeeded" {
+		t.Fatalf("cred_b in orgA affected by cred_a limit: %s %s", status, failure)
+	}
+	if status, failure := runHTTPAuth(orgB, "cred_a"); status != "succeeded" {
+		t.Fatalf("cred_a in orgB affected by orgA limit: %s %s", status, failure)
+	}
+
+	// Credential health records the rate-limit failure for cred_a without leaking secret values.
+	rows, err := store.New(pool).ListCredentialUsageRows(ctx, store.ListCredentialUsageRowsParams{OrgID: orgA, CreatedAt: &time.Time{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seenCredA, credAOk bool
+	var credAErr string
+	for _, row := range rows {
+		if name, _ := row.CredentialName.(string); name == "cred_a" && !seenCredA {
+			seenCredA = true
+			credAOk, _ = row.Ok.(bool)
+			credAErr, _ = row.ErrorMessage.(string)
+		}
+	}
+	if !seenCredA || credAOk || !strings.Contains(credAErr, "Rate limit exceeded for http.auth.cred_a") {
+		t.Fatalf("expected cred_a latest health failure, got seen=%v ok=%v err=%q", seenCredA, credAOk, credAErr)
+	}
+	if strings.Contains(credAErr, "org-a-secret-aaaa") {
+		t.Fatalf("credential health leaked secret value: %q", credAErr)
+	}
+}
+
+func TestHTTPAuthRateLimitOrgConfigOverridesEnv(t *testing.T) {
+	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "5")
+	ctx, pool, eng, org := newTemplateSecretHarness(t)
+	insertTemplateCredentials(t, ctx, pool, org,
+		templateCredential{name: "api_key", kind: "http_credential", value: "override-secret-1234"},
+	)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+		VALUES ($1, $2, 'http.rateLimitPerMin', '1'::jsonb, 'integrations', 'test', 'number')`, org+"-http-rl", org); err != nil {
+		t.Fatalf("set org_configs: %v", err)
+	}
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	runOnce := func() (string, string) {
+		wf := &domain.Workflow{
+			ID: "wf-rl-override", Name: "HTTP auth override", DSLVersion: "1.0",
+			Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET",
+				"auth": map[string]any{"type": "bearer", "credential": "api_key"},
+			}}},
+			Edges: []domain.Edge{},
+		}
+		runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: wf})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		return waitTemplateSecretRun(t, pool, runID)
+	}
+
+	if status, failure := runOnce(); status != "succeeded" {
+		t.Fatalf("first call failed: %s %s", status, failure)
+	}
+	if status, failure := runOnce(); status != "failed" || !strings.Contains(failure, "HTTP_AUTH_RATE_LIMITED") {
+		t.Fatalf("expected org_config=1 to override env=5, got %s: %s", status, failure)
+	}
+}
+
+func TestHTTPAuthRateLimitTriggersRetryPolicyAndForEachBound(t *testing.T) {
+	t.Setenv("JANUSLY_HTTP_RATE_LIMIT_PER_MIN", "2")
+	ctx, pool, eng, org := newTemplateSecretHarness(t)
+	insertTemplateCredentials(t, ctx, pool, org,
+		templateCredential{name: "retry_cred", kind: "http_credential", value: "retry-secret-12345"},
+		templateCredential{name: "loop_cred", kind: "http_credential", value: "loop-secret-12345"},
+	)
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer target.Close()
+
+	// Consume the 2-per-min budget for retry_cred, then verify a node declaring retryOn: ["429"] retries.
+	for range 2 {
+		if _, err := eng.resolveHTTPCredential(ctx, org, "retry_cred", nil); err != nil {
+			t.Fatalf("pre-consume failed: %v", err)
+		}
+	}
+	retryWF := &domain.Workflow{
+		ID: "wf-rl-retry", Name: "HTTP auth retry", DSLVersion: "1.0",
+		Nodes: []domain.Node{{ID: "call", Type: "http", Config: map[string]any{
+			"url": target.URL, "method": "GET",
+			"auth": map[string]any{"type": "bearer", "credential": "retry_cred"},
+			"retry": map[string]any{
+				"maxAttempts": 2, "delayMs": 10, "backoff": "fixed",
+				"retryOn": []any{"429"},
+			},
+		}}},
+		Edges: []domain.Edge{},
+	}
+	retryRunID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: retryWF})
+	if err != nil {
+		t.Fatalf("start retry run: %v", err)
+	}
+	status, failure := waitTemplateSecretRun(t, pool, retryRunID)
+	if status != "failed" || !strings.Contains(failure, "HTTP_AUTH_RATE_LIMITED") {
+		t.Fatalf("expected failed retry run, got %s: %s", status, failure)
+	}
+	var attempts int
+	if err := pool.QueryRow(ctx, `SELECT attempts FROM run_nodes WHERE run_id = $1 AND node_id = 'call'`, retryRunID).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts < 2 {
+		t.Fatalf("expected retry policy to execute attempt 2 on 429 HTTP_AUTH_RATE_LIMITED, got attempts=%d", attempts)
+	}
+
+	// Verify chained HTTP steps sharing one credential succeed within budget and stop once exceeding it.
+	chainedWF := &domain.Workflow{
+		ID: "wf-rl-chain", Name: "HTTP auth chain", DSLVersion: "1.0",
+		Nodes: []domain.Node{
+			{ID: "call1", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET",
+				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
+			}},
+			{ID: "call2", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET",
+				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
+			}},
+			{ID: "call3", Type: "http", Config: map[string]any{
+				"url": target.URL, "method": "GET",
+				"auth": map[string]any{"type": "bearer", "credential": "loop_cred"},
+			}},
+		},
+		Edges: []domain.Edge{
+			{From: "call1", To: "call2"},
+			{From: "call2", To: "call3"},
+		},
+	}
+	chainRunID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: chainedWF})
+	if err != nil {
+		t.Fatalf("start chained run: %v", err)
+	}
+	status, failure = waitTemplateSecretRun(t, pool, chainRunID)
+	if status != "failed" || !strings.Contains(failure, "HTTP_AUTH_RATE_LIMITED") {
+		t.Fatalf("expected chained HTTP steps to hit HTTP_AUTH_RATE_LIMITED on 3rd step, got %s: %s", status, failure)
+	}
+}

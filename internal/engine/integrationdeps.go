@@ -101,6 +101,19 @@ func toUpperSnake(family string) string {
 	return string(out)
 }
 
+// rateLimitPerMin resolves a family's per-minute ceiling. Catalogued families
+// use orgconfig (tenant -> env -> default); uncatalogued families fall back to
+// JANUSLY_<FAMILY>_RATE_LIMIT_PER_MIN.
+func (e *Engine) rateLimitPerMin(ctx context.Context, orgID, family string, fallback int) int {
+	key := family + ".rateLimitPerMin"
+	if orgconfig.Get(key) != nil {
+		cfgCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return int(orgconfig.LoadNumber(cfgCtx, e.pool, orgID, key))
+	}
+	return integrationEnvBound(family, fallback)
+}
+
 // buildIntegrationDeps wires the chokepoint for one node execution.
 func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.IntegrationDeps {
 	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
@@ -199,13 +212,7 @@ func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.Integr
 			return acquireResourceLock(ctx, e.pool, orgID+"\x1f"+resource)
 		},
 		RateLimitPerMin: func(family string, fallback int) int {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if configured := orgconfig.LoadNumber(ctx, e.pool, orgID,
-				fmt.Sprintf("%s.rateLimitPerMin", family)); configured > 0 {
-				return int(configured)
-			}
-			return integrationEnvBound(family, fallback)
+			return e.rateLimitPerMin(context.Background(), orgID, family, fallback)
 		},
 	}
 	return deps
