@@ -146,14 +146,31 @@ func verifyInboundWebhookCredential(
 	return adapter.Verify(headers, rawBody, secret, now) == nil, nil
 }
 
-func rejectWebhook(w http.ResponseWriter, resp opResult, provider, workflowID, nodeID, reason string) {
+// logWebhookRejection keeps the rejection reason server-side; callers only see
+// the uniform response. Never log secrets, signature headers, or bodies here.
+func logWebhookRejection(provider, workflowID, nodeID, reason string) {
 	slog.Warn("inbound webhook rejected",
 		"provider", provider,
 		"workflowId", workflowID,
 		"nodeId", nodeID,
 		"reason", reason,
 	)
+}
+
+func rejectWebhook(w http.ResponseWriter, resp opResult, provider, workflowID, nodeID, reason string) {
+	logWebhookRejection(provider, workflowID, nodeID, reason)
 	writeUnversioned(w, resp)
+}
+
+func webhookVerificationRejectReason(configured, invalid bool) string {
+	switch {
+	case invalid:
+		return "invalid_config"
+	case !configured:
+		return "node_not_found"
+	default:
+		return "invalid_signature"
+	}
 }
 
 func capturedInboundWebhookCredential(
@@ -230,12 +247,7 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 	// cannot act as a workflow-existence oracle.
 	rawBodyBytes, ok := readRawBody(w, r, inboundWebhookBodyMaxBytes)
 	if !ok {
-		slog.Warn("inbound webhook rejected",
-			"provider", adapter.Name(),
-			"workflowId", workflowID,
-			"nodeId", nodeID,
-			"reason", "body_too_large",
-		)
+		logWebhookRejection(adapter.Name(), workflowID, nodeID, "body_too_large")
 		return
 	}
 
@@ -306,17 +318,6 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
-	rejectReason := func() string {
-		switch {
-		case currentInvalid:
-			return "invalid_config"
-		case !currentConfigured:
-			return "node_not_found"
-		default:
-			return "invalid_signature"
-		}
-	}
-
 	verifiedCredential := currentCredential
 	if accepted {
 		verifiedCredential = capturedCredential
@@ -328,14 +329,14 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 			return
 		}
 		if !verified {
-			rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, rejectReason())
+			rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
 			return
 		}
 	} else if currentResolutionFailed {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	} else if !currentVerified {
-		rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, rejectReason())
+		rejectWebhook(w, rejected, adapter.Name(), workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
 		return
 	}
 	if verifiedCredential == "" {
@@ -368,12 +369,7 @@ func (s *V1Server) inboundWebhookCallbackHandler(w http.ResponseWriter, r *http.
 		},
 	})
 	if result.status == rejected.status && result.code == rejected.code {
-		slog.Warn("inbound webhook rejected",
-			"provider", adapter.Name(),
-			"workflowId", workflowID,
-			"nodeId", nodeID,
-			"reason", "no_match",
-		)
+		logWebhookRejection(adapter.Name(), workflowID, nodeID, "no_match")
 	}
 	writeUnversioned(w, result)
 }

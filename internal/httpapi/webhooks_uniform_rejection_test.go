@@ -55,8 +55,14 @@ func TestPrecheckPagerDutySignatureHeader(t *testing.T) {
 func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
 	// Nil pool proves precheck rejects before touching PostgreSQL; trackingReader
 	// proves zero bytes are read from r.Body on missing/malformed headers.
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	server := &V1Server{}
 	for _, headerVal := range []string{"", "v1=short", "v2=" + strings.Repeat("a", 64)} {
+		logs.Reset()
 		var readBytes int
 		body := io.NopCloser(countingReader{r: bytes.NewReader(bytes.Repeat([]byte("x"), 4096)), count: &readBytes})
 		req := httptest.NewRequest(http.MethodPost, "/webhooks/pagerduty/wf-1/on_pd", body)
@@ -72,6 +78,12 @@ func TestPagerDutyPrecheckRejectsBeforeBodyOrDB(t *testing.T) {
 		}
 		if readBytes != 0 {
 			t.Fatalf("header %q: read %d bytes before precheck rejected", headerVal, readBytes)
+		}
+		if !strings.Contains(logs.String(), `"reason":"precheck_failed"`) {
+			t.Fatalf("header %q: rejection reason not logged: %s", headerVal, logs.String())
+		}
+		if headerVal != "" && strings.Contains(logs.String(), headerVal) {
+			t.Fatalf("header %q: signature header leaked into logs: %s", headerVal, logs.String())
 		}
 	}
 }

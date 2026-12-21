@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -342,12 +341,7 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 	// cannot act as a workflow-existence oracle.
 	rawBodyBytes, ok := readRawBody(w, r, pagerDutyWebhookBodyMaxBytes)
 	if !ok {
-		slog.Warn("inbound webhook rejected",
-			"provider", "pagerduty",
-			"workflowId", workflowID,
-			"nodeId", nodeID,
-			"reason", "body_too_large",
-		)
+		logWebhookRejection("pagerduty", workflowID, nodeID, "body_too_large")
 		return
 	}
 
@@ -419,17 +413,6 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	rejectReason := func() string {
-		switch {
-		case currentInvalid:
-			return "invalid_config"
-		case !currentConfigured:
-			return "node_not_found"
-		default:
-			return "invalid_signature"
-		}
-	}
-
 	verifiedCredential := currentCredential
 	if accepted {
 		verifiedCredential = capturedCredential
@@ -441,14 +424,14 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !verified {
-			rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, rejectReason())
+			rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
 			return
 		}
 	} else if currentResolutionFailed {
 		writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 		return
 	} else if !currentVerified {
-		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, rejectReason())
+		rejectWebhook(w, rejected, "pagerduty", workflowID, nodeID, webhookVerificationRejectReason(currentConfigured, currentInvalid))
 		return
 	}
 	if verifiedCredential == "" {
@@ -494,12 +477,7 @@ func (s *V1Server) pagerDutyCallbackHandler(w http.ResponseWriter, r *http.Reque
 		},
 	})
 	if result.status == rejected.status && result.code == rejected.code {
-		slog.Warn("inbound webhook rejected",
-			"provider", "pagerduty",
-			"workflowId", workflowID,
-			"nodeId", nodeID,
-			"reason", "no_match",
-		)
+		logWebhookRejection("pagerduty", workflowID, nodeID, "no_match")
 	}
 	writeUnversioned(w, result)
 }
