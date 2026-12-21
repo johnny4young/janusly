@@ -1,3 +1,4 @@
+import { EdgeChangeset, NodeChangeset } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetBumpCoalesceForTests, registerFlowOps, registerNodePlacementResolver, useWorkflowStore } from './store'
 import type { RunEvent, RunNode, WorkflowDefinition } from './types'
@@ -909,21 +910,8 @@ describe('useWorkflowStore.bumpPlatformVersion (coalesce)', () => {
 })
 
 describe('useWorkflowStore semantic workflow signals', () => {
-  // The change reducers no-op until React Flow's ops register (CanvasWorkspace
-  // does it at import time in production) — stub the two we exercise here.
   beforeEach(() => {
-    registerFlowOps({
-      applyNodeChanges: (changes, nodes) => nodes
-        .filter((node) => !changes.some((change) => change.type === 'remove' && 'id' in change && change.id === node.id))
-        .map((node) => {
-          const position = changes.find(change => change.type === 'position' && change.id === node.id)
-          return position && position.type === 'position' && position.position
-            ? { ...node, position: position.position }
-            : node
-        }),
-      applyEdgeChanges: (_changes, edges) => edges,
-      addEdge: (_connection, edges) => edges,
-    })
+    registerFlowOps({ addEdge: (_connection, edges) => edges })
   })
 
   it('starts clean and turns dirty on semantic mutations', () => {
@@ -1050,19 +1038,19 @@ describe('useWorkflowStore semantic workflow signals', () => {
     const nodeId = useWorkflowStore.getState().nodes[0].id
     useWorkflowStore.setState({ workflowDirty: false })
 
-    useWorkflowStore.getState().onNodesChange([
+    useWorkflowStore.getState().onNodesChange(new NodeChangeset([
       { id: nodeId, type: 'position', position: { x: 400, y: 400 }, dragging: true },
-    ])
+    ]))
     expect(useWorkflowStore.getState().workflowDirty).toBe(false)
 
-    useWorkflowStore.getState().onNodesChange([
+    useWorkflowStore.getState().onNodesChange(new NodeChangeset([
       { id: nodeId, type: 'position', position: { x: 500, y: 500 }, dragging: false },
-    ])
+    ]))
     expect(useWorkflowStore.getState().workflowDirty).toBe(true)
     expect(useWorkflowStore.getState().getWorkflowJson().ui?.positions?.[nodeId]).toEqual({ x: 500, y: 500 })
 
     useWorkflowStore.setState({ workflowDirty: false })
-    useWorkflowStore.getState().onNodesChange([{ id: nodeId, type: 'remove' }])
+    useWorkflowStore.getState().onNodesChange(new NodeChangeset([{ id: nodeId, type: 'remove' }]))
     expect(useWorkflowStore.getState().workflowDirty).toBe(true)
   })
 
@@ -1072,13 +1060,29 @@ describe('useWorkflowStore semantic workflow signals', () => {
     const nodeId = useWorkflowStore.getState().nodes[0].id
     expect(useWorkflowStore.getState().workflowRevision).toBe(1)
 
-    useWorkflowStore.getState().onNodesChange([
+    useWorkflowStore.getState().onNodesChange(new NodeChangeset([
       { id: nodeId, type: 'position', position: { x: 300, y: 200 } },
-    ])
+    ]))
     expect(useWorkflowStore.getState().workflowRevision).toBe(1)
 
-    useWorkflowStore.getState().onNodesChange([{ id: nodeId, type: 'remove' }])
+    useWorkflowStore.getState().onNodesChange(new NodeChangeset([{ id: nodeId, type: 'remove' }]))
     expect(useWorkflowStore.getState().workflowRevision).toBe(2)
+  })
+
+  it('applies edge removals and counts them as semantic changes', () => {
+    useWorkflowStore.setState({
+      edges: [{ id: 'e1', source: 'a', target: 'b', data: {} }],
+      workflowDirty: false,
+      workflowRevision: 0,
+    })
+
+    useWorkflowStore.getState().onEdgesChange(new EdgeChangeset([{ id: 'e1', type: 'select', selected: true }]))
+    expect(useWorkflowStore.getState().workflowRevision).toBe(0)
+
+    useWorkflowStore.getState().onEdgesChange(new EdgeChangeset([{ id: 'e1', type: 'remove' }]))
+    expect(useWorkflowStore.getState().edges).toEqual([])
+    expect(useWorkflowStore.getState().workflowDirty).toBe(true)
+    expect(useWorkflowStore.getState().workflowRevision).toBe(1)
   })
 
   it('never rewinds a terminal node status with a stale poll snapshot', () => {

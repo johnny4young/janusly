@@ -16,7 +16,7 @@
  * A round-trip through home unmounts the canvas, so it re-fits on next use.
  */
 
-import { ReactFlowProvider, addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
+import { ReactFlowProvider, addEdge } from '@xyflow/react'
 import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import type { EdgeMouseHandler, NodeMouseHandler, OnConnect, OnEdgesChange, OnNodesChange } from '@xyflow/react'
@@ -50,7 +50,7 @@ const ToolApprovalDetails = lazy(() => import('./RunsPanel').then(module => ({ d
 // evaluates — before any canvas interaction can fire a reducer. Keeping the
 // static import here (not in the boot-reachable store) is what holds
 // @xyflow/react off the boot path.
-registerFlowOps({ applyNodeChanges, applyEdgeChanges, addEdge })
+registerFlowOps({ addEdge })
 
 const NO_OVERLAYS: ReadonlyMap<string, RunMapNodeOverlay> = new Map()
 const NO_PERMISSIONS: readonly string[] = []

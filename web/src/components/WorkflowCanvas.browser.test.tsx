@@ -66,7 +66,8 @@ describe('WorkflowCanvas (browser mode)', () => {
       await waitFor(() => expect(container.querySelector('.react-flow__node')).not.toBeNull())
       expect(container.querySelector('.canvas-toolbar__history')).toBeNull()
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
-      expect(props.onNodesChange).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ type: 'remove' })]))
+      const removals = vi.mocked(props.onNodesChange).mock.calls.flatMap((call) => call[0].getByType('remove'))
+      expect(removals).toEqual([])
       act(() => useWorkflowStore.setState({ canvasCovered: false }))
       await waitFor(() => expect(container.querySelector('.canvas-toolbar__history')).not.toBeNull())
     } finally {
@@ -161,8 +162,7 @@ describe('WorkflowCanvas (browser mode)', () => {
     // assertion itself instead of binding to a fixed rAF count.
     await waitFor(() => {
       const dimensionChanges = vi.mocked(props.onNodesChange).mock.calls
-        .flatMap((call) => call[0])
-        .filter((change) => change.type === 'dimensions')
+        .flatMap((call) => call[0].getByType('dimensions'))
       expect(dimensionChanges.length).toBeGreaterThanOrEqual(3)
       expect(dimensionChanges.every((c) => (c.dimensions?.width ?? 0) > 0 && (c.dimensions?.height ?? 0) > 0)).toBe(true)
 
@@ -171,6 +171,21 @@ describe('WorkflowCanvas (browser mode)', () => {
       // viewport.style.transform is '' before fitView runs and a translate/matrix
       // string after; assert the post-fitView shape.
       expect(viewport.style.transform).toMatch(/translate|matrix/i)
+    })
+  })
+
+  it('keeps a proportional margin around the initial fit', async () => {
+    const { container, findByText } = mountCanvas()
+    await findByText('Alpha step')
+
+    await waitFor(() => {
+      const pane = container.querySelector('.react-flow')?.getBoundingClientRect()
+      const rects = Array.from(container.querySelectorAll('.react-flow__node'), (node) => node.getBoundingClientRect())
+      expect(pane).toBeTruthy()
+      expect(rects).toHaveLength(3)
+      const left = Math.min(...rects.map((rect) => rect.left)) - pane!.left
+      const right = pane!.right - Math.max(...rects.map((rect) => rect.right))
+      expect(Math.min(left, right)).toBeGreaterThan(pane!.width * 0.08)
     })
   })
 

@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@supabase/auth-js": "2.110.7",
-    "@xyflow/react": "12.11.2",
+    "@xyflow/react": "13.1.0",
     "lucide-react": "1.94.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
