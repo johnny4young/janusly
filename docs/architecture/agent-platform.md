@@ -296,8 +296,10 @@ public listener, before `webdist`:
   also requires an `https` `JANUSLY_WEB_BASE_URL`.
 - **Authentication.** `Authorization: Bearer jly_agent_…` only. Browser
   sessions, Supabase tokens, the service token and development headers are
-  refused on `/mcp`. A 401 carries `WWW-Authenticate: Bearer realm="janusly"`;
-  a token store failure answers 500 with fixed text. Each rejected token
+  refused on `/mcp`. A 401 carries a single `WWW-Authenticate` header:
+  `Bearer realm="janusly"` (plus `resource_metadata` when configured) when no
+  bearer token was presented, and adds `error="invalid_token"` when a presented
+  token is rejected or expired; a token store failure answers 500 with fixed text. Each rejected token
   writes an `mcp.auth.rejected` audit row with the reason (`malformed`,
   `unknown`, `revoked`, `expired`, `invalid_capabilities` or
   `creator_removed`), the transport and the client address, in the client's
@@ -355,8 +357,9 @@ person approves in the browser, for MCP clients that speak the MCP
 authorization flow. It exists only with `JANUSLY_MCP_HTTP_ENABLED=true` and a
 `JANUSLY_WEB_BASE_URL`, which is the issuer (`internal/httpapi/oauth`).
 
-1. `/mcp` without a token answers `401` with
-   `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`.
+1. `/mcp` without a token answers `401` with a single
+   `WWW-Authenticate: Bearer realm="janusly", resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`
+   header (and appends `, error="invalid_token"` when a presented token is invalid, revoked or expired).
 2. Protected resource metadata (RFC 9728) names the authorization server;
    `/.well-known/oauth-authorization-server` (RFC 8414) names the endpoints.
 3. `POST /oauth/register` (RFC 7591): public clients only, no secret.
@@ -424,8 +427,7 @@ token.
   takes it), and an `insufficient_scope` challenge on a refused tool.
 - A client connected with OAuth cannot be rotated into a static token, by the
   route or by the query; revoke it and connect again.
-- Known limits: no CORS headers for browser-based MCP clients; an expired
-  token's `401` carries no `error="invalid_token"`; the organization is shown
+- Known limits: no CORS headers for browser-based MCP clients; the organization is shown
   by id; a signed-out person may lose the consent link through SSO sign-in.
 
 ## 4. Publish gate

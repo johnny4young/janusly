@@ -224,7 +224,9 @@ mode: no session is kept, so any instance answers any request, and `GET` and
 
 - Only `Authorization: Bearer jly_agent_…` authenticates. Browser sessions,
   identity provider tokens, the service token and development headers are
-  refused; every credential failure is a 401 with `WWW-Authenticate: Bearer`,
+  refused; a 401 carries a single `WWW-Authenticate: Bearer realm="janusly"`
+  header (plus `resource_metadata` when OAuth is enabled, and
+  `error="invalid_token"` when a presented token is rejected or expired),
   and a token store failure is a 500 with fixed text. The token is resolved on
   every request, so revocation applies to the next one.
 - A token-like query parameter (`access_token`, `token`, `api_key`, `key`,

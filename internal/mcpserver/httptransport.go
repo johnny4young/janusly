@@ -123,9 +123,43 @@ type challengeWriter struct {
 
 func (w *challengeWriter) WriteHeader(status int) {
 	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", w.header)
+		header := w.header
+		if hasInvalidTokenChallenge(w.Header().Values("WWW-Authenticate")) {
+			header += `, error="invalid_token"`
+		}
+		w.Header().Set("WWW-Authenticate", header)
 	}
 	w.ResponseWriter.WriteHeader(status)
+}
+
+// hasInvalidTokenChallenge checks for an exact Bearer error="invalid_token"
+// parameter so other 401 causes (missing token, HMAC failure, other errors)
+// are never relabeled.
+func hasInvalidTokenChallenge(values []string) bool {
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if len(trimmed) < len("Bearer") || !strings.EqualFold(trimmed[:len("Bearer")], "Bearer") {
+			continue
+		}
+		rest := trimmed[len("Bearer"):]
+		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+			continue
+		}
+		for param := range strings.SplitSeq(rest, ",") {
+			key, val, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(key), "error") {
+				continue
+			}
+			val = strings.TrimSpace(val)
+			if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+				val = val[1 : len(val)-1]
+			}
+			if val == "invalid_token" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *challengeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

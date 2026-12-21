@@ -114,6 +114,7 @@ type reply struct {
 	status int
 	body   map[string]any
 	raw    string
+	header http.Header
 }
 
 func (h ingestHarness) post(t *testing.T, token string, body []byte, sign func([]byte) string) reply {
@@ -135,7 +136,7 @@ func (h ingestHarness) post(t *testing.T, token string, body []byte, sign func([
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, _ := io.ReadAll(res.Body)
-	out := reply{status: res.StatusCode, raw: string(raw)}
+	out := reply{status: res.StatusCode, raw: string(raw), header: res.Header.Clone()}
 	_ = json.Unmarshal(raw, &out.body)
 	return out
 }
@@ -206,31 +207,38 @@ func TestIngestRefusesBadCredentialsSignaturesAndBodies(t *testing.T) {
 	body := event.body(t)
 
 	cases := []struct {
-		name   string
-		token  string
-		body   []byte
-		sign   func([]byte) string
-		status int
-		code   string
+		name      string
+		token     string
+		body      []byte
+		sign      func([]byte) string
+		status    int
+		code      string
+		challenge string
 	}{
-		{"no token", "", body, signedBy(reporter), 401, ""},
-		{"unknown token", "jly_agent_" + strings.Repeat("Z", 43), body, signedBy(reporter), 401, ""},
-		{"no report capability", reader, body, signedBy(reader), 403, "agent_capability_missing"},
-		{"no signature", reporter, body, nil, 401, "agent_session_invalid_signature"},
-		{"signed with another token", reporter, body, signedBy(reader), 401, "agent_session_invalid_signature"},
+		{"no token", "", body, signedBy(reporter), 401, "", `Bearer realm="janusly"`},
+		{"unknown token", "jly_agent_" + strings.Repeat("Z", 43), body, signedBy(reporter), 401, "", `Bearer realm="janusly", error="invalid_token"`},
+		{"no report capability", reader, body, signedBy(reader), 403, "agent_capability_missing", ""},
+		{"no signature", reporter, body, nil, 401, "agent_session_invalid_signature", `Bearer realm="janusly"`},
+		{"signed with another token", reporter, body, signedBy(reader), 401, "agent_session_invalid_signature", `Bearer realm="janusly"`},
 		{"signed outside the window", reporter, body, func(b []byte) string {
 			return hookwire.Sign(hookwire.SigningKeyFromToken(reporter), time.Now().Add(-6*time.Minute).Unix(), b)
-		}, 401, "agent_session_invalid_signature"},
+		}, 401, "agent_session_invalid_signature", `Bearer realm="janusly"`},
 		{"signature over another body", reporter, body, func([]byte) string {
 			return signedBy(reporter)([]byte(`{}`))
-		}, 401, "agent_session_invalid_signature"},
-		{"strict schema", reporter, []byte(strings.Replace(string(body), `"sessionId"`, `"cwd":"/Users/me","sessionId"`, 1)), signedBy(reporter), 400, "agent_session_invalid_event"},
-		{"too large", reporter, []byte(`{"pad":"` + strings.Repeat("x", hookwire.MaxBodyBytes) + `"}`), signedBy(reporter), 413, ""},
+		}, 401, "agent_session_invalid_signature", `Bearer realm="janusly"`},
+		{"strict schema", reporter, []byte(strings.Replace(string(body), `"sessionId"`, `"cwd":"/Users/me","sessionId"`, 1)), signedBy(reporter), 400, "agent_session_invalid_event", ""},
+		{"too large", reporter, []byte(`{"pad":"` + strings.Repeat("x", hookwire.MaxBodyBytes) + `"}`), signedBy(reporter), 413, "", ""},
 	}
 	for _, tc := range cases {
 		res := h.post(t, tc.token, tc.body, tc.sign)
 		if res.status != tc.status || (tc.code != "" && res.body["code"] != tc.code) {
 			t.Fatalf("%s: %d %s", tc.name, res.status, res.raw)
+		}
+		if tc.challenge != "" {
+			got := res.header.Values("WWW-Authenticate")
+			if len(got) != 1 || got[0] != tc.challenge {
+				t.Fatalf("%s: WWW-Authenticate = %q, want [%q]", tc.name, got, tc.challenge)
+			}
 		}
 		if strings.Contains(res.raw, reporter) || strings.Contains(res.raw, hookwire.SigningKeyFromToken(reporter)) {
 			t.Fatalf("%s: response echoed credential material", tc.name)
