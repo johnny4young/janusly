@@ -71,7 +71,7 @@ type WorkflowCanvasProps = {
 }
 
 const NO_ISSUES: never[] = []
-const FIT_VIEW_OPTIONS = { padding: 0.22 }
+const FIT_VIEW_OPTIONS = { padding: '9%' } as const
 const DEFAULT_WORKFLOW_NODE_SCREEN_SIZE = { width: 238, height: 96 }
 export const MINIMAP_NODE_THRESHOLD = 6
 

@@ -20,7 +20,7 @@ import './VersionCanvasCompare.css'
 const MARKS: readonly CompareMark[] = ['added', 'changed', 'removed']
 const PILL_TONE: Record<CompareMark, string> = { added: 'success', changed: 'warning', removed: 'danger' }
 // A new object per render would overwrite the options of a queued fitView call.
-const INITIAL_FIT = { padding: 0.15 }
+const INITIAL_FIT = { padding: '6.5%' } as const
 
 function CompareStepNode(props: NodeProps<CompareGraphNode>) {
   const { t } = useT()
@@ -115,7 +115,7 @@ function CompareBody({ before, after, beforeLabel, afterLabel, onClose }: {
   const step = (delta: number) => {
     const next = (selected + delta + graph.changes.length) % graph.changes.length
     setSelected(next)
-    void fitView({ nodes: graph.changes[next].nodeIds.map(id => ({ id })), padding: 0.5, maxZoom: 1 })
+    void fitView({ nodes: graph.changes[next].nodeIds.map(id => ({ id })), padding: '16.7%', maxZoom: 1 })
   }
 
   return (
