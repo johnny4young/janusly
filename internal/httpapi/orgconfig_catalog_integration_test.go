@@ -28,10 +28,10 @@ import (
 // requiring a second person for agent publications. Terminal run history
 // retention adds one real executable control.
 func TestOrgConfigCatalogSurface(t *testing.T) {
-	if len(orgconfig.Definitions) != 75 {
-		t.Fatalf("catalog must pin at 75 definitions, got %d", len(orgconfig.Definitions))
+	if len(orgconfig.Definitions) != 76 {
+		t.Fatalf("catalog must pin at 76 definitions, got %d", len(orgconfig.Definitions))
 	}
-	for _, key := range []string{"ai.anthropic.model", "http.timeoutMs", "runs.requireSavedWorkflow",
+	for _, key := range []string{"ai.anthropic.model", "http.timeoutMs", "http.rateLimitPerMin", "runs.requireSavedWorkflow",
 		"mcp.writeConsent", "approvals.requireSecondPerson", "email.credential", "email.cloudflareAccountId",
 		"retention.deletedWorkflowsDays", "retention.runsDays", "onboarding.enabled", "ai.authoringExperienceEnabled"} {
 		if orgconfig.Get(key) == nil {
