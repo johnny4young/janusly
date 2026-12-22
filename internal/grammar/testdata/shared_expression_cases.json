@@ -211,5 +211,12 @@
     "scope": { "context": { "input": {} }, "inputs": {} },
     "valid": false,
     "errorCode": "invalid_expression"
+  },
+  {
+    "name": "negations separated by non-breaking spaces past the depth limit rejected",
+    "expression": "!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0true",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
   }
 ]

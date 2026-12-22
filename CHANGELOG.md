@@ -11,8 +11,8 @@
   semantic detector that cannot be parsed no longer starts; a run already in
   progress or started by a schedule fails instead of skipping steps such as
   `approval`, and the detector records a violation. Conditions nested deeper
-  than 32 groups or negations are rejected. Re-validate saved workflows with
-  grouped conditions or word operators before upgrading.
+  than 32 groups and negations combined are rejected. Re-validate saved
+  workflows with grouped conditions or word operators before upgrading.
 
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk

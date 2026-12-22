@@ -152,7 +152,7 @@ export function evaluateExpression(expression: string, scope: ExpressionScope) {
 
 function evaluateExpressionInternal(expression: string, scope: ExpressionScope, validateOnly: boolean) {
   if (exceedsExpressionDepth(expression)) {
-    throw new Error(`Expression nesting exceeds maximum depth ${MAX_EXPRESSION_DEPTH}`);
+    throw nestingTooDeep();
   }
   const trimmed = stripOuterParens(expression.trim());
 
@@ -160,18 +160,19 @@ function evaluateExpressionInternal(expression: string, scope: ExpressionScope, 
     throw new Error("Expression cannot be empty");
   }
 
-  return Boolean(evaluateBoolean(trimmed, scope, validateOnly));
+  return Boolean(evaluateBoolean(trimmed, scope, validateOnly, 0));
 }
 
-function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnly: boolean): unknown {
+function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnly: boolean, depth: number): unknown {
+  if (depth > MAX_EXPRESSION_DEPTH) throw nestingTooDeep();
   const orParts = splitTopLevel(expression, "||");
   if (orParts.length > 1) {
     // Static validation must visit every branch: runtime short-circuiting would
     // otherwise hide an invalid contract behind `true || ...`.
     if (validateOnly) {
-      return orParts.map((part) => Boolean(evaluateBoolean(part, scope, true))).some(Boolean);
+      return orParts.map((part) => Boolean(evaluateBoolean(part, scope, true, depth))).some(Boolean);
     }
-    return orParts.some((part) => Boolean(evaluateBoolean(part, scope, false)));
+    return orParts.some((part) => Boolean(evaluateBoolean(part, scope, false, depth)));
   }
 
   const andParts = splitTopLevel(expression, "&&");
@@ -179,9 +180,9 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     // Mirror the OR handling so `false && invalid` is still rejected by the
     // authoring validator while runtime evaluation keeps normal short-circuiting.
     if (validateOnly) {
-      return andParts.map((part) => Boolean(evaluateBoolean(part, scope, true))).every(Boolean);
+      return andParts.map((part) => Boolean(evaluateBoolean(part, scope, true, depth))).every(Boolean);
     }
-    return andParts.every((part) => Boolean(evaluateBoolean(part, scope, false)));
+    return andParts.every((part) => Boolean(evaluateBoolean(part, scope, false, depth)));
   }
 
   const bare = expression.trim();
@@ -190,8 +191,8 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
   // top-level splits above skipped while they were nested (e.g. the
   // `(a || b)` part of `(a || b) && c`), so re-enter the boolean grammar
   // instead of falling through to the comparison stage.
-  if (trimmed !== bare) return evaluateBoolean(trimmed, scope, validateOnly);
-  if (trimmed.startsWith("!")) return !evaluateBoolean(trimmed.slice(1), scope, validateOnly);
+  if (trimmed !== bare) return evaluateBoolean(trimmed, scope, validateOnly, depth + 1);
+  if (trimmed.startsWith("!")) return !evaluateBoolean(trimmed.slice(1), scope, validateOnly, depth + 1);
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
 
@@ -278,24 +279,24 @@ function readPrimitive(token: string, validateOnly: boolean): string | number | 
 // quadratic time.
 const MAX_EXPRESSION_DEPTH = 32;
 
+function nestingTooDeep(): Error {
+  return new Error(`Expression nesting exceeds maximum depth ${MAX_EXPRESSION_DEPTH}`);
+}
+
+// Catches wrapping parens, which stripOuterParens removes in a loop;
+// evaluateBoolean counts negations and groups it enters.
 function exceedsExpressionDepth(expression: string): boolean {
   let depth = 0;
-  let negations = 0;
   let quote: string | null = null;
   for (let i = 0; i < expression.length; i++) {
     const char = expression[i]!;
     if ((char === '"' || char === "'") && !isEscaped(expression, i)) {
       quote = quote === char ? null : quote ?? char;
     }
-    if (quote || char === '"' || char === "'") {
-      negations = 0;
-      continue;
-    }
+    if (quote || char === '"' || char === "'") continue;
     if (char === "(") depth++;
     else if (char === ")") depth--;
-    else if (char === "!" && expression[i + 1] !== "=") negations++;
-    else if (!/\s/.test(char)) negations = 0;
-    if (depth > MAX_EXPRESSION_DEPTH || negations > MAX_EXPRESSION_DEPTH) return true;
+    if (depth > MAX_EXPRESSION_DEPTH) return true;
   }
   return false;
 }

@@ -126,8 +126,14 @@ func syntaxErrorf(format string, args ...any) error {
 // the text, so unbounded nesting costs quadratic time.
 const maxExpressionDepth = 32
 
+func errNestingTooDeep() error {
+	return syntaxErrorf("Expression nesting exceeds maximum depth %d", maxExpressionDepth)
+}
+
+// exceedsExpressionDepth catches wrapping parens, which stripOuterParens
+// removes in a loop; evaluateBoolean counts negations and groups it enters.
 func exceedsExpressionDepth(expression string) bool {
-	depth, negations := 0, 0
+	depth := 0
 	var quote byte
 	for i := 0; i < len(expression); i++ {
 		char := expression[i]
@@ -140,20 +146,15 @@ func exceedsExpressionDepth(expression string) bool {
 			}
 		}
 		if quote != 0 || char == '"' || char == '\'' {
-			negations = 0
 			continue
 		}
-		switch {
-		case char == '(':
+		switch char {
+		case '(':
 			depth++
-		case char == ')':
+		case ')':
 			depth--
-		case char == '!' && (i+1 == len(expression) || expression[i+1] != '='):
-			negations++
-		case !isSpaceByte(char):
-			negations = 0
 		}
-		if depth > maxExpressionDepth || negations > maxExpressionDepth {
+		if depth > maxExpressionDepth {
 			return true
 		}
 	}
@@ -189,26 +190,29 @@ func StoredDomainValidator(expression string) (bool, string) {
 
 func evaluateInternal(expression string, scope Scope, validateOnly bool) (bool, error) {
 	if exceedsExpressionDepth(expression) {
-		return false, syntaxErrorf("Expression nesting exceeds maximum depth %d", maxExpressionDepth)
+		return false, errNestingTooDeep()
 	}
 	trimmed := stripOuterParens(strings.TrimSpace(expression))
 	if trimmed == "" {
 		return false, fmt.Errorf("Expression cannot be empty")
 	}
-	value, err := evaluateBoolean(trimmed, scope, validateOnly)
+	value, err := evaluateBoolean(trimmed, scope, validateOnly, 0)
 	if err != nil {
 		return false, err
 	}
 	return jsTruthy(value), nil
 }
 
-func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, error) {
+func evaluateBoolean(expression string, scope Scope, validateOnly bool, depth int) (any, error) {
+	if depth > maxExpressionDepth {
+		return nil, errNestingTooDeep()
+	}
 	if orParts := splitTopLevel(expression, "||"); len(orParts) > 1 {
 		// Static validation must visit every branch: runtime short-circuiting
 		// would otherwise hide an invalid contract behind `true || ...`.
 		result := false
 		for _, part := range orParts {
-			v, err := evaluateBoolean(part, scope, validateOnly)
+			v, err := evaluateBoolean(part, scope, validateOnly, depth)
 			if err != nil {
 				return nil, err
 			}
@@ -225,7 +229,7 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 	if andParts := splitTopLevel(expression, "&&"); len(andParts) > 1 {
 		result := true
 		for _, part := range andParts {
-			v, err := evaluateBoolean(part, scope, validateOnly)
+			v, err := evaluateBoolean(part, scope, validateOnly, depth)
 			if err != nil {
 				return nil, err
 			}
@@ -242,10 +246,10 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 	bare := strings.TrimSpace(expression)
 	trimmed := stripOuterParens(bare)
 	if trimmed != bare {
-		return evaluateBoolean(trimmed, scope, validateOnly)
+		return evaluateBoolean(trimmed, scope, validateOnly, depth+1)
 	}
 	if strings.HasPrefix(trimmed, "!") {
-		inner, err := evaluateBoolean(trimmed[1:], scope, validateOnly)
+		inner, err := evaluateBoolean(trimmed[1:], scope, validateOnly, depth+1)
 		if err != nil {
 			return nil, err
 		}

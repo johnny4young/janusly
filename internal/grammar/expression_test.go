@@ -462,9 +462,10 @@ func TestSyntaxErrorCoversCallsAndNesting(t *testing.T) {
 		`coalesce(context.a, "x").tier === "y"`:                    true,
 		strings.Repeat("(", 33) + "true" + strings.Repeat(")", 33): true,
 		strings.Repeat("!", 33) + "true":                           true,
-		deep:                                                       true,
-		`context.a in 'nope'`:                                      false,
-		`catalog("service", "p", "a.b.c.d") === null`:              false,
+		strings.Repeat("!\u00a0", 20_000) + "true":                 true,
+		deep:                  true,
+		`context.a in 'nope'`: false,
+		`catalog("service", "p", "a.b.c.d") === null`: false,
 	} {
 		started := time.Now()
 		if got := ValidateStoredExpression(expr).SyntaxError(); got != want {
