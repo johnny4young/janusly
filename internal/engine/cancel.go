@@ -162,7 +162,7 @@ func (e *Engine) cascadeCancelSubworkflowChildren(ctx context.Context, orgID, ro
 
 	queue := []string{rootRunID}
 	visited := map[string]bool{rootRunID: true}
-	cancelled := 0
+	cancelled, truncated := 0, false
 	q := store.New(e.pool)
 
 	for len(queue) > 0 {
@@ -178,14 +178,24 @@ func (e *Engine) cascadeCancelSubworkflowChildren(ctx context.Context, orgID, ro
 			continue
 		}
 		for _, child := range children {
-			if visited[child.ID] || len(visited) >= subworkflowCancelCascadeMaxNodes {
+			if visited[child.ID] {
+				continue
+			}
+			if len(visited) >= subworkflowCancelCascadeMaxNodes {
+				if !truncated {
+					truncated = true
+					slog.Warn("subworkflow cancel cascade truncated; the reconciler cancels the rest",
+						"rootRunId", rootRunID, "maxNodes", subworkflowCancelCascadeMaxNodes)
+				}
 				continue
 			}
 			visited[child.ID] = true
 			// Enqueue even terminal intermediates (e.g. failed) so live
 			// grandchildren beneath them are still reached and cancelled.
 			queue = append(queue, child.ID)
-			if isTerminalRunStatus(child.Status) {
+			// A failed child can be redriven: its lock waits out a redrive
+			// in flight, and the CAS refuses it if none was.
+			if isTerminalRunStatus(child.Status) && child.Status != "failed" {
 				continue
 			}
 			childReason := map[string]any{

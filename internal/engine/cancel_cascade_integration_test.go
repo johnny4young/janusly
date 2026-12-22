@@ -545,3 +545,158 @@ func TestCancelDoesNotTouchRerunOrReplayAndRefusesRedriveUnderCancelledAncestor(
 		t.Fatalf("unexpected redrive conflict message: %q", err.Error())
 	}
 }
+
+// The redrive passes its ancestor check, then the parent cancel commits before
+// the redrive does.
+func TestCancelCascadeCancelsAChildRedrivenDuringTheCancel(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := mustParse(t, `{"nodes":[{"id":"step","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
+	parentID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: doc})
+	if err != nil {
+		t.Fatalf("start parent: %v", err)
+	}
+	childID, err := eng.StartRun(ctx, StartInput{
+		OrgID: org, Workflow: doc,
+		ParentRunID: parentID, ParentNodeID: "step", ParentLinkKind: "subworkflow",
+	})
+	if err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET status = 'failed' WHERE id = $1`, childID); err != nil {
+		t.Fatalf("fail child: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE run_nodes SET status = 'failed' WHERE run_id = $1`, childID); err != nil {
+		t.Fatalf("fail child node: %v", err)
+	}
+
+	cancelDone := make(chan error, 1)
+	eng.wrapTx = func(tx store.DBTX) store.DBTX {
+		return &statementHookTx{DBTX: tx, name: "RedriveFailedRunNode", before: func() {
+			go func() { cancelDone <- New(pool).CancelRun(context.Background(), parentID, "operator", "stop") }()
+			waitForSQL(t, ctx, pool, "cancelled", `SELECT status FROM runs WHERE id = $1`, parentID)
+			select {
+			case err := <-cancelDone:
+				cancelDone <- err
+			case <-time.After(300 * time.Millisecond):
+			}
+		}}
+	}
+	if err := eng.RedriveRunNode(ctx, org, childID, "step", "operator"); err != nil {
+		t.Fatalf("redrive child: %v", err)
+	}
+	if err := <-cancelDone; err != nil {
+		t.Fatalf("cancel parent: %v", err)
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, childID).Scan(&status); err != nil {
+		t.Fatalf("read child: %v", err)
+	}
+	if status != "cancelled" {
+		t.Fatalf("redriven child status = %q, want cancelled", status)
+	}
+}
+
+func TestReconcilerCancelsAnOrphanBeforeItsOwnChildren(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := mustParse(t, `{"nodes":[{"id":"wait","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
+	rootID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: doc})
+	if err != nil {
+		t.Fatalf("start root: %v", err)
+	}
+	// The leaf's id sorts before its parent's, so a sweep in id order would
+	// settle the middle run as failed.
+	suffix, n, restore := fmt.Sprint(time.Now().UnixNano()), 0, eng.newID
+	defer func() { eng.newID = restore }()
+	start := func(prefix, parentID string) string {
+		eng.newID = func() string { n++; return fmt.Sprintf("%s-%s-%d", prefix, suffix, n) }
+		id, err := eng.StartRun(ctx, StartInput{
+			OrgID: org, Workflow: doc,
+			ParentRunID: parentID, ParentNodeID: "wait", ParentLinkKind: "subworkflow",
+		})
+		if err != nil {
+			t.Fatalf("start %s: %v", prefix, err)
+		}
+		return id
+	}
+	midID := start("ffff", rootID)
+	leafID := start("0000", midID)
+	if _, err := pool.Exec(ctx,
+		`UPDATE run_nodes SET status = 'waiting', state_json = $2 WHERE run_id = $1 AND node_id = 'wait'`,
+		midID, fmt.Sprintf(`{"waiting":{"kind":"subworkflow","childRunId":%q}}`, leafID)); err != nil {
+		t.Fatalf("mark mid waiting: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET status = 'cancelled' WHERE id = $1`, rootID); err != nil {
+		t.Fatalf("mark root cancelled: %v", err)
+	}
+
+	if _, _, err := eng.ReconcileSubworkflowTerminals(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	for name, id := range map[string]string{"mid": midID, "leaf": leafID} {
+		var status string
+		_ = pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, id).Scan(&status)
+		if status != "cancelled" {
+			t.Fatalf("%s status = %q, want cancelled", name, status)
+		}
+	}
+}
+
+func TestCancelCascadeReachesALiveChildBehindFinishedOnes(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := mustParse(t, `{"nodes":[{"id":"wait","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
+	parentID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: doc})
+	if err != nil {
+		t.Fatalf("start parent: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO runs (id, org_id, workflow_version_id, status, input_json,
+		parent_run_id, parent_node_id, parent_link_kind, created_at)
+		SELECT $1 || '-done-' || g, org_id, workflow_version_id, 'succeeded', '{}',
+		       $1, 'wait', 'subworkflow', now() - interval '1 hour'
+		FROM runs, generate_series(1, $2::int) g WHERE id = $1`,
+		parentID, subworkflowCancelCascadeMaxNodes); err != nil {
+		t.Fatalf("seed finished children: %v", err)
+	}
+	liveID, err := eng.StartRun(ctx, StartInput{
+		OrgID: org, Workflow: doc,
+		ParentRunID: parentID, ParentNodeID: "wait", ParentLinkKind: "subworkflow",
+	})
+	if err != nil {
+		t.Fatalf("start live child: %v", err)
+	}
+	res, err := eng.CancelRunWithResult(ctx, parentID, "operator", "stop")
+	if err != nil || res.CancelledChildren != 1 {
+		t.Fatalf("cancelledChildren = %d err = %v, want 1", res.CancelledChildren, err)
+	}
+	if got := nodeStatus(t, ctx, pool, liveID, "wait"); got != "cancelled" {
+		t.Fatalf("live child node = %q, want cancelled", got)
+	}
+}
+
+// Quarantine parks a run in `waiting`; it is still live under a cancelled parent.
+func TestReconcilerCancelsAQuarantinedOrphan(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := mustParse(t, `{"nodes":[{"id":"wait","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
+	parentID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: doc})
+	if err != nil {
+		t.Fatalf("start parent: %v", err)
+	}
+	childID, err := eng.StartRun(ctx, StartInput{
+		OrgID: org, Workflow: doc,
+		ParentRunID: parentID, ParentNodeID: "wait", ParentLinkKind: "subworkflow",
+	})
+	if err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET status = CASE id WHEN $1 THEN 'cancelled' ELSE 'waiting' END
+		WHERE id IN ($1, $2)`, parentID, childID); err != nil {
+		t.Fatalf("seed statuses: %v", err)
+	}
+	if _, _, err := eng.ReconcileSubworkflowTerminals(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var status string
+	_ = pool.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, childID).Scan(&status)
+	if status != "cancelled" {
+		t.Fatalf("quarantined child status = %q, want cancelled", status)
+	}
+}

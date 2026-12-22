@@ -249,10 +249,10 @@ WHERE org_id = sqlc.arg(org_id)
   AND parent_run_id = sqlc.arg(parent_run_id)::text
   AND parent_node_id IS NOT NULL
   AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
-ORDER BY created_at ASC, id ASC;
+ORDER BY status IN ('succeeded', 'failed', 'cancelled', 'timed_out'), created_at ASC, id ASC;
 
--- Driven from live subworkflow children: 'running' is the only live status, and
--- the equality keeps the sweep on the status index. Crosses terminal
+-- Driven from live subworkflow children, nearest the cancelled ancestor first so
+-- an orphan's cascade, not its child's failure, settles it. Crosses terminal
 -- intermediates (e.g. cancelled -> failed -> running) but never rerun/replay.
 -- name: ListOrphanedSubworkflowChildrenOfCancelledAncestors :many
 WITH RECURSIVE active_children AS (
@@ -261,7 +261,7 @@ WITH RECURSIVE active_children AS (
   WHERE parent_run_id IS NOT NULL
     AND parent_node_id IS NOT NULL
     AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
-    AND status = 'running'
+    AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')
 ),
 ancestors AS (
   SELECT c.id AS child_id, p.id AS ancestor_id, p.org_id, p.parent_run_id, p.parent_node_id,
@@ -281,10 +281,13 @@ ancestors AS (
     AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL))
     AND NOT (p.id = ANY(a.path))
 )
-SELECT DISTINCT ON (child_id) child_id AS id, ancestor_id AS cancelled_ancestor_id
-FROM ancestors
-WHERE ancestor_status = 'cancelled'
-ORDER BY child_id, depth ASC
+SELECT id, cancelled_ancestor_id FROM (
+  SELECT DISTINCT ON (child_id) child_id AS id, ancestor_id AS cancelled_ancestor_id, depth
+  FROM ancestors
+  WHERE ancestor_status = 'cancelled'
+  ORDER BY child_id, depth ASC
+) orphans
+ORDER BY depth ASC, id ASC
 LIMIT sqlc.arg(row_limit);
 
 -- name: HasCancelledSubworkflowAncestor :one
