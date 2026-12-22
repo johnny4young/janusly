@@ -41,6 +41,9 @@ func mergeJSONConfig(existing []byte, kind jsonClientKind, name, mcpURL, tokenEn
 			return nil, fmt.Errorf(`"mcpServers.%s" must be a JSON object: %w`, name, err)
 		}
 	}
+	if _, ok := entry["command"]; ok {
+		return nil, errors.New(stdioEntryConflict(name))
+	}
 
 	var err error
 	if kind == jsonClientClaudeCode {
@@ -96,6 +99,12 @@ func mergeJSONConfig(existing []byte, kind jsonClientKind, name, mcpURL, tokenEn
 	}
 
 	return encodePrettyJSON(root)
+}
+
+// stdioEntryConflict explains why an existing stdio entry is not turned into a
+// remote one: clients reject an entry that sets both command and url.
+func stdioEntryConflict(name string) string {
+	return fmt.Sprintf("existing %q MCP server is a stdio entry (command); remove it or pass another --name", name)
 }
 
 func decodeJSONObject(raw []byte, dst *map[string]json.RawMessage) error {

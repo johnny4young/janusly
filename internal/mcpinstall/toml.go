@@ -67,6 +67,9 @@ func mergeCodexTOML(existing []byte, name, mcpURL, tokenEnv string, oauth bool) 
 	if hasServerEntry {
 		servers := before["mcp_servers"].(map[string]any)
 		entry := servers[name].(map[string]any)
+		if _, ok := entry["command"]; ok {
+			return nil, &tomlRejectError{reason: stdioEntryConflict(name), snippet: snippet}
+		}
 		if authVal, ok := entry["auth"]; ok {
 			if _, isTable := authVal.(map[string]any); isTable {
 				return nil, &tomlRejectError{

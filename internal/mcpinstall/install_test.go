@@ -252,6 +252,9 @@ func TestJSONMergePreservesSiblingsNullAndNoHTMLEscape(t *testing.T) {
 	if _, err := mergeJSONConfig([]byte(`{"mcpServers": ["bad"]}`), jsonClientCursor, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_AUTH", false); err == nil {
 		t.Fatal("non-object mcpServers must be rejected")
 	}
+	if _, err := mergeJSONConfig([]byte(`{"mcpServers": {"janusly": {"command": "janusly-mcp"}}}`), jsonClientClaudeCode, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false); err == nil {
+		t.Fatal("existing stdio entry must be rejected instead of mixed with url")
+	}
 }
 
 func TestCodexTOMLPreservesPoliciesCleansAuthAndRejectsAmbiguousSyntax(t *testing.T) {
@@ -308,6 +311,7 @@ approval_mode = "auto"
 		"quoted parent header":     "[\"mcp_servers\".janusly]\nurl = \"https://old.example.com/mcp\"\n",
 		"quoted name header":       "[mcp_servers.\"janusly\"]\nurl = \"https://old.example.com/mcp\"\n",
 		"auth subtable conflict":   "[mcp_servers.janusly]\nurl = \"https://old.example.com/mcp\"\n[mcp_servers.janusly.auth]\ntype = \"oauth\"\n",
+		"stdio command conflict":   "[mcp_servers.janusly]\ncommand = \"janusly-mcp\"\n",
 	}
 	for label, src := range ambiguous {
 		if _, err := mergeCodexTOML([]byte(src), "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false); err == nil {
