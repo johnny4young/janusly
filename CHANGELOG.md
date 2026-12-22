@@ -3,13 +3,16 @@
 ## Unreleased
 
 - **Saved workflows may route differently.** Nested boolean groups such as
-  `a && (b || c)` now evaluate as written; before, some were rejected and others
-  returned the wrong result. Saving rejects string literals with an unescaped
-  inner quote and the words `and` / `or`, suggesting `&&` / `||`. Saved versions
-  with a literal such as `'it's'` keep running, but one that uses `and` / `or`
-  no longer starts, and a run already in progress or started by a schedule
-  fails instead of skipping steps such as `approval`. Re-validate saved
-  workflows with grouped conditions or word operators before upgrading.
+  `a && (b || c)` now evaluate as written; before, some were rejected and
+  others returned the wrong result. Saving rejects string literals with an
+  unescaped inner quote and the words `and` / `or`, suggesting `&&` / `||`.
+  A saved version with a literal such as `'it's'` keeps running, unless that
+  literal also holds `and` or `or` (`'it's and more'`). A saved condition or
+  semantic detector that cannot be parsed no longer starts; a run already in
+  progress or started by a schedule fails instead of skipping steps such as
+  `approval`, and the detector records a violation. Conditions nested deeper
+  than 32 groups or negations are rejected. Re-validate saved workflows with
+  grouped conditions or word operators before upgrading.
 
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk

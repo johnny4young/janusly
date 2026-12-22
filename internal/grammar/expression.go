@@ -12,6 +12,7 @@
 package grammar
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -40,6 +41,7 @@ type ValidationResult struct {
 	Message string
 	Code    string
 	Token   string
+	syntax  bool
 }
 
 var comparisonOperators = []string{
@@ -70,7 +72,7 @@ func EvaluateExpression(expression string, scope Scope) (bool, error) {
 // ValidateExpression static-evaluates against empty scopes to surface
 // syntactic and contract errors, mapping them to the contract's codes.
 func ValidateExpression(expression string) ValidationResult {
-	return validateWith(expression, isSingleLiteral)
+	return validateWith(expression, func(s string) bool { return isSingleLiteral(withoutTemplates(s)) })
 }
 
 // ValidateStoredExpression checks a saved expression before it runs. It still
@@ -78,9 +80,13 @@ func ValidateExpression(expression string) ValidationResult {
 // text could hide a comparison. Pass authored text, never rendered text.
 func ValidateStoredExpression(expression string) ValidationResult {
 	return validateWith(expression, func(s string) bool {
+		s = withoutTemplates(s)
 		return isSingleLiteral(s) || isQuoted(s) && wordOperatorHint(s) == ""
 	})
 }
+
+// withoutTemplates hides {{...}} spans: their quotes belong to the template.
+func withoutTemplates(s string) string { return multiRefPattern.ReplaceAllString(s, "") }
 
 func validateWith(expression string, isLiteral func(string) bool) ValidationResult {
 	_, err := evaluateInternal(expression, Scope{Context: map[string]any{}, Inputs: map[string]any{}, isLiteral: isLiteral}, true)
@@ -97,14 +103,61 @@ func validateWith(expression string, isLiteral func(string) bool) ValidationResu
 		token := strings.TrimPrefix(message, "Unsupported expression token: ")
 		return ValidationResult{Message: message + wordOperatorHint(token), Code: "unsupported_token", Token: token}
 	default:
-		return ValidationResult{Message: message, Code: "invalid_expression"}
+		_, syntax := errors.AsType[syntaxError](err)
+		return ValidationResult{Message: message, Code: "invalid_expression", syntax: syntax}
 	}
 }
 
 // SyntaxError reports text that cannot be parsed, as opposed to a contract
 // error such as an operand of the wrong type.
 func (r ValidationResult) SyntaxError() bool {
-	return !r.Valid && r.Code != "invalid_expression"
+	return !r.Valid && (r.syntax || r.Code != "invalid_expression")
+}
+
+// syntaxError marks a malformed call or nesting whose message maps to
+// invalid_expression.
+type syntaxError struct{ error }
+
+func syntaxErrorf(format string, args ...any) error {
+	return syntaxError{fmt.Errorf(format, args...)}
+}
+
+// maxExpressionDepth bounds nested groups and negations: each level rescans
+// the text, so unbounded nesting costs quadratic time.
+const maxExpressionDepth = 32
+
+func exceedsExpressionDepth(expression string) bool {
+	depth, negations := 0, 0
+	var quote byte
+	for i := 0; i < len(expression); i++ {
+		char := expression[i]
+		if (char == '"' || char == '\'') && !isEscaped(expression, i) {
+			switch quote {
+			case char:
+				quote = 0
+			case 0:
+				quote = char
+			}
+		}
+		if quote != 0 || char == '"' || char == '\'' {
+			negations = 0
+			continue
+		}
+		switch {
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+		case char == '!' && (i+1 == len(expression) || expression[i+1] != '='):
+			negations++
+		case !isSpaceByte(char):
+			negations = 0
+		}
+		if depth > maxExpressionDepth || negations > maxExpressionDepth {
+			return true
+		}
+	}
+	return false
 }
 
 var wordOperatorPattern = regexp.MustCompile(`(?i)[\s"')\]](and|or)[\s"'(\[!]`)
@@ -135,6 +188,9 @@ func StoredDomainValidator(expression string) (bool, string) {
 }
 
 func evaluateInternal(expression string, scope Scope, validateOnly bool) (bool, error) {
+	if exceedsExpressionDepth(expression) {
+		return false, syntaxErrorf("Expression nesting exceeds maximum depth %d", maxExpressionDepth)
+	}
 	trimmed := stripOuterParens(strings.TrimSpace(expression))
 	if trimmed == "" {
 		return false, fmt.Errorf("Expression cannot be empty")

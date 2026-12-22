@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Cases port the source contract at the consistency pin; each
@@ -449,6 +450,28 @@ func TestWordOperatorsAreRefusedWithTheSymbolToUse(t *testing.T) {
 			if !res.SyntaxError() || res.Message != "Unsupported expression token: "+res.Token+want {
 				t.Errorf("%s %s: %+v, want hint %q", name, expr, res, want)
 			}
+		}
+	}
+}
+
+func TestSyntaxErrorCoversCallsAndNesting(t *testing.T) {
+	deep := strings.Repeat("(true||", 200_000) + "true" + strings.Repeat(")", 200_000)
+	for expr, want := range map[string]bool{
+		`coalesce(context.a, 'it's') === 'x'`:                      true,
+		`catalog("service", context.a`:                             true,
+		`coalesce(context.a, "x").tier === "y"`:                    true,
+		strings.Repeat("(", 33) + "true" + strings.Repeat(")", 33): true,
+		strings.Repeat("!", 33) + "true":                           true,
+		deep:                                                       true,
+		`context.a in 'nope'`:                                      false,
+		`catalog("service", "p", "a.b.c.d") === null`:              false,
+	} {
+		started := time.Now()
+		if got := ValidateStoredExpression(expr).SyntaxError(); got != want {
+			t.Errorf("%.60s: SyntaxError() = %v, want %v", expr, got, want)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Errorf("%.60s: validation took %s", expr, elapsed)
 		}
 	}
 }

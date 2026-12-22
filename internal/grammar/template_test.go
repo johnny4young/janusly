@@ -530,3 +530,12 @@ func TestRenderTemplateCatalogAndCoalesce(t *testing.T) {
 		t.Fatalf("nil LookupCatalog fallback failed: %+v err=%v", nilRes, err)
 	}
 }
+
+// Authoring rejects the inner quote; a saved template must still render it.
+func TestSavedTemplateArrayLiteralKeepsInnerQuote(t *testing.T) {
+	rendered, err := RenderTemplateWithRedactions(`{{coalesce(context.fetch.output.tags, ['rock'n'roll', 'b'])}}`,
+		map[string]any{"context": map[string]any{}, "inputs": map[string]any{}}, RenderOptions{})
+	if err != nil || !reflect.DeepEqual(rendered.Rendered, []any{"rock'n'roll", "b"}) {
+		t.Fatalf("rendered %#v, err %v", rendered.Rendered, err)
+	}
+}

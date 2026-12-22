@@ -178,5 +178,38 @@
     },
     "valid": false,
     "errorCode": "unsupported_token"
+  },
+  {
+    "name": "template call quotes inside a literal pass validation",
+    "expression": "context.x.output.status == \"{{coalesce(context.input.status, \"none\")}}\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true
+  },
+  {
+    "name": "malformed call argument rejected",
+    "expression": "coalesce(context.input.a, 'it's') === 'x'",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false
+  },
+  {
+    "name": "nesting at the depth limit accepted",
+    "expression": "((((((((((((((((((((((((((((((((true))))))))))))))))))))))))))))))))",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "nesting past the depth limit rejected",
+    "expression": "(((((((((((((((((((((((((((((((((true)))))))))))))))))))))))))))))))))",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
+  },
+  {
+    "name": "negations past the depth limit rejected",
+    "expression": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!true",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
   }
 ]

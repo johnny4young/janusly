@@ -138,7 +138,7 @@ func parseCall(trimmed string) (parsedCall, error) {
 			parenDepth--
 			if parenDepth == 0 {
 				if bracketDepth != 0 {
-					return parsedCall{}, fmt.Errorf("Unbalanced brackets in %s() call", name)
+					return parsedCall{}, syntaxErrorf("Unbalanced brackets in %s() call", name)
 				}
 				closeIdx = i
 			}
@@ -147,7 +147,7 @@ func parseCall(trimmed string) (parsedCall, error) {
 		case ']':
 			bracketDepth--
 			if bracketDepth < 0 {
-				return parsedCall{}, fmt.Errorf("Unbalanced brackets in %s() call", name)
+				return parsedCall{}, syntaxErrorf("Unbalanced brackets in %s() call", name)
 			}
 		}
 		if closeIdx >= 0 {
@@ -155,22 +155,22 @@ func parseCall(trimmed string) (parsedCall, error) {
 		}
 	}
 	if closeIdx < 0 || quote != 0 || parenDepth != 0 || bracketDepth != 0 {
-		return parsedCall{}, fmt.Errorf("Unterminated %s() call", name)
+		return parsedCall{}, syntaxErrorf("Unterminated %s() call", name)
 	}
 
 	rawSuffix := trimmed[closeIdx+1:]
 	suffix := ""
 	if rawSuffix != "" {
 		if name != "catalog" {
-			return parsedCall{}, fmt.Errorf("Unexpected trailing text after %s(): %s", name, rawSuffix)
+			return parsedCall{}, syntaxErrorf("Unexpected trailing text after %s(): %s", name, rawSuffix)
 		}
 		if !catalogSuffixPattern.MatchString(rawSuffix) {
-			return parsedCall{}, fmt.Errorf("Invalid catalog() property path: %s", rawSuffix)
+			return parsedCall{}, syntaxErrorf("Invalid catalog() property path: %s", rawSuffix)
 		}
 		suffix = rawSuffix[1:]
 		for seg := range strings.SplitSeq(suffix, ".") {
 			if callPrototypeKeys[seg] {
-				return parsedCall{}, fmt.Errorf("Invalid catalog() property path: %s", rawSuffix)
+				return parsedCall{}, syntaxErrorf("Invalid catalog() property path: %s", rawSuffix)
 			}
 		}
 	}
@@ -192,14 +192,14 @@ func parseCall(trimmed string) (parsedCall, error) {
 	switch name {
 	case "catalog":
 		if len(args) < 2 || len(args) > 3 {
-			return parsedCall{}, fmt.Errorf("catalog() requires 2 or 3 arguments")
+			return parsedCall{}, syntaxErrorf("catalog() requires 2 or 3 arguments")
 		}
 		if len(args) == 3 && suffix != "" {
-			return parsedCall{}, fmt.Errorf("catalog() with a path argument cannot also have a dotted suffix")
+			return parsedCall{}, syntaxErrorf("catalog() with a path argument cannot also have a dotted suffix")
 		}
 	case "coalesce":
 		if len(args) < 1 {
-			return parsedCall{}, fmt.Errorf("coalesce() requires at least 1 argument")
+			return parsedCall{}, syntaxErrorf("coalesce() requires at least 1 argument")
 		}
 	}
 
@@ -234,7 +234,7 @@ func isCoalesceHit(v any, found bool) bool {
 
 func evalExpressionCall(trimmed string, scope Scope, validateOnly bool, depth int) (any, error) {
 	if depth > maxCallDepth {
-		return nil, fmt.Errorf("Expression call nesting exceeds maximum depth %d", maxCallDepth)
+		return nil, syntaxErrorf("Expression call nesting exceeds maximum depth %d", maxCallDepth)
 	}
 	call, err := parseCall(trimmed)
 	if err != nil {
@@ -369,7 +369,7 @@ var errCallReadsSecret = errors.New("catalog() and coalesce() arguments cannot r
 // running lookups and reports whether any path root it reads is deferred.
 func inspectTemplateCall(expr string, deferredRoots map[string]bool, depth int) (deferred bool, err error) {
 	if depth > maxCallDepth {
-		return false, fmt.Errorf("Expression call nesting exceeds maximum depth %d", maxCallDepth)
+		return false, syntaxErrorf("Expression call nesting exceeds maximum depth %d", maxCallDepth)
 	}
 	call, err := parseCall(expr)
 	if err != nil {
@@ -406,7 +406,7 @@ func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) 
 		return false, nil, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		items, err := parsePrimitiveArray(trimmed, isSingleLiteral)
+		items, err := parsePrimitiveArray(trimmed, isQuoted)
 		return false, items, err
 	}
 	if numberLiteralPattern.MatchString(trimmed) {

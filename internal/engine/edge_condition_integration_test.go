@@ -113,6 +113,28 @@ func TestEdgeConditionSyntaxErrorFailsRunClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("a sibling queued in the same pass is not left claimable", func(t *testing.T) {
+		ctx, pool, eng, org := newHarness(t)
+		doc := `{"nodes":[
+			{"id":"a","type":"noop","config":{}},
+			{"id":"b","type":"noop","config":{}},
+			{"id":"c","type":"approval","config":{"message":"Check"}}
+		],"edges":[
+			{"from":"a","to":"b"},
+			{"from":"a","to":"c","condition":"context.input.x == 1 or context.input.y == 2"}
+		]}`
+		runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, doc), Input: map[string]any{"x": 1}})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		runDispatcherToTerminal(t, eng, pool, runID, "failed")
+		for node, want := range map[string]string{"b": "pending", "c": "pending"} {
+			if got := nodeStatus(t, ctx, pool, runID, node); got != want {
+				t.Fatalf("%s status = %q, want %s", node, got, want)
+			}
+		}
+	})
+
 	t.Run("outgoing edge from approval fails run closed on resume", func(t *testing.T) {
 		ctx, pool, eng, org := newHarness(t)
 		doc := `{"nodes":[

@@ -151,6 +151,9 @@ export function evaluateExpression(expression: string, scope: ExpressionScope) {
 }
 
 function evaluateExpressionInternal(expression: string, scope: ExpressionScope, validateOnly: boolean) {
+  if (exceedsExpressionDepth(expression)) {
+    throw new Error(`Expression nesting exceeds maximum depth ${MAX_EXPRESSION_DEPTH}`);
+  }
   const trimmed = stripOuterParens(expression.trim());
 
   if (!trimmed) {
@@ -264,10 +267,37 @@ function readPrimitive(token: string, validateOnly: boolean): string | number | 
   if (trimmed === "false") return false;
   if (trimmed === "null") return null;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if (validateOnly ? isSingleLiteral(trimmed) : isQuoted(trimmed)) {
+  // Quotes inside {{...}} belong to the template.
+  if (validateOnly ? isSingleLiteral(trimmed.replace(/\{\{\s*([^}]+?)\s*\}\}/g, "")) : isQuoted(trimmed)) {
     return trimmed.slice(1, -1);
   }
   throw new Error(`Unsupported expression token: ${trimmed}`);
+}
+
+// Each nested group or negation rescans the text, so unbounded nesting costs
+// quadratic time.
+const MAX_EXPRESSION_DEPTH = 32;
+
+function exceedsExpressionDepth(expression: string): boolean {
+  let depth = 0;
+  let negations = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < expression.length; i++) {
+    const char = expression[i]!;
+    if ((char === '"' || char === "'") && !isEscaped(expression, i)) {
+      quote = quote === char ? null : quote ?? char;
+    }
+    if (quote || char === '"' || char === "'") {
+      negations = 0;
+      continue;
+    }
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "!" && expression[i + 1] !== "=") negations++;
+    else if (!/\s/.test(char)) negations = 0;
+    if (depth > MAX_EXPRESSION_DEPTH || negations > MAX_EXPRESSION_DEPTH) return true;
+  }
+  return false;
 }
 
 function isQuoted(s: string): boolean {

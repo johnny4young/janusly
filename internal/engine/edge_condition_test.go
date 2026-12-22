@@ -20,6 +20,7 @@ func TestInvalidEdgeConditionBlocksOnlyWhenNoOtherEdgeAllows(t *testing.T) {
 		{"after a false edge", []string{"false", invalid}, false, true},
 		{"before a true edge", []string{invalid, "true"}, true, false},
 		{"after an unconditional edge", []string{"", invalid}, true, false},
+		{"malformed call", []string{`coalesce(context.input.risk, 'it's') === 'x'`}, false, true},
 		{"stored inner quote", []string{`context.input.note == 'it's'`}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
