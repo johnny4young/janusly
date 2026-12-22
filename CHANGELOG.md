@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Cancelling a run now cascades to active `subworkflow` descendants (excluding
+  `rerun` and `replay` runs), preserves `childRunId` on cancelled waiting parent
+  nodes for run maps, serializes subworkflow start checkpoints against
+  concurrent cancellation, refuses redrives of child runs under a cancelled
+  ancestor (`409`), and returns `cancelledChildren` on `POST /v1/run/cancel` and
+  MCP `runs.cancel`. On first sweep after upgrading, the subworkflow reconciler
+  also cancels any live subworkflow children still running under previously
+  cancelled parents. External writes already in flight before cancellation
+  cannot be undone.
+
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,

@@ -3079,6 +3079,7 @@ export interface ApiResponses {
   }
   /** Cancel a non-terminal run */
   "POST /run/cancel": {
+    "cancelledChildren": number
     "runId": string
     "status": "cancelled"
   }

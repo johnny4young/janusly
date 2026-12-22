@@ -586,7 +586,7 @@ func (d Deps) redrive(ctx context.Context, deadLetterID string) (*mcp.CallToolRe
 		return ok(payload)
 	case errors.Is(err, engine.ErrDeadLetterNotFound):
 		return expected("dead letter not found")
-	case errors.Is(err, engine.ErrRedriveRerunExists):
+	case errors.Is(err, engine.ErrRedriveRerunExists), errors.Is(err, engine.ErrRedriveCancelledAncestor):
 		return expected(err.Error())
 	case errors.Is(err, engine.ErrRedriveConflict):
 		return expected("dead letter replay already claimed")
