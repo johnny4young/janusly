@@ -49,8 +49,10 @@ type Config struct {
 	Gated bool
 	// WorkDir and HomeDir override the directories Doctor inspects for local
 	// Claude Code settings; empty defaults to os.Getwd and os.UserHomeDir.
-	WorkDir string
-	HomeDir string
+	// ClaudeConfigDir, from CLAUDE_CONFIG_DIR, replaces HomeDir/.claude.
+	WorkDir         string
+	HomeDir         string
+	ClaudeConfigDir string
 }
 
 // TokenEnv holds the hooks bridge token, a report-only agent client.
@@ -65,6 +67,7 @@ func ConfigFromEnv(getenv func(string) string, args []string) Config {
 			cfg.Token = strings.TrimSpace(string(raw))
 		}
 	}
+	cfg.ClaudeConfigDir = strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
 	cfg.GateWait = DefaultGateWait
 	if seconds, err := strconv.Atoi(strings.TrimSpace(getenv("JANUSLY_HOOK_GATE_SECONDS"))); err == nil {
 		cfg.GateWait = min(max(time.Duration(seconds)*time.Second, 0), MaxGateWait)

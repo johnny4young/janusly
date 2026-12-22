@@ -216,8 +216,8 @@ func TestConfigWithGateCoversTheWait(t *testing.T) {
 	if Main(context.Background(), []string{"config", "claude-code", "--gate"}, nil, &out, &errOut, getenv) != 0 {
 		t.Fatal("config failed")
 	}
-	if !strings.Contains(errOut.String(), claudeMinOnFailureVersion) {
-		t.Fatalf("stderr must note Claude Code >= %s, got %q", claudeMinOnFailureVersion, errOut.String())
+	if !strings.Contains(errOut.String(), claudeMinOnFailureVersion) || !strings.Contains(errOut.String(), "older versions ignore it") {
+		t.Fatalf("stderr must note Claude Code >= %s and older behavior, got %q", claudeMinOnFailureVersion, errOut.String())
 	}
 	var parsed struct {
 		Hooks map[string][]struct {
@@ -405,5 +405,61 @@ func TestGatedHookFailsClosedOnLocalAndPayloadErrors(t *testing.T) {
 				t.Fatalf("ungated hook must stay silent on %s, got %q", tc.name, stdout.String())
 			}
 		})
+	}
+}
+
+func TestDoctorInspectsEveryClaudeSettingsFile(t *testing.T) {
+	repo, home, configDir := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(path, content string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	gate := func(hooks string) string { return `{"hooks":{"PreToolUse":[{"hooks":[` + hooks + `]}]}}` }
+	unprotected := `{"type":"command","command":"janusly hook claude-code --gate"}`
+	write(filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main")
+	workDir := filepath.Join(repo, "sub")
+	rootPath := write(filepath.Join(repo, ".claude", "settings.local.json"), gate(unprotected))
+	mistypedPath := write(filepath.Join(configDir, "settings.json"),
+		gate(`{"type":"command","command":"other","args":"x"},`+unprotected))
+	brokenPath := write(filepath.Join(workDir, ".claude", "settings.json"), "{")
+	emptyPath := write(filepath.Join(workDir, ".claude", "settings.local.json"), "")
+	homePath := write(filepath.Join(home, ".claude", "settings.json"), gate(unprotected))
+
+	cfg := ConfigFromEnv(func(name string) string { return map[string]string{"CLAUDE_CONFIG_DIR": configDir}[name] }, nil)
+	cfg.WorkDir, cfg.HomeDir = workDir, home
+	var out bytes.Buffer
+	Doctor(context.Background(), &out, cfg)
+	for _, want := range []string{
+		"warn " + rootPath + ": Claude Code", "warn " + mistypedPath + ": Claude Code",
+		"warn " + mistypedPath + ": not fully inspected", "warn " + brokenPath + ": not fully inspected",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	// Claude Code skips empty files, and CLAUDE_CONFIG_DIR replaces ~/.claude.
+	if strings.Contains(out.String(), emptyPath) || strings.Contains(out.String(), homePath) {
+		t.Errorf("unexpected warning:\n%s", out.String())
+	}
+}
+
+func TestIsGateCommand(t *testing.T) {
+	for command, want := range map[string]bool{
+		"janusly hook claude-code --gate":         true,
+		`'/opt/My Tools/janusly' "hook" '--gate'`: true,
+		`sh -c 'janusly hook claude-code --gate'`: true,
+		"/Users/janusly/bin/other hook --gate":    false,
+		"janusly hook claude-code":                false,
+		"janusly doctor && othertool hook --gate": false,
+	} {
+		if got := isGateCommand(command); got != want {
+			t.Errorf("isGateCommand(%q) = %v, want %v", command, got, want)
+		}
 	}
 }

@@ -3,8 +3,10 @@ package hookbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -108,26 +110,37 @@ func Doctor(ctx context.Context, stdout io.Writer, cfg Config) int {
 }
 
 // inspectClaudeGateConfigs checks project and user Claude Code settings files
-// for PreToolUse --gate hooks missing `"onFailure": "block"`. Managed and
-// plugin-supplied hooks are outside these files and are not inspected.
+// for PreToolUse --gate hooks missing `"onFailure": "block"`, and reports files
+// it cannot inspect. Managed and plugin-supplied hooks are not inspected.
 func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 	workDir := cfg.WorkDir
 	if workDir == "" {
 		workDir, _ = os.Getwd()
 	}
-	homeDir := cfg.HomeDir
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
+	userDir := cfg.ClaudeConfigDir
+	if userDir == "" {
+		homeDir := cfg.HomeDir
+		if homeDir == "" {
+			homeDir, _ = os.UserHomeDir()
+		}
+		if homeDir != "" {
+			userDir = filepath.Join(homeDir, ".claude")
+		}
 	}
 	var candidates []string
 	if workDir != "" {
-		candidates = append(candidates,
-			filepath.Join(workDir, ".claude", "settings.json"),
-			filepath.Join(workDir, ".claude", "settings.local.json"),
-		)
+		// From a subdirectory, Claude Code still reads local settings at the repository root.
+		for _, dir := range []string{workDir, repositoryRoot(workDir)} {
+			if dir != "" {
+				candidates = append(candidates,
+					filepath.Join(dir, ".claude", "settings.json"),
+					filepath.Join(dir, ".claude", "settings.local.json"),
+				)
+			}
+		}
 	}
-	if homeDir != "" {
-		candidates = append(candidates, filepath.Join(homeDir, ".claude", "settings.json"))
+	if userDir != "" {
+		candidates = append(candidates, filepath.Join(userDir, "settings.json"))
 	}
 	seen := map[string]bool{}
 	for _, path := range candidates {
@@ -137,7 +150,8 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 		}
 		seen[clean] = true
 		raw, err := os.ReadFile(clean)
-		if err != nil {
+		// Claude Code skips empty files.
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && strings.TrimSpace(string(raw)) == "") {
 			continue
 		}
 		var settings struct {
@@ -151,8 +165,12 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 				} `json:"PreToolUse"`
 			} `json:"hooks"`
 		}
-		if json.Unmarshal(raw, &settings) != nil {
-			continue
+		if err == nil {
+			err = json.Unmarshal(raw, &settings)
+		}
+		if err != nil {
+			// No skip: a mistyped field still leaves the other hooks decoded.
+			_, _ = fmt.Fprintf(stdout, "warn %s: not fully inspected: it cannot be read or parsed\n", clean)
 		}
 		for _, matcher := range settings.Hooks.PreToolUse {
 			for _, hook := range matcher.Hooks {
@@ -168,11 +186,30 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 	}
 }
 
-// isGateCommand accepts any wrapper or quoting around the binary: an env
-// prefix or a path with spaces must not hide an unprotected gate.
+func repositoryRoot(dir string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// isGateCommand reports a `janusly hook … --gate` call behind any quoting,
+// wrapper or env prefix.
 func isGateCommand(command string) bool {
-	fields := strings.Fields(command)
-	return strings.Contains(command, "janusly") && slices.Contains(fields, "hook") && slices.Contains(fields, "--gate")
+	fields := strings.Fields(strings.NewReplacer(`"`, "", `'`, "").Replace(command))
+	for i := 1; i < len(fields); i++ {
+		bin := filepath.Base(fields[i-1])
+		if fields[i] == "hook" && (bin == "janusly" || bin == "janusly.exe") {
+			return slices.Contains(fields[i+1:], "--gate")
+		}
+	}
+	return false
 }
 
 // printConfig prints the hook settings. With --gate the PreToolUse hook asks
@@ -229,7 +266,7 @@ func printConfig(stdout, stderr io.Writer, cfg Config) int {
 		hooks[event] = []any{map[string]any{"hooks": []any{entry}}}
 	}
 	if runtime == hookwire.RuntimeClaudeCode && cfg.Gated {
-		note(stderr, `Claude Code --gate sets "onFailure": "block" on PreToolUse (requires Claude Code >= `+claudeMinOnFailureVersion+`)`)
+		note(stderr, `Claude Code --gate sets "onFailure": "block" on PreToolUse (requires Claude Code >= `+claudeMinOnFailureVersion+`; older versions ignore it, so a hook that cannot run lets the call through)`)
 	}
 	encoded, _ := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
 	_, _ = fmt.Fprintln(stdout, string(encoded))

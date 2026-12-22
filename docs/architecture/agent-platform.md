@@ -781,19 +781,21 @@ Rules:
   event leaves the call to the runtime's own policy. For Claude Code,
   `janusly hook config claude-code --gate` emits `"onFailure": "block"` on
   `PreToolUse` (requires Claude Code `>= 2.1.295`) while leaving reporting-only
-  hooks fail-open; if a `--gate` hook panics internally, `hookbridge.Main`
-  writes a sanitized message to `stderr` (never the panic payload or token),
-  emits no `stdout`, and exits with code `2` so the runtime blocks the tool call
-  even on older Claude Code versions. `janusly hook doctor` also checks
-  project/user `.claude/settings.json` and `.claude/settings.local.json` for
-  `--gate` entries missing `"onFailure": "block"` (managed and plugin-supplied
-  hooks are not inspected).
+  hooks fail-open; older versions ignore the field. If a `--gate` hook panics
+  internally, `hookbridge.Main` writes a sanitized message to `stderr` (never the
+  panic payload or token) and exits with code `2`, so the runtime blocks the tool
+  call whatever `stdout` holds, even on older Claude Code versions.
+  `janusly hook doctor` also checks `.claude/settings.json` and
+  `settings.local.json` in the current directory and repository root, plus the
+  user's `settings.json` (`CLAUDE_CONFIG_DIR` or `~/.claude`), for `--gate`
+  entries missing `"onFailure": "block"`, and reports files it cannot parse
+  (managed and plugin-supplied hooks are not inspected).
 - **Codex.** Its hooks have no `ask` and no documented plain `allow`, so the
   bridge prints only denials there; an approval or an unanswered gate leaves
   the call to Codex's own approval policy. Codex hooks default to fail-open
-  (`onFailure: "continue"`) on hook execution errors or timeouts; Codex CLI
-  `>= 0.173.0` supports `"onFailure": "block"` and `exit 2` blocking on
-  synchronous `PreToolUse` hooks.
+  (`onFailure: "continue"`) on hook execution errors or timeouts. Codex CLI
+  `>= 0.173.0` supports `"onFailure": "block"` on synchronous `PreToolUse`
+  hooks, but `janusly hook config codex --gate` does not set it.
 - **Content.** Without `captureContent` the decider sees the tool, server,
   agent and session, not the arguments, and the card says so.
   `captureContent` applies only to `gateTools`: the bridge then sends the
