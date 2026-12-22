@@ -57,7 +57,11 @@ func validate(workflow *domain.Workflow, options domain.ValidationOptions) domai
 		}
 		return registry.ValidatePartialInput(name, input)
 	}
-	result := domain.ValidateWithOptions(workflow, grammar.DomainValidator, recovery.FixtureOutcomesForValidation, options)
+	validExpression := grammar.DomainValidator
+	if options.StoredWorkflow {
+		validExpression = grammar.StoredDomainValidator
+	}
+	result := domain.ValidateWithOptions(workflow, validExpression, recovery.FixtureOutcomesForValidation, options)
 	// A stored version still runs: the renderer leaves a broken call empty.
 	if !options.StoredWorkflow {
 		result.Issues = append(result.Issues, templateCallIssues(workflow)...)

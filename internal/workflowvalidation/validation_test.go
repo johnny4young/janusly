@@ -163,6 +163,22 @@ func TestApprovalNudgeFloorIsAuthoringOnly(t *testing.T) {
 	}
 }
 
+func TestStoredEdgeConditionLiterals(t *testing.T) {
+	for condition, storedValid := range map[string]bool{
+		`context.input.note === 'it's'`:                                        true,
+		`context.input.risk == "high" or context.input.country startsWith "V"`: false,
+	} {
+		workflow := parseWorkflow(t, `{"nodes":[{"id":"a","type":"noop","config":{}},{"id":"b","type":"noop","config":{}}],"edges":[{"from":"a","to":"b"}]}`)
+		workflow.Edges[0].Condition = condition
+		if Validate(workflow).Valid {
+			t.Errorf("authoring must reject %s", condition)
+		}
+		if got := ValidateStored(workflow); got.Valid != storedValid {
+			t.Errorf("stored %s: valid = %v, want %v: %+v", condition, got.Valid, storedValid, got.Issues)
+		}
+	}
+}
+
 func TestValidateRejectsBrokenTemplateCalls(t *testing.T) {
 	workflow := parseWorkflow(t, `{"nodes":[
 		{"id":"call","type":"transform","config":{"mapping":{"v":["{{coalesce(env.TOKEN, \"x\")}}"]}}},

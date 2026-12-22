@@ -200,6 +200,12 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		// run never binds a trigger root.
 		renderOpts.DeferredRoots = append([]string{"trigger"}, renderOpts.DeferredRoots...)
 	}
+	if expression, ok := config["expression"].(string); ok && node.Type == "condition" {
+		// Checked before rendering: the executor cannot tell authored text from data.
+		if check := grammar.ValidateStoredExpression(expression); check.SyntaxError() {
+			return nil, errors.New(check.Message)
+		}
+	}
 	rendered, err := grammar.RenderTemplateWithRedactions(config, map[string]any{
 		"context": runContext,
 		"inputs":  config,

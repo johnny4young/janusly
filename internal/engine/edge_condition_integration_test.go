@@ -113,46 +113,6 @@ func TestEdgeConditionSyntaxErrorFailsRunClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("multiple incoming edges fail closed regardless of order", func(t *testing.T) {
-		orders := []struct {
-			name  string
-			edges string
-		}{
-			{
-				name: "invalid_then_true",
-				edges: `{"from":"a","to":"approve","condition":"context.input.risk == \"high\" or context.input.country startsWith \"V\""},` +
-					`{"from":"b","to":"approve","condition":"true"}`,
-			},
-			{
-				name: "true_then_invalid",
-				edges: `{"from":"b","to":"approve","condition":"true"},` +
-					`{"from":"a","to":"approve","condition":"context.input.risk == \"high\" or context.input.country startsWith \"V\""}`,
-			},
-		}
-		for _, tc := range orders {
-			t.Run(tc.name, func(t *testing.T) {
-				ctx, pool, eng, org := newHarness(t)
-				doc := `{"nodes":[
-					{"id":"a","type":"noop","config":{}},
-					{"id":"b","type":"noop","config":{}},
-					{"id":"approve","type":"approval","config":{"message":"Check"}}
-				],"edges":[` + tc.edges + `]}`
-				runID, err := eng.StartRun(ctx, StartInput{
-					OrgID:    org,
-					Workflow: mustParse(t, doc),
-					Input:    map[string]any{"risk": "low", "country": "VE"},
-				})
-				if err != nil {
-					t.Fatalf("start: %v", err)
-				}
-				runDispatcherToTerminal(t, eng, pool, runID, "failed")
-				if got := nodeStatus(t, ctx, pool, runID, "approve"); got != "pending" {
-					t.Fatalf("approve status = %q, want pending", got)
-				}
-			})
-		}
-	})
-
 	t.Run("outgoing edge from approval fails run closed on resume", func(t *testing.T) {
 		ctx, pool, eng, org := newHarness(t)
 		doc := `{"nodes":[
@@ -187,4 +147,26 @@ func TestEdgeConditionSyntaxErrorFailsRunClosed(t *testing.T) {
 			t.Fatalf("write status = %q, want pending", got)
 		}
 	})
+}
+
+// Runs the engine starts itself (schedules, subworkflows) skip start
+// validation, so the node must refuse authored text and still accept data.
+func TestConditionNodeChecksAuthoredTextNotRenderedData(t *testing.T) {
+	for _, tc := range []struct{ name, expression, want string }{
+		{"authored word operator", `context.input.risk == \"high\" or context.input.country startsWith \"V\"`, "failed"},
+		{"rendered word operator", `context.input.note == '{{context.input.note}}'`, "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, eng, org := newHarness(t)
+			runID, err := eng.StartRun(ctx, StartInput{
+				OrgID:    org,
+				Workflow: mustParse(t, `{"nodes":[{"id":"gate","type":"condition","config":{"expression":"`+tc.expression+`"}}],"edges":[]}`),
+				Input:    map[string]any{"risk": "low", "country": "VE", "note": "it's late or dark"},
+			})
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			runDispatcherToTerminal(t, eng, pool, runID, tc.want)
+		})
+	}
 }

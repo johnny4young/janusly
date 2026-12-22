@@ -406,7 +406,7 @@ func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) 
 		return false, nil, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		items, err := parsePrimitiveArray(trimmed, true)
+		items, err := parsePrimitiveArray(trimmed, isSingleLiteral)
 		return false, items, err
 	}
 	if numberLiteralPattern.MatchString(trimmed) {
@@ -482,7 +482,7 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 		return nil, true, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		arr, err := parsePrimitiveArray(trimmed, false)
+		arr, err := parsePrimitiveArray(trimmed, isQuoted)
 		if err != nil {
 			return nil, false, nil
 		}
@@ -549,7 +549,7 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 	return val, found, nil
 }
 
-func parsePrimitiveArray(trimmed string, validateOnly bool) ([]any, error) {
+func parsePrimitiveArray(trimmed string, isLiteral func(string) bool) ([]any, error) {
 	inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 	if inner == "" {
 		return []any{}, nil
@@ -557,7 +557,7 @@ func parsePrimitiveArray(trimmed string, validateOnly bool) ([]any, error) {
 	items := splitTopLevel(inner, ",")
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		parsed, err := readPrimitiveArrayItem(item, validateOnly)
+		parsed, err := readPrimitiveArrayItem(item, isLiteral)
 		if err != nil {
 			return nil, err
 		}

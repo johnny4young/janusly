@@ -7,6 +7,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -100,14 +101,11 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 			allowed := false
 			if !doomed {
 				if allowed, err = edgeAllowsRun(wf, node.ID, runContext, lookupCatalog); err != nil {
-					if grammar.IsSyntaxError(err) {
-						slog.Warn("edge condition syntax error; failing run", "runId", runID, "nodeId", node.ID, "error", err)
-						if flipErr := e.flipRunTerminal(ctx, q, events, runID, "failed", map[string]any{
-							"nodeId": node.ID,
-							"reason": "invalid_edge_condition",
-							"error":  err.Error(),
-						}, completedAt, nil); flipErr != nil {
-							return false, flipErr
+					if invalid, ok := errors.AsType[*invalidEdgeConditionError](err); ok {
+						if err := e.flipRunTerminal(ctx, q, events, runID, "failed", map[string]any{
+							"nodeId": node.ID, "reason": "invalid_edge_condition", "error": invalid.message,
+						}, completedAt, nil); err != nil {
+							return false, err
 						}
 						e.appendStatusChecked(events, runID, completedAt)
 						return true, nil
@@ -225,38 +223,47 @@ func (e *Engine) appendStatusChecked(events *runEventBuffer, runID string, cause
 
 // edgeAllowsRun decides whether a ready pending node should run: roots are
 // unconditional, any incoming edge without a condition allows the run, and
-// otherwise any truthy condition does. Data-driven runtime errors read as
-// false, while catalog outages (rollback/retry) and grammar syntax errors
-// (fail-closed inside the completion transaction) surface immediately regardless
-// of edge ordering.
+// otherwise any truthy condition does. A data-driven evaluation error reads as
+// false: a deterministic skip beats a stuck run. Two cases return an error
+// instead of a wrong branch: a catalog outage, so the completion rolls back,
+// and a condition that cannot be parsed when no other edge allows the node.
 func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any, lookupCatalog grammar.CatalogLookupFunc) (bool, error) {
 	incoming := 0
-	allowed := false
+	var invalid error
 	for _, edge := range wf.Edges {
 		if edge.To != nodeID {
 			continue
 		}
 		incoming++
 		if edge.Condition == "" {
-			allowed = true
+			return true, nil
+		}
+		if check := grammar.ValidateStoredExpression(edge.Condition); check.SyntaxError() {
+			if invalid == nil {
+				invalid = &invalidEdgeConditionError{message: check.Message}
+			}
 			continue
 		}
 		result, err := grammar.EvaluateExpression(edge.Condition, grammar.Scope{
 			Context: runContext, Inputs: map[string]any{}, LookupCatalog: lookupCatalog,
 		})
 		if err != nil {
-			if isCatalogUnavailable(err) || grammar.IsSyntaxError(err) {
+			if isCatalogUnavailable(err) {
 				return false, err
 			}
 			slog.Warn("edge condition evaluation failed", "nodeId", nodeID, "error", err)
 			continue
 		}
 		if result {
-			allowed = true
+			return true, nil
 		}
 	}
-	return incoming == 0 || allowed, nil
+	return incoming == 0, invalid
 }
+
+type invalidEdgeConditionError struct{ message string }
+
+func (e *invalidEdgeConditionError) Error() string { return "invalid edge condition: " + e.message }
 
 // flipRunTerminal transitions the run out of running and, only when this
 // call performed the transition, appends the run-level event. Its timestamp

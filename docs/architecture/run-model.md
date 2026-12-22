@@ -41,12 +41,14 @@ between two executable versions.
 
 ## Edge eligibility
 
-Edges gate downstream eligibility. A conditional edge skips its target when
-the expression is falsy. An on-error edge inverts the gate: it fires only when
-its source node fails terminally. A failure with at least one on-error route
-is handled — the run continues down the error branch, the success branch is
-skipped as not taken, and no dead letter or recovery case is produced. A
-failure without an on-error route fails the run and dead-letters, unchanged.
+Edges gate downstream eligibility. A conditional edge skips its target when the
+expression is falsy. A condition that cannot be parsed fails the run with
+reason `invalid_edge_condition`, unless another edge allows the target. An
+on-error edge inverts the gate: it fires only when its source node fails
+terminally. A failure with at least one on-error route is handled — the run
+continues down the error branch, the success branch is skipped as not taken,
+and no dead letter or recovery case is produced. A failure without an on-error
+route fails the run and dead-letters, unchanged.
 
 ## Agent authority
 

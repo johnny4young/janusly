@@ -192,11 +192,6 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
 
-  const wordOp = findTopLevelWordBooleanOperator(trimmed);
-  if (wordOp) {
-    throw new Error(`Unsupported boolean operator "${wordOp.op}"; use "${wordOp.replacement}" instead`);
-  }
-
   for (const operator of comparisonOperators) {
     const parts = splitComparison(trimmed, operator);
     if (!parts) continue;
@@ -288,34 +283,6 @@ function isSingleLiteral(quoted: string): boolean {
     }
   }
   return false;
-}
-
-function findTopLevelWordBooleanOperator(expression: string): { op: string; replacement: "&&" | "||" } | null {
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let quote: string | null = null;
-
-  for (let i = 0; i < expression.length; i++) {
-    const char = expression[i];
-    if ((char === '"' || char === "'") && !isEscaped(expression, i)) {
-      quote = quote === char ? null : quote ?? char;
-      continue;
-    }
-    if (quote) continue;
-    if (char === "(") parenDepth++;
-    else if (char === ")") parenDepth--;
-    else if (char === "[") bracketDepth++;
-    else if (char === "]") bracketDepth--;
-
-    if (parenDepth !== 0 || bracketDepth !== 0 || i === 0 || !/\s/.test(expression[i - 1]!)) continue;
-    if (i + 3 < expression.length && expression.slice(i, i + 3).toLowerCase() === "and" && /\s/.test(expression[i + 3]!)) {
-      return { op: expression.slice(i, i + 3), replacement: "&&" };
-    }
-    if (i + 2 < expression.length && expression.slice(i, i + 2).toLowerCase() === "or" && /\s/.test(expression[i + 2]!)) {
-      return { op: expression.slice(i, i + 2), replacement: "||" };
-    }
-  }
-  return null;
 }
 
 function compareOrdered(

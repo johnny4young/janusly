@@ -15,8 +15,6 @@ type SharedExpressionCase = {
   valid: boolean
   result?: boolean
   errorCode?: string
-  errorContains?: string
-  runtimeErrorContains?: string
 }
 
 const sharedCasesPath = resolve(
@@ -209,12 +207,7 @@ describe('evaluateExpression', () => {
       if (tc.errorCode) {
         expect(validation.code, tc.name).toBe(tc.errorCode)
       }
-      if (tc.errorContains) {
-        expect(validation.message, tc.name).toContain(tc.errorContains)
-      }
-      if (tc.runtimeErrorContains) {
-        expect(() => evaluateExpression(tc.expression, tc.scope), tc.name).toThrow(tc.runtimeErrorContains)
-      } else if (tc.result !== undefined) {
+      if (tc.result !== undefined) {
         expect(evaluateExpression(tc.expression, tc.scope), tc.name).toBe(tc.result)
       }
     }

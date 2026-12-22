@@ -278,11 +278,9 @@ func TestSharedExpressionCases(t *testing.T) {
 			Context any `json:"context"`
 			Inputs  any `json:"inputs"`
 		} `json:"scope"`
-		Valid                bool   `json:"valid"`
-		Result               *bool  `json:"result"`
-		ErrorCode            string `json:"errorCode"`
-		ErrorContains        string `json:"errorContains"`
-		RuntimeErrorContains string `json:"runtimeErrorContains"`
+		Valid     bool   `json:"valid"`
+		Result    *bool  `json:"result"`
+		ErrorCode string `json:"errorCode"`
 	}
 	raw, err := os.ReadFile(filepath.Join("testdata", "shared_expression_cases.json"))
 	if err != nil {
@@ -301,20 +299,7 @@ func TestSharedExpressionCases(t *testing.T) {
 			if tc.ErrorCode != "" && res.Code != tc.ErrorCode {
 				t.Fatalf("ValidateExpression(%q): code=%q want %q", tc.Expression, res.Code, tc.ErrorCode)
 			}
-			if tc.ErrorContains != "" && !strings.Contains(res.Message, tc.ErrorContains) {
-				t.Fatalf("ValidateExpression(%q): message=%q want substring %q", tc.Expression, res.Message, tc.ErrorContains)
-			}
 			scope := Scope{Context: tc.Scope.Context, Inputs: tc.Scope.Inputs}
-			if tc.RuntimeErrorContains != "" {
-				_, evalErr := EvaluateExpression(tc.Expression, scope)
-				if evalErr == nil || !strings.Contains(evalErr.Error(), tc.RuntimeErrorContains) {
-					t.Fatalf("EvaluateExpression(%q): err=%v want substring %q", tc.Expression, evalErr, tc.RuntimeErrorContains)
-				}
-				if !IsSyntaxError(evalErr) {
-					t.Fatalf("EvaluateExpression(%q): expected SyntaxError, got %T (%v)", tc.Expression, evalErr, evalErr)
-				}
-				return
-			}
 			if tc.Result != nil {
 				got, evalErr := EvaluateExpression(tc.Expression, scope)
 				if evalErr != nil {
@@ -450,15 +435,38 @@ func TestCatalogAndCoalesceExpressions(t *testing.T) {
 	}
 }
 
-// Runtime evaluation preserves compatibility for already-saved comparisons with
-// an unescaped inner quote, while authoring validation rejects them.
-func TestInnerQuoteInComparisonLiteralRuntimeCompatibility(t *testing.T) {
-	expr := `context.note === 'it's'`
-	if res := ValidateExpression(expr); res.Valid || res.Code != "unsupported_token" {
-		t.Fatalf("%s must be rejected at authoring validation: %+v", expr, res)
+func TestWordOperatorsAreRefusedWithTheSymbolToUse(t *testing.T) {
+	for expr, want := range map[string]string{
+		`context.a > 1 and context.b == "x"`:            ` (use && instead of "and")`,
+		`context.a == "x" or context.b startsWith "V"`:  ` (use || instead of "or")`,
+		`context.a == "x"or(context.b == "y")`:          ` (use || instead of "or")`,
+		`context.a && (context.b == "x" OR context.c)`:  ` (use || instead of "OR")`,
+		`context.a == "x" && risk_and_cost == "medium"`: "",
+	} {
+		for name, res := range map[string]ValidationResult{
+			"authoring": ValidateExpression(expr), "stored": ValidateStoredExpression(expr),
+		} {
+			if !res.SyntaxError() || res.Message != "Unsupported expression token: "+res.Token+want {
+				t.Errorf("%s %s: %+v, want hint %q", name, expr, res, want)
+			}
+		}
 	}
-	if !evalOK(t, expr, Scope{Context: map[string]any{"note": "it's"}}) {
-		t.Fatalf("%s must match at runtime", expr)
+}
+
+// Saved comparisons may hold an unescaped inner quote; only authoring rejects it.
+func TestInnerQuoteInStoredLiteralStillRuns(t *testing.T) {
+	expr := `context.note === 'it's'`
+	if res := ValidateExpression(expr); res.Code != "unsupported_token" {
+		t.Fatalf("authoring must reject %s: %+v", expr, res)
+	}
+	if res := ValidateStoredExpression(expr); !res.Valid {
+		t.Fatalf("a stored %s must stay valid: %+v", expr, res)
+	}
+	// Rendered data may hold quotes next to "and" or "or".
+	for expr, note := range map[string]string{expr: "it's", `context.note === 'it's late and dark'`: "it's late and dark"} {
+		if !evalOK(t, expr, Scope{Context: map[string]any{"note": note}}) {
+			t.Fatalf("%s must match", expr)
+		}
 	}
 }
 
