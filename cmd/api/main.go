@@ -35,6 +35,7 @@ import (
 	"github.com/johnny4young/janusly/internal/httpapi/agentsessions"
 	"github.com/johnny4young/janusly/internal/httpapi/oauth"
 	"github.com/johnny4young/janusly/internal/mcpclient"
+	"github.com/johnny4young/janusly/internal/mcpinstall"
 	"github.com/johnny4young/janusly/internal/mcpserver"
 	"github.com/johnny4young/janusly/internal/migrate"
 	"github.com/johnny4young/janusly/internal/observability"
@@ -108,6 +109,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "catalog" {
 		os.Exit(runCatalog())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(runMCP())
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
@@ -128,6 +132,11 @@ func runHook() (code int) {
 // runCatalog serves `janusly catalog` without server configuration or database boot.
 func runCatalog() int {
 	return catalogcli.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+}
+
+// runMCP serves `janusly mcp` without server configuration or database boot.
+func runMCP() int {
+	return mcpinstall.Main(os.Args[2:], os.Stdout, os.Stderr, os.Getenv)
 }
 
 func run() error {

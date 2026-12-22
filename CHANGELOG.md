@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
+  configure Remote MCP clients without writing literal tokens to disk
+  (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,
+  `--oauth`, and `--dry-run`, with parse-edit-verify TOML merging for Codex).
+
 - Builds now use Go 1.27.5 (`go 1.27.0`), picking up the Go 1.27 security fixes
   in `encoding/json` ahead of Go 1.26 end-of-support.
   Local linting requires `golangci-lint >= v2.16.0` (built with Go 1.27).
