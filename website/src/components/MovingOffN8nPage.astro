@@ -1,0 +1,394 @@
+---
+import { Icon } from 'astro-icon/components';
+import { SITE } from '~/lib/site';
+import { type Locale, localizePath, t } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = t(locale);
+const page = copy.movingOffN8n;
+---
+
+<section class="n8n-hero">
+  <div class="container">
+    <div class="n8n-hero-inner">
+      <span class="kicker n8n-hero-kicker">{page.kicker}</span>
+      <h1 class="n8n-h1">{page.title}</h1>
+      <p class="n8n-lede">{page.lede}</p>
+      <div class="n8n-actions">
+        <a href={localizePath(locale, '/#access')} class="btn btn-primary">
+          <span>{page.primaryCta}</span>
+          <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+        </a>
+        <a href={SITE.social.githubUrl} class="btn btn-night" rel="external noopener">{page.secondaryCta}</a>
+      </div>
+      <p class="n8n-checked">{page.checkedNote}</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container n8n-stack">
+    <div class="section-head">
+      <span class="kicker">{page.timeline.kicker}</span>
+      <h2 class="h2">{page.timeline.title}</h2>
+    </div>
+    <div class="n8n-timeline-grid">
+      {
+        page.timeline.items.map((item) => (
+          <article class="card n8n-card">
+            <span class="mono n8n-badge">{item.date}</span>
+            <h3>{item.heading}</h3>
+            <p>{item.body}</p>
+          </article>
+        ))
+      }
+    </div>
+    <div class="n8n-sources">
+      <span class="n8n-sources-label">{page.timeline.sourcesLabel}</span>
+      <ul>
+        {
+          page.timeline.sources.map((src) => (
+            <li>
+              <a href={src.href} rel="external noopener">{src.label}</a>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="section n8n-band">
+  <div class="container n8n-stack">
+    <div class="section-head">
+      <span class="kicker">{page.comparison.kicker}</span>
+      <h2 class="h2">{page.comparison.title}</h2>
+    </div>
+    <div class="card n8n-table-wrap">
+      <table class="n8n-table">
+        <thead>
+          <tr>
+            <th scope="col">{page.comparison.headers.area}</th>
+            <th scope="col">{page.comparison.headers.n8n}</th>
+            <th scope="col">{page.comparison.headers.janusly}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            page.comparison.rows.map((row) => (
+              <tr>
+                <th scope="row">{row.area}</th>
+                <td>{row.n8n}</td>
+                <td class="n8n-col-janusly">{row.janusly}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container n8n-stack">
+    <div class="section-head">
+      <span class="kicker">{page.checklist.kicker}</span>
+      <h2 class="h2">{page.checklist.title}</h2>
+      <p class="lede">{page.checklist.lede}</p>
+    </div>
+    <div class="n8n-checklist-grid">
+      {
+        page.checklist.groups.map((group) => (
+          <article class="card n8n-card">
+            <h3>{group.title}</h3>
+            <p>{group.body}</p>
+            <ul class="n8n-chips">
+              {group.primitives.map((id) => <li class="mono n8n-chip">{id}</li>)}
+            </ul>
+          </article>
+        ))
+      }
+    </div>
+    <div class="card n8n-credentials">
+      <div class="n8n-credentials-head">
+        <span class="n8n-icon" aria-hidden="true">
+          <Icon name="lucide:lock" />
+        </span>
+        <h3>{page.checklist.credentialsTitle}</h3>
+      </div>
+      <p>{page.checklist.credentialsBody}</p>
+    </div>
+  </div>
+</section>
+
+<section class="section n8n-band">
+  <div class="container n8n-stack">
+    <div class="section-head">
+      <span class="kicker">{page.gaps.kicker}</span>
+      <h2 class="h2">{page.gaps.title}</h2>
+    </div>
+    <div class="n8n-gaps-grid">
+      {
+        page.gaps.items.map((item) => (
+          <article class="card n8n-card">
+            <h3>{item.title}</h3>
+            <p>{item.body}</p>
+          </article>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="card n8n-next">
+      <div class="n8n-next-copy">
+        <h2 class="h2">{page.next.title}</h2>
+        <p class="lede">{page.next.body}</p>
+      </div>
+      <div class="n8n-actions">
+        <a href={localizePath(locale, '/#access')} class="btn btn-primary">
+          <span>{page.primaryCta}</span>
+          <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+        </a>
+        <a href={localizePath(locale, '/')} class="btn">{page.next.backHome}</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .n8n-hero {
+    padding-block: clamp(3.5rem, 7vw, 5.5rem);
+    background: linear-gradient(180deg, var(--color-night-deep) 0%, var(--color-night) 100%);
+    color: #ffffff;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  }
+  .n8n-hero-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    max-width: 52rem;
+  }
+  .n8n-hero-kicker {
+    color: #67e8f9;
+  }
+  .n8n-h1 {
+    font-size: clamp(2.125rem, 4.8vw, 3.5rem);
+    line-height: 1.06;
+    letter-spacing: var(--tracking-tight);
+    font-weight: 800;
+    color: #ffffff;
+  }
+  .n8n-lede {
+    font-size: var(--text-lede);
+    line-height: 1.55;
+    color: var(--color-night-text);
+    max-width: 46rem;
+  }
+  .n8n-checked {
+    font-size: var(--text-small);
+    color: var(--color-night-muted);
+  }
+  .n8n-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-top: 0.25rem;
+  }
+  .n8n-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+  }
+  .n8n-band {
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .n8n-timeline-grid,
+  .n8n-checklist-grid,
+  .n8n-gaps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+  .n8n-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.5rem;
+  }
+  .n8n-band .n8n-card {
+    background: var(--color-bg);
+  }
+  .n8n-card h3 {
+    font-size: var(--text-h3);
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--color-ink);
+  }
+  .n8n-card p {
+    font-size: 0.9375rem;
+    line-height: 1.6;
+    color: var(--color-ink-soft);
+  }
+  .n8n-badge {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 0.25rem 0.625rem;
+    border-radius: var(--radius-pill);
+    background: var(--color-primary-soft);
+    color: var(--color-primary-text);
+    font-size: var(--text-xs);
+    font-weight: 700;
+  }
+  .n8n-sources {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    font-size: var(--text-small);
+    color: var(--color-muted);
+  }
+  .n8n-sources-label {
+    font-weight: 600;
+    color: var(--color-ink-soft);
+  }
+  .n8n-sources ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .n8n-table-wrap {
+    overflow-x: auto;
+    padding: 0;
+  }
+  .n8n-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.9375rem;
+  }
+  .n8n-table th,
+  .n8n-table td {
+    padding: 1rem 1.25rem;
+    vertical-align: top;
+    border-bottom: 1px solid var(--color-border);
+    line-height: 1.55;
+  }
+  .n8n-table thead th {
+    background: var(--color-surface-elevated);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+  }
+  .n8n-table tbody th {
+    font-weight: 700;
+    color: var(--color-ink);
+    white-space: nowrap;
+  }
+  .n8n-table tbody td {
+    color: var(--color-ink-soft);
+  }
+  .n8n-table tbody tr:last-child th,
+  .n8n-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .n8n-col-janusly {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .n8n-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+  }
+  .n8n-chip {
+    padding: 0.25rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-elevated);
+    color: var(--color-ink);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .n8n-credentials {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.5rem;
+  }
+  .n8n-credentials-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .n8n-credentials-head h3 {
+    font-size: var(--text-h3);
+    font-weight: 700;
+    color: var(--color-ink);
+  }
+  .n8n-credentials p {
+    font-size: 0.9375rem;
+    line-height: 1.6;
+    color: var(--color-ink-soft);
+  }
+  .n8n-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--color-agent-soft);
+    color: var(--color-agent-text);
+    flex-shrink: 0;
+  }
+  .n8n-icon :global(svg) {
+    width: 18px;
+    height: 18px;
+  }
+  .n8n-next {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem 2.5rem;
+    padding: clamp(1.5rem, 3.5vw, 2.5rem);
+  }
+  .n8n-next-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    max-width: 40rem;
+  }
+  @media (max-width: 960px) {
+    .n8n-timeline-grid,
+    .n8n-checklist-grid,
+    .n8n-gaps-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .n8n-table tbody th {
+      white-space: normal;
+    }
+  }
+  @media (max-width: 560px) {
+    .n8n-actions .btn {
+      flex: 1 1 100%;
+    }
+  }
+</style>

@@ -70,6 +70,7 @@ export default defineConfig({
     plugins: [tailwindcss(), serveDevResponsiveScreens()],
   },
   build: {
+    format: 'file',
     inlineStylesheets: 'auto',
     assets: 'static',
   },

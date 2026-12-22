@@ -4,7 +4,12 @@ import { en } from '../src/i18n/en.ts';
 import { es } from '../src/i18n/es.ts';
 
 function keysOf(value: unknown, prefix = ''): string[] {
-  if (Array.isArray(value)) return [`${prefix}[${value.length}]`];
+  if (Array.isArray(value)) {
+    return [
+      `${prefix}[${value.length}]`,
+      ...value.flatMap((item, index) => keysOf(item, `${prefix}[${index}]`)),
+    ];
+  }
   if (value && typeof value === 'object') {
     return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => keysOf(child, prefix ? `${prefix}.${key}` : key));
   }

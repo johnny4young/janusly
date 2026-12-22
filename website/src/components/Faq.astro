@@ -1,7 +1,7 @@
 ---
 import { Icon } from 'astro-icon/components';
 import { SITE } from '~/lib/site';
-import { type Locale, t } from '~/lib/i18n';
+import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -28,6 +28,10 @@ const faqSchema = {
       <p class="faq-lede">{copy.faq.lede}</p>
       <a href={SITE.securityUrl} class="faq-link" rel="external noopener">
         <span>{copy.faq.securityLink}</span>
+        <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
+      </a>
+      <a href={localizePath(locale, '/moving-off-n8n')} class="faq-link">
+        <span>{copy.faq.movingOffN8nLink}</span>
         <Icon name="lucide:arrow-right" class="btn-arrow" aria-hidden="true" />
       </a>
     </div>

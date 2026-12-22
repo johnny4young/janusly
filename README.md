@@ -179,7 +179,8 @@ administrative operations outside that document. The React client lives entirely
 uses the shared HTTP origin in production.
 
 Read [API](docs/api.md), [workflows](docs/workflows.md),
-[nodes](docs/nodes.md), and [MCP](docs/mcp.md).
+[nodes](docs/nodes.md), [MCP](docs/mcp.md), and the
+[Moving off n8n 1.x guide](https://janusly.app/moving-off-n8n).
 
 ## Security posture
 
