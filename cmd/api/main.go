@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -119,14 +121,32 @@ func main() {
 }
 
 // runHook serves `janusly hook` inside an agent's hook runner: no
-// configuration, database or logs, and a panic never fails the agent.
-func runHook() (code int) {
+// configuration, database or logs. Observation-only hooks stay fail-open
+// (exit 0), while `--gate` panics exit 2 to block and doctor/config exit 1.
+func runHook() int {
+	return runHookArgs(os.Args[2:], os.Stderr, func() int {
+		return hookbridge.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	})
+}
+
+func runHookArgs(args []string, stderr io.Writer, fn func() int) (code int) {
 	defer func() {
 		if recover() != nil {
+			if len(args) > 0 && (args[0] == "doctor" || args[0] == "config") {
+				code = 1
+				return
+			}
+			if slices.Contains(args, "--gate") {
+				if stderr != nil {
+					_, _ = fmt.Fprintln(stderr, "janusly hook: internal error; blocking gated tool call")
+				}
+				code = 2
+				return
+			}
 			code = 0
 		}
 	}()
-	return hookbridge.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	return fn()
 }
 
 // runCatalog serves `janusly catalog` without server configuration or database boot.

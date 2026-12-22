@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Claude Code `--gate` hook configs (`janusly hook config claude-code --gate`)
+  now set `"onFailure": "block"` on `PreToolUse` (requires Claude Code
+  `>= 2.1.295`), gated hooks exit with code `2` and a sanitized `stderr` error
+  on internal panics instead of exiting `0`, and `janusly hook doctor` warns
+  when local Claude Code settings have `--gate` without `"onFailure": "block"`.
+  Regenerate existing Claude Code `--gate` hook settings to adopt fail-closed
+  failure handling.
+
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,
