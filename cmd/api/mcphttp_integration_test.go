@@ -133,4 +133,25 @@ func TestExecutableServesRemoteMCPWhenEnabled(t *testing.T) {
 	if anonymous.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("anonymous request: %d", anonymous.StatusCode)
 	}
+	if got := anonymous.Header.Values("WWW-Authenticate"); len(got) != 1 || got[0] != `Bearer realm="janusly"` {
+		t.Fatalf("anonymous challenge: %q", got)
+	}
+
+	invalidReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/mcp", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidReq.Header.Set("Content-Type", "application/json")
+	invalidReq.Header.Set("Authorization", "Bearer jly_agent_invalid")
+	invalidRes, err := http.DefaultClient.Do(invalidReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = invalidRes.Body.Close()
+	if invalidRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("invalid bearer request: %d", invalidRes.StatusCode)
+	}
+	if got := invalidRes.Header.Values("WWW-Authenticate"); len(got) != 1 || got[0] != `Bearer realm="janusly", error="invalid_token"` {
+		t.Fatalf("invalid bearer challenge: %q", got)
+	}
 }

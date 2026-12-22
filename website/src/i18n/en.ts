@@ -198,6 +198,7 @@ export const en = {
     title: 'Questions operators ask first.',
     lede: 'Deployment footprint, data custody, deterministic fallbacks, external agent governance, and localization.',
     securityLink: 'Read security posture',
+    movingOffN8nLink: 'Moving off n8n 1.x',
     items: [
       {
         q: 'Do I need Kubernetes?',
@@ -251,11 +252,174 @@ export const en = {
   footer: {
     navAria: 'Footer navigation',
     rights: '© 2026 Janusly · janusly.app',
+    movingOffN8n: 'Moving off n8n 1.x',
     docs: 'Docs',
     github: 'GitHub',
     security: 'Security',
     contact: 'Contact',
     rss: 'RSS',
+  },
+  movingOffN8n: {
+    meta: {
+      title: 'Moving off n8n 1.x — Janusly',
+      description:
+        'A factual self-hosted evaluation and migration checklist for teams planning ahead of the January 31, 2027 n8n 1.x end-of-life.',
+    },
+    kicker: 'Self-hosted migration guide',
+    title: 'Moving off n8n 1.x before January 31, 2027.',
+    lede:
+      'n8n 1.x reaches end-of-life on January 31, 2027. If you are reviewing self-hosted options before migrating across major versions, here is what Janusly matches, what it changes, and what it does not offer today.',
+    checkedNote: 'Checked on December 21, 2026 against n8n release documentation and Janusly main.',
+    primaryCta: 'Evaluate locally',
+    secondaryCta: 'View repository',
+    timeline: {
+      kicker: 'What is changing in n8n',
+      title: 'Key dates and upgrade path.',
+      items: [
+        {
+          date: 'January 31, 2027',
+          heading: 'n8n 1.x end-of-life',
+          body: 'n8n 1.x stops receiving updates after January 31, 2027.',
+        },
+        {
+          date: '1.x -> 2.x -> 3.x',
+          heading: 'Two-step path to 3.x',
+          body: 'There is no direct 1.x to 3.x upgrade; instances must upgrade through 2.x first. n8n 2.x receives security and critical fixes through at least December 1, 2027.',
+        },
+        {
+          date: 'n8n 3.x',
+          heading: 'One-way upgrade, Docker-based self-hosting',
+          body: 'Upgrading to n8n 3.x is one-way, and self-hosted deployments are Docker-based (npm/npx installation was removed; Helm chart 2.0 supports Kubernetes).',
+        },
+      ],
+      sourcesLabel: 'Official references:',
+      sources: [
+        { label: 'n8n v3 stable release announcement', href: 'https://blog.n8n.io/n8n-v3-is-here/' },
+        { label: 'n8n 2.0 breaking changes', href: 'https://docs.n8n.io/2-0-breaking-changes/' },
+        { label: 'n8n release notes', href: 'https://docs.n8n.io/release-notes/' },
+        { label: 'n8n self-hosting docs', href: 'https://docs.n8n.io/hosting/' },
+      ],
+    },
+    comparison: {
+      kicker: 'Self-hosted comparison',
+      title: 'How Janusly differs operationally.',
+      headers: {
+        area: 'Area',
+        n8n: 'n8n 3.x (self-hosted)',
+        janusly: 'Janusly',
+      },
+      rows: [
+        {
+          area: 'Deployment footprint',
+          n8n: 'Docker-based deployment (npm/npx removed; Helm chart 2.0 for Kubernetes).',
+          janusly: 'One Go executable or Docker image serving API, React console, workers, and maintenance loops.',
+        },
+        {
+          area: 'Durable queue & state',
+          n8n: 'Database plus Redis queue mode for multi-worker scaling.',
+          janusly: 'PostgreSQL 18 only: durable step queue with LISTEN/NOTIFY wake-ups and polling fallback.',
+        },
+        {
+          area: 'External coding agents',
+          n8n: 'Workflow-level MCP nodes and triggers.',
+          janusly: 'Remote MCP + OAuth, live --gate hooks, three-key write governance, and second-person Publish Requests.',
+        },
+        {
+          area: 'Failure recovery',
+          n8n: 'Execution history and per-execution retry.',
+          janusly: 'Root-cause failure clustering, single or cluster replay, and Recovery Lab dry runs with external writes off.',
+        },
+        {
+          area: 'Observability',
+          n8n: 'Metrics endpoint and external telemetry setup.',
+          janusly: 'OpenTelemetry metrics and traces built into the binary on a loopback internal listener.',
+        },
+      ],
+    },
+    checklist: {
+      kicker: 'Migration checklist',
+      title: 'Map existing workflows to Janusly primitives.',
+      lede: 'Every identifier below is verified against the Go runtime.',
+      groups: [
+        {
+          title: 'Triggers',
+          kind: 'executors',
+          body: 'Replace webhook, cron, email, file, PagerDuty, or MCP event triggers with native Janusly trigger nodes.',
+          primitives: [
+            'webhook_received',
+            'schedule',
+            'pagerduty_incident',
+            'email_received',
+            'file_dropped',
+            'mcp_server_event',
+          ],
+        },
+        {
+          title: 'Flow, approval & AI nodes',
+          kind: 'executors',
+          body: 'Rebuild branching, looping, HTTP calls, human pauses, and LLM or MCP calls using built-in node executors.',
+          primitives: [
+            'http',
+            'condition',
+            'transform',
+            'loop',
+            'parallel_fork',
+            'join',
+            'approval',
+            'human_form',
+            'wait_until',
+            'ai',
+            'agent',
+            'multi_agent',
+            'mcp_tool',
+          ],
+        },
+        {
+          title: 'Built-in tool integrations',
+          kind: 'tools',
+          body: 'Common messaging, GitHub, SQL, PDF, spreadsheet, and webhook actions run through the tool node.',
+          primitives: [
+            'email.send',
+            'slack.post',
+            'github.create_issue',
+            'github.list_issues',
+            'github.create_comment',
+            'db.query.read',
+            'db.query.write',
+            'db.query.transaction',
+            'pdf.generate',
+            'sheet.append',
+            'webhook.send',
+          ],
+        },
+      ],
+      credentialsTitle: 'Credentials & secrets',
+      credentialsBody:
+        'Move API tokens and database credentials into Janusly’s organization-scoped encrypted vault or an operator-controlled environment allowlist. Credential values are excluded from lists, logs, audit rows, and error payloads.',
+    },
+    gaps: {
+      kicker: 'Honest boundaries',
+      title: 'What Janusly does not offer today.',
+      items: [
+        {
+          title: 'No 400+ turnkey SaaS connector catalog',
+          body: 'Janusly ships a focused set of built-in tools. Services outside that set connect through the http node (with SSRF and DNS pinning) or an outbound mcp_tool server.',
+        },
+        {
+          title: 'No arbitrary JS or Python code node',
+          body: 'Workflows do not execute free-form JavaScript or Python scripts inside a node. Conditional routing and payload shaping use Janusly’s bounded grammar in condition and transform nodes.',
+        },
+        {
+          title: 'No automatic n8n JSON importer',
+          body: 'There is no one-click importer for exported n8n workflow JSON files. Teams migrate workflow by workflow using the checklist above, AI Studio, or Remote MCP drafts.',
+        },
+      ],
+    },
+    next: {
+      title: 'Verify Janusly locally before moving a production flow.',
+      body: 'Start with the provider-free PagerDuty walkthrough under AGPLv3, then port one low-risk workflow and run it in Recovery Lab with writes off.',
+      backHome: 'Back to overview',
+    },
   },
 } as const;
 

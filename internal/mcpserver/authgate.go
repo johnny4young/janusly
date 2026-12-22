@@ -76,6 +76,7 @@ func (d Deps) refuseCredential(w http.ResponseWriter, r *http.Request, err error
 		return
 	}
 	d.auditTokenRejection(r.Context(), err, address)
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	http.Error(w, sdkauth.ErrInvalidToken.Error(), http.StatusUnauthorized)
 }
 

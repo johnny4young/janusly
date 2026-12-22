@@ -7,6 +7,11 @@
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,
   `--oauth`, and `--dry-run`, with parse-edit-verify TOML merging for Codex).
 
+- Remote MCP and agent-session endpoints now preserve `error="invalid_token"` in
+  the single `WWW-Authenticate` header on HTTP 401 responses when a presented
+  bearer token is invalid, revoked, or expired, while keeping missing-token and
+  HMAC-failure 401 challenges free of `error="invalid_token"`.
+
 - Builds now use Go 1.27.5 (`go 1.27.0`), picking up the Go 1.27 security fixes
   in `encoding/json` ahead of Go 1.26 end-of-support.
   Local linting requires `golangci-lint >= v2.16.0` (built with Go 1.27).
