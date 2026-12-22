@@ -27,12 +27,14 @@ export function getLocaleMeta(locale: Locale) {
 }
 
 export function getLocaleFromPath(pathname: string): Locale {
-  const first = pathname.split('/').filter(Boolean)[0];
+  const cleaned = pathname.replace(/\/index\.html$/i, '/').replace(/\.html$/i, '');
+  const first = cleaned.split('/').filter(Boolean)[0];
   return isLocale(first) ? first : DEFAULT_LOCALE;
 }
 
 export function stripLocaleFromPath(pathname: string): string {
-  const segments = pathname.split('/').filter(Boolean);
+  const cleaned = pathname.replace(/\/index\.html$/i, '/').replace(/\.html$/i, '');
+  const segments = cleaned.split('/').filter(Boolean);
   if (isLocale(segments[0])) segments.shift();
   const stripped = `/${segments.join('/')}`;
   return stripped === '/' ? '/' : stripped.replace(/\/$/, '');

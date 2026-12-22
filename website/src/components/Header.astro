@@ -1,7 +1,7 @@
 ---
 import LanguageSelect from './LanguageSelect.astro';
 import { NAV, SITE } from '~/lib/site';
-import { type Locale, localizePath, t } from '~/lib/i18n';
+import { type Locale, localizePath, stripLocaleFromPath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -10,6 +10,8 @@ interface Props {
 
 const { locale, currentPath } = Astro.props;
 const copy = t(locale);
+const isLocaleHome = stripLocaleFromPath(currentPath) === '/';
+const sectionHref = (hash: string) => (isLocaleHome ? hash : localizePath(locale, `/${hash}`));
 ---
 
 <a href="#main" class="skip-link">{copy.common.skipToContent}</a>
@@ -22,7 +24,7 @@ const copy = t(locale);
     </a>
 
     <nav class="primary-nav" aria-label={copy.common.primaryNav}>
-      {NAV.map((item) => <a href={item.href} class="nav-link">{copy.nav[item.key]}</a>)}
+      {NAV.map((item) => <a href={sectionHref(item.href)} class="nav-link">{copy.nav[item.key]}</a>)}
       <a href={SITE.docsUrl} class="nav-link" rel="external noopener">{copy.nav.docs}</a>
     </nav>
 
@@ -40,7 +42,7 @@ const copy = t(locale);
       </button>
       <div class="header-language"><LanguageSelect locale={locale} currentPath={currentPath} /></div>
       <a href={SITE.social.githubUrl} class="btn btn-night btn-sm header-github" rel="external noopener">{copy.common.github}</a>
-      <a href="#access" class="btn btn-primary btn-sm header-cta">{copy.common.requestAccess}</a>
+      <a href={sectionHref('#access')} class="btn btn-primary btn-sm header-cta">{copy.common.requestAccess}</a>
       <button
         id="nav-toggle"
         type="button"
@@ -58,11 +60,11 @@ const copy = t(locale);
   </div>
 
   <nav id="mobile-nav" class="mobile-nav" hidden aria-label={copy.common.mobileNav}>
-    {NAV.map((item) => <a href={item.href} class="mobile-nav-link">{copy.nav[item.key]}</a>)}
+    {NAV.map((item) => <a href={sectionHref(item.href)} class="mobile-nav-link">{copy.nav[item.key]}</a>)}
     <a href={SITE.docsUrl} class="mobile-nav-link" rel="external noopener">{copy.nav.docs}</a>
     <a href={SITE.social.githubUrl} class="mobile-nav-link" rel="external noopener">{copy.common.github}</a>
     <div class="mobile-nav-footer">
-      <a href="#access" class="btn btn-primary mobile-nav-cta">{copy.common.requestAccess}</a>
+      <a href={sectionHref('#access')} class="btn btn-primary mobile-nav-cta">{copy.common.requestAccess}</a>
       <div class="mobile-controls">
         <button
           type="button"
