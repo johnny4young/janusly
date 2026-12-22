@@ -272,9 +272,9 @@ func TestParenthesesAndNegation(t *testing.T) {
 
 func TestSharedExpressionCases(t *testing.T) {
 	type sharedCase struct {
-		Name                 string `json:"name"`
-		Expression           string `json:"expression"`
-		Scope                struct {
+		Name       string `json:"name"`
+		Expression string `json:"expression"`
+		Scope      struct {
 			Context any `json:"context"`
 			Inputs  any `json:"inputs"`
 		} `json:"scope"`
