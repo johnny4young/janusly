@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/johnny4young/janusly/internal/mcpinstall"
 )
 
 // Builds the production single binary and runs `janusly mcp install` with an
@@ -62,7 +64,7 @@ func TestExecutableMCPInstallEndToEnd(t *testing.T) {
 	// --dry-run prints all three targets and writes nothing.
 	baseEnv := []string{"HOME=" + homeDir}
 	code, out, errOut := runCLI(baseEnv, "mcp", "install", "--target", "claude-code,cursor,codex", "--url", "https://janusly.example.com", "--dry-run")
-	if code != 0 || !strings.Contains(out, `"type": "http"`) || !strings.Contains(out, `${env:JANUSLY_AGENT_AUTH}`) || !strings.Contains(out, `[mcp_servers.janusly]`) {
+	if code != 0 || !strings.Contains(out, `"type": "http"`) || !strings.Contains(out, "${env:"+mcpinstall.DefaultCursorTokenEnv+"}") || !strings.Contains(out, `[mcp_servers.janusly]`) {
 		t.Fatalf("dry-run: code=%d out=%q err=%q", code, out, errOut)
 	}
 	for _, rel := range []string{".mcp.json", ".cursor/mcp.json", ".codex/config.toml"} {

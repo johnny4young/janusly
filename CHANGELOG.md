@@ -6,6 +6,8 @@
   configure Remote MCP clients without writing literal tokens to disk
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,
   `--oauth`, and `--dry-run`, with parse-edit-verify TOML merging for Codex).
+  Clients read the token from `JANUSLY_MCP_TOKEN` (Cursor: `JANUSLY_MCP_AUTH`),
+  separate from the hooks' report-only `JANUSLY_AGENT_TOKEN`.
 
 - Remote MCP and agent-session endpoints now preserve `error="invalid_token"` in
   the single `WWW-Authenticate` header on HTTP 401 responses when a presented

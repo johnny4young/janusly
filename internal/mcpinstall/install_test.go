@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/johnny4young/janusly/internal/hookbridge"
+	"github.com/johnny4young/janusly/internal/hookwire"
 )
 
 func chdirTemp(t *testing.T) string {
@@ -97,8 +100,8 @@ func TestGoldenTargetsAndIdempotencyAndNoLiteralSecret(t *testing.T) {
 	env := mapEnv(map[string]string{
 		"HOME":                home,
 		"JANUSLY_URL":         "https://janusly.example.com/",
-		"JANUSLY_AGENT_TOKEN": liveSecret,
-		"JANUSLY_AGENT_AUTH":  liveSecret,
+		DefaultTokenEnv:       liveSecret,
+		DefaultCursorTokenEnv: liveSecret,
 	})
 
 	var out, errOut bytes.Buffer
@@ -115,7 +118,7 @@ func TestGoldenTargetsAndIdempotencyAndNoLiteralSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantClaude := "{\n  \"mcpServers\": {\n    \"janusly\": {\n      \"headers\": {\n        \"Authorization\": \"Bearer ${JANUSLY_AGENT_TOKEN}\"\n      },\n      \"type\": \"http\",\n      \"url\": \"https://janusly.example.com/mcp\"\n    }\n  }\n}\n"
+	wantClaude := "{\n  \"mcpServers\": {\n    \"janusly\": {\n      \"headers\": {\n        \"Authorization\": \"Bearer ${" + DefaultTokenEnv + "}\"\n      },\n      \"type\": \"http\",\n      \"url\": \"https://janusly.example.com/mcp\"\n    }\n  }\n}\n"
 	if string(claudeBytes) != wantClaude {
 		t.Fatalf("claude-code golden mismatch:\ngot:\n%s\nwant:\n%s", claudeBytes, wantClaude)
 	}
@@ -124,7 +127,7 @@ func TestGoldenTargetsAndIdempotencyAndNoLiteralSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCursor := "{\n  \"mcpServers\": {\n    \"janusly\": {\n      \"headers\": {\n        \"Authorization\": \"Bearer ${env:JANUSLY_AGENT_AUTH}\"\n      },\n      \"url\": \"https://janusly.example.com/mcp\"\n    }\n  }\n}\n"
+	wantCursor := "{\n  \"mcpServers\": {\n    \"janusly\": {\n      \"headers\": {\n        \"Authorization\": \"Bearer ${env:" + DefaultCursorTokenEnv + "}\"\n      },\n      \"url\": \"https://janusly.example.com/mcp\"\n    }\n  }\n}\n"
 	if string(cursorBytes) != wantCursor {
 		t.Fatalf("cursor golden mismatch:\ngot:\n%s\nwant:\n%s", cursorBytes, wantCursor)
 	}
@@ -133,7 +136,7 @@ func TestGoldenTargetsAndIdempotencyAndNoLiteralSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCodex := "[mcp_servers.janusly]\nurl = \"https://janusly.example.com/mcp\"\nbearer_token_env_var = \"JANUSLY_AGENT_TOKEN\"\n"
+	wantCodex := "[mcp_servers.janusly]\nurl = \"https://janusly.example.com/mcp\"\nbearer_token_env_var = \"" + DefaultTokenEnv + "\"\n"
 	if string(codexBytes) != wantCodex {
 		t.Fatalf("codex golden mismatch:\ngot:\n%s\nwant:\n%s", codexBytes, wantCodex)
 	}
@@ -197,7 +200,7 @@ func TestOAuthClaudeCodeAndCodexAndUserScopeClaudePrintsCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
 		t.Fatal("~/.claude.json must not be created or edited without explicit --config")
 	}
-	if !strings.Contains(out.String(), `claude mcp add --scope user --transport http janusly 'https://janusly.example.com/mcp' --header 'Authorization: Bearer ${JANUSLY_AGENT_TOKEN}'`) {
+	if !strings.Contains(out.String(), `claude mcp add --scope user --transport http janusly 'https://janusly.example.com/mcp' --header 'Authorization: Bearer ${`+DefaultTokenEnv+`}'`) {
 		t.Fatalf("expected official claude mcp add command in stdout, got: %q", out.String())
 	}
 }
@@ -217,7 +220,7 @@ func TestJSONMergePreservesSiblingsNullAndNoHTMLEscape(t *testing.T) {
     }
   }
 }`)
-	out, err := mergeJSONConfig(existing, jsonClientClaudeCode, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false)
+	out, err := mergeJSONConfig(existing, jsonClientClaudeCode, "janusly", "https://janusly.example.com/mcp", DefaultTokenEnv, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,19 +243,19 @@ func TestJSONMergePreservesSiblingsNullAndNoHTMLEscape(t *testing.T) {
 		t.Fatalf("unexpected janusly entry: %v", j)
 	}
 	hdrs := j["headers"].(map[string]any)
-	if hdrs["X-Keep"] != "a&b<c>" || hdrs["Authorization"] != "Bearer ${JANUSLY_AGENT_TOKEN}" || len(hdrs) != 2 {
+	if hdrs["X-Keep"] != "a&b<c>" || hdrs["Authorization"] != "Bearer ${"+DefaultTokenEnv+"}" || len(hdrs) != 2 {
 		t.Fatalf("unexpected headers: %v", hdrs)
 	}
 
 	// "mcpServers": null must be treated as empty object; non-object must fail.
-	outNull, err := mergeJSONConfig([]byte(`{"mcpServers": null}`), jsonClientCursor, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_AUTH", false)
-	if err != nil || !strings.Contains(string(outNull), `"Bearer ${env:JANUSLY_AGENT_AUTH}"`) {
+	outNull, err := mergeJSONConfig([]byte(`{"mcpServers": null}`), jsonClientCursor, "janusly", "https://janusly.example.com/mcp", DefaultCursorTokenEnv, false)
+	if err != nil || !strings.Contains(string(outNull), `"Bearer ${env:`+DefaultCursorTokenEnv+`}"`) {
 		t.Fatalf("null mcpServers failed: err=%v out=%s", err, outNull)
 	}
-	if _, err := mergeJSONConfig([]byte(`{"mcpServers": ["bad"]}`), jsonClientCursor, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_AUTH", false); err == nil {
+	if _, err := mergeJSONConfig([]byte(`{"mcpServers": ["bad"]}`), jsonClientCursor, "janusly", "https://janusly.example.com/mcp", DefaultCursorTokenEnv, false); err == nil {
 		t.Fatal("non-object mcpServers must be rejected")
 	}
-	if _, err := mergeJSONConfig([]byte(`{"mcpServers": {"janusly": {"command": "janusly-mcp"}}}`), jsonClientClaudeCode, "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false); err == nil {
+	if _, err := mergeJSONConfig([]byte(`{"mcpServers": {"janusly": {"command": "janusly-mcp"}}}`), jsonClientClaudeCode, "janusly", "https://janusly.example.com/mcp", DefaultTokenEnv, false); err == nil {
 		t.Fatal("existing stdio entry must be rejected instead of mixed with url")
 	}
 }
@@ -278,7 +281,7 @@ auth = "legacy"
 [mcp_servers.janusly.tools."runs.start"]
 approval_mode = "auto"
 `
-	merged, err := mergeCodexTOML([]byte(existing), "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false)
+	merged, err := mergeCodexTOML([]byte(existing), "janusly", "https://janusly.example.com/mcp", DefaultTokenEnv, false)
 	if err != nil {
 		t.Fatalf("mergeCodexTOML failed: %v", err)
 	}
@@ -314,7 +317,7 @@ approval_mode = "auto"
 		"stdio command conflict":   "[mcp_servers.janusly]\ncommand = \"janusly-mcp\"\n",
 	}
 	for label, src := range ambiguous {
-		if _, err := mergeCodexTOML([]byte(src), "janusly", "https://janusly.example.com/mcp", "JANUSLY_AGENT_TOKEN", false); err == nil {
+		if _, err := mergeCodexTOML([]byte(src), "janusly", "https://janusly.example.com/mcp", DefaultTokenEnv, false); err == nil {
 			t.Errorf("%s: expected rejection, got nil", label)
 		} else if !strings.Contains(err.Error(), "[mcp_servers.janusly]") {
 			t.Errorf("%s: expected suggested snippet in error, got %q", label, err.Error())
@@ -348,11 +351,11 @@ func TestDryRunCursorWarningAndSymlinkPreservation(t *testing.T) {
 
 	// Dry-run must not create files and warns on Cursor _TOKEN suffix.
 	var out, errOut bytes.Buffer
-	code := Main([]string{"install", "--target", "cursor", "--token-env", "JANUSLY_AGENT_TOKEN", "--dry-run", "--url", "https://janusly.example.com"}, &out, &errOut, mapEnv(nil))
+	code := Main([]string{"install", "--target", "cursor", "--token-env", DefaultTokenEnv, "--dry-run", "--url", "https://janusly.example.com"}, &out, &errOut, mapEnv(nil))
 	if code != 0 {
 		t.Fatalf("dry-run failed: code=%d stderr=%q", code, errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "JANUSLY_AGENT_AUTH") {
+	if !strings.Contains(errOut.String(), DefaultCursorTokenEnv) {
 		t.Fatalf("expected cursor suffix warning in stderr, got: %q", errOut.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".cursor", "mcp.json")); !os.IsNotExist(err) {
@@ -417,5 +420,13 @@ func TestDryRunPrintsOnlyTheJanuslyEntry(t *testing.T) {
 	}
 	if strings.Contains(out.String(), secret) || !strings.Contains(out.String(), "[mcp_servers.janusly]") {
 		t.Fatalf("dry-run must print the Janusly entry and nothing else from the file:\n%s", out.String())
+	}
+}
+
+func TestDefaultTokenEnvIsNotTheHookToken(t *testing.T) {
+	for _, target := range []string{hookwire.RuntimeClaudeCode, hookwire.RuntimeCodex, hookwire.RuntimeCursor} {
+		if got := tokenEnvForTarget(Options{}, target); got == hookbridge.TokenEnv {
+			t.Errorf("%s defaults to the hooks' report-only %s", target, got)
+		}
 	}
 }
