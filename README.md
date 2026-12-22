@@ -11,7 +11,10 @@ for coding and operational agents (**Claude Code**, **Codex**, and **Cursor**):
 
 - **Agent Clients & Remote MCP with OAuth**: issue scoped, expiring credentials
   or browser-approved OAuth grants (`JANUSLY_MCP_HTTP_ENABLED=true`) with
-  three-key write governance (server, organization, and agent ceiling).
+  three-key write governance (server, organization, and agent ceiling). Wire
+  Claude Code, Codex, and Cursor in one step (no literal tokens on disk) with
+  `janusly mcp install --target claude-code,cursor,codex --url https://your-host`
+  (add `--dry-run` to preview).
 - **Hooks Bridge & Tool Gates**: `janusly hook config <claude-code|codex|cursor>`
   streams signed, redacted session telemetry to `/agent-sessions/events` and can
   hold gated tools (`--gate`) for a human decision in Home.

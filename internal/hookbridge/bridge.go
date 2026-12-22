@@ -48,10 +48,13 @@ type Config struct {
 	Gated bool
 }
 
+// TokenEnv holds the hooks bridge token, a report-only agent client.
+const TokenEnv = "JANUSLY_AGENT_TOKEN"
+
 // ConfigFromEnv reads JANUSLY_URL and the token from JANUSLY_AGENT_TOKEN_FILE
 // or JANUSLY_AGENT_TOKEN; args may name the runtime (claude-code, codex, cursor).
 func ConfigFromEnv(getenv func(string) string, args []string) Config {
-	cfg := Config{URL: strings.TrimSpace(getenv("JANUSLY_URL")), Token: strings.TrimSpace(getenv("JANUSLY_AGENT_TOKEN"))}
+	cfg := Config{URL: strings.TrimSpace(getenv("JANUSLY_URL")), Token: strings.TrimSpace(getenv(TokenEnv))}
 	if path := strings.TrimSpace(getenv("JANUSLY_AGENT_TOKEN_FILE")); path != "" {
 		if raw, err := os.ReadFile(path); err == nil && len(raw) < 1024 {
 			cfg.Token = strings.TrimSpace(string(raw))

@@ -153,9 +153,9 @@ export const en = {
     kicker: 'External agents · Remote MCP',
     title: 'Govern Claude Code, Codex and Cursor without handing over the keys.',
     lede:
-      'Connect the coding agents your team already uses over Remote MCP with OAuth or scoped tokens. Every write checks three independent keys, and every publish request carries qualification proof.',
-    cliLabel: 'Connect Claude Code over Remote MCP & print the session hook config',
-    cliCmd: 'claude mcp add --transport http janusly https://your-host/mcp && janusly hook config claude-code',
+      'One Go binary and PostgreSQL 18 govern the coding agents your team already runs: Remote MCP with OAuth or scoped tokens, live --gate hooks, three-key write checks, and observed sessions compiled into reviewable workflow drafts.',
+    cliLabel: 'Install Remote MCP for Claude Code, Cursor & Codex (no tokens written to disk)',
+    cliCmd: 'janusly mcp install --target claude-code,cursor,codex --url https://your-host',
     cards: [
       {
         icon: 'lucide:key-round',
@@ -164,12 +164,12 @@ export const en = {
       },
       {
         icon: 'lucide:shield-alert',
-        title: 'Three-key write governance',
-        body: 'Outbound writes only execute when the server operator, the organization, and the agent ceiling all agree—plus per-tool human approval gates.',
+        title: 'Three-key writes & live --gate hooks',
+        body: 'Outbound writes only execute when server, organization, and agent keys agree, while --gate hooks pause risky agent tool calls for a human decision in Home.',
       },
       {
         icon: 'lucide:git-branch',
-        title: 'Coding sessions to workflow drafts',
+        title: 'Observed sessions to workflow drafts',
         body: 'Record Claude Code, Codex, or Cursor sessions in the Agent activity map, trace linked runs, and convert verified MCP tool calls into reviewable workflow drafts.',
       },
       {

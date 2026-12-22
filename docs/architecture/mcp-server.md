@@ -254,10 +254,16 @@ random bits, a malformed one never reaches the database, an unknown one costs
 one index lookup, and behind a proxy a shared limit would let one client lock
 out every other.
 
-Connect a client with:
+Connect Claude Code, Cursor, or Codex with one command (no literal tokens written to disk):
 
 ```bash
-claude mcp add --transport http janusly https://janusly.example.com/mcp --header "Authorization: Bearer $JANUSLY_AGENT_TOKEN"
+janusly mcp install --target claude-code,cursor,codex --url https://janusly.example.com
+```
+
+Pass `--dry-run` to preview or `--oauth` for OAuth discovery (`claude-code` and `codex`). You can still register Claude Code directly with:
+
+```bash
+claude mcp add --transport http janusly https://janusly.example.com/mcp --header 'Authorization: Bearer ${JANUSLY_MCP_TOKEN}'
 ```
 
 ## Catalog

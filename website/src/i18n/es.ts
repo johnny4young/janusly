@@ -155,9 +155,9 @@ export const es: Dictionary = {
     kicker: 'Agentes externos · Remote MCP',
     title: 'Gobierna Claude Code, Codex y Cursor sin entregar las llaves.',
     lede:
-      'Conecta los agentes de código que tu equipo ya usa mediante Remote MCP con OAuth o tokens acotados. Cada escritura valida tres llaves independientes y cada publicación lleva prueba de calificación.',
-    cliLabel: 'Conecta Claude Code por Remote MCP e imprime la configuración del hook',
-    cliCmd: 'claude mcp add --transport http janusly https://your-host/mcp && janusly hook config claude-code',
+      'Un solo binario en Go y PostgreSQL 18 gobiernan los agentes de código que tu equipo ya usa: Remote MCP con OAuth o tokens acotados, hooks --gate en vivo, escritura en tres llaves y sesiones observadas convertidas en borradores revisables.',
+    cliLabel: 'Configura Remote MCP para Claude Code, Cursor y Codex (sin guardar tokens en disco)',
+    cliCmd: 'janusly mcp install --target claude-code,cursor,codex --url https://your-host',
     cards: [
       {
         icon: 'lucide:key-round',
@@ -166,12 +166,12 @@ export const es: Dictionary = {
       },
       {
         icon: 'lucide:shield-alert',
-        title: 'Gobierno de escritura en tres llaves',
-        body: 'Las escrituras externas solo se ejecutan cuando el operador del servidor, la organización y el límite del agente coinciden, más aprobaciones por herramienta.',
+        title: 'Tres llaves de escritura y hooks --gate',
+        body: 'Las escrituras externas solo corren cuando servidor, organización y agente coinciden, mientras los hooks --gate detienen herramientas sensibles en la bandeja de decisiones.',
       },
       {
         icon: 'lucide:git-branch',
-        title: 'Sesiones de código a borradores',
+        title: 'Sesiones observadas a borradores',
         body: 'Registra sesiones de Claude Code, Codex o Cursor en el mapa de actividad de agentes, rastrea sus ejecuciones y convierte llamadas MCP verificadas en borradores revisables.',
       },
       {

@@ -85,7 +85,24 @@ the remote Agent Platform surfaces over HTTP:
   tokens (`jly_agent_*`) or OAuth 2.1 + PKCE grants approved on `/oauth/consent`.
   Set `JANUSLY_WEB_BASE_URL` to enable OAuth discovery (`/.well-known/oauth-*`)
   and `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` to restrict non-loopback OAuth
-  redirect hosts in production.
+  redirect hosts in production. Configure local clients without writing literal
+  tokens to disk using:
+
+```bash
+janusly mcp install --target claude-code,cursor,codex --url https://janusly.example.com
+```
+
+  Pass `--dry-run` to preview the Janusly entry without writing files,
+  `--scope user` for user-level configuration (Codex writes
+  `$CODEX_HOME/config.toml`, default `~/.codex`; Claude Code prints the official
+  `claude mcp add --scope user` command rather than mutating `~/.claude.json`),
+  or `--oauth` for `claude-code` and `codex` (then run `codex mcp login janusly`
+  for Codex). Claude Code and Codex read the token from `JANUSLY_MCP_TOKEN`, an
+  agent client separate from the hooks' report-only `JANUSLY_AGENT_TOKEN`.
+  Cursor defaults to `${env:JANUSLY_MCP_AUTH}` to avoid macOS/Linux
+  expansion issues with `_TOKEN`/`_KEY`/`_SECRET` suffixes; on macOS GUI apps,
+  expose it via `launchctl setenv JANUSLY_MCP_AUTH "$JANUSLY_MCP_TOKEN"` or
+  launch Cursor from your shell.
 - `POST /agent-sessions/events` and `/agent-sessions/gates/*`: HMAC-signed
   hooks bridge for **Claude Code**, **Codex**, and **Cursor**. Print ready-to-use
   client configuration with:
