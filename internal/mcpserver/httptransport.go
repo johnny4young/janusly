@@ -123,7 +123,12 @@ type challengeWriter struct {
 
 func (w *challengeWriter) WriteHeader(status int) {
 	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", w.header)
+		header := w.header
+		// Other 401 causes (no token, bad signature) must not read as a bad token.
+		if strings.Contains(w.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
+			header += `, error="invalid_token"`
+		}
+		w.Header().Set("WWW-Authenticate", header)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }

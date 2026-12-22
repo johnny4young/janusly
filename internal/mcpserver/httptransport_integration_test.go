@@ -124,18 +124,33 @@ func TestRemoteMCPServesAgentClientsOverStreamableHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every credential failure reads the same, with the bearer challenge.
+	// Unpresented requests get a plain bearer challenge; presented invalid
+	// tokens get error="invalid_token" in a single WWW-Authenticate header.
 	for label, headers := range map[string]map[string]string{
-		"missing":       {},
+		"missing":     {},
+		"dev headers": {"x-org-id": tenant.org, "x-user-id": tenant.creator},
+	} {
+		status, _, header := rawPost(t, endpoint, headers, initializeBody)
+		got := header.Values("WWW-Authenticate")
+		if status != http.StatusUnauthorized || len(got) != 1 || got[0] != `Bearer realm="janusly"` {
+			t.Fatalf("%s credential: status %d challenge %q", label, status, got)
+		}
+	}
+	expired := issueAgentClient(t, pool, tenant, agentclient.IssueInput{Capabilities: []string{"read"}})
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_clients SET token_issued_at = now() - interval '2 days', expires_at = now() - interval '1 second' WHERE id = $1`, expired.Client.ID); err != nil {
+		t.Fatal(err)
+	}
+	for label, headers := range map[string]map[string]string{
 		"malformed":     {"Authorization": "Bearer jly_agent_short"},
 		"unknown":       {"Authorization": "Bearer " + strings.Repeat("A", 10)},
 		"unissued":      {"Authorization": "Bearer " + unissued},
 		"service token": {"Authorization": "Bearer svc", "x-org-id": tenant.org, "x-user-id": tenant.creator},
-		"dev headers":   {"x-org-id": tenant.org, "x-user-id": tenant.creator},
+		"expired":       {"Authorization": "Bearer " + expired.Token},
 	} {
 		status, _, header := rawPost(t, endpoint, headers, initializeBody)
-		if status != http.StatusUnauthorized || !strings.HasPrefix(header.Get("WWW-Authenticate"), "Bearer") {
-			t.Fatalf("%s credential: status %d challenge %q", label, status, header.Get("WWW-Authenticate"))
+		got := header.Values("WWW-Authenticate")
+		if status != http.StatusUnauthorized || len(got) != 1 || got[0] != `Bearer realm="janusly", error="invalid_token"` {
+			t.Fatalf("%s credential: status %d challenge %q", label, status, got)
 		}
 	}
 
@@ -197,8 +212,10 @@ func TestRemoteMCPServesAgentClientsOverStreamableHTTP(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if status, _, _ := rawPost(t, endpoint, auth, initializeBody); status != http.StatusUnauthorized {
+	if status, _, header := rawPost(t, endpoint, auth, initializeBody); status != http.StatusUnauthorized {
 		t.Fatalf("revoked token still answered: %d", status)
+	} else if got := header.Values("WWW-Authenticate"); len(got) != 1 || got[0] != `Bearer realm="janusly", error="invalid_token"` {
+		t.Fatalf("revoked token challenge: %q", got)
 	}
 }
 

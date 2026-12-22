@@ -107,10 +107,17 @@ func TestExecutableConnectsRemoteMCPWithOAuth(t *testing.T) {
 
 	// 1. The 401 names the resource metadata; the metadata names the server.
 	unauthorized, _ := do("POST", base+"/mcp", "application/json", `{}`, nil)
-	challenge := unauthorized.Header.Get("WWW-Authenticate")
+	challenges := unauthorized.Header.Values("WWW-Authenticate")
 	metadataURL := base + "/.well-known/oauth-protected-resource/mcp"
-	if unauthorized.StatusCode != http.StatusUnauthorized || !strings.Contains(challenge, `resource_metadata="`+metadataURL+`"`) {
-		t.Fatalf("challenge: %d %q", unauthorized.StatusCode, challenge)
+	wantMissing := `Bearer realm="janusly", resource_metadata="` + metadataURL + `"`
+	if unauthorized.StatusCode != http.StatusUnauthorized || len(challenges) != 1 || challenges[0] != wantMissing {
+		t.Fatalf("missing-token challenge: %d %q", unauthorized.StatusCode, challenges)
+	}
+	invalid, _ := do("POST", base+"/mcp", "application/json", `{}`, map[string]string{"Authorization": "Bearer jly_agent_invalid"})
+	invalidChallenges := invalid.Header.Values("WWW-Authenticate")
+	wantInvalid := wantMissing + `, error="invalid_token"`
+	if invalid.StatusCode != http.StatusUnauthorized || len(invalidChallenges) != 1 || invalidChallenges[0] != wantInvalid {
+		t.Fatalf("invalid-token challenge: %d %q", invalid.StatusCode, invalidChallenges)
 	}
 	_, resource := do("GET", metadataURL, "", "", nil)
 	issuer := resource["authorization_servers"].([]any)[0].(string)

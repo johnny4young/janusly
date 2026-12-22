@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/johnny4young/janusly/internal/agentclient"
@@ -76,5 +77,79 @@ func TestRemoteMCPRefusesSubscriptionStreams(t *testing.T) {
 	reply, err := io.ReadAll(res.Body)
 	if err != nil || !strings.Contains(string(reply), "-32601") {
 		t.Fatalf("listen stream was served: %q %v", reply, err)
+	}
+}
+
+func TestChallengePreservesInvalidTokenFromSDK(t *testing.T) {
+	metaURL := "https://janusly.example.com/.well-known/oauth-protected-resource/mcp"
+	verify := func(context.Context, string, *http.Request) (*sdkauth.TokenInfo, error) {
+		return &sdkauth.TokenInfo{UserID: "agent:expired", Expiration: time.Now().Add(-time.Minute)}, nil
+	}
+	handler := challenge(metaURL, sdkauth.RequireBearerToken(verify, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.Header.Set("Authorization", "Bearer expired-token")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	got := rec.Header().Values("WWW-Authenticate")
+	want := `Bearer realm="janusly", resource_metadata="` + metaURL + `", error="invalid_token"`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("WWW-Authenticate = %q, want [%q]", got, want)
+	}
+}
+
+func TestChallengeDoesNotRelabelOtherErrors(t *testing.T) {
+	metaURL := "https://janusly.example.com/.well-known/oauth-protected-resource/mcp"
+	handler := challenge(metaURL, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+		http.Error(w, "scope", http.StatusUnauthorized)
+	}))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	got := rec.Header().Values("WWW-Authenticate")
+	want := `Bearer realm="janusly", resource_metadata="` + metaURL + `"`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("WWW-Authenticate = %q, want [%q]", got, want)
+	}
+}
+
+func TestAgentAuthBearerChallenge(t *testing.T) {
+	handler := AgentAuth(Deps{}, func(w http.ResponseWriter, _ *http.Request, _ *agentclient.Principal) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	cases := []struct {
+		name string
+		auth string
+		want string
+	}{
+		{name: "missing", auth: "", want: `Bearer realm="janusly"`},
+		{name: "malformed", auth: "Bearer not-a-valid-token", want: `Bearer realm="janusly", error="invalid_token"`},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/agent-sessions/events", nil)
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401", tc.name, rec.Code)
+		}
+		got := rec.Header().Values("WWW-Authenticate")
+		if len(got) != 1 || got[0] != tc.want {
+			t.Fatalf("%s: WWW-Authenticate = %q, want [%q]", tc.name, got, tc.want)
+		}
 	}
 }
