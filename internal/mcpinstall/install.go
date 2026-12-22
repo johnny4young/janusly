@@ -25,6 +25,7 @@ type targetPlan struct {
 	dirMode  os.FileMode
 	fileMode os.FileMode
 	content  []byte
+	preview  []byte
 	command  string
 	tokenEnv string
 }
@@ -80,17 +81,12 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 			return err
 		}
 
-		var rendered []byte
-		switch target {
-		case hookwire.RuntimeClaudeCode:
-			rendered, err = mergeJSONConfig(existing, jsonClientClaudeCode, opts.Name, opts.URL, tokenEnv, opts.OAuth)
-		case hookwire.RuntimeCursor:
-			rendered, err = mergeJSONConfig(existing, jsonClientCursor, opts.Name, opts.URL, tokenEnv, opts.OAuth)
-		case hookwire.RuntimeCodex:
-			rendered, err = mergeCodexTOML(existing, opts.Name, opts.URL, tokenEnv, opts.OAuth)
-		default:
-			return fmt.Errorf("unsupported target %q", target)
+		rendered, err := renderTarget(target, existing, opts, tokenEnv)
+		if err != nil {
+			return fmt.Errorf("%s (%s): %w", target, path, err)
 		}
+		// Dry-run shows only the installer's entry: other entries may hold literal secrets.
+		preview, err := renderTarget(target, nil, opts, tokenEnv)
 		if err != nil {
 			return fmt.Errorf("%s (%s): %w", target, path, err)
 		}
@@ -106,6 +102,7 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 			dirMode:  dirMode,
 			fileMode: mode,
 			content:  rendered,
+			preview:  preview,
 			tokenEnv: tokenEnv,
 		})
 	}
@@ -124,7 +121,7 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 				_, _ = fmt.Fprintf(stdout, "# %s (user scope — run command; ~/.claude.json is not edited directly)\n%s\n", plan.target, plan.command)
 				continue
 			}
-			_, _ = fmt.Fprintf(stdout, "# %s -> %s\n%s", plan.target, plan.path, string(plan.content))
+			_, _ = fmt.Fprintf(stdout, "# %s -> %s (Janusly entry; other entries are kept)\n%s", plan.target, plan.path, string(plan.preview))
 		}
 		return nil
 	}
@@ -149,12 +146,31 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 	return nil
 }
 
+func renderTarget(target string, existing []byte, opts Options, tokenEnv string) ([]byte, error) {
+	switch target {
+	case hookwire.RuntimeClaudeCode:
+		return mergeJSONConfig(existing, jsonClientClaudeCode, opts.Name, opts.URL, tokenEnv, opts.OAuth)
+	case hookwire.RuntimeCursor:
+		return mergeJSONConfig(existing, jsonClientCursor, opts.Name, opts.URL, tokenEnv, opts.OAuth)
+	case hookwire.RuntimeCodex:
+		return mergeCodexTOML(existing, opts.Name, opts.URL, tokenEnv, opts.OAuth)
+	default:
+		return nil, fmt.Errorf("unsupported target %q", target)
+	}
+}
+
+// claudeUserAddCommand single-quotes every argument so a pasted command never
+// expands URL characters, and Claude Code receives ${VAR} to expand itself.
 func claudeUserAddCommand(name, mcpURL, tokenEnv string, oauth bool) string {
-	base := fmt.Sprintf("claude mcp add --scope user --transport http %s %s", name, mcpURL)
+	base := fmt.Sprintf("claude mcp add --scope user --transport http %s %s", name, shellQuote(mcpURL))
 	if oauth {
 		return base
 	}
-	return fmt.Sprintf(`%s --header "Authorization: Bearer \${%s}"`, base, tokenEnv)
+	return base + " --header " + shellQuote(fmt.Sprintf("Authorization: Bearer ${%s}", tokenEnv))
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func resolveTargetPath(target, scope, configPath, cwd, home string) (string, error) {

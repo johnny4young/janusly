@@ -92,7 +92,7 @@ the remote Agent Platform surfaces over HTTP:
 janusly mcp install --target claude-code,cursor,codex --url https://janusly.example.com
 ```
 
-  Pass `--dry-run` to preview the rendered configuration without writing files,
+  Pass `--dry-run` to preview the Janusly entry without writing files,
   `--scope user` for user-level configuration (Claude Code prints the official
   `claude mcp add --scope user` command rather than mutating `~/.claude.json`),
   or `--oauth` for `claude-code` and `codex` (then run `codex mcp login janusly`

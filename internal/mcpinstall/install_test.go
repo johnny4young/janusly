@@ -197,7 +197,7 @@ func TestOAuthClaudeCodeAndCodexAndUserScopeClaudePrintsCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
 		t.Fatal("~/.claude.json must not be created or edited without explicit --config")
 	}
-	if !strings.Contains(out.String(), `claude mcp add --scope user --transport http janusly https://janusly.example.com/mcp --header "Authorization: Bearer \${JANUSLY_AGENT_TOKEN}"`) {
+	if !strings.Contains(out.String(), `claude mcp add --scope user --transport http janusly 'https://janusly.example.com/mcp' --header 'Authorization: Bearer ${JANUSLY_AGENT_TOKEN}'`) {
 		t.Fatalf("expected official claude mcp add command in stdout, got: %q", out.String())
 	}
 }
@@ -380,5 +380,42 @@ func TestDryRunCursorWarningAndSymlinkPreservation(t *testing.T) {
 	updated, err := os.ReadFile(realTarget)
 	if err != nil || !strings.Contains(string(updated), `"janusly"`) || !strings.Contains(string(updated), `"other"`) {
 		t.Fatalf("symlink target not updated cleanly: err=%v content=%s", err, updated)
+	}
+}
+
+func TestPrintedClaudeCommandQuotesShellMetacharacters(t *testing.T) {
+	mcpURL, err := NormalizeMCPURL("https://ex$(id).com/a;b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := claudeUserAddCommand("janusly", mcpURL, "T", false)
+	if !strings.Contains(got, " 'https://ex$(id).com/a;b/mcp' ") {
+		t.Fatalf("URL must be single-quoted for the shell: %s", got)
+	}
+}
+
+func TestInvalidCodexTOMLErrorOmitsConfigText(t *testing.T) {
+	_, err := mergeCodexTOML([]byte("token = deadbeefcafebabe1234abcd\n"), "janusly", "https://janusly.example.com/mcp", "T", false)
+	if err == nil || strings.Contains(err.Error(), "deadbeef") || !strings.Contains(err.Error(), "line 1") {
+		t.Fatalf("error must give the line without echoing config text: %v", err)
+	}
+}
+
+func TestDryRunPrintsOnlyTheJanuslyEntry(t *testing.T) {
+	dir := chdirTemp(t)
+	const secret = "ghp_literal_secret_in_another_entry"
+	codex := filepath.Join(dir, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codex, []byte("[mcp_servers.gh]\nurl = \"https://gh.example.com\"\nhttp_headers = { Authorization = \"Bearer "+secret+"\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"install", "--target", "codex", "--dry-run", "--url", "https://janusly.example.com"}, &out, &errOut, mapEnv(nil)); code != 0 {
+		t.Fatalf("dry-run failed: code=%d stderr=%q", code, errOut.String())
+	}
+	if strings.Contains(out.String(), secret) || !strings.Contains(out.String(), "[mcp_servers.janusly]") {
+		t.Fatalf("dry-run must print the Janusly entry and nothing else from the file:\n%s", out.String())
 	}
 }

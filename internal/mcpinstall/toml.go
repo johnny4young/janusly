@@ -1,6 +1,7 @@
 package mcpinstall
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -53,7 +54,7 @@ func mergeCodexTOML(existing []byte, name, mcpURL, tokenEnv string, oauth bool) 
 	var before map[string]any
 	if _, err := toml.Decode(text, &before); err != nil {
 		return nil, &tomlRejectError{
-			reason:  fmt.Sprintf("existing Codex TOML is invalid (%v); refusing to modify", err),
+			reason:  fmt.Sprintf("existing Codex TOML is invalid at %s; refusing to modify", tomlErrorLine(err)),
 			snippet: snippet,
 		}
 	}
@@ -116,7 +117,7 @@ func mergeCodexTOML(existing []byte, name, mcpURL, tokenEnv string, oauth bool) 
 	var after map[string]any
 	if _, err := toml.Decode(candidate, &after); err != nil {
 		return nil, &tomlRejectError{
-			reason:  fmt.Sprintf("edited Codex TOML failed verification (%v); refusing to write", err),
+			reason:  fmt.Sprintf("edited Codex TOML failed verification at %s; refusing to write", tomlErrorLine(err)),
 			snippet: snippet,
 		}
 	}
@@ -130,6 +131,15 @@ func mergeCodexTOML(existing []byte, name, mcpURL, tokenEnv string, oauth bool) 
 	}
 
 	return []byte(strings.ReplaceAll(candidate, "\n", eol)), nil
+}
+
+// tomlErrorLine locates a parse error without quoting config text, which may
+// hold secrets.
+func tomlErrorLine(err error) string {
+	if perr, ok := errors.AsType[toml.ParseError](err); ok {
+		return fmt.Sprintf("line %d", perr.Position.Line)
+	}
+	return "an unknown line"
 }
 
 func inspectCodexEntry(root map[string]any, name string) (bool, error) {

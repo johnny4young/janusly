@@ -78,7 +78,7 @@ func printInstallUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  --token-env  Environment variable name holding the bearer token")
 	_, _ = fmt.Fprintln(w, "               (default: JANUSLY_AGENT_TOKEN for claude-code/codex, JANUSLY_AGENT_AUTH for cursor)")
 	_, _ = fmt.Fprintln(w, "  --oauth      Configure OAuth discovery without a static bearer header (claude-code, codex)")
-	_, _ = fmt.Fprintln(w, "  --dry-run    Print target paths and rendered configs to stdout without writing files")
+	_, _ = fmt.Fprintln(w, "  --dry-run    Print target paths and the Janusly entry to stdout without writing files")
 }
 
 func runInstall(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
