@@ -449,7 +449,7 @@ func stripAuthFromInlineHeaderTable(key, val, snippet string) (string, bool, err
 		k, _, ok := splitTOMLKeyVal(entry)
 		if !ok {
 			return "", false, &tomlRejectError{
-				reason:  fmt.Sprintf("could not parse entry %q in %s", entry, key),
+				reason:  fmt.Sprintf("could not parse an entry in %s", key),
 				snippet: snippet,
 			}
 		}

@@ -430,3 +430,46 @@ func TestDefaultTokenEnvIsNotTheHookToken(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexUserScopeHonorsCodexHome(t *testing.T) {
+	chdirTemp(t)
+	home, codexHome := t.TempDir(), t.TempDir()
+	env := mapEnv(map[string]string{"HOME": home, "CODEX_HOME": codexHome})
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"install", "--target", "codex", "--scope", "user", "--url", "https://janusly.example.com"}, &out, &errOut, env); code != 0 {
+		t.Fatalf("install failed: code=%d stderr=%q", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatalf("expected config in CODEX_HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
+		t.Fatal("must not write ~/.codex when CODEX_HOME is set")
+	}
+}
+
+func TestTargetsSharingOneFileAreRefusedBeforeWriting(t *testing.T) {
+	dir := chdirTemp(t)
+	if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.mcp.json", filepath.Join(dir, ".cursor", "mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"install", "--target", "claude-code,cursor", "--url", "https://janusly.example.com"}, &out, &errOut, mapEnv(nil)); code == 0 {
+		t.Fatal("two targets resolving to one file must be refused")
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, ".mcp.json")); string(got) != "{}\n" {
+		t.Fatalf("shared file was written: %s", got)
+	}
+}
+
+func TestInlineHeaderParseErrorOmitsEntryText(t *testing.T) {
+	_, _, err := stripAuthFromInlineHeaderTable("http_headers", "{ Bearer_sekret }", "")
+	if err == nil || strings.Contains(err.Error(), "sekret") {
+		t.Fatalf("error must not echo entry text: %v", err)
+	}
+}

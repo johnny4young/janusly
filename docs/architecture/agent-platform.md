@@ -348,7 +348,7 @@ Connecting a client:
 
 ```bash
 claude mcp add --transport http janusly https://janusly.example.com/mcp \
-  --header "Authorization: Bearer $JANUSLY_MCP_TOKEN"
+  --header 'Authorization: Bearer ${JANUSLY_MCP_TOKEN}'
 ```
 
 ### OAuth for remote MCP

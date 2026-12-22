@@ -263,7 +263,7 @@ janusly mcp install --target claude-code,cursor,codex --url https://janusly.exam
 Pass `--dry-run` to preview or `--oauth` for OAuth discovery (`claude-code` and `codex`). You can still register Claude Code directly with:
 
 ```bash
-claude mcp add --transport http janusly https://janusly.example.com/mcp --header "Authorization: Bearer $JANUSLY_MCP_TOKEN"
+claude mcp add --transport http janusly https://janusly.example.com/mcp --header 'Authorization: Bearer ${JANUSLY_MCP_TOKEN}'
 ```
 
 ## Catalog

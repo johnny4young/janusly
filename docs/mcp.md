@@ -93,7 +93,8 @@ janusly mcp install --target claude-code,cursor,codex --url https://janusly.exam
 ```
 
   Pass `--dry-run` to preview the Janusly entry without writing files,
-  `--scope user` for user-level configuration (Claude Code prints the official
+  `--scope user` for user-level configuration (Codex writes
+  `$CODEX_HOME/config.toml`, default `~/.codex`; Claude Code prints the official
   `claude mcp add --scope user` command rather than mutating `~/.claude.json`),
   or `--oauth` for `claude-code` and `codex` (then run `codex mcp login janusly`
   for Codex). Claude Code and Codex read the token from `JANUSLY_MCP_TOKEN`, an

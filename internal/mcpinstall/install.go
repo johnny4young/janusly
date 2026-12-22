@@ -46,10 +46,12 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 			home = h
 		}
 	}
+	codexHome := strings.TrimSpace(getenv("CODEX_HOME"))
 
 	// Phase 1: Validate and render every target in memory before writing anything.
 	plans := make([]targetPlan, 0, len(opts.Targets))
 	var warnings []string
+	targetByFile := map[string]string{}
 
 	for _, target := range opts.Targets {
 		tokenEnv := tokenEnvForTarget(opts, target)
@@ -72,7 +74,7 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 			continue
 		}
 
-		path, err := resolveTargetPath(target, opts.Scope, opts.ConfigPath, cwd, home)
+		path, err := resolveTargetPath(target, opts.Scope, opts.ConfigPath, cwd, home, codexHome)
 		if err != nil {
 			return err
 		}
@@ -80,6 +82,12 @@ func Execute(opts Options, stdout, stderr io.Writer, getenv func(string) string)
 		if err != nil {
 			return err
 		}
+		// Each target renders from the original bytes, so a shared file would keep only the last.
+		file := canonicalPath(resolvedPath)
+		if other, ok := targetByFile[file]; ok {
+			return &usageError{fmt.Errorf("%s and %s resolve to the same file %s; install one of them", other, target, file)}
+		}
+		targetByFile[file] = target
 
 		rendered, err := renderTarget(target, existing, opts, tokenEnv)
 		if err != nil {
@@ -173,7 +181,7 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func resolveTargetPath(target, scope, configPath, cwd, home string) (string, error) {
+func resolveTargetPath(target, scope, configPath, cwd, home, codexHome string) (string, error) {
 	if configPath != "" {
 		return configPath, nil
 	}
@@ -189,6 +197,9 @@ func resolveTargetPath(target, scope, configPath, cwd, home string) (string, err
 		}
 		return filepath.Join(cwd, ".cursor", "mcp.json"), nil
 	case hookwire.RuntimeCodex:
+		if scope == "user" && codexHome != "" {
+			return filepath.Join(codexHome, "config.toml"), nil
+		}
 		if scope == "user" {
 			return filepath.Join(home, ".codex", "config.toml"), nil
 		}
@@ -196,6 +207,17 @@ func resolveTargetPath(target, scope, configPath, cwd, home string) (string, err
 	default:
 		return "", fmt.Errorf("unsupported target %q", target)
 	}
+}
+
+// canonicalPath resolves symlinks in path, or in its directory when the file is new.
+func canonicalPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return filepath.Clean(path)
 }
 
 func readExistingConfig(path, scope string) (string, []byte, os.FileMode, error) {
