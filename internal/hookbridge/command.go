@@ -1,7 +1,6 @@
 package hookbridge
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/johnny4young/janusly/internal/hookwire"
@@ -30,9 +30,22 @@ var hookEvents = map[string][]string{
 }
 
 // Main serves `janusly hook [claude-code|codex|cursor]`, `janusly hook doctor` and
-// `janusly hook config <runtime>`. Observation-only hooks always exit 0;
-// `--gate` hooks exit 2 on an internal panic to fail closed.
-func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+// `janusly hook config <runtime>`. Observation-only hooks always exit 0. On a
+// panic, `--gate` hooks exit 2 to block, and doctor and config exit 1.
+func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) (code int) {
+	// The panic value is never printed: it can carry the token or the payload.
+	defer func() {
+		switch {
+		case recover() == nil:
+		case len(args) > 0 && (args[0] == "doctor" || args[0] == "config"):
+			code = 1
+		case slices.Contains(args, "--gate"):
+			note(stderr, gatedPanicStderrMessage)
+			code = 2
+		default:
+			code = 0
+		}
+	}()
 	if len(args) > 0 {
 		switch args[0] {
 		case "doctor":
@@ -48,25 +61,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 			return 0
 		}
 	}
-	return runWithRecovery(ctx, stdin, stdout, stderr, ConfigFromEnv(getenv, args))
-}
-
-func runWithRecovery(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, cfg Config) (code int) {
-	var outBuf bytes.Buffer
-	defer func() {
-		if recover() != nil {
-			if cfg.Gated {
-				note(stderr, gatedPanicStderrMessage)
-				code = 2
-				return
-			}
-			code = 0
-		}
-	}()
-	Run(ctx, stdin, &outBuf, stderr, cfg)
-	if outBuf.Len() > 0 && stdout != nil {
-		_, _ = stdout.Write(outBuf.Bytes())
-	}
+	Run(ctx, stdin, stdout, stderr, ConfigFromEnv(getenv, args))
 	return 0
 }
 
@@ -149,8 +144,9 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 			Hooks struct {
 				PreToolUse []struct {
 					Hooks []struct {
-						Command   string `json:"command"`
-						OnFailure string `json:"onFailure"`
+						Command   string   `json:"command"`
+						Args      []string `json:"args"`
+						OnFailure string   `json:"onFailure"`
 					} `json:"hooks"`
 				} `json:"PreToolUse"`
 			} `json:"hooks"`
@@ -160,7 +156,8 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 		}
 		for _, matcher := range settings.Hooks.PreToolUse {
 			for _, hook := range matcher.Hooks {
-				if isClaudeGateCommand(hook.Command) && hook.OnFailure != "block" {
+				command := strings.Join(append([]string{hook.Command}, hook.Args...), " ")
+				if hook.OnFailure != "block" && isGateCommand(command) {
 					_, _ = fmt.Fprintf(stdout,
 						"warn %s: Claude Code PreToolUse --gate hook is missing \"onFailure\": \"block\"; regenerate with janusly hook config claude-code --gate\n",
 						clean,
@@ -171,29 +168,11 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 	}
 }
 
-func isClaudeGateCommand(command string) bool {
+// isGateCommand accepts any wrapper or quoting around the binary: an env
+// prefix or a path with spaces must not hide an unprotected gate.
+func isGateCommand(command string) bool {
 	fields := strings.Fields(command)
-	if len(fields) < 4 {
-		return false
-	}
-	bin := strings.Trim(fields[0], `"'`)
-	base := filepath.Base(bin)
-	if base != "janusly" && base != "janusly.exe" {
-		return false
-	}
-	if fields[1] != "hook" {
-		return false
-	}
-	hasClaude, hasGate := false, false
-	for _, arg := range fields[2:] {
-		switch arg {
-		case hookwire.RuntimeClaudeCode, "claude":
-			hasClaude = true
-		case "--gate":
-			hasGate = true
-		}
-	}
-	return hasClaude && hasGate
+	return strings.Contains(command, "janusly") && slices.Contains(fields, "hook") && slices.Contains(fields, "--gate")
 }
 
 // printConfig prints the hook settings. With --gate the PreToolUse hook asks

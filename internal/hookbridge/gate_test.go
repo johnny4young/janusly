@@ -286,6 +286,16 @@ func TestMainPanicRecoveryFailClosedWhenGated(t *testing.T) {
 	if code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("ungated panic must stay silent exit 0, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
+
+	// Panics before the payload is read are recovered the same way.
+	panicEnv := func(string) string { panic(secret) }
+	for command, want := range map[string]int{"claude-code --gate": 2, "claude-code": 0, "doctor --gate": 1, "config claude-code --gate": 1} {
+		stderr.Reset()
+		code = Main(context.Background(), strings.Fields(command), strings.NewReader("{}"), io.Discard, &stderr, panicEnv)
+		if code != want || strings.Contains(stderr.String(), secret) {
+			t.Fatalf("%q: exit code = %d, want %d; stderr = %q", command, code, want, stderr.String())
+		}
+	}
 }
 
 func TestDoctorWarnsOnClaudeGateMissingOnFailure(t *testing.T) {
@@ -317,10 +327,24 @@ func TestDoctorWarnsOnClaudeGateMissingOnFailure(t *testing.T) {
 			}]
 		}
 	}`)
+	// Shell form with a wrapper and no runtime argument, then exec form.
+	projectPath := writeSettings(t, workDir, "settings.json", `{
+		"hooks": {
+			"PreToolUse": [{
+				"hooks": [
+					{"type":"command","command":"JANUSLY_HOOK_GATE_SECONDS=60 \"/opt/My Tools/janusly\" hook --gate"},
+					{"type":"command","command":"/usr/local/bin/janusly","args":["hook","claude-code","--gate"]}
+				]
+			}]
+		}
+	}`)
 	homePath := writeSettings(t, homeDir, "settings.json", `{
 		"hooks": {
 			"PreToolUse": [{
-				"hooks": [{"type":"command","command":"janusly hook claude-code --gate","timeout":135,"onFailure":"block"}]
+				"hooks": [
+					{"type":"command","command":"janusly hook claude-code --gate","timeout":135,"onFailure":"block"},
+					{"type":"command","command":"othertool hook --gate"}
+				]
 			}]
 		}
 	}`)
@@ -332,6 +356,9 @@ func TestDoctorWarnsOnClaudeGateMissingOnFailure(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "warn "+localPath) {
 		t.Fatalf("expected warning for %s, got:\n%s", localPath, out.String())
+	}
+	if got := strings.Count(out.String(), "warn "+projectPath+":"); got != 2 {
+		t.Fatalf("project warnings = %d, want 2:\n%s", got, out.String())
 	}
 	if strings.Contains(out.String(), homePath) {
 		t.Fatalf("valid onFailure=block config must not warn:\n%s", out.String())
