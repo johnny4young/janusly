@@ -137,6 +137,7 @@ export function formatSimpleComparisonExpression(expression: SimpleComparisonExp
         ? `"${value}"`
         : null;
   if (right === null) return null;
+  if (typeof value === "string" && !isSingleLiteral(right)) return null;
   return `${expression.left.trim()} ${expression.operator} ${right}`;
 }
 
@@ -191,12 +192,17 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
 
+  const wordOp = findTopLevelWordBooleanOperator(trimmed);
+  if (wordOp) {
+    throw new Error(`Unsupported boolean operator "${wordOp.op}"; use "${wordOp.replacement}" instead`);
+  }
+
   for (const operator of comparisonOperators) {
     const parts = splitComparison(trimmed, operator);
     if (!parts) continue;
 
-    const left = readValue(parts.left, scope);
-    const right = readValue(parts.right, scope);
+    const left = readValue(parts.left, scope, validateOnly);
+    const right = readValue(parts.right, scope, validateOnly);
 
     switch (operator) {
       case "===":
@@ -228,10 +234,10 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     }
   }
 
-  return readValue(trimmed, scope);
+  return readValue(trimmed, scope, validateOnly);
 }
 
-function readValue(token: string, scope: ExpressionScope): unknown {
+function readValue(token: string, scope: ExpressionScope, validateOnly: boolean): unknown {
   const trimmed = stripOuterParens(token.trim());
 
   if (!trimmed) throw new Error("Expression value cannot be empty");
@@ -239,7 +245,7 @@ function readValue(token: string, scope: ExpressionScope): unknown {
   if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
     const inner = trimmed.slice(1, -1).trim();
     if (!inner) return [];
-    return splitTopLevel(inner, ",").map(readPrimitive);
+    return splitTopLevel(inner, ",").map((item) => readPrimitive(item, validateOnly));
   }
 
   if (safePathPattern.test(trimmed)) {
@@ -249,27 +255,67 @@ function readValue(token: string, scope: ExpressionScope): unknown {
   // The server checks argument counts, names and the suffix on save.
   const call = callPattern.exec(trimmed);
   if (call && wrapsWholeExpression(call[1]!)) {
-    splitTopLevel(call[1]!.slice(1, -1), ",").forEach((arg) => readValue(arg, scope));
+    splitTopLevel(call[1]!.slice(1, -1), ",").forEach((arg) => readValue(arg, scope, validateOnly));
     return undefined;
   }
 
-  return readPrimitive(trimmed);
+  return readPrimitive(trimmed, validateOnly);
 }
 
 /** Parse one literal or array item; paths and nested arrays stay out. */
-function readPrimitive(token: string): string | number | boolean | null {
+function readPrimitive(token: string, validateOnly: boolean): string | number | boolean | null {
   const trimmed = stripOuterParens(token.trim());
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
   if (trimmed === "null") return null;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-    || (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
+  if (validateOnly ? isSingleLiteral(trimmed) : isQuoted(trimmed)) {
     return trimmed.slice(1, -1);
   }
   throw new Error(`Unsupported expression token: ${trimmed}`);
+}
+
+function isQuoted(s: string): boolean {
+  return s.length >= 2
+    && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")));
+}
+
+function isSingleLiteral(quoted: string): boolean {
+  if (!isQuoted(quoted)) return false;
+  for (let i = 1; i < quoted.length; i++) {
+    if (quoted[i] === quoted[0] && !isEscaped(quoted, i)) {
+      return i === quoted.length - 1;
+    }
+  }
+  return false;
+}
+
+function findTopLevelWordBooleanOperator(expression: string): { op: string; replacement: "&&" | "||" } | null {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < expression.length; i++) {
+    const char = expression[i];
+    if ((char === '"' || char === "'") && !isEscaped(expression, i)) {
+      quote = quote === char ? null : quote ?? char;
+      continue;
+    }
+    if (quote) continue;
+    if (char === "(") parenDepth++;
+    else if (char === ")") parenDepth--;
+    else if (char === "[") bracketDepth++;
+    else if (char === "]") bracketDepth--;
+
+    if (parenDepth !== 0 || bracketDepth !== 0 || i === 0 || !/\s/.test(expression[i - 1]!)) continue;
+    if (i + 3 < expression.length && expression.slice(i, i + 3).toLowerCase() === "and" && /\s/.test(expression[i + 3]!)) {
+      return { op: expression.slice(i, i + 3), replacement: "&&" };
+    }
+    if (i + 2 < expression.length && expression.slice(i, i + 2).toLowerCase() === "or" && /\s/.test(expression[i + 2]!)) {
+      return { op: expression.slice(i, i + 2), replacement: "||" };
+    }
+  }
+  return null;
 }
 
 function compareOrdered(

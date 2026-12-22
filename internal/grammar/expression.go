@@ -12,11 +12,31 @@
 package grammar
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
 	"strings"
 )
+
+// SyntaxError marks a malformed or unsupported expression structure (such as
+// word boolean operators or unsupported tokens) as distinct from runtime
+// data-driven failures like catalog hop-limit overflow.
+type SyntaxError struct {
+	Message string
+}
+
+func (e *SyntaxError) Error() string { return e.Message }
+
+// IsSyntaxError reports whether err is a grammar syntax error.
+func IsSyntaxError(err error) bool {
+	_, ok := errors.AsType[*SyntaxError](err)
+	return ok
+}
+
+func syntaxErrorf(format string, args ...any) error {
+	return &SyntaxError{Message: fmt.Sprintf(format, args...)}
+}
 
 // Scope carries the path roots and optional org-scoped catalog lookup seam
 // an expression may read.
@@ -97,7 +117,7 @@ func DomainValidator(expression string) (bool, string) {
 func evaluateInternal(expression string, scope Scope, validateOnly bool) (bool, error) {
 	trimmed := stripOuterParens(strings.TrimSpace(expression))
 	if trimmed == "" {
-		return false, fmt.Errorf("Expression cannot be empty")
+		return false, syntaxErrorf("Expression cannot be empty")
 	}
 	value, err := evaluateBoolean(trimmed, scope, validateOnly)
 	if err != nil {
@@ -143,7 +163,11 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 		return result, nil
 	}
 
-	trimmed := stripOuterParens(strings.TrimSpace(expression))
+	bare := strings.TrimSpace(expression)
+	trimmed := stripOuterParens(bare)
+	if trimmed != bare {
+		return evaluateBoolean(trimmed, scope, validateOnly)
+	}
 	if strings.HasPrefix(trimmed, "!") {
 		inner, err := evaluateBoolean(trimmed[1:], scope, validateOnly)
 		if err != nil {
@@ -156,6 +180,9 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 	}
 	if trimmed == "false" {
 		return false, nil
+	}
+	if op, replacement, ok := findTopLevelWordBooleanOperator(trimmed); ok {
+		return nil, syntaxErrorf("Unsupported boolean operator %q; use %q instead", op, replacement)
 	}
 
 	for _, operator := range comparisonOperators {
@@ -203,7 +230,7 @@ func readValue(token string, scope Scope, validateOnly bool) (any, error) {
 func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (any, error) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
 	if trimmed == "" {
-		return nil, fmt.Errorf("Expression value cannot be empty")
+		return nil, syntaxErrorf("Expression value cannot be empty")
 	}
 	switch trimmed {
 	case "true":
@@ -215,14 +242,14 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 	}
 
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		return parsePrimitiveArray(trimmed)
+		return parsePrimitiveArray(trimmed, validateOnly)
 	}
 
 	if numberLiteralPattern.MatchString(trimmed) {
 		return jsNumber(trimmed), nil
 	}
 
-	if isQuoted(trimmed) {
+	if isValidQuotedLiteral(trimmed, validateOnly) {
 		return trimmed[1 : len(trimmed)-1], nil
 	}
 
@@ -234,12 +261,12 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 		return getBySafePath(scope, trimmed), nil
 	}
 
-	return nil, fmt.Errorf("Unsupported expression token: %s", trimmed)
+	return nil, syntaxErrorf("Unsupported expression token: %s", trimmed)
 }
 
 // readPrimitiveArrayItem parses one published primitive-array item; paths
 // and nested arrays stay out of the grammar.
-func readPrimitiveArrayItem(token string) (any, error) {
+func readPrimitiveArrayItem(token string, validateOnly bool) (any, error) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
 	switch trimmed {
 	case "true":
@@ -252,16 +279,66 @@ func readPrimitiveArrayItem(token string) (any, error) {
 	if numberLiteralPattern.MatchString(trimmed) {
 		return jsNumber(trimmed), nil
 	}
-	if isQuoted(trimmed) {
+	if isValidQuotedLiteral(trimmed, validateOnly) {
 		return trimmed[1 : len(trimmed)-1], nil
 	}
-	return nil, fmt.Errorf("Unsupported expression token: %s", trimmed)
+	return nil, syntaxErrorf("Unsupported expression token: %s", trimmed)
+}
+
+func isValidQuotedLiteral(s string, validateOnly bool) bool {
+	if validateOnly {
+		return isSingleLiteral(s)
+	}
+	return isQuoted(s)
 }
 
 func isQuoted(s string) bool {
 	return len(s) >= 2 &&
 		((strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`)) ||
 			(strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")))
+}
+
+// findTopLevelWordBooleanOperator detects whitespace-delimited `and` / `or`
+// (case-insensitive) outside quotes, parentheses, and brackets so callers get
+// a direct suggestion for `&&` / `||` instead of silently misparsing a literal.
+func findTopLevelWordBooleanOperator(expression string) (op, replacement string, ok bool) {
+	parenDepth, bracketDepth := 0, 0
+	var quote byte
+	for i := 0; i < len(expression); i++ {
+		char := expression[i]
+		if (char == '"' || char == '\'') && !isEscaped(expression, i) {
+			switch quote {
+			case char:
+				quote = 0
+			case 0:
+				quote = char
+			}
+			continue
+		}
+		if quote != 0 {
+			continue
+		}
+		switch char {
+		case '(':
+			parenDepth++
+		case ')':
+			parenDepth--
+		case '[':
+			bracketDepth++
+		case ']':
+			bracketDepth--
+		}
+		if parenDepth != 0 || bracketDepth != 0 || i == 0 || !isSpaceByte(expression[i-1]) {
+			continue
+		}
+		if i+3 < len(expression) && strings.EqualFold(expression[i:i+3], "and") && isSpaceByte(expression[i+3]) {
+			return expression[i : i+3], "&&", true
+		}
+		if i+2 < len(expression) && strings.EqualFold(expression[i:i+2], "or") && isSpaceByte(expression[i+2]) {
+			return expression[i : i+2], "||", true
+		}
+	}
+	return "", "", false
 }
 
 func compareOrdered(left, right any, operator string, validateOnly bool) (any, error) {

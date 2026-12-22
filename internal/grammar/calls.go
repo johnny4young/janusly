@@ -209,6 +209,9 @@ func parseCall(trimmed string) (parsedCall, error) {
 // isSingleLiteral rejects arguments such as "a" + "b", which isQuoted accepts
 // because stored comparisons may hold an unescaped inner quote.
 func isSingleLiteral(quoted string) bool {
+	if !isQuoted(quoted) {
+		return false
+	}
 	for i := 1; i < len(quoted); i++ {
 		if quoted[i] == quoted[0] && !isEscaped(quoted, i) {
 			return i == len(quoted)-1
@@ -403,7 +406,7 @@ func inspectTemplateArg(token string, deferredRoots map[string]bool, depth int) 
 		return false, nil, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		items, err := parsePrimitiveArray(trimmed)
+		items, err := parsePrimitiveArray(trimmed, true)
 		return false, items, err
 	}
 	if numberLiteralPattern.MatchString(trimmed) {
@@ -479,7 +482,7 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 		return nil, true, nil
 	}
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		arr, err := parsePrimitiveArray(trimmed)
+		arr, err := parsePrimitiveArray(trimmed, false)
 		if err != nil {
 			return nil, false, nil
 		}
@@ -546,7 +549,7 @@ func evalTemplateValue(token string, scope map[string]any, state *renderState, d
 	return val, found, nil
 }
 
-func parsePrimitiveArray(trimmed string) ([]any, error) {
+func parsePrimitiveArray(trimmed string, validateOnly bool) ([]any, error) {
 	inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 	if inner == "" {
 		return []any{}, nil
@@ -554,7 +557,7 @@ func parsePrimitiveArray(trimmed string) ([]any, error) {
 	items := splitTopLevel(inner, ",")
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		parsed, err := readPrimitiveArrayItem(item)
+		parsed, err := readPrimitiveArrayItem(item, validateOnly)
 		if err != nil {
 			return nil, err
 		}

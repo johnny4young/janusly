@@ -100,6 +100,18 @@ func (e *Engine) scheduleDownstream(ctx context.Context, q *store.Queries, event
 			allowed := false
 			if !doomed {
 				if allowed, err = edgeAllowsRun(wf, node.ID, runContext, lookupCatalog); err != nil {
+					if grammar.IsSyntaxError(err) {
+						slog.Warn("edge condition syntax error; failing run", "runId", runID, "nodeId", node.ID, "error", err)
+						if flipErr := e.flipRunTerminal(ctx, q, events, runID, "failed", map[string]any{
+							"nodeId": node.ID,
+							"reason": "invalid_edge_condition",
+							"error":  err.Error(),
+						}, completedAt, nil); flipErr != nil {
+							return false, flipErr
+						}
+						e.appendStatusChecked(events, runID, completedAt)
+						return true, nil
+					}
 					return false, fmt.Errorf("evaluate edges into %s: %w", node.ID, err)
 				}
 			}
@@ -213,36 +225,37 @@ func (e *Engine) appendStatusChecked(events *runEventBuffer, runID string, cause
 
 // edgeAllowsRun decides whether a ready pending node should run: roots are
 // unconditional, any incoming edge without a condition allows the run, and
-// otherwise any truthy condition does. An evaluation error reads as false —
-// the authoring validator rejects out-of-grammar conditions at save, so a
-// runtime error can only mean data-driven drift, and a deterministic skip
-// beats a stuck run. A catalog outage is the exception: it returns an error so
-// the completion rolls back instead of committing a wrong branch.
+// otherwise any truthy condition does. Data-driven runtime errors read as
+// false, while catalog outages (rollback/retry) and grammar syntax errors
+// (fail-closed inside the completion transaction) surface immediately regardless
+// of edge ordering.
 func edgeAllowsRun(wf *domain.Workflow, nodeID string, runContext map[string]any, lookupCatalog grammar.CatalogLookupFunc) (bool, error) {
 	incoming := 0
+	allowed := false
 	for _, edge := range wf.Edges {
 		if edge.To != nodeID {
 			continue
 		}
 		incoming++
 		if edge.Condition == "" {
-			return true, nil
+			allowed = true
+			continue
 		}
 		result, err := grammar.EvaluateExpression(edge.Condition, grammar.Scope{
 			Context: runContext, Inputs: map[string]any{}, LookupCatalog: lookupCatalog,
 		})
 		if err != nil {
-			if isCatalogUnavailable(err) {
+			if isCatalogUnavailable(err) || grammar.IsSyntaxError(err) {
 				return false, err
 			}
 			slog.Warn("edge condition evaluation failed", "nodeId", nodeID, "error", err)
 			continue
 		}
 		if result {
-			return true, nil
+			allowed = true
 		}
 	}
-	return incoming == 0, nil
+	return incoming == 0 || allowed, nil
 }
 
 // flipRunTerminal transitions the run out of running and, only when this

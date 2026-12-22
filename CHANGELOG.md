@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Saved workflows may route differently.** Nested parenthesized boolean groups
+  such as `a && (b || c)` now evaluate in Go with the same semantics as the web
+  console instead of failing to parse; authoring validation now rejects
+  unescaped inner quotes in string literals and word boolean operators (`and` /
+  `or`, suggesting `&&` / `||`); and an edge condition with a syntax error now
+  fails the run explicitly inside the completion transaction instead of silently
+  skipping downstream steps such as `approval`. Re-validate saved workflows with
+  parenthesized conditions or word boolean operators before upgrading.
+
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,

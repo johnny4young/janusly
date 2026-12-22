@@ -1,6 +1,9 @@
 package grammar
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -246,13 +249,82 @@ func TestParenthesesAndNegation(t *testing.T) {
 		}
 	}
 
-	// Verified live against the contract evaluator: a parenthesized boolean
-	// group composed with a further operator is OUTSIDE the grammar — parens
-	// group only at the outermost level or after `!`. The port must reject
-	// it with the identical token error, not quietly support more.
-	_, err := EvaluateExpression("(context.http.output.statusCode === 200 || false) && !false", scope)
-	if err == nil || err.Error() != "Unsupported expression token: 200 || false" {
-		t.Fatalf("paren-group limitation contract mismatch: %v", err)
+	// Nested boolean groups composed with further operators re-enter the
+	// boolean grammar so grouping overrides || / && precedence.
+	nestedCases := []struct {
+		expr string
+		want bool
+	}{
+		{"(context.http.output.statusCode === 200 || false) && !false", true},
+		{"(true || false) && false", false},
+		{"true || false && false", true},
+		{"((context.http.output.ok === true && inputs.threshold >= 10) || (false && true))", true},
+	}
+	for _, tc := range nestedCases {
+		if got := evalOK(t, tc.expr, scope); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.expr, got, tc.want)
+		}
+		if res := ValidateExpression(tc.expr); !res.Valid {
+			t.Fatalf("%s must validate: %+v", tc.expr, res)
+		}
+	}
+}
+
+func TestSharedExpressionCases(t *testing.T) {
+	type sharedCase struct {
+		Name                 string `json:"name"`
+		Expression           string `json:"expression"`
+		Scope                struct {
+			Context any `json:"context"`
+			Inputs  any `json:"inputs"`
+		} `json:"scope"`
+		Valid                bool   `json:"valid"`
+		Result               *bool  `json:"result"`
+		ErrorCode            string `json:"errorCode"`
+		ErrorContains        string `json:"errorContains"`
+		RuntimeErrorContains string `json:"runtimeErrorContains"`
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "shared_expression_cases.json"))
+	if err != nil {
+		t.Fatalf("read shared cases: %v", err)
+	}
+	var cases []sharedCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("parse shared cases: %v", err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			res := ValidateExpression(tc.Expression)
+			if res.Valid != tc.Valid {
+				t.Fatalf("ValidateExpression(%q): got valid=%v (%+v), want %v", tc.Expression, res.Valid, res, tc.Valid)
+			}
+			if tc.ErrorCode != "" && res.Code != tc.ErrorCode {
+				t.Fatalf("ValidateExpression(%q): code=%q want %q", tc.Expression, res.Code, tc.ErrorCode)
+			}
+			if tc.ErrorContains != "" && !strings.Contains(res.Message, tc.ErrorContains) {
+				t.Fatalf("ValidateExpression(%q): message=%q want substring %q", tc.Expression, res.Message, tc.ErrorContains)
+			}
+			scope := Scope{Context: tc.Scope.Context, Inputs: tc.Scope.Inputs}
+			if tc.RuntimeErrorContains != "" {
+				_, evalErr := EvaluateExpression(tc.Expression, scope)
+				if evalErr == nil || !strings.Contains(evalErr.Error(), tc.RuntimeErrorContains) {
+					t.Fatalf("EvaluateExpression(%q): err=%v want substring %q", tc.Expression, evalErr, tc.RuntimeErrorContains)
+				}
+				if !IsSyntaxError(evalErr) {
+					t.Fatalf("EvaluateExpression(%q): expected SyntaxError, got %T (%v)", tc.Expression, evalErr, evalErr)
+				}
+				return
+			}
+			if tc.Result != nil {
+				got, evalErr := EvaluateExpression(tc.Expression, scope)
+				if evalErr != nil {
+					t.Fatalf("EvaluateExpression(%q) unexpected error: %v", tc.Expression, evalErr)
+				}
+				if got != *tc.Result {
+					t.Fatalf("EvaluateExpression(%q) = %v, want %v", tc.Expression, got, *tc.Result)
+				}
+			}
+		})
 	}
 }
 
@@ -378,15 +450,15 @@ func TestCatalogAndCoalesceExpressions(t *testing.T) {
 	}
 }
 
-// Stored comparisons may hold an unescaped inner quote; the stricter literal
-// rule applies to call arguments only.
-func TestInnerQuoteInComparisonLiteralStaysValid(t *testing.T) {
+// Runtime evaluation preserves compatibility for already-saved comparisons with
+// an unescaped inner quote, while authoring validation rejects them.
+func TestInnerQuoteInComparisonLiteralRuntimeCompatibility(t *testing.T) {
 	expr := `context.note === 'it's'`
-	if res := ValidateExpression(expr); !res.Valid {
-		t.Fatalf("%s must stay valid: %+v", expr, res)
+	if res := ValidateExpression(expr); res.Valid || res.Code != "unsupported_token" {
+		t.Fatalf("%s must be rejected at authoring validation: %+v", expr, res)
 	}
 	if !evalOK(t, expr, Scope{Context: map[string]any{"note": "it's"}}) {
-		t.Fatalf("%s must match", expr)
+		t.Fatalf("%s must match at runtime", expr)
 	}
 }
 
