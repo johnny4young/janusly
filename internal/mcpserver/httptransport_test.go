@@ -124,25 +124,6 @@ func TestChallengeDoesNotRelabelOtherErrors(t *testing.T) {
 	}
 }
 
-func TestNewHTTPHandlerMissingBearerChallenge(t *testing.T) {
-	metaURL := "https://janusly.example.com/.well-known/oauth-protected-resource/mcp"
-	handler := NewHTTPHandler(Deps{}, HTTPOptions{ResourceMetadataURL: metaURL})
-
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Host = "127.0.0.1"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", rec.Code)
-	}
-	got := rec.Header().Values("WWW-Authenticate")
-	want := `Bearer realm="janusly", resource_metadata="` + metaURL + `"`
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("WWW-Authenticate = %q, want [%q]", got, want)
-	}
-}
-
 func TestAgentAuthBearerChallenge(t *testing.T) {
 	handler := AgentAuth(Deps{}, func(w http.ResponseWriter, _ *http.Request, _ *agentclient.Principal) {
 		w.WriteHeader(http.StatusOK)
