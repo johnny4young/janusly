@@ -294,6 +294,7 @@ export const en = {
       ],
       sourcesLabel: 'Official references:',
       sources: [
+        { label: 'n8n v3 stable release announcement', href: 'https://blog.n8n.io/n8n-v3-is-here/' },
         { label: 'n8n 2.0 breaking changes', href: 'https://docs.n8n.io/2-0-breaking-changes/' },
         { label: 'n8n release notes', href: 'https://docs.n8n.io/release-notes/' },
         { label: 'n8n self-hosting docs', href: 'https://docs.n8n.io/hosting/' },

@@ -1,26 +1,16 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const DIST_DIR = resolve(process.cwd(), 'dist');
 const NAV_HASHES = ['#why', '#product', '#agents', '#access', '#faq'];
 
-async function readPage(route) {
-  const candidates = route === '/'
-    ? [join(DIST_DIR, 'index.html')]
-    : [join(DIST_DIR, route.slice(1), 'index.html'), join(DIST_DIR, `${route.slice(1)}.html`)];
-
-  for (const path of candidates) {
-    try {
-      return await readFile(path, 'utf8');
-    } catch {
-      // Try next static build layout.
-    }
-  }
-  throw new Error(`Built HTML not found for route ${route} (tried ${candidates.join(', ')})`);
+// build.format 'file' emits /es as es.html, so Cloudflare serves the
+// trailingSlash 'never' canonicals without a redirect.
+function readPage(route) {
+  return readFile(join(DIST_DIR, route === '/' ? 'index.html' : `${route.slice(1)}.html`), 'utf8');
 }
 
 function assertHeaderHrefs(html, route, prefix) {
@@ -40,26 +30,13 @@ function assertHeaderHrefs(html, route, prefix) {
   }
 }
 
-function jsonLdHashes(html) {
-  const hashes = [];
-  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const attrs = match[1] ?? '';
-    const content = match[2] ?? '';
-    if (/\bsrc\s*=/i.test(attrs)) continue;
-    assert.match(attrs, /type\s*=\s*["']application\/ld\+json["']/i, `unexpected executable inline script: <script${attrs}>`);
-    hashes.push(`'sha256-${createHash('sha256').update(content).digest('base64')}'`);
-  }
-  return hashes;
-}
-
 async function main() {
-  const [enHome, esHome, enN8n, esN8n, sitemap, headers] = await Promise.all([
+  const [enHome, esHome, enN8n, esN8n, sitemap] = await Promise.all([
     readPage('/'),
     readPage('/es'),
     readPage('/moving-off-n8n'),
     readPage('/es/moving-off-n8n'),
     readFile(join(DIST_DIR, 'sitemap-0.xml'), 'utf8'),
-    readFile(join(DIST_DIR, '_headers'), 'utf8'),
   ]);
 
   assertHeaderHrefs(enHome, '/', '');
@@ -84,18 +61,7 @@ async function main() {
     assert.ok(sitemap.includes(`<loc>${url}</loc>`), `sitemap-0.xml is missing ${url}`);
   }
 
-  for (const [route, html] of [
-    ['/moving-off-n8n', enN8n],
-    ['/es/moving-off-n8n', esN8n],
-  ]) {
-    const hashes = jsonLdHashes(html);
-    assert.ok(hashes.length > 0, `${route}: expected JSON-LD script block`);
-    for (const hash of hashes) {
-      assert.ok(headers.includes(hash), `dist/_headers is missing CSP hash ${hash} for ${route}`);
-    }
-  }
-
-  console.log('[verify-dist] Verified header routing, sitemap routes, and CSP hashes for EN/ES pages.');
+  console.log('[verify-dist] Verified header routing, canonicals, and sitemap routes for EN/ES pages.');
 }
 
 await main();

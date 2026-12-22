@@ -297,6 +297,7 @@ export const es: Dictionary = {
       ],
       sourcesLabel: 'Referencias oficiales:',
       sources: [
+        { label: 'Anuncio de n8n v3 estable', href: 'https://blog.n8n.io/n8n-v3-is-here/' },
         { label: 'Cambios incompatibles n8n 2.0', href: 'https://docs.n8n.io/2-0-breaking-changes/' },
         { label: 'Notas de versión de n8n', href: 'https://docs.n8n.io/release-notes/' },
         { label: 'Documentación self-hosted de n8n', href: 'https://docs.n8n.io/hosting/' },
