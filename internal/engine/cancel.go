@@ -25,7 +25,6 @@ var ErrRunAlreadyTerminal = errors.New("run is already terminal")
 
 const (
 	subworkflowCancelCascadeTimeout  = 15 * time.Second
-	subworkflowCancelCascadeMaxDepth = 32
 	subworkflowCancelCascadeMaxNodes = 1000
 )
 
@@ -161,28 +160,21 @@ func (e *Engine) cascadeCancelSubworkflowChildren(ctx context.Context, orgID, ro
 	cascadeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subworkflowCancelCascadeTimeout)
 	defer cancel()
 
-	type queueItem struct {
-		runID string
-		depth int
-	}
-	queue := []queueItem{{runID: rootRunID, depth: 0}}
+	queue := []string{rootRunID}
 	visited := map[string]bool{rootRunID: true}
 	cancelled := 0
 	q := store.New(e.pool)
 
 	for len(queue) > 0 {
-		item := queue[0]
+		parentRunID := queue[0]
 		queue = queue[1:]
-		if item.depth >= subworkflowCancelCascadeMaxDepth {
-			continue
-		}
 		children, err := q.ListSubworkflowChildren(cascadeCtx, store.ListSubworkflowChildrenParams{
 			OrgID:       orgID,
-			ParentRunID: item.runID,
+			ParentRunID: parentRunID,
 		})
 		if err != nil {
 			slog.Warn("list subworkflow children for cancel cascade failed",
-				"rootRunId", rootRunID, "parentRunId", item.runID, "error", err)
+				"rootRunId", rootRunID, "parentRunId", parentRunID, "error", err)
 			continue
 		}
 		for _, child := range children {
@@ -192,7 +184,7 @@ func (e *Engine) cascadeCancelSubworkflowChildren(ctx context.Context, orgID, ro
 			visited[child.ID] = true
 			// Enqueue even terminal intermediates (e.g. failed) so live
 			// grandchildren beneath them are still reached and cancelled.
-			queue = append(queue, queueItem{runID: child.ID, depth: item.depth + 1})
+			queue = append(queue, child.ID)
 			if isTerminalRunStatus(child.Status) {
 				continue
 			}

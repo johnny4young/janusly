@@ -251,8 +251,8 @@ WHERE org_id = sqlc.arg(org_id)
   AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
 ORDER BY created_at ASC, id ASC;
 
--- Driven from active subworkflow children (avoiding full scans over historical
--- cancelled runs) and bounded to 32 hops within one org, crossing terminal
+-- Driven from live subworkflow children: 'running' is the only live status, and
+-- the equality keeps the sweep on the status index. Crosses terminal
 -- intermediates (e.g. cancelled -> failed -> running) but never rerun/replay.
 -- name: ListOrphanedSubworkflowChildrenOfCancelledAncestors :many
 WITH RECURSIVE active_children AS (
@@ -261,7 +261,7 @@ WITH RECURSIVE active_children AS (
   WHERE parent_run_id IS NOT NULL
     AND parent_node_id IS NOT NULL
     AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
-    AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+    AND status = 'running'
 ),
 ancestors AS (
   SELECT c.id AS child_id, p.id AS ancestor_id, p.org_id, p.parent_run_id, p.parent_node_id,
@@ -279,7 +279,6 @@ ancestors AS (
     AND a.parent_run_id IS NOT NULL
     AND a.parent_node_id IS NOT NULL
     AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL))
-    AND a.depth < 32
     AND NOT (p.id = ANY(a.path))
 )
 SELECT DISTINCT ON (child_id) child_id AS id, ancestor_id AS cancelled_ancestor_id
@@ -292,23 +291,22 @@ LIMIT sqlc.arg(row_limit);
 WITH RECURSIVE ancestors AS (
   SELECT r.id, r.org_id, r.parent_run_id, r.parent_node_id,
          r.parent_link_kind, r.replay_mode, r.status,
-         0 AS depth, ARRAY[r.id] AS path
+         ARRAY[r.id] AS path
   FROM runs r
   WHERE r.id = sqlc.arg(run_id) AND r.org_id = sqlc.arg(org_id)
   UNION ALL
   SELECT p.id, p.org_id, p.parent_run_id, p.parent_node_id,
          p.parent_link_kind, p.replay_mode, p.status,
-         a.depth + 1, a.path || p.id
+         a.path || p.id
   FROM ancestors a
   JOIN runs p ON p.id = a.parent_run_id AND p.org_id = a.org_id
   WHERE a.parent_run_id IS NOT NULL
     AND a.parent_node_id IS NOT NULL
     AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL))
-    AND a.depth < 32
     AND NOT (p.id = ANY(a.path))
 )
 SELECT EXISTS (
-  SELECT 1 FROM ancestors WHERE depth > 0 AND status = 'cancelled'
+  SELECT 1 FROM ancestors WHERE cardinality(path) > 1 AND status = 'cancelled'
 );
 
 -- name: CancelRunningRunNode :execrows

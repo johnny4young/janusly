@@ -199,6 +199,32 @@ func TestCancelRunCascadesThreeNestedLevels(t *testing.T) {
 	}
 }
 
+// The tenant nesting limit is configurable up to the lineage walker's bound.
+func TestCancelRunCascadesPastDefaultNestingDepth(t *testing.T) {
+	ctx, _, eng, org := newHarness(t)
+	doc := mustParse(t, `{"nodes":[{"id":"wait","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
+	const descendants = 40
+	var rootID, parentID string
+	for range descendants + 1 {
+		in := StartInput{OrgID: org, Workflow: doc}
+		if parentID != "" {
+			in.ParentRunID, in.ParentNodeID, in.ParentLinkKind = parentID, "wait", "subworkflow"
+		}
+		id, err := eng.StartRun(ctx, in)
+		if err != nil {
+			t.Fatalf("start run: %v", err)
+		}
+		if rootID == "" {
+			rootID = id
+		}
+		parentID = id
+	}
+	res, err := eng.CancelRunWithResult(ctx, rootID, "operator", "stop tree")
+	if err != nil || res.CancelledChildren != descendants {
+		t.Fatalf("cancelledChildren = %d err = %v, want %d", res.CancelledChildren, err, descendants)
+	}
+}
+
 func TestCancelCascadeAndReconcilerReachGrandchildUnderFailedChild(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	noopDoc := mustParse(t, `{"nodes":[{"id":"wait","type":"approval","config":{"message":"hold"}}],"edges":[]}`)
@@ -270,50 +296,70 @@ func TestCancelCascadeAndReconcilerReachGrandchildUnderFailedChild(t *testing.T)
 func TestCancelParentRacesSubworkflowStartCheckpoint(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	q := store.New(pool)
-	suffix := fmt.Sprint(time.Now().UnixNano())
 
-	childID := "wf-race-child-" + suffix
-	saveWorkflowVersion(t, ctx, q, org, childID,
-		`{"id":"`+childID+`","name":"race-child","dslVersion":"1.0","nodes":[{"id":"work","type":"noop","config":{}}],"edges":[]}`)
-	parentDoc := `{"id":"wf-race-parent-` + suffix + `","name":"race-parent","dslVersion":"1.0","nodes":[
-		{"id":"call","type":"subworkflow","config":{"workflowId":"` + childID + `"}}
-	],"edges":[]}`
-
-	parentRunID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, parentDoc)})
-	if err != nil {
-		t.Fatalf("start parent: %v", err)
-	}
-
-	claims, err := eng.claimBatch(ctx, 1)
-	if err != nil || len(claims) != 1 {
-		t.Fatalf("claim parent node: len=%d err=%v", len(claims), err)
-	}
-	// Cancel parent BEFORE commitParentCheckpoint runs inside the worker's StartRun.
-	var fired atomic.Bool
-	eng.wrapTx = func(tx store.DBTX) store.DBTX {
-		hook := &statementHookTx{DBTX: tx, name: "AcquireRunCompletionLock"}
-		hook.before = func() {
-			if !fired.CompareAndSwap(false, true) {
-				return
+	// A sibling failure leaves the parent open to a started child; only a
+	// cancelled parent refuses it.
+	for _, tc := range []struct {
+		name       string
+		settle     func(parentRunID string) error
+		wantChild  int
+		wantStatus string
+	}{
+		{"cancelled", func(id string) error {
+			// A peer replica cancels: it cannot abort this process's claim context.
+			return New(pool).CancelRun(ctx, id, "operator", "raced cancel")
+		}, 0, "cancelled"},
+		{"failed", func(id string) error {
+			_, err := pool.Exec(ctx, `UPDATE runs SET status = 'failed' WHERE id = $1`, id)
+			return err
+		}, 1, "waiting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			childID := "wf-race-child-" + suffix
+			saveWorkflowVersion(t, ctx, q, org, childID,
+				`{"id":"`+childID+`","name":"race-child","dslVersion":"1.0","nodes":[{"id":"work","type":"noop","config":{}}],"edges":[]}`)
+			parentRunID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t,
+				`{"id":"wf-race-parent-`+suffix+`","name":"race-parent","dslVersion":"1.0","nodes":[
+				{"id":"call","type":"subworkflow","config":{"workflowId":"`+childID+`"}}],"edges":[]}`)})
+			if err != nil {
+				t.Fatalf("start parent: %v", err)
 			}
-			// Cancel on a separate connection before commitParentCheckpoint locks.
-			if err := eng.CancelRun(context.Background(), parentRunID, "operator", "raced cancel"); err != nil {
-				t.Errorf("raced cancel: %v", err)
+			claim := claimQueuedNode(t, ctx, pool, org, parentRunID, "call")
+
+			fired := false
+			eng.wrapTx = func(tx store.DBTX) store.DBTX {
+				return &statementHookTx{DBTX: tx, name: "InsertRun", before: func() {
+					if fired {
+						return
+					}
+					fired = true
+					if err := tc.settle(parentRunID); err != nil {
+						t.Errorf("settle parent: %v", err)
+					}
+				}}
 			}
-		}
-		return hook
-	}
+			defer func() { eng.wrapTx = func(tx store.DBTX) store.DBTX { return tx } }()
+			eng.executeClaim(ctx, claim, eng.NewDispatcher(grammar.RenderOptions{}).Execute, quietLogger())
 
-	dispatcher := eng.NewDispatcher(grammar.RenderOptions{})
-	eng.executeClaim(ctx, claims[0], dispatcher.Execute, quietLogger())
-
-	var childCount int
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE parent_run_id = $1`, parentRunID).Scan(&childCount)
-	if childCount != 0 {
-		t.Fatalf("expected 0 child runs created after raced cancel, got %d", childCount)
-	}
-	if got := nodeStatus(t, ctx, pool, parentRunID, "call"); got != "cancelled" {
-		t.Fatalf("parent subworkflow node status = %q, want cancelled (not failed)", got)
+			if !fired {
+				t.Fatal("parent never settled during the child start")
+			}
+			var children int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE parent_run_id = $1`, parentRunID).Scan(&children); err != nil {
+				t.Fatalf("count children: %v", err)
+			}
+			if children != tc.wantChild {
+				t.Fatalf("child runs = %d, want %d", children, tc.wantChild)
+			}
+			if got := nodeStatus(t, ctx, pool, parentRunID, "call"); got != tc.wantStatus {
+				t.Fatalf("parent subworkflow node status = %q, want %q", got, tc.wantStatus)
+			}
+			// Leave no queued step for a later test's workers to claim.
+			if _, err := pool.Exec(ctx, `UPDATE run_nodes SET status = 'cancelled' WHERE run_id IN (SELECT id FROM runs WHERE parent_run_id = $1)`, parentRunID); err != nil {
+				t.Fatalf("settle child: %v", err)
+			}
+		})
 	}
 }
 

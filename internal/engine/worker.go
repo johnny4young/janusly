@@ -352,12 +352,6 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 		execErr = nodeExecutionDeadlineError(deadline, execErr)
 	}
 	if execErr != nil {
-		if errors.Is(execErr, ErrParentCheckpointConflict) {
-			if header, hdrErr := q.GetRunHeader(ctx, claim.RunID); hdrErr == nil && header.Status == "cancelled" {
-				e.cancelClaim(ctx, claim, logger)
-				return
-			}
-		}
 		if err := e.persistOutcome(ctx, logger, "retry", claim, func() error {
 			return e.RetryOrFail(ctx, claim, *node, execErr)
 		}); err != nil {

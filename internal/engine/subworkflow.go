@@ -247,7 +247,7 @@ type ParentCheckpoint struct {
 var ErrParentCheckpointConflict = errors.New("subworkflow parent checkpoint conflict")
 
 // commitParentCheckpoint runs INSIDE the child's start transaction: serialize
-// on the parent's completion lock, confirm the parent run is still running, CAS
+// on the parent's completion lock, refuse a cancelled parent run, CAS
 // the parent node running→waiting and append both parent events.
 func (e *Engine) commitParentCheckpoint(
 	ctx context.Context, q *store.Queries, checkpoint *ParentCheckpoint, childRunID string,
@@ -262,7 +262,7 @@ func (e *Engine) commitParentCheckpoint(
 		}
 		return fmt.Errorf("read parent run header: %w", err)
 	}
-	if header.Status != "running" {
+	if header.Status == "cancelled" {
 		return ErrParentCheckpointConflict
 	}
 	checkpointAt := e.eventNow()
