@@ -716,17 +716,26 @@ func TestUpstreamSweepPollsInParallelWithinItsLimit(t *testing.T) {
 		if recover() == nil {
 			t.Fatal("a fetch panic must reach the supervised goroutine")
 		}
+		if _, failures := counts(); failures != 29 {
+			t.Fatalf("a fetch panic kept %d of the 29 other answers", failures)
+		}
 	}()
-	_ = sweep(ctx, func(context.Context, string, string) (int, string, error) { panic("fetch bug") })
+	_ = sweep(ctx, func(_ context.Context, _, url string) (int, string, error) {
+		if url == "https://probe.example.test/1" {
+			panic("fetch bug")
+		}
+		time.Sleep(50 * time.Millisecond) // The panic arrives first.
+		return http.StatusServiceUnavailable, "", nil
+	})
 }
 
 // A probe that is failing below its threshold, or has no answer yet, holds the
-// buffer without pausing the workflow, until it is healthy or stops counting.
+// buffer without pausing the workflow, until it answers or stops counting.
 func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
 	h := newAPIHarnessWithoutWorkers(t)
 	pool := testPool(t)
 	eng := engine.New(pool)
-	for _, release := range []string{"healthy", "disabled", "deleted", "unsubscribed"} {
+	for _, release := range []string{"healthy", "blocked", "disabled", "deleted", "unsubscribed"} {
 		t.Run(release, func(t *testing.T) {
 			ctx := t.Context()
 			suffix := fmt.Sprintf("%s-%d", release, time.Now().UnixNano())
@@ -745,15 +754,24 @@ func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			status := http.StatusServiceUnavailable
+			status, fetchErr := http.StatusServiceUnavailable, error(nil)
+			fetch := func(context.Context, string, string) (int, string, error) { return status, "", fetchErr }
+			sweepWith := func(ctx context.Context, fetch upstream.Fetcher) error {
+				cursor := upstream.BackfillCursor{OrgID: h.org}
+				return upstream.Sweep(ctx, pool, audit.NewWriter(grammar.Persister{}), fetch,
+					eng.BackfillBufferedTriggerEvents, &cursor, slog.New(slog.DiscardHandler))
+			}
 			sweep := func() {
 				t.Helper()
-				cursor := upstream.BackfillCursor{OrgID: h.org}
-				fetch := func(context.Context, string, string) (int, string, error) { return status, "", nil }
-				if err := upstream.Sweep(ctx, pool, audit.NewWriter(grammar.Persister{}), fetch,
-					eng.BackfillBufferedTriggerEvents, &cursor, slog.New(slog.DiscardHandler)); err != nil {
+				if err := sweepWith(ctx, fetch); err != nil {
 					t.Fatalf("sweep: %v", err)
 				}
+			}
+			buffer := func(eventID string) {
+				t.Helper()
+				call("POST", "/v1/workflows/"+wfID+"/pause", map[string]any{}, 200)
+				call("POST", "/v1/webhooks/"+wfID, map[string]any{"endpointKey": "below", "eventId": eventID + suffix}, 202)
+				exec(`UPDATE workflows SET status = 'active' WHERE org_id = $1 AND id = $2`, h.org, wfID)
 			}
 			expect := func(when string, want int) {
 				t.Helper()
@@ -768,23 +786,30 @@ func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
 			}
 
 			source := map[string]any{
-				"name": sourceName, "kind": "http_probe", "url": "https://probe.example.test/" + suffix,
+				"name": "draft-" + suffix, "kind": "http_probe", "url": "https://probe.example.test/" + suffix,
 				"checkIntervalSeconds": 3600, "failureThreshold": 3,
 			}
 			created := call("POST", "/upstream/sources", map[string]any{"source": source}, 201)
 			sourceID := created["source"].(map[string]any)["id"].(string)
+			claim := func() {
+				t.Helper()
+				exec(`UPDATE upstream_health_sources SET last_checked_at = now() WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			}
+			due := func() {
+				t.Helper()
+				exec(`UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			}
+			// Another replica claimed the first poll, and a rename drops its answer.
+			claim()
+			source["name"] = sourceName
+			call("POST", "/upstream/sources/"+sourceID, map[string]any{"source": source}, 200)
 			doc := webhookWorkflow(wfID, "below")
 			doc["upstreamHealthSources"] = []any{sourceName}
 			call("POST", "/v1/workflows/save", doc, 200)
-			call("POST", "/v1/workflows/"+wfID+"/pause", map[string]any{}, 200)
-			call("POST", "/v1/webhooks/"+wfID, map[string]any{"endpointKey": "below", "eventId": "held-" + suffix}, 202)
-			exec(`UPDATE workflows SET status = 'active' WHERE org_id = $1 AND id = $2`, h.org, wfID)
-
-			// Another replica claimed the first poll and has no answer yet.
-			exec(`UPDATE upstream_health_sources SET last_checked_at = now() WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			buffer("held-")
 			sweep()
-			expect("first poll in flight", 1)
-			exec(`UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			expect("no answer yet", 1)
+			due()
 			sweep()
 			expect("one failure of three", 1)
 			// 200 is a started run; a buffered event answers 202.
@@ -793,7 +818,10 @@ func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
 			switch release {
 			case "healthy":
 				status = http.StatusOK
-				exec(`UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+				due()
+			case "blocked":
+				fetchErr = executors.ErrTargetBlocked
+				due()
 			case "disabled":
 				source["enabled"] = false
 				call("POST", "/upstream/sources/"+sourceID, map[string]any{"source": source}, 200)
@@ -804,6 +832,33 @@ func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
 			}
 			sweep()
 			expect("probe "+release, 0)
+			if release != "healthy" {
+				return
+			}
+
+			// A poll the shutdown abandons leaves the last healthy answer standing.
+			due()
+			shutdown, cancel := context.WithCancel(ctx)
+			if err := sweepWith(shutdown, func(ctx context.Context, _, _ string) (int, string, error) {
+				cancel()
+				return 0, "", ctx.Err()
+			}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled sweep: %v", err)
+			}
+			buffer("abandoned-")
+			sweep()
+			expect("abandoned poll of a healthy probe", 0)
+
+			// A new target has no answer, whatever the old one said.
+			source["url"] = "https://probe.example.test/v2/" + suffix
+			call("POST", "/upstream/sources/"+sourceID, map[string]any{"source": source}, 200)
+			claim()
+			buffer("edited-")
+			sweep()
+			expect("new target not answered yet", 1)
+			due()
+			sweep()
+			expect("new target healthy", 0)
 		})
 	}
 }

@@ -82,7 +82,8 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
   const selected = [...initial.filter((name) => edits.get(name) !== false), ...added]
 
   const availableNames = new Set(available.map((s) => s.name))
-  const staleNames = selected.filter((name) => !availableNames.has(name))
+  // Saved names stay listed while unticked, so the removal can be saved or undone.
+  const staleNames = [...initial, ...added].filter((name) => !availableNames.has(name))
   const dirty = [...edits].some(([name, on]) => on !== initial.includes(name))
 
   function toggleSource(name: string): void {
@@ -163,7 +164,7 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
             <label key={`stale-${name}`} className="we-checkbox-row">
               <input
                 type="checkbox"
-                checked
+                checked={selected.includes(name)}
                 disabled={readOnly || saving}
                 onChange={() => toggleSource(name)}
               />

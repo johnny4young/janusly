@@ -209,15 +209,15 @@ func recordPoll(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, so
 func pollSources(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, sources []store.UpstreamHealthSource, fetch Fetcher) {
 	results := make(chan func(), len(sources))
 	slots := make(chan struct{}, fetchConcurrency)
+	var panicked error
 	for _, source := range sources {
 		go func() {
 			slots <- struct{}{}
 			defer func() {
 				<-slots
-				// Raised again on the supervised goroutine, which recovers it.
 				if cause := recover(); cause != nil {
-					stack := debug.Stack()
-					results <- func() { panic(fmt.Sprintf("upstream fetch: %v\n%s", cause, stack)) }
+					err := fmt.Errorf("upstream fetch: %v\n%s", cause, debug.Stack())
+					results <- func() { panicked = err }
 				}
 			}()
 			if ctx.Err() != nil {
@@ -230,6 +230,10 @@ func pollSources(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, s
 	}
 	for range sources {
 		(<-results)()
+	}
+	// The supervised goroutine recovers it, once every other answer is recorded.
+	if panicked != nil {
+		panic(panicked)
 	}
 }
 

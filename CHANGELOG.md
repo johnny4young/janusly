@@ -28,7 +28,8 @@
 
 - The upstream sweep polls up to 20 sources at once, and holds a workflow's
   buffered events while an `http_probe` it watches is failing below its
-  threshold or has not answered yet. `POST /workflows/{id}/resume` and
+  threshold or has not answered yet. A healthy source pointed at a new target
+  shows no status until its first poll. `POST /workflows/{id}/resume` and
   `workflows.resume` report `discarded`, the failed events that will never be
   retried.
 

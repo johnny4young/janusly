@@ -98,10 +98,11 @@ every enabled subscribed source is healthy, and the background upstream sweep
 drains buffered trigger events across active workflows in bounded pages with
 round-robin fairness. Before draining, the sweep pauses any active workflow
 that watches a degraded source, such as one that subscribed mid-outage. An
-enabled `http_probe` that is failing below its threshold, or has no recorded
-poll yet, pauses nothing and live triggers still start, but the sweep keeps its
-subscribers' buffered events until it answers healthy or is disabled, deleted
-or unsubscribed.
+enabled `http_probe` whose last answer is a failure below its threshold, or that
+has not answered since it was created, re-enabled or pointed at a new target,
+pauses nothing and live triggers still start, but the sweep keeps its
+subscribers' buffered events until it answers healthy or is disabled, deleted or
+unsubscribed. A target blocked by policy fails open and holds nothing.
 Deleting, disabling, or renaming a source — or removing degraded subscriptions
 via `POST /workflows/{id}/upstream-sources` or a workflow save — releases
 workflows with no remaining degraded source. Editing a source's target makes it

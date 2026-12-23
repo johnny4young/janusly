@@ -121,6 +121,21 @@ describe('<WorkflowUpstreamSourcesCard />', () => {
     }))
   })
 
+  it('clears a removed source when the organization has none left', async () => {
+    vi.mocked(contractApi).mockResolvedValue(versionWith(['deleted-source']))
+    vi.mocked(api).mockResolvedValue({ sources: [] })
+    render(<WorkflowUpstreamSourcesCard />)
+
+    fireEvent.click(await screen.findByLabelText(/deleted-source/))
+    expect(screen.getByLabelText(/deleted-source/)).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/workflows/wf-1/upstream-sources', {
+      method: 'POST',
+      body: JSON.stringify({ upstreamHealthSources: [] }),
+    }))
+  })
+
   it('has nothing to save once a choice is undone', async () => {
     vi.mocked(contractApi).mockResolvedValue(versionWith(['github-prod', 'billing-probe']))
     vi.mocked(api).mockResolvedValue(orgSources)

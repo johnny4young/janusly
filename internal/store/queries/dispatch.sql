@@ -266,12 +266,12 @@ WHERE te.status = 'buffered'
   AND (te.backfill_claim_token IS NULL OR te.backfill_claimed_at < now() - interval '5 minutes')
   AND w.status = 'active'
   AND w.deleted_at IS NULL
-  -- A watched probe below its threshold pauses nothing, but it holds the
-  -- buffer. A claim stamps only last_checked_at, a recorded poll both clocks.
+  -- A watched probe below its threshold pauses nothing, but it holds the buffer
+  -- while its last answer is a failure or it has none. A blocked target fails open.
   AND NOT EXISTS (
     SELECT 1 FROM upstream_health_sources AS s
     WHERE s.org_id = w.org_id AND s.enabled AND s.kind = 'http_probe'
-      AND (s.consecutive_failures > 0 OR s.last_checked_at IS NULL OR s.last_checked_at > s.updated_at)
+      AND COALESCE(s.last_error_reason <> 'target_blocked', s.last_status IS NULL)
       AND (
         SELECT v.upstream_health_sources FROM workflow_versions AS v
         WHERE v.org_id = w.org_id AND v.workflow_id = w.id
