@@ -433,7 +433,7 @@
 .we-recovery-loop-progress__header svg {
   flex: none;
   margin-top: 1px;
-  color: var(--we-primary);
+  color: var(--we-primary-text);
 }
 
 .we-recovery-loop-progress[data-tone="warning"] .we-recovery-loop-progress__header svg {

@@ -791,7 +791,7 @@ func TestLegacyDlqDetailAndCounts(t *testing.T) {
 	requireKeys(t, detail.body,
 		"id", "orgId", "runId", "nodeId", "attempt", "workflowJson", "nodeJson",
 		"errorJson", "status", "replayedAt", "createdAt", "replayClaimedAt",
-		"suspectVersion", "drill", "drillOutcome")
+		"suspectVersion", "drill", "drillOutcome", "loopProgress")
 	if detail.body["workflowJson"] == nil {
 		t.Fatal("detail must carry the exact replay snapshot")
 	}
