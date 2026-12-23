@@ -178,8 +178,8 @@ var Routes = []Route{
 	{Method: "POST", Path: "/v1/workflows/{id}/resume", Summary: "Resume a manually paused or circuit-breaker-paused workflow",
 		Response: closedObj(map[string]any{
 			"ok": map[string]any{"const": true}, "workflowId": str(), "status": str(),
-			"backfilled": countT(), "failed": countT(), "remaining": countT(),
-		}, "ok", "workflowId", "status", "backfilled", "failed", "remaining")},
+			"backfilled": countT(), "failed": countT(), "discarded": countT(), "remaining": countT(),
+		}, "ok", "workflowId", "status", "backfilled", "failed", "discarded", "remaining")},
 	{Method: "POST", Path: "/v1/workflows/{id}/pause", Summary: "Pause a workflow without touching its versions, schedules or rollout",
 		Request: closedObj(map[string]any{
 			"reason": map[string]any{"type": "string", "maxLength": 500},

@@ -104,6 +104,51 @@ describe('<WorkflowUpstreamSourcesCard />', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
   })
 
+  it('applies unsaved choices over a source someone else added', async () => {
+    vi.mocked(contractApi).mockResolvedValueOnce(versionWith(['github-prod'])).mockResolvedValue(versionWith(['github-prod', 'payments']))
+    vi.mocked(api).mockResolvedValue({ sources: ['github-prod', 'billing-probe', 'payments'].map((name) => ({ id: name, name, enabled: true, lastDegraded: false })) })
+    render(<WorkflowUpstreamSourcesCard />)
+
+    fireEvent.click(await screen.findByLabelText('billing-probe'))
+    fireEvent.click(screen.getByLabelText('github-prod'))
+    act(() => invalidateTags(['workflows']))
+    await waitFor(() => expect(screen.getByLabelText('payments')).toBeChecked())
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/workflows/wf-1/upstream-sources', {
+      method: 'POST',
+      body: JSON.stringify({ upstreamHealthSources: ['payments', 'billing-probe'] }),
+    }))
+  })
+
+  it('clears a removed source when the organization has none left', async () => {
+    vi.mocked(contractApi).mockResolvedValue(versionWith(['deleted-source']))
+    vi.mocked(api).mockResolvedValue({ sources: [] })
+    render(<WorkflowUpstreamSourcesCard />)
+
+    fireEvent.click(await screen.findByLabelText(/deleted-source/))
+    expect(screen.getByLabelText(/deleted-source/)).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/workflows/wf-1/upstream-sources', {
+      method: 'POST',
+      body: JSON.stringify({ upstreamHealthSources: [] }),
+    }))
+  })
+
+  it('has nothing to save once a choice is undone', async () => {
+    vi.mocked(contractApi).mockResolvedValue(versionWith(['github-prod', 'billing-probe']))
+    vi.mocked(api).mockResolvedValue(orgSources)
+    render(<WorkflowUpstreamSourcesCard />)
+
+    const first = await screen.findByLabelText('github-prod')
+    fireEvent.click(first)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    fireEvent.click(first)
+    expect(first).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
   it('offers a retry instead of another workflow\'s list when a load fails', async () => {
     vi.mocked(contractApi).mockResolvedValue(versionWith(['github-prod']))
     vi.mocked(api).mockResolvedValue(orgSources)

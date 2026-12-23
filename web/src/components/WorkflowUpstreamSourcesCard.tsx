@@ -46,8 +46,8 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
 
   const [available, setAvailable] = useState<OrgUpstreamSource[]>([])
   const [saved, setSaved] = useState<string[] | null>(null)
-  // Unsaved choices; a refetch updates `saved` and leaves them alone.
-  const [draft, setDraft] = useState<string[] | null>(null)
+  // Unsaved changes by name (true adds, false removes), applied over whatever `saved` a refetch brings.
+  const [edits, setEdits] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -78,16 +78,20 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
   }, [workflowId, nonce])
 
   const initial = saved ?? []
-  const selected = draft ?? initial
+  const added = [...edits].filter(([name, on]) => on && !initial.includes(name)).map(([name]) => name)
+  const selected = [...initial.filter((name) => edits.get(name) !== false), ...added]
 
   const availableNames = new Set(available.map((s) => s.name))
-  const staleNames = selected.filter((name) => !availableNames.has(name))
-  const dirty =
-    selected.length !== initial.length ||
-    selected.some((name, index) => name !== initial[index])
+  // Saved names stay listed while unticked, so the removal can be saved or undone.
+  const staleNames = [...initial, ...added].filter((name) => !availableNames.has(name))
+  const dirty = [...edits].some(([name, on]) => on !== initial.includes(name))
 
   function toggleSource(name: string): void {
-    setDraft(selected.includes(name) ? selected.filter((item) => item !== name) : [...selected, name])
+    const on = !selected.includes(name)
+    const next = new Map(edits)
+    if (on === initial.includes(name)) next.delete(name)
+    else next.set(name, on)
+    setEdits(next)
   }
 
   async function onSave(): Promise<void> {
@@ -101,7 +105,7 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
         },
       )) as { upstreamHealthSources?: string[]; resumed?: boolean }
       setSaved(parseSourceList(resp?.upstreamHealthSources ?? selected))
-      setDraft(null)
+      setEdits(new Map())
       addToast(
         resp?.resumed
           ? t('workflowUpstreamSources.savedResumed')
@@ -160,7 +164,7 @@ function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: b
             <label key={`stale-${name}`} className="we-checkbox-row">
               <input
                 type="checkbox"
-                checked
+                checked={selected.includes(name)}
                 disabled={readOnly || saving}
                 onChange={() => toggleSource(name)}
               />

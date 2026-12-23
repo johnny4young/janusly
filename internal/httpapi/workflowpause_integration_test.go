@@ -103,6 +103,40 @@ func TestWorkflowPauseHoldsEventsAndResumeStartsThem(t *testing.T) {
 	}
 }
 
+// An event the workflow can never accept is reported apart from failures a
+// later resume retries.
+func TestWorkflowResumeReportsDiscardedEvents(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	workflowID := fmt.Sprintf("pause-discard-%d", time.Now().UnixNano())
+	doc := webhookWorkflow(workflowID, "discard-hook")
+	doc["inputs"] = map[string]any{"type": "object", "properties": map[string]any{
+		"event": map[string]any{"type": "object", "required": []any{"never"}},
+	}}
+	if res := h.call("POST", "/v1/workflows/save", doc, ""); res.status != 200 {
+		t.Fatalf("save: %d %+v", res.status, res.body)
+	}
+	if res := h.call("POST", "/v1/workflows/"+workflowID+"/pause", nil, ""); res.status != 200 {
+		t.Fatalf("pause: %d %+v", res.status, res.body)
+	}
+	event := map[string]any{"endpointKey": "discard-hook", "eventId": "evt-" + workflowID}
+	if res := h.call("POST", "/v1/webhooks/"+workflowID, event, ""); res.status != http.StatusAccepted {
+		t.Fatalf("buffer: %d %+v", res.status, res.body)
+	}
+	resumed := h.call("POST", "/v1/workflows/"+workflowID+"/resume", nil, "")
+	data, _ := resumed.body["data"].(map[string]any)
+	if resumed.status != 200 || data["failed"] != float64(1) || data["discarded"] != float64(1) || data["remaining"] != float64(0) {
+		t.Fatalf("resume: %d %+v", resumed.status, resumed.body)
+	}
+	var metadata string
+	if err := testPool(t).QueryRow(t.Context(), `SELECT metadata::text FROM audit_logs
+		WHERE org_id = $1 AND target_id = $2 AND action = 'workflow.trigger_backfill'`, h.org, workflowID).Scan(&metadata); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(metadata, `"discarded": 1`) {
+		t.Fatalf("audit metadata: %s", metadata)
+	}
+}
+
 // A pause never cancels a rollout or removes schedule entries.
 func TestWorkflowPauseKeepsRolloutAndSchedules(t *testing.T) {
 	h := newAPIHarnessWithoutWorkers(t)

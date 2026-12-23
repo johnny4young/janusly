@@ -323,7 +323,7 @@ type versionRow = store.ListWorkflowVersionsRow
 func newVersionView(row versionRow, names actornames.Names) VersionView {
 	return VersionView{
 		ID: row.ID, OrgID: row.OrgID, WorkflowID: row.WorkflowID, Version: row.Version,
-		DagJSON:   normalizedRaw(row.DagJson),
+		DagJSON: normalizedRaw(row.DagJson), UpstreamHealthSources: normalizedRaw(row.UpstreamHealthSources),
 		CreatedBy: nullableTextValue(row.CreatedBy), CreatedAt: nullableTimeValue(row.CreatedAt),
 		Source: row.Source, Actor: names.Actor(row.CreatedBy.String),
 	}

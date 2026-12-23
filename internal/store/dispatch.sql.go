@@ -588,6 +588,18 @@ WHERE te.status = 'buffered'
   AND (te.backfill_claim_token IS NULL OR te.backfill_claimed_at < now() - interval '5 minutes')
   AND w.status = 'active'
   AND w.deleted_at IS NULL
+  -- A watched probe below its threshold pauses nothing, but it holds the buffer
+  -- while its last answer is a failure or it has none. A blocked target fails open.
+  AND NOT EXISTS (
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = w.org_id AND s.enabled AND s.kind = 'http_probe'
+      AND COALESCE(s.last_error_reason <> 'target_blocked', s.last_status IS NULL)
+      AND (
+        SELECT v.upstream_health_sources FROM workflow_versions AS v
+        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+        ORDER BY v.version DESC LIMIT 1
+      ) @> jsonb_build_array(s.name)
+  )
   AND (te.org_id, te.workflow_id) > ($1::text, $2::text)
 ORDER BY te.org_id ASC, te.workflow_id ASC
 LIMIT $3

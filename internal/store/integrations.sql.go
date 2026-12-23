@@ -2306,7 +2306,7 @@ SET name = $1,
     failure_threshold = COALESCE($6, failure_threshold),
     enabled = $7,
     last_degraded = last_degraded AND enabled = $7,
-    last_status = CASE WHEN enabled = $7 THEN last_status END,
+    last_status = CASE WHEN enabled = $7 AND (last_degraded OR NOT $8::boolean) THEN last_status END,
     last_checked_at = CASE WHEN NOT $8::boolean THEN last_checked_at END,
     last_error_reason = CASE WHEN NOT $8::boolean THEN last_error_reason END,
     consecutive_failures = CASE WHEN $8::boolean THEN 0 ELSE consecutive_failures END,
@@ -2328,8 +2328,9 @@ type UpdateUpstreamHealthSourceParams struct {
 	ID                   string
 }
 
-// recheck (new target or enabled state) makes the source due at once. A
-// degraded source stays degraded until that poll: nothing resumes on a guess.
+// recheck (new target or enabled state) makes the source due at once and drops
+// the old answer, except that an enabled degraded source stays degraded until
+// that poll: nothing resumes on a guess.
 func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpstreamHealthSourceParams) (UpstreamHealthSource, error) {
 	row := q.db.QueryRow(ctx, updateUpstreamHealthSource,
 		arg.Name,

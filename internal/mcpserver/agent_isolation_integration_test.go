@@ -580,7 +580,7 @@ func TestAgentClientPausesAndResumesWithinScope(t *testing.T) {
 		t.Fatalf("after pause: %s", got)
 	}
 	res, resumed := callTool(t, session, "workflows.resume", map[string]any{"workflowId": tenant.workflowID})
-	if res.IsError || resumed["status"] != "active" || resumed["changed"] != true {
+	if res.IsError || resumed["status"] != "active" || resumed["changed"] != true || resumed["discarded"] != float64(0) {
 		t.Fatalf("resume: %q %v", resultText(res), resumed)
 	}
 	if got, other := status(tenant.workflowID), status(tenant.otherWorkflowID); got != "active" || other != "active" {

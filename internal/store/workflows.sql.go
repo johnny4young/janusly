@@ -585,7 +585,7 @@ func (q *Queries) GetLatestWorkflowSlo(ctx context.Context, arg GetLatestWorkflo
 }
 
 const getLatestWorkflowVersion = `-- name: GetLatestWorkflowVersion :one
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
+SELECT id, org_id, workflow_id, version, dag_json, upstream_health_sources, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
 ORDER BY version DESC
@@ -598,14 +598,15 @@ type GetLatestWorkflowVersionParams struct {
 }
 
 type GetLatestWorkflowVersionRow struct {
-	ID         string
-	OrgID      string
-	WorkflowID string
-	Version    int32
-	DagJson    json.RawMessage
-	CreatedBy  pgtype.Text
-	CreatedAt  *time.Time
-	Source     string
+	ID                    string
+	OrgID                 string
+	WorkflowID            string
+	Version               int32
+	DagJson               json.RawMessage
+	UpstreamHealthSources json.RawMessage
+	CreatedBy             pgtype.Text
+	CreatedAt             *time.Time
+	Source                string
 }
 
 func (q *Queries) GetLatestWorkflowVersion(ctx context.Context, arg GetLatestWorkflowVersionParams) (GetLatestWorkflowVersionRow, error) {
@@ -617,6 +618,7 @@ func (q *Queries) GetLatestWorkflowVersion(ctx context.Context, arg GetLatestWor
 		&i.WorkflowID,
 		&i.Version,
 		&i.DagJson,
+		&i.UpstreamHealthSources,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.Source,
@@ -2066,7 +2068,7 @@ func (q *Queries) ListWorkflowRows(ctx context.Context, arg ListWorkflowRowsPara
 }
 
 const listWorkflowVersions = `-- name: ListWorkflowVersions :many
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
+SELECT id, org_id, workflow_id, version, dag_json, upstream_health_sources, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
   AND ($3::int IS NULL OR version < $3::int)
@@ -2084,14 +2086,15 @@ type ListWorkflowVersionsParams struct {
 }
 
 type ListWorkflowVersionsRow struct {
-	ID         string
-	OrgID      string
-	WorkflowID string
-	Version    int32
-	DagJson    json.RawMessage
-	CreatedBy  pgtype.Text
-	CreatedAt  *time.Time
-	Source     string
+	ID                    string
+	OrgID                 string
+	WorkflowID            string
+	Version               int32
+	DagJson               json.RawMessage
+	UpstreamHealthSources json.RawMessage
+	CreatedBy             pgtype.Text
+	CreatedAt             *time.Time
+	Source                string
 }
 
 // Keyset page over a workflow's history, newest first. dag_json stays in the
@@ -2118,6 +2121,7 @@ func (q *Queries) ListWorkflowVersions(ctx context.Context, arg ListWorkflowVers
 			&i.WorkflowID,
 			&i.Version,
 			&i.DagJson,
+			&i.UpstreamHealthSources,
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.Source,

@@ -197,6 +197,13 @@ type BackfillOutcome struct {
 	Remaining int `json:"remaining"`
 }
 
+// AuditMetadata is the metadata of every workflow.trigger_backfill audit row.
+func (o BackfillOutcome) AuditMetadata() map[string]any {
+	return map[string]any{
+		"backfilled": o.Backfilled, "failed": o.Failed, "discarded": o.Discarded, "remaining": o.Remaining,
+	}
+}
+
 // backfillPageLimit bounds one resume call's drain; repeated calls drain
 // the next page (the contract's capped-window posture).
 const backfillPageLimit = 50

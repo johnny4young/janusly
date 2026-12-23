@@ -363,8 +363,9 @@ FROM (
 WHERE upstream_health_sources.id = claimed.id
 RETURNING upstream_health_sources.*;
 
--- recheck (new target or enabled state) makes the source due at once. A
--- degraded source stays degraded until that poll: nothing resumes on a guess.
+-- recheck (new target or enabled state) makes the source due at once and drops
+-- the old answer, except that an enabled degraded source stays degraded until
+-- that poll: nothing resumes on a guess.
 -- name: UpdateUpstreamHealthSource :one
 UPDATE upstream_health_sources
 SET name = sqlc.arg(name),
@@ -375,7 +376,7 @@ SET name = sqlc.arg(name),
     failure_threshold = COALESCE(sqlc.narg(failure_threshold), failure_threshold),
     enabled = sqlc.arg(enabled),
     last_degraded = last_degraded AND enabled = sqlc.arg(enabled),
-    last_status = CASE WHEN enabled = sqlc.arg(enabled) THEN last_status END,
+    last_status = CASE WHEN enabled = sqlc.arg(enabled) AND (last_degraded OR NOT sqlc.arg(recheck)::boolean) THEN last_status END,
     last_checked_at = CASE WHEN NOT sqlc.arg(recheck)::boolean THEN last_checked_at END,
     last_error_reason = CASE WHEN NOT sqlc.arg(recheck)::boolean THEN last_error_reason END,
     consecutive_failures = CASE WHEN sqlc.arg(recheck)::boolean THEN 0 ELSE consecutive_failures END,

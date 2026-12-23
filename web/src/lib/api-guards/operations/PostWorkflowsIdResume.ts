@@ -8,6 +8,7 @@ import { isInteger, isShape, isString, literal } from "../../guards"
 export function isPostWorkflowsIdResumeResponse(value: unknown): value is Api.ApiResponses["POST /workflows/{id}/resume"] {
   return isShape(value, {
     backfilled: isInteger,
+    discarded: isInteger,
     failed: isInteger,
     ok: literal(true),
     remaining: isInteger,

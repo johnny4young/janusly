@@ -92,11 +92,19 @@ breaker pause stays as it is (`status: paused_circuit_breaker`), so an agent
 cannot turn it into a manual pause it may lift.
 `POST /workflows/{id}/resume` (`workflows.resume`) lifts manual and breaker
 pauses (a breaker pause only for a person), then starts the buffered events
-oldest first in pages of 50. An upstream pause lifts automatically only once
+oldest first in pages of 50. In the response and its audit row, `discarded` is
+the part of `failed` that will never be retried. An upstream pause lifts automatically only once
 every enabled subscribed source is healthy, and the background upstream sweep
 drains buffered trigger events across active workflows in bounded pages with
 round-robin fairness. Before draining, the sweep pauses any active workflow
-that watches a degraded source, such as one that subscribed mid-outage.
+that watches a degraded source, such as one that subscribed mid-outage. An
+enabled `http_probe` whose last answer is a failure below its threshold, or that
+has not answered since it was created, re-enabled or pointed at a new target,
+pauses nothing and live triggers still start, but the sweep keeps its
+subscribers' buffered events until it answers healthy or is disabled, deleted or
+unsubscribed. A target blocked by policy fails open: it holds no buffered
+events, but a pause already in place stays until the source answers healthy or
+is no longer watched.
 Deleting, disabling, or renaming a source — or removing degraded subscriptions
 via `POST /workflows/{id}/upstream-sources` or a workflow save — releases
 workflows with no remaining degraded source. Editing a source's target makes it
