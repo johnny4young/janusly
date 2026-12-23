@@ -65,7 +65,8 @@ func TestWebhookResourceScopedDeduplicationIntegration(t *testing.T) {
 	callbackURL := h.server.URL + "/webhooks/inbound/github/" + wfID + "/on_github"
 
 	// 1. Bad signature must fail 403 before touching trigger_resource_dedupes.
-	pr1Opened := `{"action":"opened","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001,"number":7,"title":"PR 1","state":"open"}}`
+	// Long enough that a random run id or hash cannot contain it by chance.
+	pr1Opened := `{"action":"opened","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001900190,"number":7,"title":"PR 1","state":"open"}}`
 	if st, _ := postRawWebhook(t, callbackURL, pr1Opened, map[string]string{
 		"X-GitHub-Delivery":   "deliv-bad-" + suffix,
 		"X-GitHub-Event":      "pull_request",
@@ -81,7 +82,7 @@ func TestWebhookResourceScopedDeduplicationIntegration(t *testing.T) {
 		t.Fatalf("unsigned delivery must not claim dedupe slot, found %d rows", claimCount)
 	}
 
-	// 2. First signed webhook for PR 9001 starts run1.
+	// 2. First signed webhook for PR 9001900190 starts run1.
 	st, resp1 := postRawWebhook(t, callbackURL, pr1Opened, map[string]string{
 		"X-GitHub-Delivery":   "deliv-1-" + suffix,
 		"X-GitHub-Event":      "pull_request",
@@ -92,8 +93,8 @@ func TestWebhookResourceScopedDeduplicationIntegration(t *testing.T) {
 	}
 	run1 := resp1["runId"].(string)
 
-	// 3. Distinct signed webhook (different body & delivery id) for the SAME PR 9001 within window dedupes.
-	pr1Sync := `{"action":"synchronize","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001,"number":7,"title":"PR 1 updated","state":"open"}}`
+	// 3. Distinct signed webhook (different body & delivery id) for the SAME PR 9001900190 within window dedupes.
+	pr1Sync := `{"action":"synchronize","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001900190,"number":7,"title":"PR 1 updated","state":"open"}}`
 	st, resp2 := postRawWebhook(t, callbackURL, pr1Sync, map[string]string{
 		"X-GitHub-Delivery":   "deliv-2-" + suffix,
 		"X-GitHub-Event":      "pull_request",
@@ -119,7 +120,7 @@ func TestWebhookResourceScopedDeduplicationIntegration(t *testing.T) {
 		t.Fatalf("expected trigger.deduplicated audit row: %v", err)
 	}
 	auditMetaText := string(auditMetaRaw)
-	if !strings.Contains(auditMetaText, run1) || strings.Contains(auditMetaText, ghSecret) || strings.Contains(auditMetaText, "9001") {
+	if !strings.Contains(auditMetaText, run1) || strings.Contains(auditMetaText, ghSecret) || strings.Contains(auditMetaText, "9001900190") {
 		t.Fatalf("unexpected trigger.deduplicated audit metadata: %s", auditMetaText)
 	}
 
@@ -134,9 +135,9 @@ func TestWebhookResourceScopedDeduplicationIntegration(t *testing.T) {
 		t.Fatalf("distinct resource key should start a new run, got %d %+v", st, resp3)
 	}
 
-	// 5. After window expires (1s), a new signed delivery for PR 9001 starts a new run.
+	// 5. After window expires (1s), a new signed delivery for PR 9001900190 starts a new run.
 	time.Sleep(1150 * time.Millisecond)
-	pr1Reopened := `{"action":"reopened","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001,"number":7,"title":"PR 1 reopened","state":"open"}}`
+	pr1Reopened := `{"action":"reopened","repository":{"full_name":"acme/janusly","name":"janusly"},"pull_request":{"id":9001900190,"number":7,"title":"PR 1 reopened","state":"open"}}`
 	st, resp4 := postRawWebhook(t, callbackURL, pr1Reopened, map[string]string{
 		"X-GitHub-Delivery":   "deliv-4-" + suffix,
 		"X-GitHub-Event":      "pull_request",
