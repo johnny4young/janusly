@@ -98,7 +98,8 @@ func (s *V1Server) prepareRerun(r *http.Request, rc v1Request, body rerunRequest
 		// Saved outputs are not settled, and the source could still run the effects.
 		return fail(opError(http.StatusConflict, "rerun_source_open", "The source run has not finished", nil))
 	}
-	// Cancelling a parent leaves its child running and erases the waiting row.
+	// Guard the brief in-flight/crash window before cascade cancel or the
+	// reconciler settles every active subworkflow child.
 	live, err := store.New(s.pool).RunHasLiveSubworkflowChild(r.Context(), store.RunHasLiveSubworkflowChildParams{OrgID: rc.orgID, RunID: run.ID})
 	if err != nil {
 		return fail(opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))

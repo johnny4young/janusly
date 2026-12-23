@@ -416,14 +416,20 @@ func (d Deps) cancelRun(ctx context.Context, args runCancelArgs) (*mcp.CallToolR
 	if text := boundedMCPText(args.Reason, maxMCPErrorSummaryRunes); text != "" {
 		reason = text
 	}
-	if err := d.Engine.CancelRun(ctx, args.RunID, d.UserID, reason); err != nil {
+	res, err := d.Engine.CancelRunWithResult(ctx, args.RunID, d.UserID, reason)
+	if err != nil {
 		if errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			return expected("run already finished; nothing to cancel")
 		}
 		return nil, nil, err
 	}
 	d.Audit.Write(ctx, d.Pool, d.auditContext(), "run.cancelled", audit.Options{
-		TargetType: "run", TargetID: args.RunID, Metadata: map[string]any{"reason": reason},
+		TargetType: "run", TargetID: args.RunID,
+		Metadata: map[string]any{"reason": reason, "cancelledChildren": res.CancelledChildren},
 	})
-	return ok(map[string]any{"runId": args.RunID, "status": "cancelled"})
+	return ok(map[string]any{
+		"runId":             args.RunID,
+		"status":            "cancelled",
+		"cancelledChildren": res.CancelledChildren,
+	})
 }

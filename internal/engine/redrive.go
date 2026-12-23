@@ -39,6 +39,18 @@ func (rerunExistsError) Is(target error) bool { return target == ErrRedriveConfl
 // already attempted, and no provider idempotency key would catch it.
 var ErrRedriveRerunExists error = rerunExistsError{}
 
+type cancelledAncestorError struct{}
+
+func (cancelledAncestorError) Error() string {
+	return "cannot replay a step whose parent workflow run was cancelled"
+}
+
+func (cancelledAncestorError) Is(target error) bool { return target == ErrRedriveConflict }
+
+// ErrRedriveCancelledAncestor is a conflict: reviving a subworkflow child under
+// a cancelled parent would execute work the operator already stopped.
+var ErrRedriveCancelledAncestor error = cancelledAncestorError{}
+
 func refuseRedriveAfterRerun(ctx context.Context, q *store.Queries, orgID, runID, nodeID string) error {
 	rerun, err := q.RunNodeSupersededByRerun(ctx, store.RunNodeSupersededByRerunParams{OrgID: orgID, RunID: runID, NodeID: nodeID})
 	if err != nil {
@@ -46,6 +58,17 @@ func refuseRedriveAfterRerun(ctx context.Context, q *store.Queries, orgID, runID
 	}
 	if rerun {
 		return ErrRedriveRerunExists
+	}
+	return nil
+}
+
+func refuseRedriveUnderCancelledAncestor(ctx context.Context, q *store.Queries, orgID, runID string) error {
+	cancelled, err := q.HasCancelledSubworkflowAncestor(ctx, store.HasCancelledSubworkflowAncestorParams{OrgID: orgID, RunID: runID})
+	if err != nil {
+		return fmt.Errorf("read subworkflow ancestors: %w", err)
+	}
+	if cancelled {
+		return ErrRedriveCancelledAncestor
 	}
 	return nil
 }
@@ -108,6 +131,9 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 		return fmt.Errorf("acquire completion lock: %w", err)
 	}
 	if err := refuseRedriveAfterRerun(ctx, q, orgID, deadLetter.RunID, deadLetter.NodeID); err != nil {
+		return err
+	}
+	if err := refuseRedriveUnderCancelledAncestor(ctx, q, orgID, deadLetter.RunID); err != nil {
 		return err
 	}
 	claimed, err := q.ClaimDeadLetterReplay(ctx, store.ClaimDeadLetterReplayParams{
@@ -267,6 +293,9 @@ func (e *Engine) RedriveRunNode(ctx context.Context, orgID, runID, nodeID, actor
 		return fmt.Errorf("acquire completion lock: %w", err)
 	}
 	if err := refuseRedriveAfterRerun(ctx, q, orgID, runID, nodeID); err != nil {
+		return err
+	}
+	if err := refuseRedriveUnderCancelledAncestor(ctx, q, orgID, runID); err != nil {
 		return err
 	}
 	attempt, err := q.RedriveFailedRunNode(ctx, store.RedriveFailedRunNodeParams{

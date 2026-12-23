@@ -35,9 +35,12 @@ A transaction that writes more than one kind of row for a run (the `runs` row,
 its node rows, its recovery cases) first takes the run's completion lock, a
 transaction-scoped advisory lock on the run id. Cancellation, node completion
 and failure, waits and their deadlines, the stalled-node reaper, resume,
-redrive, tool approvals, subworkflow parent settlement and semantic resolution
-all take it, so writers of one run queue on that lock instead of deadlocking on
-row locks.
+redrive, tool approvals, subworkflow parent checkpoint/settlement and semantic
+resolution all take it, so writers of one run queue on that lock instead of
+deadlocking on row locks. Cascade cancellation cancels each active subworkflow
+descendant in its own transaction after the parent commits; `ReconcileSubworkflowTerminals`
+separately sweeps any live subworkflow children beneath already-cancelled
+ancestors (covering crashes between commits and pre-upgrade orphans).
 
 Paths that lock rows up front use this order: the completion lock, the `runs`
 row, the node rows (ordered by id), the recovery cases, and run events last.

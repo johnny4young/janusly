@@ -169,6 +169,7 @@ var outputSchemas = map[string]*jsonschema.Schema{
 	}),
 	"runs.cancel": outputObject(fields{
 		"runId": {kind: "string", required: true}, "status": {kind: "string", required: true},
+		"cancelledChildren": {kind: "integer", required: true},
 	}),
 	"workflows.validate": outputObject(fields{
 		"valid": {kind: "boolean", required: true}, "issues": {kind: "array", required: true},
