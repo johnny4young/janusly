@@ -34,7 +34,7 @@ func startCatalogEdgeRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 	}
 	claim := ClaimedNode{RunID: runID, NodeID: "start", Attempt: 1, OrgID: org}
 	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running', attempts = 1
-		WHERE run_id = $1 AND node_id = 'start' RETURNING id`, runID).Scan(&claim.RowID); err != nil {
+		WHERE run_id = $1 AND node_id = 'start' RETURNING id, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.generation); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	return claim

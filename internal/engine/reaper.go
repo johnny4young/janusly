@@ -26,6 +26,7 @@ type stalledCandidate struct {
 	RunID       string
 	NodeID      string
 	Attempt     int32
+	Generation  int32
 	StartedAt   *time.Time
 	HeartbeatAt *time.Time
 	OrgID       string
@@ -60,7 +61,7 @@ func (e *Engine) ReapStalledNodes(ctx context.Context, threshold time.Duration, 
 	for _, row := range rows {
 		candidate := stalledCandidate{
 			RowID: row.ID, RunID: row.RunID, NodeID: row.NodeID, OrgID: row.OrgID,
-			Attempt: row.Attempt, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
+			Attempt: row.Attempt, Generation: row.QueuePublicationGeneration, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
 			RunStatus: row.RunStatus,
 		}
 		if e.reapStalledCandidate(ctx, candidate, threshold, fields, logger) {
@@ -85,7 +86,7 @@ func (e *Engine) reapScopedStalledNodes(ctx context.Context, orgID, runID string
 	for _, row := range rows {
 		candidate := stalledCandidate{
 			RowID: row.ID, RunID: row.RunID, NodeID: row.NodeID, OrgID: row.OrgID,
-			Attempt: row.Attempt, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
+			Attempt: row.Attempt, Generation: row.QueuePublicationGeneration, StartedAt: row.StartedAt, HeartbeatAt: row.HeartbeatAt,
 			RunStatus: row.RunStatus,
 		}
 		if e.reapStalledCandidate(ctx, candidate, threshold, fields, logger) {
@@ -96,7 +97,7 @@ func (e *Engine) reapScopedStalledNodes(ctx context.Context, orgID, runID string
 }
 
 func (e *Engine) reapStalledCandidate(ctx context.Context, row stalledCandidate, threshold time.Duration, fields map[string]any, logger *slog.Logger) bool {
-	claim := ClaimedNode{RowID: row.RowID, RunID: row.RunID, NodeID: row.NodeID, Attempt: row.Attempt, OrgID: row.OrgID}
+	claim := ClaimedNode{RowID: row.RowID, RunID: row.RunID, NodeID: row.NodeID, Attempt: row.Attempt, OrgID: row.OrgID, generation: row.Generation}
 	if row.RunStatus == "cancelled" {
 		committed, err := e.cancelRunningNodeCommitted(ctx, claim)
 		if err != nil {

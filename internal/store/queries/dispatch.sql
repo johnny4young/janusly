@@ -66,7 +66,7 @@ FROM runs r
 WHERE r.id = rn.run_id
   AND rn.run_id = sqlc.arg(run_id)
   AND rn.node_id = sqlc.arg(node_id)
-  AND COALESCE(rn.attempts, 1) = sqlc.arg(attempt)::int
+  AND rn.queue_publication_generation = sqlc.arg(claim_generation)
   AND rn.status = 'running'
 RETURNING r.status AS run_status;
 
@@ -75,7 +75,7 @@ SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(run_id)::text, 0));
 
 -- name: FindStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at, rn.heartbeat_at, r.status AS run_status
+       rn.queue_publication_generation, rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
@@ -89,7 +89,7 @@ LIMIT sqlc.arg(batch_size);
 -- the ordinary reaper after this bounded selection.
 -- name: FindScopedStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at, rn.heartbeat_at, r.status AS run_status
+       rn.queue_publication_generation, rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'

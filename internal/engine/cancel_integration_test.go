@@ -126,15 +126,14 @@ func TestRunningNodeFinishesNaturallyAfterCancel(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	// Claim the root manually (queued→running), cancel, then complete it.
-	var rowID string
+	claim := ClaimedNode{RunID: runID, NodeID: "first", Attempt: 1}
 	if err := pool.QueryRow(ctx, `update run_nodes set status='running', started_at=now()
-		where run_id=$1 and node_id='first' returning id`, runID).Scan(&rowID); err != nil {
+		where run_id=$1 and node_id='first' returning id, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.generation); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if err := eng.CancelRun(ctx, runID, "", nil); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	claim := ClaimedNode{RowID: rowID, RunID: runID, NodeID: "first", Attempt: 1}
 	if err := eng.CompleteNode(ctx, claim, map[string]any{"late": true}); err != nil {
 		t.Fatalf("late completion: %v", err)
 	}

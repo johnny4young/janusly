@@ -19,6 +19,11 @@
   `RecoveryDialog` / run-panel replay controls display loop progress and require
   confirmation before saving or replaying.
 
+- **A stalled worker can no longer overwrite a redriven node.** When a node was
+  reaped and redriven while its first worker was only stalled, that worker's
+  late result could complete, fail, retry, pause or cancel the new attempt. Its
+  outcome is now dropped with a warning, and its heartbeat stops the execution.
+
 - **Saved workflows may route differently.** Nested boolean groups such as
   `a && (b || c)` now evaluate as written; before, some were rejected and
   others returned the wrong result. Saving rejects string literals with an

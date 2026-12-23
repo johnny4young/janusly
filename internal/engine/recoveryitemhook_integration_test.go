@@ -24,8 +24,9 @@ func TestRecoveryItemHookUsesOnlyCompletionConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rowID string
-	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE run_id = $1 RETURNING id`, runID).Scan(&rowID); err != nil {
+	claim := ClaimedNode{RunID: runID, NodeID: "fail", OrgID: org, Attempt: 1}
+	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE run_id = $1
+		RETURNING id, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.generation); err != nil {
 		t.Fatal(err)
 	}
 	config := pool.Config()
@@ -39,9 +40,7 @@ func TestRecoveryItemHookUsesOnlyCompletionConnection(t *testing.T) {
 	completionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	eng := New(completionPool)
-	if err := eng.FailNode(completionCtx, ClaimedNode{
-		RowID: rowID, RunID: runID, NodeID: "fail", OrgID: org, Attempt: 1,
-	}, errors.New("synthetic failure")); err != nil {
+	if err := eng.FailNode(completionCtx, claim, errors.New("synthetic failure")); err != nil {
 		t.Fatalf("completion must not acquire another pool connection: %v", err)
 	}
 	var failures, items, receipts int
@@ -98,11 +97,12 @@ func recoveryHookClaim(t *testing.T, ctx context.Context, pool *pgxpool.Pool, en
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rowID string
-	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE run_id = $1 RETURNING id`, runID).Scan(&rowID); err != nil {
+	claim := ClaimedNode{RunID: runID, NodeID: "fail", OrgID: org, Attempt: 1}
+	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE run_id = $1
+		RETURNING id, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.generation); err != nil {
 		t.Fatal(err)
 	}
-	return ClaimedNode{RowID: rowID, RunID: runID, NodeID: "fail", OrgID: org, Attempt: 1}
+	return claim
 }
 
 func assertRecoveryHookCounts(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org string, failures, items, receipts int) {

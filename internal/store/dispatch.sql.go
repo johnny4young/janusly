@@ -418,7 +418,7 @@ func (q *Queries) FailClaimedTriggerEvent(ctx context.Context, arg FailClaimedTr
 
 const findScopedStalledRunningNodes = `-- name: FindScopedStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at, rn.heartbeat_at, r.status AS run_status
+       rn.queue_publication_generation, rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
@@ -438,14 +438,15 @@ type FindScopedStalledRunningNodesParams struct {
 }
 
 type FindScopedStalledRunningNodesRow struct {
-	ID          string
-	RunID       string
-	OrgID       string
-	NodeID      string
-	Attempt     int32
-	StartedAt   *time.Time
-	HeartbeatAt *time.Time
-	RunStatus   string
+	ID                         string
+	RunID                      string
+	OrgID                      string
+	NodeID                     string
+	Attempt                    int32
+	QueuePublicationGeneration int32
+	StartedAt                  *time.Time
+	HeartbeatAt                *time.Time
+	RunStatus                  string
 }
 
 // A controlled drill must not sweep unrelated production work. The exact
@@ -471,6 +472,7 @@ func (q *Queries) FindScopedStalledRunningNodes(ctx context.Context, arg FindSco
 			&i.OrgID,
 			&i.NodeID,
 			&i.Attempt,
+			&i.QueuePublicationGeneration,
 			&i.StartedAt,
 			&i.HeartbeatAt,
 			&i.RunStatus,
@@ -487,7 +489,7 @@ func (q *Queries) FindScopedStalledRunningNodes(ctx context.Context, arg FindSco
 
 const findStalledRunningNodes = `-- name: FindStalledRunningNodes :many
 SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt,
-       rn.started_at, rn.heartbeat_at, r.status AS run_status
+       rn.queue_publication_generation, rn.started_at, rn.heartbeat_at, r.status AS run_status
 FROM run_nodes rn
 JOIN runs r ON r.id = rn.run_id
 WHERE rn.status = 'running'
@@ -503,14 +505,15 @@ type FindStalledRunningNodesParams struct {
 }
 
 type FindStalledRunningNodesRow struct {
-	ID          string
-	RunID       string
-	OrgID       string
-	NodeID      string
-	Attempt     int32
-	StartedAt   *time.Time
-	HeartbeatAt *time.Time
-	RunStatus   string
+	ID                         string
+	RunID                      string
+	OrgID                      string
+	NodeID                     string
+	Attempt                    int32
+	QueuePublicationGeneration int32
+	StartedAt                  *time.Time
+	HeartbeatAt                *time.Time
+	RunStatus                  string
 }
 
 func (q *Queries) FindStalledRunningNodes(ctx context.Context, arg FindStalledRunningNodesParams) ([]FindStalledRunningNodesRow, error) {
@@ -528,6 +531,7 @@ func (q *Queries) FindStalledRunningNodes(ctx context.Context, arg FindStalledRu
 			&i.OrgID,
 			&i.NodeID,
 			&i.Attempt,
+			&i.QueuePublicationGeneration,
 			&i.StartedAt,
 			&i.HeartbeatAt,
 			&i.RunStatus,
@@ -916,21 +920,21 @@ FROM runs r
 WHERE r.id = rn.run_id
   AND rn.run_id = $1
   AND rn.node_id = $2
-  AND COALESCE(rn.attempts, 1) = $3::int
+  AND rn.queue_publication_generation = $3
   AND rn.status = 'running'
 RETURNING r.status AS run_status
 `
 
 type TouchRunningNodeHeartbeatParams struct {
-	RunID   string
-	NodeID  string
-	Attempt int32
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 // Refreshes liveness for an actively executing claim and returns the parent
 // run status in one round trip so heartbeats also act as a cancellation fallback.
 func (q *Queries) TouchRunningNodeHeartbeat(ctx context.Context, arg TouchRunningNodeHeartbeatParams) (string, error) {
-	row := q.db.QueryRow(ctx, touchRunningNodeHeartbeat, arg.RunID, arg.NodeID, arg.Attempt)
+	row := q.db.QueryRow(ctx, touchRunningNodeHeartbeat, arg.RunID, arg.NodeID, arg.ClaimGeneration)
 	var run_status string
 	err := row.Scan(&run_status)
 	return run_status, err

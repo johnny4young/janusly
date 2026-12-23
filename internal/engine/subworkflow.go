@@ -206,13 +206,17 @@ func (e *Engine) executeSubworkflowNode(
 	// The child inherits the parent's correlation id so the whole chain
 	// remains copyable as one trace (best-effort: a blip means a fresh id).
 	parentTrace, _ := store.New(e.pool).GetRunTraceID(ctx, claim.RunID)
+	generation, err := claim.fence()
+	if err != nil {
+		return nil, err
+	}
 	start := StartInput{
 		OrgID: claim.OrgID, Workflow: childWorkflow, WorkflowVersionID: childVersionID,
 		Input: forwarded, ReplayMode: childReplay, TraceID: parentTrace.String,
 		ParentRunID: claim.RunID, ParentNodeID: claim.NodeID, ParentLinkKind: "subworkflow",
 		WorkflowRolloutID: rolloutID, WorkflowRolloutVariant: rolloutVariant,
 		ParentCheckpoint: &ParentCheckpoint{
-			RunID: claim.RunID, NodeID: claim.NodeID,
+			RunID: claim.RunID, NodeID: claim.NodeID, Generation: generation,
 			ChildWorkflowID: workflowID, ChildWorkflowVersion: childVersion,
 			ChildWorkflowVersionID: childVersionID, Depth: depth + 1,
 		},
@@ -235,7 +239,9 @@ func (e *Engine) executeSubworkflowNode(
 // ParentCheckpoint carries the parent's pause identity into the child's
 // start transaction.
 type ParentCheckpoint struct {
-	RunID, NodeID          string
+	RunID, NodeID string
+	// Generation is the parent claim's: a stale one must not start a child.
+	Generation             int32
 	ChildWorkflowID        string
 	ChildWorkflowVersion   int
 	ChildWorkflowVersionID string
@@ -243,7 +249,8 @@ type ParentCheckpoint struct {
 }
 
 // ErrParentCheckpointConflict: the parent node was no longer `running`
-// when the child start tried to checkpoint it (a raced cancel/timeout).
+// under this claim when the child start tried to checkpoint it (a raced
+// cancel, timeout or redrive).
 var ErrParentCheckpointConflict = errors.New("subworkflow parent checkpoint conflict")
 
 // commitParentCheckpoint runs INSIDE the child's start transaction: serialize
@@ -274,7 +281,7 @@ func (e *Engine) commitParentCheckpoint(
 		"waitingSince":           checkpointAt.Format("2006-01-02T15:04:05.000Z"),
 	}
 	marked, err := q.MarkRunNodeWaiting(ctx, store.MarkRunNodeWaitingParams{
-		RunID: checkpoint.RunID, NodeID: checkpoint.NodeID,
+		RunID: checkpoint.RunID, NodeID: checkpoint.NodeID, ClaimGeneration: checkpoint.Generation,
 		StateJson: safePersist(map[string]any{"waiting": metadata}, stateJSONMaxBytes),
 	})
 	if err != nil {

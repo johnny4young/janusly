@@ -42,7 +42,7 @@ func TestIncompatibleSnapshotFailsBeforeExecution(t *testing.T) {
 			claim := ClaimedNode{RunID: runID, NodeID: "first", OrgID: org}
 			if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running', started_at=now()
 		WHERE run_id=$1 AND node_id='first' AND status='queued'
-		RETURNING id, attempts`, runID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		RETURNING id, attempts, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 				t.Fatalf("claim root: %v", err)
 			}
 			executed := 0
@@ -101,7 +101,7 @@ func TestIncompatibleSnapshotFailsDueTimer(t *testing.T) {
 			claim := ClaimedNode{RunID: runID, NodeID: "pause", OrgID: org}
 			if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running', started_at=now()
 		WHERE run_id=$1 AND node_id='pause' AND status='queued'
-		RETURNING id, attempts`, runID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		RETURNING id, attempts, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 				t.Fatalf("claim timer: %v", err)
 			}
 			eng.executeClaim(ctx, claim, eng.NewDispatcher(grammar.RenderOptions{}).Execute, quietLogger())
@@ -162,7 +162,7 @@ func TestIncompatibleSnapshotRejectsApprovalWithoutMutation(t *testing.T) {
 			claim := ClaimedNode{RunID: runID, NodeID: "gate", OrgID: org}
 			if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running', started_at=now()
 		WHERE run_id=$1 AND node_id='gate' AND status='queued'
-		RETURNING id, attempts`, runID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		RETURNING id, attempts, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 				t.Fatalf("claim approval: %v", err)
 			}
 			eng.executeClaim(ctx, claim, eng.NewDispatcher(grammar.RenderOptions{}).Execute, quietLogger())

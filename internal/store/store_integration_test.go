@@ -200,13 +200,16 @@ func TestRunNodeTransitionsAreCompareAndSet(t *testing.T) {
 	}
 
 	// Completion requires the running state; a queued node must not complete.
-	if rows, _ := q.CompleteRunNode(ctx, CompleteRunNodeParams{RunID: casRun, NodeID: "step", StateJson: json.RawMessage(`{}`), FinishedAt: &casNow}); rows != 0 {
+	if rows, _ := q.CompleteRunNode(ctx, CompleteRunNodeParams{RunID: casRun, NodeID: "step", ClaimGeneration: 1, StateJson: json.RawMessage(`{}`), FinishedAt: &casNow}); rows != 0 {
 		t.Fatalf("complete from queued must lose, rows=%d", rows)
 	}
 	if _, err := pool.Exec(ctx, "update run_nodes set status='running' where run_id=$1", casRun); err != nil {
 		t.Fatalf("promote to running: %v", err)
 	}
-	if rows, _ := q.CompleteRunNode(ctx, CompleteRunNodeParams{RunID: casRun, NodeID: "step", StateJson: json.RawMessage(`{"output":{"ok":true}}`), FinishedAt: &casNow}); rows != 1 {
+	if rows, _ := q.CompleteRunNode(ctx, CompleteRunNodeParams{RunID: casRun, NodeID: "step", ClaimGeneration: 2, StateJson: json.RawMessage(`{}`), FinishedAt: &casNow}); rows != 0 {
+		t.Fatalf("complete under another claim must lose, rows=%d", rows)
+	}
+	if rows, _ := q.CompleteRunNode(ctx, CompleteRunNodeParams{RunID: casRun, NodeID: "step", ClaimGeneration: 1, StateJson: json.RawMessage(`{"output":{"ok":true}}`), FinishedAt: &casNow}); rows != 1 {
 		t.Fatalf("complete from running must win, rows=%d", rows)
 	}
 

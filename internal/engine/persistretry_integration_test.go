@@ -46,12 +46,12 @@ func TestPersistOutcomeReplaysCompletionAfterLockTimeout(t *testing.T) {
 		VALUES ($1, $2, 'persist-version', 'running', $3)`, runID, org, inputJSON); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at)
-		VALUES ($1, $2, 'first', 'running', 1, now()), ($3, $2, 'second', 'pending', 0, NULL)`,
+	if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at, queue_publication_generation)
+		VALUES ($1, $2, 'first', 'running', 1, now(), 1), ($3, $2, 'second', 'pending', 0, NULL, 0)`,
 		runID+"-first", runID, runID+"-second"); err != nil {
 		t.Fatalf("seed nodes: %v", err)
 	}
-	claim := ClaimedNode{RowID: runID + "-first", RunID: runID, NodeID: "first", Attempt: 1, OrgID: org}.
+	claim := ClaimedNode{RowID: runID + "-first", RunID: runID, NodeID: "first", Attempt: 1, OrgID: org, generation: 1}.
 		withSnapshot(wf, map[string]any{}, "", "persist-version")
 
 	holder, err := pool.Begin(ctx)

@@ -47,8 +47,12 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 			cancelledInTx = true
 			return e.cancelRunningNodeInTx(ctx, q, events, claim, retriedAt)
 		}
+		generation, err := claim.fence()
+		if err != nil {
+			return err
+		}
 		requeued, err := q.RequeueRunNodeForRetry(ctx, store.RequeueRunNodeForRetryParams{
-			RunID: claim.RunID, NodeID: claim.NodeID,
+			RunID: claim.RunID, NodeID: claim.NodeID, ClaimGeneration: generation,
 			Attempt: pgtype.Int4{Int32: nextAttempt, Valid: true},
 			WakeAt:  &wakeAt,
 		})
@@ -56,7 +60,7 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 			return fmt.Errorf("requeue for retry: %w", err)
 		}
 		if requeued == 0 {
-			return errSkipCommit
+			return skipLostOutcome(ctx, q, claim, "retry")
 		}
 		if err := q.RetireToolApprovals(ctx, store.RetireToolApprovalsParams{RunID: claim.RunID, NodeID: claim.NodeID}); err != nil {
 			return fmt.Errorf("retire tool approvals: %w", err)
@@ -149,8 +153,12 @@ func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr erro
 			// Run already reached another terminal state.
 			return errSkipCommit
 		}
+		generation, err := claim.fence()
+		if err != nil {
+			return err
+		}
 		failed, err := q.FailRunNode(ctx, store.FailRunNodeParams{
-			RunID: claim.RunID, NodeID: claim.NodeID,
+			RunID: claim.RunID, NodeID: claim.NodeID, ClaimGeneration: generation,
 			ErrorJson:  safePersist(serr, deadLetterErrorMaxBytes),
 			FinishedAt: &failedAt,
 		})
@@ -158,7 +166,7 @@ func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr erro
 			return fmt.Errorf("fail node: %w", err)
 		}
 		if failed == 0 {
-			return errSkipCommit
+			return skipLostOutcome(ctx, q, claim, "fail")
 		}
 		claim.OrgID = run.OrgID
 		if err := e.recordRoutingOutcome(ctx, q, claim, -1, false, failedAt); err != nil {
