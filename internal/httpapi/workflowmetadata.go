@@ -294,46 +294,15 @@ func declaredWorkflowSlo(slo *workflowSloBody) any {
 	return slo
 }
 
-func decodeWorkflowUpstreamSourcesBody(r *http.Request) ([]string, error) {
-	var body struct {
-		UpstreamHealthSources json.RawMessage `json:"upstreamHealthSources"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		return nil, err
-	}
-	trimmed := bytes.TrimSpace(body.UpstreamHealthSources)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, errors.New("upstreamHealthSources must be an array of strings")
-	}
-	var raw []string
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return nil, errors.New("upstreamHealthSources must be an array of strings")
-	}
-	seen := make(map[string]struct{}, len(raw))
-	deduped := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		name := strings.TrimSpace(entry)
-		if name == "" || len(name) > 80 {
-			return nil, errors.New("upstreamHealthSources entries must be 1..80 characters")
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		deduped = append(deduped, name)
-	}
-	if len(deduped) > 50 {
-		return nil, errors.New("upstreamHealthSources allows at most 50 names")
-	}
-	return deduped, nil
-}
-
 func (s *V1Server) setWorkflowUpstreamSourcesCore(r *http.Request, rc v1Request, workflowID string) opResult {
-	sources, err := decodeWorkflowUpstreamSourcesBody(r)
-	if err != nil {
-		return opError(http.StatusUnprocessableEntity, "workflow_upstream_sources_invalid", err.Error(), nil)
+	var body struct {
+		UpstreamHealthSources []string `json:"upstreamHealthSources"`
 	}
-	encoded, reason := validateUpstreamTags(sources)
+	if err := decodeBody(r, &body); err != nil || body.UpstreamHealthSources == nil {
+		return opError(http.StatusUnprocessableEntity, "workflow_upstream_sources_invalid",
+			"upstreamHealthSources must be an array of strings", nil)
+	}
+	sources, reason := validateUpstreamTags(body.UpstreamHealthSources)
 	if reason != "" {
 		return opError(http.StatusUnprocessableEntity, "workflow_upstream_sources_invalid", reason, nil)
 	}
@@ -361,7 +330,7 @@ func (s *V1Server) setWorkflowUpstreamSourcesCore(r *http.Request, rc v1Request,
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	versionID, err := queries.SetLatestWorkflowUpstreamSources(r.Context(), store.SetLatestWorkflowUpstreamSourcesParams{
-		OrgID: rc.orgID, WorkflowID: workflowID, UpstreamHealthSources: encoded,
+		OrgID: rc.orgID, WorkflowID: workflowID, UpstreamHealthSources: sources,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -369,8 +338,8 @@ func (s *V1Server) setWorkflowUpstreamSourcesCore(r *http.Request, rc v1Request,
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	resumed, err := queries.ResumeOrphanedUpstreamPausedWorkflow(r.Context(), store.ResumeOrphanedUpstreamPausedWorkflowParams{
-		OrgID: rc.orgID, WorkflowID: workflowID,
+	resumed, err := queries.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{
+		OrgID: rc.orgID, WorkflowID: pgtype.Text{String: workflowID, Valid: true},
 	})
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)

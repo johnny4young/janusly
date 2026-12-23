@@ -340,7 +340,7 @@ ORDER BY lower(name);
 SELECT * FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2;
 
--- name: LockUpstreamHealthSourceForPoll :one
+-- name: LockUpstreamHealthSource :one
 SELECT * FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2
 FOR UPDATE;
@@ -372,38 +372,10 @@ SET name = sqlc.arg(name),
     check_interval_seconds = sqlc.arg(check_interval_seconds),
     failure_threshold = COALESCE(sqlc.narg(failure_threshold), failure_threshold),
     enabled = sqlc.arg(enabled),
-    last_degraded = CASE
-      WHEN kind IS DISTINCT FROM sqlc.arg(kind)
-        OR url IS DISTINCT FROM sqlc.arg(url)
-        OR expected_components IS DISTINCT FROM sqlc.arg(expected_components)
-        OR enabled IS DISTINCT FROM sqlc.arg(enabled)
-      THEN false
-      ELSE last_degraded
-    END,
-    last_status = CASE
-      WHEN kind IS DISTINCT FROM sqlc.arg(kind)
-        OR url IS DISTINCT FROM sqlc.arg(url)
-        OR expected_components IS DISTINCT FROM sqlc.arg(expected_components)
-        OR enabled IS DISTINCT FROM sqlc.arg(enabled)
-      THEN NULL
-      ELSE last_status
-    END,
-    last_error_reason = CASE
-      WHEN kind IS DISTINCT FROM sqlc.arg(kind)
-        OR url IS DISTINCT FROM sqlc.arg(url)
-        OR expected_components IS DISTINCT FROM sqlc.arg(expected_components)
-        OR enabled IS DISTINCT FROM sqlc.arg(enabled)
-      THEN NULL
-      ELSE last_error_reason
-    END,
-    consecutive_failures = CASE
-      WHEN kind IS DISTINCT FROM sqlc.arg(kind)
-        OR url IS DISTINCT FROM sqlc.arg(url)
-        OR expected_components IS DISTINCT FROM sqlc.arg(expected_components)
-        OR enabled IS DISTINCT FROM sqlc.arg(enabled)
-      THEN 0
-      ELSE consecutive_failures
-    END,
+    last_degraded = last_degraded AND NOT sqlc.arg(reset_health)::boolean,
+    last_status = CASE WHEN sqlc.arg(reset_health)::boolean THEN NULL ELSE last_status END,
+    last_error_reason = CASE WHEN sqlc.arg(reset_health)::boolean THEN NULL ELSE last_error_reason END,
+    consecutive_failures = CASE WHEN sqlc.arg(reset_health)::boolean THEN 0 ELSE consecutive_failures END,
     updated_at = now()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id)
 RETURNING *;
@@ -443,17 +415,6 @@ SET status = 'paused_upstream_degraded', paused_reason = sqlc.arg(paused_reason)
 WHERE w.org_id = sqlc.arg(org_id)
   AND w.deleted_at IS NULL
   AND w.status = 'active'
-  AND EXISTS (
-    SELECT 1 FROM upstream_health_sources AS s
-    WHERE s.org_id = sqlc.arg(org_id)
-      AND s.id = sqlc.arg(source_id)
-      AND s.name = sqlc.arg(source_name)
-      AND s.kind = sqlc.arg(source_kind)
-      AND s.url = sqlc.arg(source_url)
-      AND s.expected_components = sqlc.arg(expected_components)
-      AND s.enabled = true
-      AND s.last_degraded = true
-  )
   AND (
     SELECT v.upstream_health_sources FROM workflow_versions AS v
     WHERE v.org_id = w.org_id AND v.workflow_id = w.id
@@ -461,55 +422,20 @@ WHERE w.org_id = sqlc.arg(org_id)
   ) @> jsonb_build_array(sqlc.arg(source_name)::text)
 RETURNING w.id;
 
--- name: ResumeWorkflowsForUpstream :many
-UPDATE workflows AS w
-SET status = 'active', paused_reason = NULL
-FROM (
-  SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.upstream_health_sources
-  FROM workflow_versions AS wv
-  WHERE wv.org_id = sqlc.arg(org_id)
-  ORDER BY wv.workflow_id, wv.version DESC
-) AS latest
-WHERE w.org_id = sqlc.arg(org_id)
-  AND w.id = latest.workflow_id
-  AND w.deleted_at IS NULL
-  AND w.status = 'paused_upstream_degraded'
-  AND latest.upstream_health_sources @> jsonb_build_array(sqlc.arg(source_name)::text)
-  AND NOT EXISTS (
-    SELECT 1 FROM upstream_health_sources AS other
-    WHERE other.org_id = w.org_id
-      AND other.enabled = true
-      AND other.last_degraded = true
-      AND latest.upstream_health_sources @> jsonb_build_array(other.name)
-  )
-RETURNING w.id;
-
--- name: ResumeOrphanedUpstreamPausedWorkflowsForOrg :many
+-- Lifts upstream pauses whose latest version has no enabled degraded source
+-- left; workflow_id and source_name optionally narrow the set.
+-- name: ResumeUpstreamPausedWorkflows :many
 UPDATE workflows AS w
 SET status = 'active', paused_reason = NULL
 WHERE w.org_id = sqlc.arg(org_id)
+  AND (sqlc.narg(workflow_id)::text IS NULL OR w.id = sqlc.narg(workflow_id)::text)
   AND w.deleted_at IS NULL
   AND w.status = 'paused_upstream_degraded'
-  AND NOT EXISTS (
-    SELECT 1 FROM upstream_health_sources AS s
-    WHERE s.org_id = w.org_id
-      AND s.enabled = true
-      AND s.last_degraded = true
-      AND (
-        SELECT v.upstream_health_sources FROM workflow_versions AS v
-        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
-        ORDER BY v.version DESC LIMIT 1
-      ) @> jsonb_build_array(s.name)
-  )
-RETURNING w.id;
-
--- name: ResumeOrphanedUpstreamPausedWorkflow :many
-UPDATE workflows AS w
-SET status = 'active', paused_reason = NULL
-WHERE w.org_id = sqlc.arg(org_id)
-  AND w.id = sqlc.arg(workflow_id)
-  AND w.deleted_at IS NULL
-  AND w.status = 'paused_upstream_degraded'
+  AND (sqlc.narg(source_name)::text IS NULL OR (
+    SELECT v.upstream_health_sources FROM workflow_versions AS v
+    WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+    ORDER BY v.version DESC LIMIT 1
+  ) @> jsonb_build_array(sqlc.narg(source_name)::text))
   AND NOT EXISTS (
     SELECT 1 FROM upstream_health_sources AS s
     WHERE s.org_id = w.org_id

@@ -1665,19 +1665,19 @@ func (q *Queries) LockCredentialByName(ctx context.Context, arg LockCredentialBy
 	return i, err
 }
 
-const lockUpstreamHealthSourceForPoll = `-- name: LockUpstreamHealthSourceForPoll :one
+const lockUpstreamHealthSource = `-- name: LockUpstreamHealthSource :one
 SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2
 FOR UPDATE
 `
 
-type LockUpstreamHealthSourceForPollParams struct {
+type LockUpstreamHealthSourceParams struct {
 	OrgID string
 	ID    string
 }
 
-func (q *Queries) LockUpstreamHealthSourceForPoll(ctx context.Context, arg LockUpstreamHealthSourceForPollParams) (UpstreamHealthSource, error) {
-	row := q.db.QueryRow(ctx, lockUpstreamHealthSourceForPoll, arg.OrgID, arg.ID)
+func (q *Queries) LockUpstreamHealthSource(ctx context.Context, arg LockUpstreamHealthSourceParams) (UpstreamHealthSource, error) {
+	row := q.db.QueryRow(ctx, lockUpstreamHealthSource, arg.OrgID, arg.ID)
 	var i UpstreamHealthSource
 	err := row.Scan(
 		&i.ID,
@@ -1792,45 +1792,22 @@ SET status = 'paused_upstream_degraded', paused_reason = $1
 WHERE w.org_id = $2
   AND w.deleted_at IS NULL
   AND w.status = 'active'
-  AND EXISTS (
-    SELECT 1 FROM upstream_health_sources AS s
-    WHERE s.org_id = $2
-      AND s.id = $3
-      AND s.name = $4
-      AND s.kind = $5
-      AND s.url = $6
-      AND s.expected_components = $7
-      AND s.enabled = true
-      AND s.last_degraded = true
-  )
   AND (
     SELECT v.upstream_health_sources FROM workflow_versions AS v
     WHERE v.org_id = w.org_id AND v.workflow_id = w.id
     ORDER BY v.version DESC LIMIT 1
-  ) @> jsonb_build_array($4::text)
+  ) @> jsonb_build_array($3::text)
 RETURNING w.id
 `
 
 type PauseWorkflowsForUpstreamParams struct {
-	PausedReason       pgtype.Text
-	OrgID              string
-	SourceID           string
-	SourceName         string
-	SourceKind         string
-	SourceUrl          string
-	ExpectedComponents json.RawMessage
+	PausedReason pgtype.Text
+	OrgID        string
+	SourceName   string
 }
 
 func (q *Queries) PauseWorkflowsForUpstream(ctx context.Context, arg PauseWorkflowsForUpstreamParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, pauseWorkflowsForUpstream,
-		arg.PausedReason,
-		arg.OrgID,
-		arg.SourceID,
-		arg.SourceName,
-		arg.SourceKind,
-		arg.SourceUrl,
-		arg.ExpectedComponents,
-	)
+	rows, err := q.db.Query(ctx, pauseWorkflowsForUpstream, arg.PausedReason, arg.OrgID, arg.SourceName)
 	if err != nil {
 		return nil, err
 	}
@@ -1937,92 +1914,6 @@ func (q *Queries) ReleaseTriggerResourceDedupe(ctx context.Context, arg ReleaseT
 	return err
 }
 
-const resumeOrphanedUpstreamPausedWorkflow = `-- name: ResumeOrphanedUpstreamPausedWorkflow :many
-UPDATE workflows AS w
-SET status = 'active', paused_reason = NULL
-WHERE w.org_id = $1
-  AND w.id = $2
-  AND w.deleted_at IS NULL
-  AND w.status = 'paused_upstream_degraded'
-  AND NOT EXISTS (
-    SELECT 1 FROM upstream_health_sources AS s
-    WHERE s.org_id = w.org_id
-      AND s.enabled = true
-      AND s.last_degraded = true
-      AND (
-        SELECT v.upstream_health_sources FROM workflow_versions AS v
-        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
-        ORDER BY v.version DESC LIMIT 1
-      ) @> jsonb_build_array(s.name)
-  )
-RETURNING w.id
-`
-
-type ResumeOrphanedUpstreamPausedWorkflowParams struct {
-	OrgID      string
-	WorkflowID string
-}
-
-func (q *Queries) ResumeOrphanedUpstreamPausedWorkflow(ctx context.Context, arg ResumeOrphanedUpstreamPausedWorkflowParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, resumeOrphanedUpstreamPausedWorkflow, arg.OrgID, arg.WorkflowID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const resumeOrphanedUpstreamPausedWorkflowsForOrg = `-- name: ResumeOrphanedUpstreamPausedWorkflowsForOrg :many
-UPDATE workflows AS w
-SET status = 'active', paused_reason = NULL
-WHERE w.org_id = $1
-  AND w.deleted_at IS NULL
-  AND w.status = 'paused_upstream_degraded'
-  AND NOT EXISTS (
-    SELECT 1 FROM upstream_health_sources AS s
-    WHERE s.org_id = w.org_id
-      AND s.enabled = true
-      AND s.last_degraded = true
-      AND (
-        SELECT v.upstream_health_sources FROM workflow_versions AS v
-        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
-        ORDER BY v.version DESC LIMIT 1
-      ) @> jsonb_build_array(s.name)
-  )
-RETURNING w.id
-`
-
-func (q *Queries) ResumeOrphanedUpstreamPausedWorkflowsForOrg(ctx context.Context, orgID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, resumeOrphanedUpstreamPausedWorkflowsForOrg, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const resumeOrphanedUpstreamPausedWorkflowsGlobal = `-- name: ResumeOrphanedUpstreamPausedWorkflowsGlobal :many
 UPDATE workflows AS w
 SET status = 'active', paused_reason = NULL
@@ -2067,37 +1958,42 @@ func (q *Queries) ResumeOrphanedUpstreamPausedWorkflowsGlobal(ctx context.Contex
 	return items, nil
 }
 
-const resumeWorkflowsForUpstream = `-- name: ResumeWorkflowsForUpstream :many
+const resumeUpstreamPausedWorkflows = `-- name: ResumeUpstreamPausedWorkflows :many
 UPDATE workflows AS w
 SET status = 'active', paused_reason = NULL
-FROM (
-  SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.upstream_health_sources
-  FROM workflow_versions AS wv
-  WHERE wv.org_id = $1
-  ORDER BY wv.workflow_id, wv.version DESC
-) AS latest
 WHERE w.org_id = $1
-  AND w.id = latest.workflow_id
+  AND ($2::text IS NULL OR w.id = $2::text)
   AND w.deleted_at IS NULL
   AND w.status = 'paused_upstream_degraded'
-  AND latest.upstream_health_sources @> jsonb_build_array($2::text)
+  AND ($3::text IS NULL OR (
+    SELECT v.upstream_health_sources FROM workflow_versions AS v
+    WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+    ORDER BY v.version DESC LIMIT 1
+  ) @> jsonb_build_array($3::text))
   AND NOT EXISTS (
-    SELECT 1 FROM upstream_health_sources AS other
-    WHERE other.org_id = w.org_id
-      AND other.enabled = true
-      AND other.last_degraded = true
-      AND latest.upstream_health_sources @> jsonb_build_array(other.name)
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = w.org_id
+      AND s.enabled = true
+      AND s.last_degraded = true
+      AND (
+        SELECT v.upstream_health_sources FROM workflow_versions AS v
+        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+        ORDER BY v.version DESC LIMIT 1
+      ) @> jsonb_build_array(s.name)
   )
 RETURNING w.id
 `
 
-type ResumeWorkflowsForUpstreamParams struct {
+type ResumeUpstreamPausedWorkflowsParams struct {
 	OrgID      string
-	SourceName string
+	WorkflowID pgtype.Text
+	SourceName pgtype.Text
 }
 
-func (q *Queries) ResumeWorkflowsForUpstream(ctx context.Context, arg ResumeWorkflowsForUpstreamParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, resumeWorkflowsForUpstream, arg.OrgID, arg.SourceName)
+// Lifts upstream pauses whose latest version has no enabled degraded source
+// left; workflow_id and source_name optionally narrow the set.
+func (q *Queries) ResumeUpstreamPausedWorkflows(ctx context.Context, arg ResumeUpstreamPausedWorkflowsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, resumeUpstreamPausedWorkflows, arg.OrgID, arg.WorkflowID, arg.SourceName)
 	if err != nil {
 		return nil, err
 	}
@@ -2354,40 +2250,12 @@ SET name = $1,
     check_interval_seconds = $5,
     failure_threshold = COALESCE($6, failure_threshold),
     enabled = $7,
-    last_degraded = CASE
-      WHEN kind IS DISTINCT FROM $2
-        OR url IS DISTINCT FROM $3
-        OR expected_components IS DISTINCT FROM $4
-        OR enabled IS DISTINCT FROM $7
-      THEN false
-      ELSE last_degraded
-    END,
-    last_status = CASE
-      WHEN kind IS DISTINCT FROM $2
-        OR url IS DISTINCT FROM $3
-        OR expected_components IS DISTINCT FROM $4
-        OR enabled IS DISTINCT FROM $7
-      THEN NULL
-      ELSE last_status
-    END,
-    last_error_reason = CASE
-      WHEN kind IS DISTINCT FROM $2
-        OR url IS DISTINCT FROM $3
-        OR expected_components IS DISTINCT FROM $4
-        OR enabled IS DISTINCT FROM $7
-      THEN NULL
-      ELSE last_error_reason
-    END,
-    consecutive_failures = CASE
-      WHEN kind IS DISTINCT FROM $2
-        OR url IS DISTINCT FROM $3
-        OR expected_components IS DISTINCT FROM $4
-        OR enabled IS DISTINCT FROM $7
-      THEN 0
-      ELSE consecutive_failures
-    END,
+    last_degraded = last_degraded AND NOT $8::boolean,
+    last_status = CASE WHEN $8::boolean THEN NULL ELSE last_status END,
+    last_error_reason = CASE WHEN $8::boolean THEN NULL ELSE last_error_reason END,
+    consecutive_failures = CASE WHEN $8::boolean THEN 0 ELSE consecutive_failures END,
     updated_at = now()
-WHERE org_id = $8 AND id = $9
+WHERE org_id = $9 AND id = $10
 RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
 `
 
@@ -2399,6 +2267,7 @@ type UpdateUpstreamHealthSourceParams struct {
 	CheckIntervalSeconds int32
 	FailureThreshold     pgtype.Int4
 	Enabled              bool
+	ResetHealth          bool
 	OrgID                string
 	ID                   string
 }
@@ -2412,6 +2281,7 @@ func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpst
 		arg.CheckIntervalSeconds,
 		arg.FailureThreshold,
 		arg.Enabled,
+		arg.ResetHealth,
 		arg.OrgID,
 		arg.ID,
 	)

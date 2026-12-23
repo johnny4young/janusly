@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -198,8 +200,8 @@ func TestWorkflowPausePrecedenceAndTenancy(t *testing.T) {
 		h.org, source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.New(pool).ResumeWorkflowsForUpstream(context.Background(), store.ResumeWorkflowsForUpstreamParams{
-		OrgID: h.org, SourceName: source,
+	if _, err := store.New(pool).ResumeUpstreamPausedWorkflows(context.Background(), store.ResumeUpstreamPausedWorkflowsParams{
+		OrgID: h.org, SourceName: pgtype.Text{String: source, Valid: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +265,8 @@ func TestWorkflowResumeHandsOverToADegradedUpstream(t *testing.T) {
 		h.org, source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.New(pool).ResumeWorkflowsForUpstream(ctx, store.ResumeWorkflowsForUpstreamParams{
-		OrgID: h.org, SourceName: source,
+	if _, err := store.New(pool).ResumeUpstreamPausedWorkflows(ctx, store.ResumeUpstreamPausedWorkflowsParams{
+		OrgID: h.org, SourceName: pgtype.Text{String: source, Valid: true},
 	}); err != nil {
 		t.Fatal(err)
 	}

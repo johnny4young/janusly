@@ -165,9 +165,10 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 		}
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		txq := store.New(tx)
-		if _, err := txq.LockUpstreamHealthSourceForPoll(r.Context(), store.LockUpstreamHealthSourceForPollParams{
+		before, err := txq.LockUpstreamHealthSource(r.Context(), store.LockUpstreamHealthSourceParams{
 			OrgID: params.OrgID, ID: params.ID,
-		}); err != nil {
+		})
+		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
 				return
@@ -175,6 +176,8 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
+		// A new target or enabled state makes the recorded health stale.
+		params.ResetHealth = before.Enabled != params.Enabled || !upstream.SameTarget(before, params.Kind, params.Url, params.ExpectedComponents)
 		row, err := txq.UpdateUpstreamHealthSource(r.Context(), params)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -188,7 +191,7 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		resumed, err := txq.ResumeOrphanedUpstreamPausedWorkflowsForOrg(r.Context(), rc.orgID)
+		resumed, err := txq.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{OrgID: rc.orgID})
 		if err != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
@@ -211,7 +214,6 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 	})
 
 	s.route(mux, "DELETE /upstream/sources/{id}", routeGate{auth.RoleAdmin, "upstream.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
-		sourceID := r.PathValue("id")
 		tx, err := s.pool.Begin(r.Context())
 		if err != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
@@ -219,18 +221,8 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 		}
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		txq := store.New(tx)
-		if _, err := txq.LockUpstreamHealthSourceForPoll(r.Context(), store.LockUpstreamHealthSourceForPollParams{
-			OrgID: rc.orgID, ID: sourceID,
-		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
-				return
-			}
-			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
-			return
-		}
 		row, err := txq.DeleteUpstreamHealthSource(r.Context(), store.DeleteUpstreamHealthSourceParams{
-			OrgID: rc.orgID, ID: sourceID,
+			OrgID: rc.orgID, ID: r.PathValue("id"),
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -240,7 +232,7 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		resumed, err := txq.ResumeOrphanedUpstreamPausedWorkflowsForOrg(r.Context(), rc.orgID)
+		resumed, err := txq.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{OrgID: rc.orgID})
 		if err != nil {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
@@ -275,7 +267,7 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, opError(http.StatusConflict, "upstream_source_disabled", "source is disabled", nil))
 			return
 		}
-		outcome := upstream.PollOneSource(r.Context(), s.pool, s.audit, source, upstream.DefaultFetcher, nil)
+		outcome := upstream.PollOneSource(r.Context(), s.pool, s.audit, source, upstream.DefaultFetcher)
 		paused, resumed := outcome.PausedWorkflowIDs, outcome.ResumedWorkflowIDs
 		if paused == nil {
 			paused = []string{}

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -80,330 +79,122 @@ func systemActor(orgID string) *auth.Context {
 	return &auth.Context{OrgID: orgID, UserID: "system:upstream-health"}
 }
 
-func sameSourceIdentity(locked, original store.UpstreamHealthSource) bool {
-	return locked.Enabled &&
-		locked.Name == original.Name &&
-		locked.Kind == original.Kind &&
-		locked.Url == original.Url &&
-		slices.Equal(ExpectedComponents(locked.ExpectedComponents), ExpectedComponents(original.ExpectedComponents))
+// SameTarget reports whether the source still watches the given target, so its
+// recorded health stays valid.
+func SameTarget(source store.UpstreamHealthSource, kind, url string, components json.RawMessage) bool {
+	return source.Kind == kind && source.Url == url &&
+		slices.Equal(ExpectedComponents(source.ExpectedComponents), ExpectedComponents(components))
 }
 
-func lockMatchingSource(ctx context.Context, pool *pgxpool.Pool, source store.UpstreamHealthSource) (pgx.Tx, *store.Queries, store.UpstreamHealthSource, bool) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, nil, store.UpstreamHealthSource{}, false
+// evaluateFetch maps one fetch onto a parse result. countFailure marks an
+// http_probe failure that counts toward the source's threshold.
+func evaluateFetch(source store.UpstreamHealthSource, statusCode int, body string, err error) (parse ParseResult, countFailure bool) {
+	isProbe := source.Kind == "http_probe"
+	switch {
+	case executors.IsTargetBlocked(err):
+		return failOpen("target_blocked"), false
+	case err != nil:
+		return failOpen("unreachable"), isProbe
+	case isProbe && (statusCode < 200 || statusCode >= 300):
+		return failOpen("http_status"), true
 	}
-	txq := store.New(tx)
-	locked, err := txq.LockUpstreamHealthSourceForPoll(ctx, store.LockUpstreamHealthSourceForPollParams{
-		OrgID: source.OrgID, ID: source.ID,
-	})
-	if err != nil || !sameSourceIdentity(locked, source) {
-		_ = tx.Rollback(ctx)
-		return nil, nil, store.UpstreamHealthSource{}, false
-	}
-	return tx, txq, locked, true
-}
-
-func recordPollErrorLocked(ctx context.Context, pool *pgxpool.Pool, source store.UpstreamHealthSource, reason string) (int32, int32) {
-	tx, txq, locked, ok := lockMatchingSource(ctx, pool, source)
-	if !ok {
-		return source.ConsecutiveFailures, source.FailureThreshold
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := txq.RecordUpstreamPollError(ctx, store.RecordUpstreamPollErrorParams{
-		OrgID:           locked.OrgID,
-		ID:              locked.ID,
-		LastErrorReason: pgtype.Text{String: reason, Valid: true},
-	}); err != nil {
-		return locked.ConsecutiveFailures, locked.FailureThreshold
-	}
-	_ = tx.Commit(ctx)
-	return locked.ConsecutiveFailures, locked.FailureThreshold
-}
-
-func auditPaused(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, source store.UpstreamHealthSource, parse ParseResult, paused []string) {
-	for _, workflowID := range paused {
-		writer.Write(ctx, pool, systemActor(source.OrgID), "workflow.paused.upstream", audit.Options{
-			TargetType: "workflow", TargetID: workflowID,
-			Metadata: map[string]any{
-				"sourceName": source.Name, "sourceKind": source.Kind,
-				"status": parse.Status, "components": parse.Components,
-			},
-		})
-	}
-}
-
-func auditResumedAndBackfill(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	writer audit.Writer,
-	source store.UpstreamHealthSource,
-	status string,
-	resumed []string,
-	backfill BackfillFunc,
-) {
-	for _, workflowID := range resumed {
-		writer.Write(ctx, pool, systemActor(source.OrgID), "workflow.resumed.upstream", audit.Options{
-			TargetType: "workflow", TargetID: workflowID,
-			Metadata: map[string]any{
-				"sourceName": source.Name, "sourceKind": source.Kind, "status": status,
-			},
-		})
-		if backfill == nil {
-			continue
-		}
-		backfilled, failed, remaining := backfill(ctx, source.OrgID, workflowID, "system:upstream-health")
-		if backfilled > 0 || failed > 0 {
-			writer.Write(ctx, pool, systemActor(source.OrgID), "workflow.trigger_backfill", audit.Options{
-				TargetType: "workflow", TargetID: workflowID,
-				Metadata: map[string]any{
-					"backfilled": backfilled, "failed": failed, "remaining": remaining,
-				},
-			})
-		}
-	}
+	var document any
+	_ = json.Unmarshal([]byte(body), &document)
+	return ParseFeed(source.Kind, ExpectedComponents(source.ExpectedComponents), document, statusCode), false
 }
 
 // PollOneSource: fetch → parse → record → pause/resume tagged workflows.
 // NEVER returns an error for feed problems — those are returned as PollOutcome.
-func PollOneSource(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	writer audit.Writer,
-	source store.UpstreamHealthSource,
-	fetch Fetcher,
-	backfill BackfillFunc,
-) PollOutcome {
-	expected := ExpectedComponents(source.ExpectedComponents)
-
+// The next Sweep drains the events a resumed workflow buffered.
+func PollOneSource(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, source store.UpstreamHealthSource, fetch Fetcher) PollOutcome {
 	statusCode, body, err := fetch(ctx, source.Kind, source.Url)
+	parse, countFailure := evaluateFetch(source, statusCode, body, err)
+	outcome := PollOutcome{
+		Parse: parse, FailedOpen: !parse.OK && !countFailure,
+		ConsecutiveFailures: source.ConsecutiveFailures, FailureThreshold: source.FailureThreshold,
+	}
 	// Shutdown or caller cancellation must never mutate failure state.
 	if ctx.Err() != nil {
-		return PollOutcome{
-			Parse:               failOpen("unreachable"),
-			FailedOpen:          true,
-			ConsecutiveFailures: source.ConsecutiveFailures,
-			FailureThreshold:    source.FailureThreshold,
-		}
+		return outcome
 	}
 
-	if source.Kind == "http_probe" {
-		return pollHTTPProbe(ctx, pool, writer, source, statusCode, err, backfill)
-	}
-
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		reason := "unreachable"
-		if executors.IsTargetBlocked(err) {
-			reason = "target_blocked"
-		}
-		failures, threshold := recordPollErrorLocked(ctx, pool, source, reason)
-		return PollOutcome{
-			Parse:               failOpen(reason),
-			FailedOpen:          true,
-			ConsecutiveFailures: failures,
-			FailureThreshold:    threshold,
-		}
-	}
-
-	var document any
-	_ = json.Unmarshal([]byte(body), &document)
-	parse := ParseFeed(source.Kind, expected, document, statusCode)
-	if !parse.OK {
-		failures, threshold := recordPollErrorLocked(ctx, pool, source, parse.Reason)
-		return PollOutcome{
-			Parse:               parse,
-			FailedOpen:          true,
-			ConsecutiveFailures: failures,
-			FailureThreshold:    threshold,
-		}
-	}
-
-	return applyParsedOutcome(ctx, pool, writer, source, parse, pgtype.Text{}, backfill)
-}
-
-func pollHTTPProbe(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	writer audit.Writer,
-	source store.UpstreamHealthSource,
-	statusCode int,
-	fetchErr error,
-	backfill BackfillFunc,
-) PollOutcome {
-	if fetchErr != nil && executors.IsTargetBlocked(fetchErr) {
-		failures, threshold := recordPollErrorLocked(ctx, pool, source, "target_blocked")
-		return PollOutcome{
-			Parse:               failOpen("target_blocked"),
-			FailedOpen:          true,
-			ConsecutiveFailures: failures,
-			FailureThreshold:    threshold,
-		}
-	}
-
-	if fetchErr != nil || statusCode < 200 || statusCode >= 300 {
-		reason := "http_status"
-		if fetchErr != nil {
-			reason = "unreachable"
-		}
-		tx, txq, locked, ok := lockMatchingSource(ctx, pool, source)
-		if !ok {
-			return PollOutcome{
-				Parse:               failOpen(reason),
-				ConsecutiveFailures: source.ConsecutiveFailures,
-				FailureThreshold:    source.FailureThreshold,
-			}
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-
-		counts, err := txq.IncrementUpstreamProbeFailure(ctx, store.IncrementUpstreamProbeFailureParams{
-			OrgID:           locked.OrgID,
-			ID:              locked.ID,
-			LastErrorReason: pgtype.Text{String: reason, Valid: true},
-		})
-		if err != nil {
-			return PollOutcome{
-				Parse:               failOpen(reason),
-				ConsecutiveFailures: locked.ConsecutiveFailures,
-				FailureThreshold:    locked.FailureThreshold,
-			}
-		}
-		if counts.ConsecutiveFailures < counts.FailureThreshold {
-			_ = tx.Commit(ctx)
-			return PollOutcome{
-				Parse:               failOpen(reason),
-				FailedOpen:          false,
-				ConsecutiveFailures: counts.ConsecutiveFailures,
-				FailureThreshold:    counts.FailureThreshold,
-			}
-		}
-
-		parse := ParseResult{OK: true, Status: "major_outage", Degraded: true, Components: []ComponentStatus{}}
-		if err := txq.RecordUpstreamStatus(ctx, store.RecordUpstreamStatusParams{
-			OrgID:           locked.OrgID,
-			ID:              locked.ID,
-			LastStatus:      pgtype.Text{String: parse.Status, Valid: true},
-			LastDegraded:    true,
-			LastErrorReason: pgtype.Text{String: reason, Valid: true},
-		}); err != nil {
-			return PollOutcome{
-				Parse:               parse,
-				ConsecutiveFailures: counts.ConsecutiveFailures,
-				FailureThreshold:    counts.FailureThreshold,
-			}
-		}
-		paused, err := txq.PauseWorkflowsForUpstream(ctx, store.PauseWorkflowsForUpstreamParams{
-			OrgID:              locked.OrgID,
-			SourceID:           locked.ID,
-			SourceName:         locked.Name,
-			SourceKind:         locked.Kind,
-			SourceUrl:          locked.Url,
-			ExpectedComponents: locked.ExpectedComponents,
-			PausedReason:       pgtype.Text{String: "Upstream \"" + locked.Name + "\" degraded (" + parse.Status + ")", Valid: true},
-		})
-		if err != nil {
-			return PollOutcome{
-				Parse:               parse,
-				ConsecutiveFailures: counts.ConsecutiveFailures,
-				FailureThreshold:    counts.FailureThreshold,
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return PollOutcome{
-				Parse:               parse,
-				ConsecutiveFailures: counts.ConsecutiveFailures,
-				FailureThreshold:    counts.FailureThreshold,
-			}
-		}
-		auditPaused(ctx, pool, writer, locked, parse, paused)
-		return PollOutcome{
-			Parse:               parse,
-			PausedWorkflowIDs:   paused,
-			ConsecutiveFailures: counts.ConsecutiveFailures,
-			FailureThreshold:    counts.FailureThreshold,
-		}
-	}
-
-	parse := ParseFeed(source.Kind, nil, nil, statusCode)
-	return applyParsedOutcome(ctx, pool, writer, source, parse, pgtype.Text{}, backfill)
-}
-
-func applyParsedOutcome(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	writer audit.Writer,
-	source store.UpstreamHealthSource,
-	parse ParseResult,
-	errorReason pgtype.Text,
-	backfill BackfillFunc,
-) PollOutcome {
-	tx, txq, locked, ok := lockMatchingSource(ctx, pool, source)
-	if !ok {
-		return PollOutcome{
-			Parse:               parse,
-			ConsecutiveFailures: source.ConsecutiveFailures,
-			FailureThreshold:    source.FailureThreshold,
-		}
+		return outcome
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := txq.RecordUpstreamStatus(ctx, store.RecordUpstreamStatusParams{
-		OrgID:           locked.OrgID,
-		ID:              locked.ID,
-		LastStatus:      pgtype.Text{String: parse.Status, Valid: true},
-		LastDegraded:    parse.Degraded,
-		LastErrorReason: errorReason,
-	}); err != nil {
-		return PollOutcome{
-			Parse:               parse,
-			ConsecutiveFailures: locked.ConsecutiveFailures,
-			FailureThreshold:    locked.FailureThreshold,
-		}
+	q := store.New(tx)
+	// The source may have been edited or deleted while the fetch was in flight.
+	locked, err := q.LockUpstreamHealthSource(ctx, store.LockUpstreamHealthSourceParams{OrgID: source.OrgID, ID: source.ID})
+	if err != nil || !locked.Enabled || locked.Name != source.Name ||
+		!SameTarget(locked, source.Kind, source.Url, source.ExpectedComponents) {
+		return outcome
 	}
+	outcome.ConsecutiveFailures, outcome.FailureThreshold = locked.ConsecutiveFailures, locked.FailureThreshold
 
-	if parse.Degraded {
-		paused, err := txq.PauseWorkflowsForUpstream(ctx, store.PauseWorkflowsForUpstreamParams{
-			OrgID:              locked.OrgID,
-			SourceID:           locked.ID,
-			SourceName:         locked.Name,
-			SourceKind:         locked.Kind,
-			SourceUrl:          locked.Url,
-			ExpectedComponents: locked.ExpectedComponents,
-			PausedReason:       pgtype.Text{String: "Upstream \"" + locked.Name + "\" degraded (" + parse.Status + ")", Valid: true},
+	errorReason := pgtype.Text{String: parse.Reason, Valid: !parse.OK}
+	if countFailure {
+		counts, err := q.IncrementUpstreamProbeFailure(ctx, store.IncrementUpstreamProbeFailureParams{
+			OrgID: locked.OrgID, ID: locked.ID, LastErrorReason: errorReason,
 		})
-		if err != nil || tx.Commit(ctx) != nil {
-			return PollOutcome{
-				Parse:               parse,
-				ConsecutiveFailures: locked.ConsecutiveFailures,
-				FailureThreshold:    locked.FailureThreshold,
-			}
+		if err != nil {
+			return outcome
 		}
-		auditPaused(ctx, pool, writer, locked, parse, paused)
-		return PollOutcome{
-			Parse:               parse,
-			PausedWorkflowIDs:   paused,
-			ConsecutiveFailures: locked.ConsecutiveFailures,
-			FailureThreshold:    locked.FailureThreshold,
+		outcome.ConsecutiveFailures, outcome.FailureThreshold = counts.ConsecutiveFailures, counts.FailureThreshold
+		if counts.ConsecutiveFailures < counts.FailureThreshold {
+			_ = tx.Commit(ctx)
+			return outcome
 		}
+		parse = ParseResult{OK: true, Status: "major_outage", Degraded: true, Components: []ComponentStatus{}}
+		outcome.Parse = parse
+	}
+	if !parse.OK {
+		if q.RecordUpstreamPollError(ctx, store.RecordUpstreamPollErrorParams{
+			OrgID: locked.OrgID, ID: locked.ID, LastErrorReason: errorReason,
+		}) == nil {
+			_ = tx.Commit(ctx)
+		}
+		return outcome
 	}
 
-	resumed, err := txq.ResumeWorkflowsForUpstream(ctx, store.ResumeWorkflowsForUpstreamParams{
-		OrgID:      locked.OrgID,
-		SourceName: locked.Name,
-	})
+	if err := q.RecordUpstreamStatus(ctx, store.RecordUpstreamStatusParams{
+		OrgID: locked.OrgID, ID: locked.ID,
+		LastStatus:   pgtype.Text{String: parse.Status, Valid: true},
+		LastDegraded: parse.Degraded, LastErrorReason: errorReason,
+	}); err != nil {
+		return outcome
+	}
+	var changed []string
+	if parse.Degraded {
+		changed, err = q.PauseWorkflowsForUpstream(ctx, store.PauseWorkflowsForUpstreamParams{
+			OrgID: locked.OrgID, SourceName: locked.Name,
+			PausedReason: pgtype.Text{String: "Upstream \"" + locked.Name + "\" degraded (" + parse.Status + ")", Valid: true},
+		})
+	} else {
+		changed, err = q.ResumeUpstreamPausedWorkflows(ctx, store.ResumeUpstreamPausedWorkflowsParams{
+			OrgID: locked.OrgID, SourceName: pgtype.Text{String: locked.Name, Valid: true},
+		})
+	}
 	if err != nil || tx.Commit(ctx) != nil {
-		return PollOutcome{
-			Parse:               parse,
-			ConsecutiveFailures: 0,
-			FailureThreshold:    locked.FailureThreshold,
-		}
+		return outcome
 	}
-	auditResumedAndBackfill(ctx, pool, writer, locked, parse.Status, resumed, backfill)
-	return PollOutcome{
-		Parse:               parse,
-		ResumedWorkflowIDs:  resumed,
-		ConsecutiveFailures: 0,
-		FailureThreshold:    locked.FailureThreshold,
+
+	action, metadata := audit.Action("workflow.resumed.upstream"), map[string]any{
+		"sourceName": locked.Name, "sourceKind": locked.Kind, "status": parse.Status,
 	}
+	if parse.Degraded {
+		action, metadata["components"] = "workflow.paused.upstream", parse.Components
+		outcome.PausedWorkflowIDs = changed
+	} else {
+		outcome.ConsecutiveFailures = 0
+		outcome.ResumedWorkflowIDs = changed
+	}
+	for _, workflowID := range changed {
+		writer.Write(ctx, pool, systemActor(locked.OrgID), action, audit.Options{
+			TargetType: "workflow", TargetID: workflowID, Metadata: metadata,
+		})
+	}
+	return outcome
 }
 
 // Sweep polls every enabled + due source, reconciles orphaned upstream pauses,
@@ -429,7 +220,7 @@ func Sweep(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		PollOneSource(ctx, pool, writer, source, fetch, backfill)
+		PollOneSource(ctx, pool, writer, source, fetch)
 	}
 
 	// Safety net for concurrent source deletions/edits that raced across transactions.

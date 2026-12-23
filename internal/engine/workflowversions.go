@@ -200,9 +200,9 @@ func (e *Engine) saveWorkflowVersionAttempt(
 		return SaveWorkflowVersionResult{}, err
 	}
 	if input.UpstreamHealthSourcesProvided {
-		resumed, err := q.ResumeOrphanedUpstreamPausedWorkflow(ctx, store.ResumeOrphanedUpstreamPausedWorkflowParams{
+		resumed, err := q.ResumeUpstreamPausedWorkflows(ctx, store.ResumeUpstreamPausedWorkflowsParams{
 			OrgID:      input.OrgID,
-			WorkflowID: input.Workflow.ID,
+			WorkflowID: pgtype.Text{String: input.Workflow.ID, Valid: true},
 		})
 		if err != nil {
 			return SaveWorkflowVersionResult{}, err

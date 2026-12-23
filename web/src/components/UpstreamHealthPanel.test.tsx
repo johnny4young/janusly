@@ -98,7 +98,7 @@ describe('<UpstreamHealthPanel />', () => {
     expect(screen.getByText('Feed unreachable')).toBeInTheDocument()
   })
 
-  it('shows components and summary.json hint for statuspage, and failureThreshold for http_probe', async () => {
+  it('shows components for statuspage, and failureThreshold for http_probe', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => {
       if (path === '/upstream/sources') return { sources: [] }
       return null
@@ -109,13 +109,13 @@ describe('<UpstreamHealthPanel />', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Add source/i }))
     expect(screen.getByTestId('upstream-source-form')).toBeInTheDocument()
     expect(screen.getByText('Watched components')).toBeInTheDocument()
-    expect(screen.getByText(/\/api\/v2\/summary\.json/)).toBeInTheDocument()
-    expect(screen.queryByLabelText(/Failure threshold/i)).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/\/api\/v2\/summary\.json$/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Failed probes in a row/i)).not.toBeInTheDocument()
 
     // Switch to http_probe → components disappear, failureThreshold appears.
     fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'http_probe' } })
     expect(screen.queryByText('Watched components')).not.toBeInTheDocument()
-    expect(screen.getByLabelText(/Failure threshold/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Failed probes in a row/i)).toBeInTheDocument()
   })
 
   it('POSTs failureThreshold for http_probe sources and disables Check now for disabled sources', async () => {
@@ -158,7 +158,7 @@ describe('<UpstreamHealthPanel />', () => {
     fireEvent.change(screen.getByLabelText('Status feed URL'), {
       target: { value: 'https://api.example.test/health' },
     })
-    fireEvent.change(screen.getByLabelText(/Failure threshold/i), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText(/Failed probes in a row/i), { target: { value: '4' } })
 
     apiMock.mockClear()
     apiMock.mockResolvedValue({ source: { id: 's2' } })

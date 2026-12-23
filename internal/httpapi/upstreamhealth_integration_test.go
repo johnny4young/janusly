@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/executors"
@@ -263,18 +265,23 @@ func TestUpstreamMultiSourceRecoveryAndBufferedBackfillSweep(t *testing.T) {
 		out := eng.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, actor)
 		return out.Backfilled, out.Failed, out.Remaining
 	}
-	var cursor upstream.BackfillCursor
+	// Start at this org, so rows other tests left buffered stay out of the page.
+	cursor := upstream.BackfillCursor{OrgID: h.org}
 	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 1: %v", err)
 	}
 	if status, _ := workflowStatus(t, h.org, wfID); status != "active" {
 		t.Fatalf("workflow must be active after A recovers: %s", status)
 	}
-	// Second tick guarantees any remaining page is drained cleanly even if tick 1 only drained 50.
+	var bufferedRemaining, startedRuns int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM trigger_events WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID).Scan(&bufferedRemaining)
+	if bufferedRemaining != 5 {
+		t.Fatalf("a tick must start one page of 50 against a provider that just recovered: %d left", bufferedRemaining)
+	}
+	cursor = upstream.BackfillCursor{OrgID: h.org}
 	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 2: %v", err)
 	}
-	var bufferedRemaining, startedRuns int
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM trigger_events WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID).Scan(&bufferedRemaining)
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE org_id = $1 AND workflow_id = $2`, h.org, wfID).Scan(&startedRuns)
 	if bufferedRemaining != 0 || startedRuns != 55 {
@@ -325,7 +332,7 @@ func TestUpstreamBackfillSweepRoundRobinFairnessAndNoAuditSpam(t *testing.T) {
 		return 0, 1, 1
 	}
 
-	var cursor upstream.BackfillCursor
+	cursor := upstream.BackfillCursor{OrgID: h.org}
 	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 1: %v", err)
 	}
@@ -469,6 +476,12 @@ func TestUpstreamSourceReconciliationAndInFlightPollRace(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE workflows SET status = 'paused_upstream_degraded' WHERE org_id = $1 AND id = $2`, h.org, orphanWF); err != nil {
 		t.Fatal(err)
 	}
+	// A recovering source claims only the workflows subscribed to it.
+	if ids, err := store.New(pool).ResumeUpstreamPausedWorkflows(ctx, store.ResumeUpstreamPausedWorkflowsParams{
+		OrgID: h.org, SourceName: pgtype.Text{String: "unrelated", Valid: true},
+	}); err != nil || len(ids) != 0 {
+		t.Fatalf("unrelated source must not resume the orphan: %v %v", ids, err)
+	}
 	if res := h.call("POST", "/v1/workflows/"+orphanWF+"/resume", nil, ""); res.status != 200 {
 		t.Fatalf("manual resume of orphaned upstream pause must succeed: %d %+v", res.status, res.body)
 	}
@@ -508,7 +521,7 @@ func TestUpstreamSourceReconciliationAndInFlightPollRace(t *testing.T) {
 		return http.StatusServiceUnavailable, "", nil
 	}
 	auditWriter := audit.NewWriter(grammar.Persister{})
-	outcome := upstream.PollOneSource(ctx, pool, auditWriter, sourceRow, racyFetcher, nil)
+	outcome := upstream.PollOneSource(ctx, pool, auditWriter, sourceRow, racyFetcher)
 	if len(outcome.PausedWorkflowIDs) != 0 {
 		t.Fatalf("deleted source mid-poll must not pause workflows: %+v", outcome)
 	}
@@ -554,7 +567,7 @@ func TestHTTPProbeFailureThresholdAndErrorClassification(t *testing.T) {
 	ssrfFetcher := func(_ context.Context, _, _ string) (int, string, error) {
 		return 0, "", fmt.Errorf("wrapped: %w", executors.ErrTargetBlocked)
 	}
-	out := upstream.PollOneSource(ctx, pool, auditWriter, getSource(), ssrfFetcher, nil)
+	out := upstream.PollOneSource(ctx, pool, auditWriter, getSource(), ssrfFetcher)
 	if !out.FailedOpen || out.Parse.Reason != "target_blocked" || getSource().ConsecutiveFailures != 0 {
 		t.Fatalf("SSRF block must fail open with 0 consecutive_failures: %+v row=%+v", out, getSource())
 	}
@@ -565,14 +578,14 @@ func TestHTTPProbeFailureThresholdAndErrorClassification(t *testing.T) {
 	unreachableFetcher := func(_ context.Context, _, _ string) (int, string, error) {
 		return 0, "", errors.New("dial tcp: connection refused")
 	}
-	_ = upstream.PollOneSource(cancelledCtx, pool, auditWriter, getSource(), unreachableFetcher, nil)
+	_ = upstream.PollOneSource(cancelledCtx, pool, auditWriter, getSource(), unreachableFetcher)
 	if getSource().ConsecutiveFailures != 0 {
 		t.Fatalf("cancelled ctx must not increment consecutive_failures: %d", getSource().ConsecutiveFailures)
 	}
 
 	// Failures 1 and 2 (< threshold=3) increment counter but do NOT pause or mark degraded.
 	for want := int32(1); want <= 2; want++ {
-		out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), unreachableFetcher, nil)
+		out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), unreachableFetcher)
 		row := getSource()
 		if row.ConsecutiveFailures != want || row.LastDegraded || len(out.PausedWorkflowIDs) != 0 {
 			t.Fatalf("failure %d must not pause yet: out=%+v row=%+v", want, out, row)
@@ -583,7 +596,7 @@ func TestHTTPProbeFailureThresholdAndErrorClassification(t *testing.T) {
 	}
 
 	// Failure 3 reaches threshold → marks degraded with closed reason "unreachable" and pauses workflow.
-	out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), unreachableFetcher, nil)
+	out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), unreachableFetcher)
 	row := getSource()
 	if row.ConsecutiveFailures != 3 || !row.LastDegraded || row.LastStatus.String != "major_outage" || row.LastErrorReason.String != "unreachable" {
 		t.Fatalf("failure 3 state mismatch: out=%+v row=%+v", out, row)
@@ -599,7 +612,7 @@ func TestHTTPProbeFailureThresholdAndErrorClassification(t *testing.T) {
 	okFetcher := func(_ context.Context, _, _ string) (int, string, error) {
 		return http.StatusOK, "", nil
 	}
-	out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), okFetcher, nil)
+	out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), okFetcher)
 	row = getSource()
 	if row.ConsecutiveFailures != 0 || row.LastDegraded || row.LastErrorReason.Valid || len(out.ResumedWorkflowIDs) != 1 {
 		t.Fatalf("2xx recovery mismatch: out=%+v row=%+v", out, row)

@@ -247,9 +247,6 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
               maxLength={2048}
               placeholder={t('upstreamHealth.form.placeholder.url')}
             />
-            {(form.kind === 'statuspage_io' || form.kind === 'atlassian_statuspage') && (
-              <small className="we-field-hint">{t('upstreamHealth.form.hint.urlStatuspage')}</small>
-            )}
           </label>
           {(form.kind === 'statuspage_io' || form.kind === 'atlassian_statuspage') && (
             <label>
@@ -273,7 +270,6 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
                 value={form.failureThreshold}
                 onChange={(e) => setForm({ ...form, failureThreshold: Number(e.target.value) })}
               />
-              <small className="we-field-hint">{t('upstreamHealth.form.hint.failureThreshold')}</small>
             </label>
           )}
           <label>
