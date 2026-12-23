@@ -102,7 +102,9 @@ enabled `http_probe` whose last answer is a failure below its threshold, or that
 has not answered since it was created, re-enabled or pointed at a new target,
 pauses nothing and live triggers still start, but the sweep keeps its
 subscribers' buffered events until it answers healthy or is disabled, deleted or
-unsubscribed. A target blocked by policy fails open and holds nothing.
+unsubscribed. A target blocked by policy fails open: it holds no buffered
+events, but a pause already in place stays until the source answers healthy or
+is no longer watched.
 Deleting, disabling, or renaming a source — or removing degraded subscriptions
 via `POST /workflows/{id}/upstream-sources` or a workflow save — releases
 workflows with no remaining degraded source. Editing a source's target makes it
