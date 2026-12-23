@@ -102,6 +102,7 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
   const loading = loadState === 'loading'
   const loadError = loadState === 'error'
   const [mutating, setMutating] = useState(false)
+  const [stageFocusPending, setStageFocusPending] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -112,6 +113,8 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
   useEffect(() => {
     const request = new AbortController()
     owner.current = request
+    // A reload removes the stage, so remember that it held focus.
+    if (stageRef.current && document.activeElement === stageRef.current) setStageFocusPending(true)
     setVersions([])
     setRollout(null)
     setQualificationGate(null)
@@ -139,12 +142,21 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
     }).catch(error => {
       if (!current(request)) return
       setLoadState('error')
+      setStageFocusPending(false)
       addToast(error instanceof MalformedResponseError
         ? t('workflowRollout.invalidResponse')
         : tApiError(error) || t('workflowRollout.loadFailed'), 'error')
     })
     return () => { request.abort() }
   }, [addToast, current, refreshNonce, rolloutPath, t, workflowId])
+
+  // Waits for the stage to be on screen, and never takes focus from where the user moved it.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stageFocusPending || !stage) return
+    setStageFocusPending(false)
+    if (document.activeElement === document.body) stage.focus()
+  }, [loading, stageFocusPending])
 
   const latest = versions[0]
   const baseline = versions.find(version => version.id === rollout?.baselineVersionId)
@@ -199,7 +211,7 @@ function ScopedRollout({ workflowId, scope, readOnly }: { workflowId: string; sc
       { signal: write.signal, guard: isPostWorkflowsWorkflowIdRolloutResponse }), 'workflowRollout.started',
     value => value.baselineVersionId === body.baselineVersionId && value.canaryVersionId === body.canaryVersionId)
     // The dialog and its trigger are gone, so focus lands on the new stage.
-    if (started) requestAnimationFrame(() => stageRef.current?.focus())
+    if (started) setStageFocusPending(true)
   }
 
   const decide = async (decision: 'promote' | 'rollback', payload: RolloutDecisionOptions = {}) => {

@@ -611,7 +611,8 @@ describe('<AgentsAccessPanel />', () => {
     expect(rows[2]).toHaveTextContent('Blocked by consent · mcp.writeConsent')
     // A call from an earlier day names its day.
     expect(within(rows[2]).getByRole('time').textContent).toMatch(/[A-Z][a-z]{2} \d{1,2}/)
-    expect(screen.getByTestId('agent-client-detail-c-own')).toHaveTextContent('MCP agent client · stdio')
+    // The activity card reports the transport from an effect, after its rows are on screen.
+    await waitFor(() => expect(screen.getByTestId('agent-client-detail-c-own')).toHaveTextContent('MCP agent client · stdio'))
     const trail = new URL(reads.find((path) => path.startsWith('/v1/audit?'))!, 'http://x').searchParams
     expect(trail.get('actor')).toBe('agent:c-own')
     expect(trail.get('action')).toBe('mcp.tool.invoked')

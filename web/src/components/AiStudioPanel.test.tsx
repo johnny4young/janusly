@@ -193,7 +193,8 @@ describe('<AiStudioPanel />', () => {
     renderPanel({ onProposeWorkflow: vi.fn(async () => reviewed) })
 
     const review = await compileAndPropose()
-    expect(screen.getByRole('heading', { name: 'Review proposal' })).toHaveFocus()
+    // The review focuses its heading from an effect, after it is on screen.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Review proposal' })).toHaveFocus())
     expect(screen.getByTestId('proposal-review-request')).toHaveTextContent('You asked')
     expect(screen.getByTestId('proposal-authority-write_effects')).toHaveTextContent('No new effect. stripe.refund stays the only write')
     expect(screen.getByLabelText('1 before, 2 after')).toBeInTheDocument()

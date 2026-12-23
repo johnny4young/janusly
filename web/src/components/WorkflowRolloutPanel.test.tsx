@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
 import { PLATFORM_TAG, invalidateTags } from '../lib/query-cache'
+import { deferred } from '../test/deferred'
 import { ConfirmProvider } from './ConfirmDialog'
 import { WorkflowRolloutPanel } from './WorkflowRolloutPanel'
 
@@ -567,6 +568,45 @@ describe('<WorkflowRolloutPanel />', () => {
     await act(async () => finish({ rollout: activeRollout() }))
     await waitFor(() => expect(useWorkflowStore.getState().toasts.map(toast => toast.message)).toContain('Canary deployment started.'))
     await waitFor(() => expect(screen.getByTestId('workflow-stage')).toHaveFocus())
+  })
+
+  async function startWithSlowReload(when: 'during the submit' | 'after the start') {
+    const submit = deferred<unknown>()
+    let reload: Promise<void> | null = null
+    const release = deferred()
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (options?.method === 'POST') return submit.promise
+      if (path.startsWith('/workflows/versions')) { await reload; return versions }
+      if (path.includes('/rollout/qualification')) return { required: false, qualification: null }
+      return { rollout: null }
+    })
+    render(<><button type="button">Elsewhere</button><WorkflowRolloutPanel /></>)
+    const dialog = await openPromote()
+    const start = within(dialog).getByTestId('workflow-promote-start')
+    await waitFor(() => expect(start).toBeEnabled())
+    fireEvent.click(start)
+    await waitFor(() => expect(dialog).toHaveFocus())
+    reload = release.promise
+    if (when === 'during the submit') act(() => invalidateTags([PLATFORM_TAG]))
+    await act(async () => submit.resolve({ rollout: activeRollout() }))
+    // Without the refresh above, this is the reload the start itself requests.
+    await waitFor(() => expect(screen.queryByTestId('workflow-stage')).not.toBeInTheDocument())
+    return () => act(async () => release.resolve())
+  }
+
+  it.each(['during the submit', 'after the start'] as const)('focuses the stage once a slow reload %s finishes', async when => {
+    const finishReload = await startWithSlowReload(when)
+    await finishReload()
+    await waitFor(() => expect(screen.getByTestId('workflow-stage')).toHaveFocus())
+  })
+
+  it('leaves focus where the user moved it while the stage was reloading', async () => {
+    const finishReload = await startWithSlowReload('after the start')
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    elsewhere.focus()
+    await finishReload()
+    expect(await screen.findByTestId('workflow-stage')).toBeInTheDocument()
+    expect(elsewhere).toHaveFocus()
   })
 
   it('reads the whole rollout window so an older baseline still resolves', async () => {
