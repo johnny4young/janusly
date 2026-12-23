@@ -208,7 +208,7 @@ func exceedsExpressionDepth(expression string) bool {
 	return false
 }
 
-var wordOperatorPattern = regexp.MustCompile(`(?i)[\s"')\]](and|or)[\s"'(\[!]`)
+var wordOperatorPattern = regexp.MustCompile(`(?i)[\s\v\x{85}\p{Z}"')\]](and|or)[\s\v\x{85}\p{Z}"'(\[!]`)
 
 func wordOperatorHint(token string) string {
 	match := wordOperatorPattern.FindStringSubmatch(token)

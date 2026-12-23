@@ -438,11 +438,13 @@ func TestCatalogAndCoalesceExpressions(t *testing.T) {
 
 func TestWordOperatorsAreRefusedWithTheSymbolToUse(t *testing.T) {
 	for expr, want := range map[string]string{
-		`context.a > 1 and context.b == "x"`:            ` (use && instead of "and")`,
-		`context.a == "x" or context.b startsWith "V"`:  ` (use || instead of "or")`,
-		`context.a == "x"or(context.b == "y")`:          ` (use || instead of "or")`,
-		`context.a && (context.b == "x" OR context.c)`:  ` (use || instead of "OR")`,
-		`context.a == "x" && risk_and_cost == "medium"`: "",
+		`context.a > 1 and context.b == "x"`:                         ` (use && instead of "and")`,
+		`context.a == "x" or context.b startsWith "V"`:               ` (use || instead of "or")`,
+		`context.a == "x"or(context.b == "y")`:                       ` (use || instead of "or")`,
+		`context.a && (context.b == "x" OR context.c)`:               ` (use || instead of "OR")`,
+		`context.a == "x" && risk_and_cost == "medium"`:              "",
+		"context.a != \"x\"\u00a0or\u00a0context.b startsWith \"V\"": ` (use || instead of "or")`,
+		"context.a == \"x\"\u3000and\u3000context.b == \"y\"":        ` (use && instead of "and")`,
 	} {
 		for name, res := range map[string]ValidationResult{
 			"authoring": ValidateExpression(expr), "stored": ValidateStoredExpression(expr),

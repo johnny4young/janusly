@@ -133,10 +133,12 @@ func TestEvaluateSemanticOutcomeFixtures(t *testing.T) {
 
 // A word operator must not read as one passing literal.
 func TestWordOperatorDetectorIsAViolation(t *testing.T) {
-	contract := v2Contract()
-	contract.Failure.Semantic.Detectors[0].PassWhen = `context.calc.output.status != "x" or context.calc.output.country startsWith "V"`
-	got := evaluate(contract, "calc", map[string]any{"total": float64(1), "status": "x", "country": "CO"}, nil)
-	if len(got.Violations) != 1 || got.Violations[0].DetectorID != "det-total" || len(got.Violations[0].Details) != 1 {
-		t.Fatalf("want one det-total violation with details: %+v", got)
+	for _, space := range []string{" ", "\u00a0", "\u3000"} {
+		contract := v2Contract()
+		contract.Failure.Semantic.Detectors[0].PassWhen = `context.calc.output.status != "x"` + space + "or" + space + `context.calc.output.country startsWith "V"`
+		got := evaluate(contract, "calc", map[string]any{"total": float64(1), "status": "x", "country": "CO"}, nil)
+		if len(got.Violations) != 1 || got.Violations[0].DetectorID != "det-total" || len(got.Violations[0].Details) != 1 {
+			t.Fatalf("%q: want one det-total violation with details: %+v", space, got)
+		}
 	}
 }

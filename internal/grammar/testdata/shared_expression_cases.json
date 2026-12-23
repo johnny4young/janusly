@@ -224,5 +224,19 @@
     "expression": "(\"{{context.input.x}}\" === \"yes\" && context.input.approved === true) || context.input.y === 1",
     "scope": { "context": { "input": {} }, "inputs": {} },
     "valid": true
+  },
+  {
+    "name": "word operator between non-breaking spaces rejected",
+    "expression": "context.input.status != \"x\"\u00a0or\u00a0context.input.country startsWith \"V\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "word operator between ideographic spaces rejected",
+    "expression": "context.input.status == \"x\"\u3000and\u3000context.input.country == \"V\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "unsupported_token"
   }
 ]
