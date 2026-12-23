@@ -109,6 +109,8 @@ export type RecoveryPlaybookPromotionSource = {
 export type ClusterApplyError = {
   deadLetterId: string
   error: string
+  code?: string
+  params?: Record<string, unknown>
 }
 
 export type ClusterApplyResult = {

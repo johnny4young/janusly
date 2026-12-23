@@ -27,9 +27,15 @@ import type {
   SuggestionTab,
 } from './types'
 import { isGetRunResponse } from '../../lib/api-guards/operations/GetRun'
+import { isGetDlqEntriesDeadLetterIdResponse } from '../../lib/api-guards/operations/GetDlqEntriesDeadLetterId'
 import { isGetWorkflowsHealthResponse } from '../../lib/api-guards/operations/GetWorkflowsHealth'
 import { isPostAiPatchWorkflowResponse } from '../../lib/api-guards/operations/PostAiPatchWorkflow'
 import { isPostRecoveryPlaybooksIdUseResponse } from '../../lib/api-guards/operations/PostRecoveryPlaybooksIdUse'
+import {
+  isLoopInputsChangedError,
+  loopNodeConfigChanged,
+  type LoopProgress,
+} from '../../lib/loop-replay'
 import { MalformedResponseError } from '../../lib/malformed-response'
 
 const VALIDATION_POLL_INTERVAL_MS = 1500
@@ -121,6 +127,9 @@ export function useRecoveryDialogController({
   const suggestionRequestPendingRef = useRef(false)
   const [matchingPlaybook, setMatchingPlaybook] = useState<RecoveryPlaybookSummary | null>(null)
   const [playbookBusy, setPlaybookBusy] = useState<'use' | 'retire' | null>(null)
+  const [fetchedLoopProgress, setFetchedLoopProgress] = useState<LoopProgress | null | undefined>(undefined)
+  const [confirmChangedInputs, setConfirmChangedInputs] = useState(false)
+  const [confirmUnknownItems, setConfirmUnknownItems] = useState(false)
   const busy = step.kind === 'loading' || step.kind === 'applying' || step.kind === 'validating' || step.kind === 'cancelling' || playbookBusy !== null
 
   // Only entering a fresh review releases the synchronous request claim.
@@ -176,6 +185,40 @@ export function useRecoveryDialogController({
   const canApplyPatch = (step.kind === 'review' || step.kind === 'validated') && selectedSuggestion
     ? isActionableSuggestion(dlq.workflowJson, step.suggestion, selectedSuggestion)
     : false
+  const isLoopNode = ((dlq.nodeJson as { type?: string } | null)?.type ?? dlq.nodeType) === 'loop'
+  const loopProgress = dlq.loopProgress !== undefined ? dlq.loopProgress : (fetchedLoopProgress ?? null)
+  const loopNeedsInputsConfirm = !isClusterMode && loopProgress !== null && (
+    isLoopInputsChangedError(dlq.errorJson)
+    || (loopProgress.succeededCount > 0 && selectedSuggestion !== null && loopNodeConfigChanged(dlq.workflowJson, selectedSuggestion.workflow, dlq.nodeId))
+  )
+  const loopNeedsUnknownConfirm = !isClusterMode && loopProgress !== null && loopProgress.unknownCount > 0
+  const loopConfirmSatisfied = (!loopNeedsInputsConfirm || confirmChangedInputs) && (!loopNeedsUnknownConfirm || confirmUnknownItems)
+
+  useEffect(() => {
+    setConfirmChangedInputs(false)
+    setConfirmUnknownItems(false)
+  }, [dlq.id, selectedIndex, step.kind])
+
+  useEffect(() => {
+    if (!isLoopNode || dlq.loopProgress !== undefined) {
+      setFetchedLoopProgress(undefined)
+      return
+    }
+    let cancelled = false
+    contractApi(
+      'GET /dlq/entries/{deadLetterId}',
+      `/dlq/entries/${encodeURIComponent(dlq.id)}`,
+      undefined,
+      { guard: isGetDlqEntriesDeadLetterIdResponse },
+    )
+      .then((detail) => {
+        if (!cancelled) setFetchedLoopProgress(detail.loopProgress ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedLoopProgress(null)
+      })
+    return () => { cancelled = true }
+  }, [dlq.id, dlq.loopProgress, isLoopNode])
 
   // Offer only the server-derived exact workflow + signature match. A miss or
   // transient read failure never blocks the normal AI recovery path.
@@ -439,6 +482,10 @@ export function useRecoveryDialogController({
       }
     }
 
+    if (!isClusterMode && !loopConfirmSatisfied) {
+      return
+    }
+
     try {
       // Unguarded: the save is durable, and the replay below must still run on an odd receipt.
       const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } =
@@ -484,6 +531,8 @@ export function useRecoveryDialogController({
             recoveryPlaybookId: suggestion.playbook.id,
             recoveryValidationRunId: validationRunId,
           } : {}),
+          ...(confirmChangedInputs ? { confirmChangedInputs: true } : {}),
+          ...(confirmUnknownItems ? { confirmUnknownItems: true } : {}),
         })
         applyOutcome = {}
         addToast(t('toasts.deadLetterReplayed'), 'success')
@@ -623,6 +672,14 @@ export function useRecoveryDialogController({
     safeSelectedIndex,
     selectedSuggestion,
     canApplyPatch,
+    loopProgress,
+    loopNeedsInputsConfirm,
+    loopNeedsUnknownConfirm,
+    loopConfirmSatisfied,
+    confirmChangedInputs,
+    setConfirmChangedInputs,
+    confirmUnknownItems,
+    setConfirmUnknownItems,
     priorFailureSignature,
     setSelectedSuggestionIndex,
     generateSuggestion,

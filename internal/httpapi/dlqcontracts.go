@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -20,6 +21,7 @@ func (s *V1Server) deadLetterDetailCore(r *http.Request, rc v1Request, id string
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	view := newDeadLetterDetailView(row)
+	view.LoopProgress = engine.QueryLoopProgress(r.Context(), q, rc.orgID, row.RunID, row.NodeID, row.NodeJson)
 	if run, runErr := q.GetRun(r.Context(), store.GetRunParams{ID: row.RunID, OrgID: rc.orgID}); runErr == nil {
 		view.Drill = parseRecoveryDrillProvenance(run.InputJson)
 		if view.Drill != nil {

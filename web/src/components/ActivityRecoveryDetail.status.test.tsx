@@ -23,7 +23,7 @@ function detail(status: 'open' | 'resolved', message: string): Detail {
     id: summary.id, orgId: 'default', runId: summary.runId, nodeId: summary.nodeId,
     attempt: 1, status, workflowJson: {}, nodeJson: {}, errorJson: { message },
     createdAt: null, replayedAt: null, replayClaimedAt: null,
-    suspectVersion: null, drill: null, drillOutcome: null,
+    suspectVersion: null, drill: null, drillOutcome: null, loopProgress: null,
   }
 }
 

@@ -304,7 +304,7 @@ func integrationTools() []Definition {
 	unavailable := func(_ context.Context, _ map[string]any) (map[string]any, error) {
 		// Reached only outside a run context (e.g. direct registry use in
 		// unit tests) — the envelope contract still holds: never throw.
-		return map[string]any{"ok": false, "error": "integration tools require run context", "latencyMs": 0}, nil
+		return map[string]any{"ok": false, "dispatched": false, "error": "integration tools require run context", "latencyMs": 0}, nil
 	}
 	return append([]Definition{
 		{
@@ -372,6 +372,10 @@ func envelopeError(message string, latencyMs int) map[string]any {
 	return map[string]any{"ok": false, "error": message, "latencyMs": latencyMs}
 }
 
+func envelopePreDispatchError(message string, latencyMs int) map[string]any {
+	return map[string]any{"ok": false, "dispatched": false, "error": message, "latencyMs": latencyMs}
+}
+
 // CredentialRevision identifies one stored credential at one revision.
 type CredentialRevision struct {
 	ID        string
@@ -389,7 +393,7 @@ var integrationInputRegistry = NewRegistry()
 func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]any, deps *IntegrationDeps) map[string]any {
 	start := time.Now()
 	if deps == nil || deps.Gate == nil || (deps.Post == nil && deps.Fetch == nil) {
-		return envelopeError("integration tools require run context", 0)
+		return envelopePreDispatchError("integration tools require run context", 0)
 	}
 	if err := integrationInputRegistry.ValidateResolvedInput(name, input); err != nil {
 		latencyMs := int(time.Since(start).Milliseconds())
@@ -400,7 +404,7 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		if deps.Record != nil {
 			deps.Record(name, credential, false, 0, err.Error(), latencyMs)
 		}
-		return envelopeError(err.Error(), latencyMs)
+		return envelopePreDispatchError(err.Error(), latencyMs)
 	}
 	now := time.Now
 	if deps.Now != nil {
@@ -435,19 +439,19 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		rawURL, _ := input["url"].(string)
 		payload, hasPayload := input["payload"].(map[string]any)
 		if credential == "" || rawURL == "" || !hasPayload {
-			return envelopeError("webhook.send requires credential, url, and payload", latency())
+			return envelopePreDispatchError("webhook.send requires credential, url, and payload", latency())
 		}
 		// Custom headers: capped at 10, ≤200 chars, CR/LF rejected
 		// (header-splitting defense); reserved names cannot be overridden.
 		extraHeaders := map[string]string{}
 		if rawHeaders, ok := input["headers"].(map[string]any); ok {
 			if len(rawHeaders) > 10 {
-				return envelopeError("max 10 custom headers", latency())
+				return envelopePreDispatchError("max 10 custom headers", latency())
 			}
 			for key, value := range rawHeaders {
 				text, ok := value.(string)
 				if !ok || text == "" || len(text) > 200 || len(key) > 60 || crlfPattern.MatchString(text) {
-					return envelopeError("invalid custom header", latency())
+					return envelopePreDispatchError("invalid custom header", latency())
 				}
 				extraHeaders[strings.ToLower(key)] = text
 			}
@@ -459,12 +463,12 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		secret, gateError := deps.Gate(ctx, name, "webhook_secret", credential, rateLimit)
 		if gateError != "" {
 			record(credential, false, 0, gateError)
-			return envelopeError(gateError, latency())
+			return envelopePreDispatchError(gateError, latency())
 		}
 		serialized, err := json.Marshal(payload)
 		if err != nil {
 			record(credential, false, 0, "payload serialization failed")
-			return envelopeError("payload serialization failed", latency())
+			return envelopePreDispatchError("payload serialization failed", latency())
 		}
 		headerName := webhookSignatureHeader
 		if override, ok := input["signatureHeader"].(string); ok && override != "" {
@@ -493,7 +497,7 @@ func ExecuteIntegrationTool(ctx context.Context, name string, input map[string]a
 		record(credential, true, statusCode, "")
 		return map[string]any{"ok": true, "statusCode": statusCode, "latencyMs": latency()}
 	default:
-		return envelopeError("Unknown integration tool: "+name, latency())
+		return envelopePreDispatchError("Unknown integration tool: "+name, latency())
 	}
 }
 
@@ -549,7 +553,7 @@ func executeSlackPost(
 	blocks, blocksProvided, blocksValid := slackBlocksInput(input)
 	if strings.TrimSpace(credential) == "" || (textProvided && !textValid) || !blocksValid ||
 		(strings.TrimSpace(text) == "" && (!blocksProvided || len(blocks) == 0)) {
-		return envelopeError("slack.post requires `text` or non-empty `blocks`.", latency())
+		return envelopePreDispatchError("slack.post requires `text` or non-empty `blocks`.", latency())
 	}
 	rateLimit := 60
 	if deps.RateLimitPerMin != nil {
@@ -558,12 +562,12 @@ func executeSlackPost(
 	hookURL, gateError := deps.Gate(ctx, "slack.post", "slack_webhook", credential, rateLimit)
 	if gateError != "" {
 		record(credential, false, 0, gateError)
-		return envelopeError(gateError, latency())
+		return envelopePreDispatchError(gateError, latency())
 	}
 	if !isSlackHookURL(hookURL) {
 		message := "slack webhook URL must point at hooks.slack.com or the enabled local simulator"
 		record(credential, false, 0, message)
-		return envelopeError(message, latency())
+		return envelopePreDispatchError(message, latency())
 	}
 	payload := map[string]any{}
 	if strings.TrimSpace(text) != "" {
@@ -575,7 +579,7 @@ func executeSlackPost(
 	serialized, err := json.Marshal(payload)
 	if err != nil {
 		record(credential, false, 0, "payload serialization failed")
-		return envelopeError("payload serialization failed", latency())
+		return envelopePreDispatchError("payload serialization failed", latency())
 	}
 	statusCode, responseBody, postError := deps.Post(ctx, hookURL,
 		map[string]string{"content-type": "application/json"}, serialized)
@@ -662,7 +666,7 @@ func executeGitHubCreateIssue(
 	if strings.TrimSpace(credential) == "" || strings.TrimSpace(owner) == "" ||
 		strings.TrimSpace(repo) == "" || strings.TrimSpace(title) == "" ||
 		(bodyProvided && !bodyValid) || !labelsValid || !assigneesValid {
-		return envelopeError("github.create_issue requires valid credential, owner, repo, title, body, labels, and assignees", latency())
+		return envelopePreDispatchError("github.create_issue requires valid credential, owner, repo, title, body, labels, and assignees", latency())
 	}
 	rateLimit := 60
 	if deps.RateLimitPerMin != nil {
@@ -671,7 +675,7 @@ func executeGitHubCreateIssue(
 	secret, gateError := deps.Gate(ctx, "github.create_issue", "github_token", credential, rateLimit)
 	if gateError != "" {
 		record(credential, false, 0, gateError)
-		return envelopeError(gateError, latency())
+		return envelopePreDispatchError(gateError, latency())
 	}
 	payload := map[string]any{"title": title}
 	if bodyProvided && body != "" {
@@ -686,7 +690,7 @@ func executeGitHubCreateIssue(
 	serialized, err := json.Marshal(payload)
 	if err != nil {
 		record(credential, false, 0, "payload serialization failed")
-		return envelopeError("payload serialization failed", latency())
+		return envelopePreDispatchError("payload serialization failed", latency())
 	}
 	statusCode, responseBody, postError := deps.Post(ctx, githubRepoURL(owner, repo, "/issues"), githubHeaders(secret, true), serialized)
 	if postError != "" {

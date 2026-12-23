@@ -7,6 +7,12 @@ owns generated SQL access.
 Critical transitions use transactions or compare-and-set predicates. A claim
 must match its generation before completion can write output. Cancellation,
 resume, replay, and timeout delivery cannot overwrite a newer terminal state.
+`for_each` loop checkpoints (`run_loop_items`) are fenced by
+`run_nodes.loop_execution_id`: starting an execution locks the node row,
+installs a fresh `loop_execution_id`, atomically consumes one-shot replay
+confirmation flags, and promotes prior `in_flight` rows to `unknown` stamped
+with the new token so a stale worker can neither dispatch (`MarkRunLoopItemInFlight`)
+nor overwrite an outcome (`SaveRunLoopItemOutcome`).
 
 Run events are appended in lifecycle order and published after durable writes.
 LISTEN/NOTIFY is only a wake-up path; readers always recover truth from tables.

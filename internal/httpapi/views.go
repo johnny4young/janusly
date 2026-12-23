@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/johnny4young/janusly/internal/actornames"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/recovery"
 	"github.com/johnny4young/janusly/internal/store"
@@ -165,21 +166,22 @@ func newDeadLetterSummaryView(row store.ListDeadLetterSummariesRow) DeadLetterSu
 
 // DeadLetterDetailView is the legacy GET /dlq?id= exact-snapshot detail.
 type DeadLetterDetailView struct {
-	ID              string                   `json:"id"`
-	OrgID           string                   `json:"orgId"`
-	RunID           string                   `json:"runId"`
-	NodeID          string                   `json:"nodeId"`
-	Attempt         int32                    `json:"attempt"`
-	WorkflowJSON    json.RawMessage          `json:"workflowJson"`
-	NodeJSON        json.RawMessage          `json:"nodeJson"`
-	ErrorJSON       json.RawMessage          `json:"errorJson"`
-	Status          string                   `json:"status"`
-	ReplayedAt      *string                  `json:"replayedAt"`
-	CreatedAt       *string                  `json:"createdAt"`
-	ReplayClaimedAt *string                  `json:"replayClaimedAt"`
-	SuspectVersion  json.RawMessage          `json:"suspectVersion"`
-	Drill           *recoveryDrillProvenance `json:"drill"`
-	DrillOutcome    *recovery.DrillOutcome   `json:"drillOutcome"`
+	ID              string                      `json:"id"`
+	OrgID           string                      `json:"orgId"`
+	RunID           string                      `json:"runId"`
+	NodeID          string                      `json:"nodeId"`
+	Attempt         int32                       `json:"attempt"`
+	WorkflowJSON    json.RawMessage             `json:"workflowJson"`
+	NodeJSON        json.RawMessage             `json:"nodeJson"`
+	ErrorJSON       json.RawMessage             `json:"errorJson"`
+	Status          string                      `json:"status"`
+	ReplayedAt      *string                     `json:"replayedAt"`
+	CreatedAt       *string                     `json:"createdAt"`
+	ReplayClaimedAt *string                     `json:"replayClaimedAt"`
+	SuspectVersion  json.RawMessage             `json:"suspectVersion"`
+	Drill           *recoveryDrillProvenance    `json:"drill"`
+	DrillOutcome    *recovery.DrillOutcome      `json:"drillOutcome"`
+	LoopProgress    *engine.LoopProgressSummary `json:"loopProgress"`
 }
 
 type recoveryDrillProvenance struct {

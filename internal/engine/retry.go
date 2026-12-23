@@ -161,7 +161,10 @@ func matchesPattern(label, pattern string) bool {
 // everything not ignored); no policy means no retry.
 func shouldRetry(serr map[string]any, policy *RetryPolicy) bool {
 	// An approver's answer covers one execution; a retry would ask again.
-	if policy == nil || serr["writeSide"] == true || serr["name"] == "ToolApprovalError" {
+	// Loop replay guards need operator confirmation or a fresh redrive.
+	code, _ := serr["code"].(string)
+	if policy == nil || serr["writeSide"] == true || serr["name"] == "ToolApprovalError" ||
+		code == "LOOP_INPUTS_CHANGED" || code == "LOOP_AMBIGUOUS_ITEMS" || code == "LOOP_EXECUTION_SUPERSEDED" {
 		return false
 	}
 	labels := classifyError(serr)

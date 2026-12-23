@@ -404,3 +404,64 @@
   display: flex;
   gap: 8px;
 }
+
+.we-recovery-loop-progress {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--we-primary) 28%, var(--we-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--we-primary) 6%, var(--we-surface));
+  font-size: 12px;
+  color: var(--we-text-1);
+}
+
+.we-recovery-loop-progress[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--we-warning-text) 45%, var(--we-line));
+  background: color-mix(in srgb, var(--we-warning-text) 8%, var(--we-surface));
+}
+
+.we-recovery-loop-progress__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.we-recovery-loop-progress__header svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--we-primary);
+}
+
+.we-recovery-loop-progress[data-tone="warning"] .we-recovery-loop-progress__header svg {
+  color: var(--we-warning-text);
+}
+
+.we-recovery-loop-progress__detail {
+  margin: 0;
+  color: var(--we-text-2);
+  line-height: 1.4;
+}
+
+.we-recovery-loop-progress__confirmations {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--we-line);
+}
+
+.we-recovery-loop-progress__checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.we-recovery-loop-progress__checkbox input {
+  margin-top: 2px;
+  flex: none;
+}

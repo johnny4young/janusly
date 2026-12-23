@@ -66,7 +66,7 @@ export function RecoveryDialogFooter({ model }: { model: RecoveryDialogModel }) 
       )}
       {action && (
         <Button variant="primary" ref={primaryRef} data-testid={noAi ? (canReplayInLab ? 'recovery-replay-in-lab' : 'recovery-review-evidence') : undefined} onClick={action} leadingIcon={Icon && <Icon size={14} aria-hidden="true" />}
-          disabled={(patchDecision && !canApplyPatch) || (step.kind === 'idle' && model.playbookBusy !== null)}
+          disabled={(patchDecision && !canApplyPatch) || (step.kind === 'validated' && !model.loopConfirmSatisfied) || (step.kind === 'idle' && model.playbookBusy !== null)}
           title={step.kind === 'review' && !canApplyPatch ? t('recoveryDialog.footer.applyDisabledReason') : undefined}>
           {label}
         </Button>

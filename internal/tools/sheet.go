@@ -327,7 +327,7 @@ func sheetTools() []Definition {
 		Validate:  validateSheetInput,
 		WriteSide: true,
 		Execute: func(_ context.Context, _ map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": false, "provider": "noop", "error": "integration tools require run context"}, nil
+			return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "integration tools require run context"}, nil
 		},
 	}}
 }
@@ -341,7 +341,7 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 	}
 	if err := validateSheetInput(input, InputValidationOptions{RequireAll: true}); err != nil {
 		record(false, err.Error())
-		return map[string]any{"ok": false, "provider": "noop", "error": err.Error()}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": err.Error()}
 	}
 	rows, _ := arrayItems(input["rows"])
 	orgID := ""
@@ -354,7 +354,7 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 		key = sheetObjectKey(orgID, name)
 	}
 	if key == "" {
-		return map[string]any{"ok": false, "provider": "noop", "error": "sheet.append requires a sheet name"}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "sheet.append requires a sheet name"}
 	}
 	if deps != nil && deps.RateLimit != nil {
 		rateLimit := 60
@@ -363,18 +363,18 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 		}
 		if errMessage := deps.RateLimit(ctx, "sheet.append", rateLimit); errMessage != "" {
 			record(false, errMessage)
-			return map[string]any{"ok": false, "provider": "noop", "error": errMessage}
+			return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": errMessage}
 		}
 	}
 	rawHeader, headerPresent := input["header"]
 	explicitHeader, headerError := normalizeSheetHeader(rawHeader, headerPresent)
 	if headerError != "" {
 		record(false, headerError)
-		return map[string]any{"ok": false, "provider": "noop", "error": headerError}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": headerError}
 	}
 	if deps == nil || deps.Lock == nil {
 		record(false, "sheet lock unavailable")
-		return map[string]any{"ok": false, "provider": "noop", "error": "sheet lock unavailable"}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "sheet lock unavailable"}
 	}
 	release, lockError := deps.Lock(ctx, "sheet.append:"+key)
 	if lockError != "" || release == nil {
@@ -382,7 +382,7 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 			lockError = "sheet lock unavailable"
 		}
 		record(false, lockError)
-		return map[string]any{"ok": false, "provider": "noop", "error": lockError}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": lockError}
 	}
 	defer release()
 
@@ -399,12 +399,12 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 		}
 		if errMessage := validateSheetHeader(effective); errMessage != "" {
 			record(false, "existing sheet header is invalid")
-			return map[string]any{"ok": false, "provider": existing.Provider, "error": "existing sheet header is invalid"}
+			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": "existing sheet header is invalid"}
 		}
 		normalizedRows, errMessage := normalizeSheetRows(rows, effective)
 		if errMessage != "" {
 			record(false, errMessage)
-			return map[string]any{"ok": false, "provider": existing.Provider, "error": errMessage}
+			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": errMessage}
 		}
 		rendered := StringifyCsv(normalizedRows, effective)
 		if effective != nil {
@@ -426,22 +426,22 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 		if effective != nil {
 			if errMessage := validateSheetHeader(effective); errMessage != "" {
 				record(false, errMessage)
-				return map[string]any{"ok": false, "provider": existing.Provider, "error": errMessage}
+				return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": errMessage}
 			}
 		}
 		normalizedRows, errMessage := normalizeSheetRows(rows, effective)
 		if errMessage != "" {
 			record(false, errMessage)
-			return map[string]any{"ok": false, "provider": existing.Provider, "error": errMessage}
+			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": errMessage}
 		}
 		body = StringifyCsv(normalizedRows, effective) + "\n"
 	default:
 		record(false, existing.Error)
-		return map[string]any{"ok": false, "provider": existing.Provider, "error": existing.Error}
+		return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": existing.Error}
 	}
 	if len(body) > sheetMaxBytes {
 		record(false, "sheet full")
-		return map[string]any{"ok": false, "provider": existing.Provider,
+		return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider,
 			"error": "sheet exceeds the 8 MiB bound; rotate to a new name"}
 	}
 	result := objectstore.Put(ctx, "", key, []byte(body), "text/csv")

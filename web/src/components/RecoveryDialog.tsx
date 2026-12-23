@@ -38,8 +38,9 @@
  */
 import { lazy, Suspense, useLayoutEffect, useRef } from 'react'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
-import { AlertCircle, Sparkles, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Sparkles, X } from 'lucide-react'
 import { useT } from '../i18n'
+import { remainingLoopItems } from '../lib/loop-replay'
 import { AppliedBody } from './recovery-dialog/AppliedBody'
 import { CancellingBody } from './recovery-dialog/CancellingBody'
 import { ReviewBody } from './recovery-dialog/ReviewBody'
@@ -77,6 +78,13 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     safeSelectedIndex,
     selectedSuggestion,
     canApplyPatch,
+    loopProgress,
+    loopNeedsInputsConfirm,
+    loopNeedsUnknownConfirm,
+    confirmChangedInputs,
+    setConfirmChangedInputs,
+    confirmUnknownItems,
+    setConfirmUnknownItems,
     primaryRef,
     priorFailureSignature,
     setSelectedSuggestionIndex,
@@ -100,6 +108,12 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
   }, [step.kind, primaryRef])
 
   const stages = recoveryStages(step)
+  const showLoopBanner = (step.kind === 'idle' || step.kind === 'review' || step.kind === 'validated')
+    && loopProgress !== null
+    && loopProgress.totalCount > 0
+    && (loopProgress.succeededCount > 0 || loopProgress.unknownCount > 0)
+  const loopRemaining = loopProgress ? remainingLoopItems(loopProgress) : 0
+  const loopBannerTone = (loopProgress?.unknownCount ?? 0) > 0 || loopNeedsInputsConfirm ? 'warning' : 'info'
 
   return (
     <>
@@ -145,6 +159,66 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
                   : t('recoveryDialog.stage.apply')}
               </li>
             </ol>
+          )}
+
+          {showLoopBanner && loopProgress && (
+            <section
+              className="we-recovery-loop-progress"
+              data-tone={loopBannerTone}
+              data-testid="recovery-loop-progress"
+              role="status"
+            >
+              <div className="we-recovery-loop-progress__header">
+                {loopBannerTone === 'warning'
+                  ? <AlertCircle size={15} aria-hidden="true" />
+                  : <CheckCircle2 size={15} aria-hidden="true" />}
+                <span>
+                  {loopProgress.succeededCount > 0
+                    ? t('recoveryDialog.loopProgress.summary', {
+                        succeeded: loopProgress.succeededCount,
+                        total: loopProgress.totalCount,
+                        remaining: loopRemaining,
+                      })
+                    : t('recoveryDialog.loopProgress.unknownOnly', {
+                        unknown: loopProgress.unknownCount,
+                        total: loopProgress.totalCount,
+                      })}
+                </span>
+              </div>
+              {loopProgress.unknownCount > 0 && (
+                <p className="we-recovery-loop-progress__detail">
+                  {t('recoveryDialog.loopProgress.unknownDetail', { unknown: loopProgress.unknownCount })}
+                </p>
+              )}
+              {step.kind === 'validated' && (loopNeedsInputsConfirm || loopNeedsUnknownConfirm) && (
+                <div className="we-recovery-loop-progress__confirmations">
+                  {loopNeedsInputsConfirm && (
+                    <label className="we-recovery-loop-progress__checkbox">
+                      <input
+                        type="checkbox"
+                        checked={confirmChangedInputs}
+                        onChange={(event) => setConfirmChangedInputs(event.target.checked)}
+                        data-testid="recovery-loop-confirm-inputs"
+                      />
+                      <span>{t('recoveryDialog.loopProgress.confirmInputs')}</span>
+                    </label>
+                  )}
+                  {loopNeedsUnknownConfirm && (
+                    <label className="we-recovery-loop-progress__checkbox">
+                      <input
+                        type="checkbox"
+                        checked={confirmUnknownItems}
+                        onChange={(event) => setConfirmUnknownItems(event.target.checked)}
+                        data-testid="recovery-loop-confirm-unknown"
+                      />
+                      <span>
+                        {t('recoveryDialog.loopProgress.confirmUnknown', { unknown: loopProgress.unknownCount })}
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
           {step.kind === 'idle' && (

@@ -1,7 +1,9 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen } from '@testing-library/react'
+import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { api } from '../api'
+import { ApiError, api } from '../api'
+import { ConfirmProvider } from '../components/ConfirmDialog'
 import { createRunTransitionGuard } from '../run-transition'
 import { useWorkflowStore } from '../store'
 import type { WorkflowDefinition } from '../types'
@@ -11,14 +13,16 @@ import { consumeRecoveryAllClear } from '../components/recovery-all-clear-bus'
 import { useRunCommands } from './useRunCommands'
 import { runView } from '../test/run-view-fixture'
 
-vi.mock('../api', () => {
-  const module = ({ api: vi.fn() })
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>()
+  const apiMock = vi.fn()
   return {
-    ...module,
+    ...actual,
+    api: apiMock,
     // Typed reads route through contractApi; delegate to the same mock so the
     // path-keyed expectations below keep working.
     contractApi: (_operation: string, path: string, _request: unknown, options?: RequestInit) =>
-      options === undefined ? module.api(path) : module.api(path, options),
+      options === undefined ? apiMock(path) : apiMock(path, options),
   }
 })
 
@@ -195,4 +199,82 @@ it('closes a failure without publishing a recovered all-clear handoff', async ()
   await act(async () => { expect(await result.current.resolveDeadLetter('failure-1', 'accepted')).toBe(true) })
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['/dlq/resolve'])
   expect(consumeRecoveryAllClear()).toBeNull()
+})
+
+describe('useRunCommands loop replay 409 confirmation', () => {
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
+    <ConfirmProvider>{children}</ConfirmProvider>
+  )
+
+  const confirmError = () => new ApiError('loop confirmation required', {
+    statusCode: 409,
+    code: 'loop_replay_confirmation_required',
+    params: {
+      reason: 'unknown_items',
+      loopProgress: {
+        totalCount: 5,
+        succeededCount: 2,
+        failedCount: 0,
+        unknownCount: 1,
+        notAttemptedCount: 2,
+        tool: 'http.request',
+        writeSide: true,
+      },
+    },
+  })
+
+  it('opens the shared confirm dialog on 409 and retries replayDeadLetter with confirmUnknownItems', async () => {
+    vi.mocked(api)
+      .mockRejectedValueOnce(confirmError())
+      .mockResolvedValueOnce({ ok: true })
+    const { result } = renderHook(() => useRunCommands({
+      ...options(), runPlatformMutation: usePlatformMutation(),
+    }, { validateWorkflow: vi.fn(async () => true) }), { wrapper })
+
+    let pending: Promise<boolean>
+    act(() => {
+      pending = result.current.replayDeadLetter('dlq-loop')
+    })
+
+    const confirmBtn = await screen.findByTestId('confirm-dialog-confirm')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/loopReplayConfirm\.bodyUnknown/i)
+    fireEvent.click(confirmBtn)
+
+    await act(async () => {
+      expect(await pending!).toBe(true)
+    })
+
+    const calls = vi.mocked(api).mock.calls
+    expect(calls).toHaveLength(2)
+    expect(JSON.parse((calls[1]![1] as { body: string }).body)).toEqual({
+      deadLetterId: 'dlq-loop',
+      confirmChangedInputs: false,
+      confirmUnknownItems: true,
+    })
+  })
+
+  it('cancels cleanly without error toast when operator dismisses the loop confirm dialog', async () => {
+    const addToast = vi.fn()
+    vi.mocked(api).mockRejectedValueOnce(confirmError())
+    const opts = options()
+    opts.store.addToast = addToast
+    const { result } = renderHook(() => useRunCommands({
+      ...opts, runPlatformMutation: usePlatformMutation(),
+    }, { validateWorkflow: vi.fn(async () => true) }), { wrapper })
+
+    let pending: Promise<boolean>
+    act(() => {
+      pending = result.current.replayDeadLetter('dlq-loop-cancel')
+    })
+
+    const cancelBtn = await screen.findByTestId('confirm-dialog-cancel')
+    fireEvent.click(cancelBtn)
+
+    await act(async () => {
+      expect(await pending!).toBe(false)
+    })
+
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
+    expect(addToast).not.toHaveBeenCalled()
+  })
 })

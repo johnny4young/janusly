@@ -56,7 +56,7 @@ function offListDetail(id: string): Awaited<ReturnType<typeof readDeadLetterDeta
     id, orgId: 'org-1', runId: 'run-failed', nodeId: `node-${id}`,
     attempt: 1, status: 'open', workflowJson: {}, nodeJson: {}, errorJson: {},
     createdAt: null, replayedAt: null, replayClaimedAt: null,
-    suspectVersion: null, drill: null, drillOutcome: null,
+    suspectVersion: null, drill: null, drillOutcome: null, loopProgress: null,
   }
 }
 

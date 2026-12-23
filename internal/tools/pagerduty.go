@@ -606,7 +606,7 @@ func validatePagerDutyOutcomeDefinition(input map[string]any, options InputValid
 
 func pagerDutyTools() []Definition {
 	unavailable := func(_ context.Context, _ map[string]any) (map[string]any, error) {
-		return map[string]any{"ok": false, "error": "integration tools require run context", "latencyMs": 0}, nil
+		return map[string]any{"ok": false, "dispatched": false, "error": "integration tools require run context", "latencyMs": 0}, nil
 	}
 	connectionFields := []Field{
 		{Name: "credential", Type: "string", Required: true},
@@ -1032,7 +1032,7 @@ func executePagerDutyAPICall(ctx context.Context, name string, input map[string]
 	start := time.Now()
 	latency := func() int { return int(time.Since(start).Milliseconds()) }
 	if deps == nil || deps.Gate == nil || deps.Fetch == nil {
-		return envelopeError("integration tools require run context", 0)
+		return envelopePreDispatchError("integration tools require run context", 0)
 	}
 	credential, _ := input["credential"].(string)
 	requesterEmail, _ := input["requesterEmail"].(string)
@@ -1044,13 +1044,13 @@ func executePagerDutyAPICall(ctx context.Context, name string, input map[string]
 	}
 	if credential == "" || !validPagerDutyRequesterEmail(requesterEmail) ||
 		incidentID == "" || len(incidentID) > pagerDutyIdentifierMaxBytes || (region != "us" && region != "eu") {
-		return envelopeError(name+" requires credential, requesterEmail, and incidentId", latency())
+		return envelopePreDispatchError(name+" requires credential, requesterEmail, and incidentId", latency())
 	}
 	var snoozeDuration int
 	if name == "pagerduty.incident.snooze" {
 		duration, ok := boundedWholeNumber(input["durationSeconds"], pagerDutySnoozeMinSeconds, pagerDutySnoozeMaxSeconds)
 		if !ok {
-			return envelopeError("pagerduty.incident.snooze requires durationSeconds in 60..604800", latency())
+			return envelopePreDispatchError("pagerduty.incident.snooze requires durationSeconds in 60..604800", latency())
 		}
 		snoozeDuration = int(duration)
 	}

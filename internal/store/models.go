@@ -966,6 +966,23 @@ type RunEventSequence struct {
 	LastSeq int64
 }
 
+type RunLoopItem struct {
+	RunID           string
+	NodeID          string
+	ItemIndex       int32
+	OrgID           string
+	Tool            string
+	WriteSide       bool
+	InputHash       string
+	Status          string
+	ExecutionID     string
+	ResultJson      json.RawMessage
+	ResultTruncated bool
+	ErrorCode       pgtype.Text
+	ErrorMessage    pgtype.Text
+	UpdatedAt       time.Time
+}
+
 type RunNode struct {
 	ID                          string
 	RunID                       string
@@ -987,6 +1004,12 @@ type RunNode struct {
 	QueuePublicationRepairAfter *time.Time
 	QueuePublicationGeneration  int32
 	EnqueuedAt                  time.Time
+	LoopExecutionID             pgtype.Text
+	LoopItemCount               pgtype.Int4
+	LoopWriteSide               bool
+	LoopConfigDigest            pgtype.Text
+	LoopReplayConfirmInputs     bool
+	LoopReplayConfirmUnknown    bool
 }
 
 type RunStartIdempotency struct {

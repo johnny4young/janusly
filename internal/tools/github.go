@@ -437,7 +437,7 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 	owner, _ := input["owner"].(string)
 	repo, _ := input["repo"].(string)
 	if strings.TrimSpace(credential) == "" || !githubSafeSegment(owner) || !githubSafeSegment(repo) {
-		return envelopeError(name+" requires valid credential, owner, and repo", 0)
+		return envelopePreDispatchError(name+" requires valid credential, owner, and repo", 0)
 	}
 	call := providerCall{
 		tool:             name,
@@ -477,7 +477,7 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 	case "github.get_pull_request":
 		pullNumber, ok := boundedWholeNumber(input["pullNumber"], 1, githubMaxNumber)
 		if !ok {
-			return envelopeError("github.get_pull_request requires a valid positive pullNumber", 0)
+			return envelopePreDispatchError("github.get_pull_request requires a valid positive pullNumber", 0)
 		}
 		call.request = get("/pulls/" + strconv.FormatInt(pullNumber, 10))
 		call.receipt = parseGitHubPRDetailReceipt
@@ -511,7 +511,7 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 		issueNumber, ok := boundedWholeNumber(input["issueNumber"], 1, githubMaxNumber)
 		bodyText, bodyOK := input["body"].(string)
 		if !ok || !bodyOK || strings.TrimSpace(bodyText) == "" {
-			return envelopeError("github.create_comment requires a valid issueNumber and non-empty body", 0)
+			return envelopePreDispatchError("github.create_comment requires a valid issueNumber and non-empty body", 0)
 		}
 		call.request = post("/issues/"+strconv.FormatInt(issueNumber, 10)+"/comments", map[string]any{"body": bodyText})
 		call.receipt = parseGitHubCommentReceipt
@@ -520,13 +520,13 @@ func executeGitHubTool(ctx context.Context, name string, input map[string]any, d
 		issueNumber, ok := boundedWholeNumber(input["issueNumber"], 1, githubMaxNumber)
 		labels := stringListFromAny(input["labels"])
 		if !ok || len(labels) == 0 {
-			return envelopeError("github.add_labels requires a valid issueNumber and at least one label", 0)
+			return envelopePreDispatchError("github.add_labels requires a valid issueNumber and at least one label", 0)
 		}
 		call.request = post("/issues/"+strconv.FormatInt(issueNumber, 10)+"/labels", map[string]any{"labels": labels})
 		call.receipt = parseGitHubLabelsReceipt
 
 	default:
-		return envelopeError("unsupported github tool: "+name, 0)
+		return envelopePreDispatchError("unsupported github tool: "+name, 0)
 	}
 	call.failure = githubFailure(call.responseMaxBytes)
 	return call.execute(ctx, deps)

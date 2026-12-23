@@ -1486,6 +1486,29 @@ CREATE TABLE public.run_events (
 
 
 --
+-- Name: run_loop_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.run_loop_items (
+    run_id text NOT NULL,
+    node_id text NOT NULL,
+    item_index integer NOT NULL,
+    org_id text NOT NULL,
+    tool text NOT NULL,
+    write_side boolean DEFAULT false NOT NULL,
+    input_hash text NOT NULL,
+    status text NOT NULL,
+    execution_id text NOT NULL,
+    result_json jsonb,
+    result_truncated boolean DEFAULT false NOT NULL,
+    error_code text,
+    error_message text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT run_loop_items_status_check CHECK ((status = ANY (ARRAY['in_flight'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text])))
+);
+
+
+--
 -- Name: run_nodes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1509,7 +1532,13 @@ CREATE TABLE public.run_nodes (
     waiting_repair_after timestamp with time zone,
     queue_publication_repair_after timestamp with time zone,
     queue_publication_generation integer DEFAULT 0 NOT NULL,
-    enqueued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+    enqueued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    loop_execution_id text,
+    loop_item_count integer,
+    loop_write_side boolean DEFAULT false NOT NULL,
+    loop_config_digest text,
+    loop_replay_confirm_inputs boolean DEFAULT false NOT NULL,
+    loop_replay_confirm_unknown boolean DEFAULT false NOT NULL
 );
 
 
@@ -2695,6 +2724,14 @@ ALTER TABLE ONLY public.run_event_sequences
 
 ALTER TABLE ONLY public.run_events
     ADD CONSTRAINT run_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: run_loop_items run_loop_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.run_loop_items
+    ADD CONSTRAINT run_loop_items_pkey PRIMARY KEY (run_id, node_id, item_index);
 
 
 --
@@ -3996,6 +4033,13 @@ CREATE INDEX run_events_write_attempts_idx ON public.run_events USING btree (run
 
 
 --
+-- Name: run_loop_items_org_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX run_loop_items_org_run_idx ON public.run_loop_items USING btree (org_id, run_id);
+
+
+--
 -- Name: run_nodes_failed_finished_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4595,6 +4639,13 @@ CREATE TRIGGER run_events_assign_seq BEFORE INSERT ON public.run_events FOR EACH
 --
 
 CREATE TRIGGER run_events_stamp_org BEFORE INSERT ON public.run_events FOR EACH ROW EXECUTE FUNCTION public.stamp_run_row_org();
+
+
+--
+-- Name: run_loop_items run_loop_items_stamp_org; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER run_loop_items_stamp_org BEFORE INSERT ON public.run_loop_items FOR EACH ROW EXECUTE FUNCTION public.stamp_run_row_org();
 
 
 --

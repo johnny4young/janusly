@@ -408,6 +408,15 @@ export type DeadLetterDetail = {
   "drillOutcome": DrillOutcome | null
   "errorJson": DlqSnapshot
   "id": string
+  "loopProgress": {
+    "failedCount": number
+    "notAttemptedCount": number
+    "succeededCount": number
+    "tool": string
+    "totalCount": number
+    "unknownCount": number
+    "writeSide": boolean
+  } | null
   "nodeId": string
   "nodeJson": DlqSnapshot
   "orgId": string
@@ -2173,10 +2182,14 @@ export interface ApiRequests {
   }
   /** Redrive one dead letter */
   "POST /dlq/redrive": {
+    "confirmChangedInputs"?: boolean
+    "confirmUnknownItems"?: boolean
     "deadLetterId": string
   }
   /** Replay one dead letter, or one run node by exact identity */
   "POST /dlq/replay": {
+    "confirmChangedInputs"?: boolean
+    "confirmUnknownItems"?: boolean
     "deadLetterId"?: string
     "nodeId"?: string
     "recoveryPlaybookId"?: string
@@ -2245,6 +2258,8 @@ export interface ApiRequests {
   }
   /** Redrive by run and node (revive-in-place) */
   "POST /runs/redrive": {
+    "confirmChangedInputs"?: boolean
+    "confirmUnknownItems"?: boolean
     "nodeId": string
     "runId": string
   }

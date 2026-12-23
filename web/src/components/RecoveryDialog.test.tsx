@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { normalizeErrorSignature } from '@/lib/error-signature'
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
 import { RecoveryDialog } from './RecoveryDialog'
@@ -901,6 +902,110 @@ describe('<RecoveryDialog />', () => {
       expect(steps).toHaveTextContent(/Replay 3 runs/i)
       // The cluster-aware copy distinguishes one validation from N applies.
       expect(screen.getByText(/Validating one failure.*3 matching failures/i)).toBeInTheDocument()
+    })
+  })
+
+  describe('for_each loop progress and confirmation', () => {
+    const loopWorkflow = {
+      id: 'wf-loop',
+      name: 'Charge batch',
+      dslVersion: '1.0' as const,
+      nodes: [{
+        id: 'charge',
+        type: 'loop' as const,
+        config: {
+          mode: 'for_each',
+          tool: 'http.request',
+          items: [1, 2, 3, 4],
+          input: { url: 'https://api.example.com/v1/charge', method: 'POST', body: { id: '{{item}}' } },
+        },
+      }],
+      edges: [],
+    }
+
+    const loopDlq = {
+      ...baseDlq,
+      id: 'dlq-loop-1',
+      nodeId: 'charge',
+      nodeType: 'loop',
+      workflowJson: loopWorkflow,
+      nodeJson: loopWorkflow.nodes[0],
+      loopProgress: {
+        totalCount: 1000,
+        succeededCount: 400,
+        failedCount: 1,
+        unknownCount: 2,
+        notAttemptedCount: 597,
+        tool: 'http.request',
+        writeSide: true,
+      },
+    }
+
+    it('shows loop progress and blocks saving or replaying until changed-input and unknown confirmations are checked', async () => {
+      const changedWorkflow = {
+        ...loopWorkflow,
+        nodes: [{
+          ...loopWorkflow.nodes[0],
+          config: {
+            ...loopWorkflow.nodes[0].config,
+            input: { url: 'https://api.example.com/v2/charge', method: 'POST', body: { id: '{{item}}' } },
+          },
+        }],
+      }
+      vi.mocked(api).mockImplementation(async (path) => {
+        if (typeof path === 'string' && path.includes('/recovery/playbooks/match')) return { playbook: null }
+        if (typeof path === 'string' && path.endsWith('/ai/patch-workflow')) {
+          return {
+            mode: 'ai',
+            suggestedWorkflow: changedWorkflow,
+            rationale: 'Fix endpoint path',
+            recoveryPassport: {
+              failureSignature: normalizeErrorSignature(loopDlq.errorJson, { nodeId: 'charge', nodeType: 'loop' }).signature,
+              priorSameSignatureOutcome: null,
+            },
+          }
+        }
+        if (typeof path === 'string' && path.endsWith('/dlq/validate-fix')) return { runId: 'val-loop-1' }
+        if (typeof path === 'string' && path.includes('/run?runId=val-loop-1')) {
+          return {
+            events: [], eventsCursor: null, eventsHasMore: false,
+            run: { id: 'val-loop-1', status: 'succeeded' },
+            nodes: [{ nodeId: 'charge', status: 'succeeded' }],
+          }
+        }
+        if (typeof path === 'string' && path.endsWith('/workflows/save')) return { workflowId: 'wf-loop', versionId: 'v2', version: 2 }
+        if (typeof path === 'string' && path.endsWith('/dlq/replay')) return { ok: true }
+        return inertFallback(path)
+      })
+
+      render(<RecoveryDialog dlq={loopDlq} onClose={vi.fn()} />)
+
+      expect(screen.getByTestId('recovery-loop-progress')).toHaveTextContent(/400 of 1000 items already succeeded; replay will run the remaining 600 items/i)
+
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      await waitFor(() => screen.getByRole('button', { name: /Validate in sandbox/i }))
+      fireEvent.click(screen.getByRole('button', { name: /Validate in sandbox/i }))
+
+      const applyBtn = await screen.findByRole('button', { name: /Apply validated fix/i })
+      expect(applyBtn).toBeDisabled()
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain('/workflows/save')
+
+      fireEvent.click(screen.getByTestId('recovery-loop-confirm-inputs'))
+      expect(applyBtn).toBeDisabled()
+
+      fireEvent.click(screen.getByTestId('recovery-loop-confirm-unknown'))
+      expect(applyBtn).toBeEnabled()
+
+      fireEvent.click(applyBtn)
+      await waitFor(() => {
+        expect(screen.getByText(/Patch applied/i)).toBeInTheDocument()
+      })
+
+      const replayCall = vi.mocked(api).mock.calls.find(([path]) => path === '/dlq/replay')
+      expect(replayCall).toBeDefined()
+      const replayBody = JSON.parse((replayCall![1] as { body: string }).body)
+      expect(replayBody.confirmChangedInputs).toBe(true)
+      expect(replayBody.confirmUnknownItems).toBe(true)
     })
   })
 })

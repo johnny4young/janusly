@@ -404,7 +404,7 @@ func safeDbError(err error, redactedValues ...string) string {
 
 func dbTools() []Definition {
 	unavailable := func(_ context.Context, _ map[string]any) (map[string]any, error) {
-		return map[string]any{"ok": false, "error": "integration tools require run context", "latencyMs": 0}, nil
+		return map[string]any{"ok": false, "dispatched": false, "error": "integration tools require run context", "latencyMs": 0}, nil
 	}
 	return []Definition{
 		{
@@ -680,7 +680,7 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	latency := func() int { return int(time.Since(start).Milliseconds()) }
 	credential, _ := input["credential"].(string)
 	if credential == "" {
-		return envelopeError(name+" requires credential", latency())
+		return envelopePreDispatchError(name+" requires credential", latency())
 	}
 	record := func(ok bool, errMessage string) {
 		if deps != nil && deps.Record != nil {
@@ -691,15 +691,19 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 		record(false, message)
 		return envelopeError(message, latency())
 	}
+	answerPreDispatchError := func(message string) map[string]any {
+		record(false, message)
+		return envelopePreDispatchError(message, latency())
+	}
 	if deps == nil || deps.Gate == nil {
-		return envelopeError("integration tools require run context", latency())
+		return envelopePreDispatchError("integration tools require run context", latency())
 	}
 	if deps.DBPools == nil {
-		return answerError("external database pools not configured")
+		return answerPreDispatchError("external database pools not configured")
 	}
 	plan, rejected := planDbTool(name, input)
 	if rejected != "" {
-		return answerError(rejected)
+		return answerPreDispatchError(rejected)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(plan.timeoutMs)*time.Millisecond)
@@ -711,7 +715,7 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	}
 	dsn, gateError := deps.Gate(ctx, name, "postgres", credential, rateLimit)
 	if gateError != "" {
-		return answerError(gateError)
+		return answerPreDispatchError(gateError)
 	}
 	orgID := ""
 	if deps.OrgID != nil {
@@ -721,7 +725,7 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	safeErr := func(err error) string { return safeDbError(err, dsn) }
 	lease, err := deps.DBPools.acquire(ctx, orgID, credential, dsn)
 	if err != nil {
-		return answerError(safeErr(err))
+		return answerPreDispatchError(safeErr(err))
 	}
 
 	defer lease.Release()
@@ -732,11 +736,11 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	}
 	tx, err := lease.pool.BeginTx(ctx, txOptions)
 	if err != nil {
-		return answerError(safeErr(err))
+		return answerPreDispatchError(safeErr(err))
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = %d", plan.timeoutMs)); err != nil {
-		return answerError(safeErr(err))
+		return answerPreDispatchError(safeErr(err))
 	}
 	result, err := runDbTool(ctx, tx, name, input, plan)
 	if err != nil {
