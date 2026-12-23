@@ -86,10 +86,12 @@ func EvaluateSemanticOutcome(input struct {
 		case "expression":
 			passed := false
 			var details []string
-			result, err := grammar.EvaluateExpression(detector.PassWhen, grammar.Scope{
+			// Checked first: a misparsed word operator can read as a passing literal.
+			if check := grammar.ValidateStoredExpression(detector.PassWhen); check.SyntaxError() {
+				details = []string{check.Message}
+			} else if result, err := grammar.EvaluateExpression(detector.PassWhen, grammar.Scope{
 				Context: context, Inputs: map[string]any{},
-			})
-			if err != nil {
+			}); err != nil {
 				details = []string{err.Error()}
 			} else {
 				passed = result

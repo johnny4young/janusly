@@ -55,6 +55,9 @@ type Input struct {
 	LookupCatalog grammar.CatalogLookupFunc
 	// CatalogRefused, when set, fails any catalog() a condition evaluates.
 	CatalogRefused error
+	// TemplateValues are the rendered {{...}} spans of a condition's
+	// expression, which stays authored text in Config.
+	TemplateValues []any
 	// DeferredCalls are the authored calls the dispatcher's render left for the
 	// executor; nil means none.
 	DeferredCalls map[string]bool
@@ -174,6 +177,7 @@ func executeCondition(_ context.Context, in Input) (any, error) {
 	}
 	result, err := grammar.EvaluateExpression(expression, grammar.Scope{
 		Context: in.Context, Inputs: in.Config, LookupCatalog: in.LookupCatalog, CatalogRefused: in.CatalogRefused,
+		TemplateValues: in.TemplateValues,
 	})
 	if err != nil {
 		return nil, err

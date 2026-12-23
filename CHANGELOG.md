@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Saved workflows may route differently.** Nested boolean groups such as
+  `a && (b || c)` now evaluate as written; before, some were rejected and
+  others returned the wrong result. Saving rejects string literals with an
+  unescaped inner quote and the words `and` / `or`, suggesting `&&` / `||`.
+  A saved version with a literal such as `'it's'` keeps running, unless that
+  literal also holds `and` or `or` (`'it's and more'`). A saved condition or
+  semantic detector that cannot be parsed no longer starts; a run already in
+  progress or started by a schedule fails instead of skipping steps such as
+  `approval`, and the detector records a violation. Conditions nested deeper
+  than 32 groups and negations combined are rejected. Re-validate saved
+  workflows with grouped conditions or word operators before upgrading.
+
+- **Template data in a condition node is always one literal.** A `{{...}}`
+  value in a `condition` expression is bound into the authored text instead of
+  being pasted into it, so quotes, `||`, `&&` or parentheses in the data can no
+  longer change the expression. Saved conditions keep working.
+
 - Claude Code `--gate` hook configs (`janusly hook config claude-code --gate`)
   now set `"onFailure": "block"` on `PreToolUse` (requires Claude Code
   `>= 2.1.295`), gated hooks exit with code `2` and a sanitized `stderr` error

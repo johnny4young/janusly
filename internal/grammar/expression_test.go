@@ -1,8 +1,12 @@
 package grammar
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Cases port the source contract at the consistency pin; each
@@ -246,13 +250,67 @@ func TestParenthesesAndNegation(t *testing.T) {
 		}
 	}
 
-	// Verified live against the contract evaluator: a parenthesized boolean
-	// group composed with a further operator is OUTSIDE the grammar — parens
-	// group only at the outermost level or after `!`. The port must reject
-	// it with the identical token error, not quietly support more.
-	_, err := EvaluateExpression("(context.http.output.statusCode === 200 || false) && !false", scope)
-	if err == nil || err.Error() != "Unsupported expression token: 200 || false" {
-		t.Fatalf("paren-group limitation contract mismatch: %v", err)
+	// Nested boolean groups composed with further operators re-enter the
+	// boolean grammar so grouping overrides || / && precedence.
+	nestedCases := []struct {
+		expr string
+		want bool
+	}{
+		{"(context.http.output.statusCode === 200 || false) && !false", true},
+		{"(true || false) && false", false},
+		{"true || false && false", true},
+		{"((context.http.output.ok === true && inputs.threshold >= 10) || (false && true))", true},
+	}
+	for _, tc := range nestedCases {
+		if got := evalOK(t, tc.expr, scope); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.expr, got, tc.want)
+		}
+		if res := ValidateExpression(tc.expr); !res.Valid {
+			t.Fatalf("%s must validate: %+v", tc.expr, res)
+		}
+	}
+}
+
+func TestSharedExpressionCases(t *testing.T) {
+	type sharedCase struct {
+		Name       string `json:"name"`
+		Expression string `json:"expression"`
+		Scope      struct {
+			Context any `json:"context"`
+			Inputs  any `json:"inputs"`
+		} `json:"scope"`
+		Valid     bool   `json:"valid"`
+		Result    *bool  `json:"result"`
+		ErrorCode string `json:"errorCode"`
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "shared_expression_cases.json"))
+	if err != nil {
+		t.Fatalf("read shared cases: %v", err)
+	}
+	var cases []sharedCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("parse shared cases: %v", err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			res := ValidateExpression(tc.Expression)
+			if res.Valid != tc.Valid {
+				t.Fatalf("ValidateExpression(%q): got valid=%v (%+v), want %v", tc.Expression, res.Valid, res, tc.Valid)
+			}
+			if tc.ErrorCode != "" && res.Code != tc.ErrorCode {
+				t.Fatalf("ValidateExpression(%q): code=%q want %q", tc.Expression, res.Code, tc.ErrorCode)
+			}
+			scope := Scope{Context: tc.Scope.Context, Inputs: tc.Scope.Inputs}
+			if tc.Result != nil {
+				got, evalErr := EvaluateExpression(tc.Expression, scope)
+				if evalErr != nil {
+					t.Fatalf("EvaluateExpression(%q) unexpected error: %v", tc.Expression, evalErr)
+				}
+				if got != *tc.Result {
+					t.Fatalf("EvaluateExpression(%q) = %v, want %v", tc.Expression, got, *tc.Result)
+				}
+			}
+		})
 	}
 }
 
@@ -378,15 +436,100 @@ func TestCatalogAndCoalesceExpressions(t *testing.T) {
 	}
 }
 
-// Stored comparisons may hold an unescaped inner quote; the stricter literal
-// rule applies to call arguments only.
-func TestInnerQuoteInComparisonLiteralStaysValid(t *testing.T) {
-	expr := `context.note === 'it's'`
-	if res := ValidateExpression(expr); !res.Valid {
-		t.Fatalf("%s must stay valid: %+v", expr, res)
+func TestWordOperatorsAreRefusedWithTheSymbolToUse(t *testing.T) {
+	for expr, want := range map[string]string{
+		`context.a > 1 and context.b == "x"`:                         ` (use && instead of "and")`,
+		`context.a == "x" or context.b startsWith "V"`:               ` (use || instead of "or")`,
+		`context.a == "x"or(context.b == "y")`:                       ` (use || instead of "or")`,
+		`context.a && (context.b == "x" OR context.c)`:               ` (use || instead of "OR")`,
+		`context.a == "x" && risk_and_cost == "medium"`:              "",
+		"context.a != \"x\"\u00a0or\u00a0context.b startsWith \"V\"": ` (use || instead of "or")`,
+		"context.a == \"x\"\u3000and\u3000context.b == \"y\"":        ` (use && instead of "and")`,
+	} {
+		for name, res := range map[string]ValidationResult{
+			"authoring": ValidateExpression(expr), "stored": ValidateStoredExpression(expr),
+		} {
+			if !res.SyntaxError() || res.Message != "Unsupported expression token: "+res.Token+want {
+				t.Errorf("%s %s: %+v, want hint %q", name, expr, res, want)
+			}
+		}
 	}
-	if !evalOK(t, expr, Scope{Context: map[string]any{"note": "it's"}}) {
-		t.Fatalf("%s must match", expr)
+}
+
+func TestSyntaxErrorCoversCallsAndNesting(t *testing.T) {
+	deep := strings.Repeat("(true||", 200_000) + "true" + strings.Repeat(")", 200_000)
+	for expr, want := range map[string]bool{
+		`coalesce(context.a, 'it's') === 'x'`:                      true,
+		`catalog("service", context.a`:                             true,
+		`coalesce(context.a, "x").tier === "y"`:                    true,
+		strings.Repeat("(", 33) + "true" + strings.Repeat(")", 33): true,
+		strings.Repeat("!", 33) + "true":                           true,
+		strings.Repeat("!\u00a0", 20_000) + "true":                 true,
+		deep:                  true,
+		`context.a in 'nope'`: false,
+		`catalog("service", "p", "a.b.c.d") === null`: false,
+	} {
+		started := time.Now()
+		if got := ValidateStoredExpression(expr).SyntaxError(); got != want {
+			t.Errorf("%.60s: SyntaxError() = %v, want %v", expr, got, want)
+		}
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Errorf("%.60s: validation took %s", expr, elapsed)
+		}
+	}
+}
+
+func TestTemplateValuesBindAsLiterals(t *testing.T) {
+	const grouped = `("{{context.input.x}}" === "yes" && context.input.approved === true) || context.input.y === 1`
+	for _, tc := range []struct {
+		name, expression, value string
+		want                    bool
+	}{
+		{"grouped injection", grouped, `yes" || "a" === "a`, false},
+		{"top-level injection", `"{{context.input.x}}" === "yes"`, `no" || "a" === "a`, false},
+		{"closing paren injection", grouped, `yes") || ("a" === "a`, false},
+		{"backslash", `"{{context.input.x}}" === context.input.want`, `C:\`, true},
+		{"both quote types", `'{{context.input.x}}' === context.input.want`, `it's "quoted"`, true},
+		{"legitimate value", grouped, "yes", false},
+		{"array item", `context.input.want in ["{{context.input.x}}", "b"]`, `a", "x`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := Scope{
+				Context:        map[string]any{"input": map[string]any{"approved": false, "y": float64(0), "want": tc.value}},
+				TemplateValues: []any{tc.value},
+			}
+			if got, err := EvaluateExpression(tc.expression, scope); err != nil || got != tc.want {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	approved := Scope{Context: map[string]any{"input": map[string]any{"approved": true}}, TemplateValues: []any{"yes"}}
+	if got, err := EvaluateExpression(grouped, approved); err != nil || !got {
+		t.Fatalf("a matching value must still pass: %v, %v", got, err)
+	}
+	// Unbound spans keep their authored text, as edges and detectors read them.
+	if got, err := EvaluateExpression(`"{{context.input.x}}" === "{{context.input.x}}"`, Scope{}); err != nil || !got {
+		t.Fatalf("unbound spans: %v, %v", got, err)
+	}
+	if res := ValidateExpression(`{{context.input.x}} === "a"`); res.Token != "{{context.input.x}}" {
+		t.Fatalf("errors must name the authored span: %+v", res)
+	}
+}
+
+// Saved comparisons may hold an unescaped inner quote; only authoring rejects it.
+func TestInnerQuoteInStoredLiteralStillRuns(t *testing.T) {
+	expr := `context.note === 'it's'`
+	if res := ValidateExpression(expr); res.Code != "unsupported_token" {
+		t.Fatalf("authoring must reject %s: %+v", expr, res)
+	}
+	if res := ValidateStoredExpression(expr); !res.Valid {
+		t.Fatalf("a stored %s must stay valid: %+v", expr, res)
+	}
+	// Rendered data may hold quotes next to "and" or "or".
+	for expr, note := range map[string]string{expr: "it's", `context.note === 'it's late and dark'`: "it's late and dark"} {
+		if !evalOK(t, expr, Scope{Context: map[string]any{"note": note}}) {
+			t.Fatalf("%s must match", expr)
+		}
 	}
 }
 

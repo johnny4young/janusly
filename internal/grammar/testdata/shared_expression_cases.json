@@ -1,0 +1,242 @@
+[
+  {
+    "name": "nested OR inside AND matches approval condition",
+    "expression": "context.input.amount > 1000 && (context.input.risk == \"high\" || context.input.country startsWith \"V\")",
+    "scope": {
+      "context": { "input": { "amount": 2500, "risk": "low", "country": "VE" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "nested AND inside AND evaluates false when inner group fails",
+    "expression": "context.input.amount > 1000 && (context.input.risk != \"high\" && context.input.country startsWith \"CO\")",
+    "scope": {
+      "context": { "input": { "amount": 2500, "risk": "high", "country": "CO" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": false
+  },
+  {
+    "name": "deep nested groups with negation evaluate true",
+    "expression": "((context.input.a || context.input.b) && !(context.input.c || context.input.d))",
+    "scope": {
+      "context": { "input": { "a": false, "b": true, "c": false, "d": false } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "deep nested groups with negation evaluate false",
+    "expression": "((context.input.a || context.input.b) && !(context.input.c || context.input.d))",
+    "scope": {
+      "context": { "input": { "a": true, "b": false, "c": false, "d": true } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": false
+  },
+  {
+    "name": "negated parenthesized OR group",
+    "expression": "!(context.input.risk == \"high\" || context.input.country startsWith \"V\")",
+    "scope": {
+      "context": { "input": { "risk": "low", "country": "VE" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": false
+  },
+  {
+    "name": "word operator and rejected",
+    "expression": "context.input.amount > 1000 and context.input.risk == \"high\"",
+    "scope": {
+      "context": { "input": { "amount": 2500, "risk": "high" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "word operator or rejected",
+    "expression": "context.input.risk == \"high\" or context.input.country startsWith \"V\"",
+    "scope": {
+      "context": { "input": { "risk": "low", "country": "VE" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "uppercase OR inside nested group rejected",
+    "expression": "context.input.amount > 1000 && (context.input.risk == \"high\" OR context.input.country startsWith \"V\")",
+    "scope": {
+      "context": { "input": { "amount": 2500, "risk": "low", "country": "VE" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "uppercase AND inside parens rejected",
+    "expression": "(context.input.a === true AND context.input.b === true)",
+    "scope": {
+      "context": { "input": { "a": true, "b": true } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "word operators inside quoted literal remain valid",
+    "expression": "context.input.note === \"high or low and medium\"",
+    "scope": {
+      "context": { "input": { "note": "high or low and medium" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "unescaped interior quote splitting two literals rejected at validation",
+    "expression": "context.input.risk == \"high\" foo \"V\"",
+    "scope": {
+      "context": { "input": { "risk": "high" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "escaped closing quote rejected at validation",
+    "expression": "context.input.note == \"abc\\\"",
+    "scope": {
+      "context": { "input": { "note": "abc\\" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "escaped interior quote accepted at validation",
+    "expression": "context.input.note == \"a\\\"b\"",
+    "scope": {
+      "context": { "input": { "note": "a\\\"b" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "trailing single backslash rejected at validation but tolerated at runtime",
+    "expression": "context.input.path === 'C:\\'",
+    "scope": {
+      "context": { "input": { "path": "C:\\" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token",
+    "result": true
+  },
+  {
+    "name": "doubled trailing backslash accepted at validation and runtime",
+    "expression": "context.input.path === 'C:\\\\'",
+    "scope": {
+      "context": { "input": { "path": "C:\\\\" } },
+      "inputs": {}
+    },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "unescaped quote inside array item rejected at validation",
+    "expression": "context.input.tag in [\"a\" \"b\", \"ok\"]",
+    "scope": {
+      "context": { "input": { "tag": "ok" } },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "catalog call with valid literal arguments passes validation",
+    "expression": "catalog(\"service\", context.input.service, \"tier\") === \"tier-1\"",
+    "scope": {
+      "context": { "input": { "service": "payments" } },
+      "inputs": {}
+    },
+    "valid": true
+  },
+  {
+    "name": "catalog call with unescaped quote expression rejected at validation",
+    "expression": "catalog(\"service\", \"a\" + \"b\")",
+    "scope": {
+      "context": { "input": {} },
+      "inputs": {}
+    },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "template call quotes inside a literal pass validation",
+    "expression": "context.x.output.status == \"{{coalesce(context.input.status, \"none\")}}\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true
+  },
+  {
+    "name": "malformed call argument rejected",
+    "expression": "coalesce(context.input.a, 'it's') === 'x'",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false
+  },
+  {
+    "name": "nesting at the depth limit accepted",
+    "expression": "((((((((((((((((((((((((((((((((true))))))))))))))))))))))))))))))))",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true,
+    "result": true
+  },
+  {
+    "name": "nesting past the depth limit rejected",
+    "expression": "(((((((((((((((((((((((((((((((((true)))))))))))))))))))))))))))))))))",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
+  },
+  {
+    "name": "negations past the depth limit rejected",
+    "expression": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!true",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
+  },
+  {
+    "name": "negations separated by non-breaking spaces past the depth limit rejected",
+    "expression": "!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0!\u00a0true",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "invalid_expression"
+  },
+  {
+    "name": "template spans inside grouped literals pass validation",
+    "expression": "(\"{{context.input.x}}\" === \"yes\" && context.input.approved === true) || context.input.y === 1",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true
+  },
+  {
+    "name": "word operator between non-breaking spaces rejected",
+    "expression": "context.input.status != \"x\"\u00a0or\u00a0context.input.country startsWith \"V\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  },
+  {
+    "name": "word operator between ideographic spaces rejected",
+    "expression": "context.input.status == \"x\"\u3000and\u3000context.input.country == \"V\"",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": false,
+    "errorCode": "unsupported_token"
+  }
+]

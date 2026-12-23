@@ -12,9 +12,11 @@
 package grammar
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -27,6 +29,14 @@ type Scope struct {
 	// CatalogRefused fails every catalog() call, even one whose arguments are
 	// missing, so a refused call never reads as a missing entry.
 	CatalogRefused error
+	// isLiteral decides which quoted text is one string; nil means isQuoted,
+	// because rendered data may hold any quotes.
+	isLiteral func(string) bool
+	// TemplateValues are the rendered values of the expression's {{...}}
+	// spans, in order. A span reads as literal text, never as syntax; without
+	// values it keeps its authored text.
+	TemplateValues []any
+	templates      []string
 }
 
 // ValidationResult mirrors the contract's wire shape for authoring-side
@@ -37,6 +47,7 @@ type ValidationResult struct {
 	Message string
 	Code    string
 	Token   string
+	syntax  bool
 }
 
 var comparisonOperators = []string{
@@ -67,7 +78,65 @@ func EvaluateExpression(expression string, scope Scope) (bool, error) {
 // ValidateExpression static-evaluates against empty scopes to surface
 // syntactic and contract errors, mapping them to the contract's codes.
 func ValidateExpression(expression string) ValidationResult {
-	_, err := evaluateInternal(expression, Scope{Context: map[string]any{}, Inputs: map[string]any{}}, true)
+	return validateWith(expression, isSingleLiteral)
+}
+
+// ValidateStoredExpression checks a saved expression before it runs. It still
+// accepts an unescaped inner quote ('it's'), unless a word operator in the same
+// text could hide a comparison. Pass authored text, never rendered text.
+func ValidateStoredExpression(expression string) ValidationResult {
+	return validateWith(expression, func(s string) bool {
+		return isSingleLiteral(s) || isQuoted(s) && wordOperatorHint(s) == ""
+	})
+}
+
+// TemplateSpans lists the expression's {{...}} spans in the order
+// Scope.TemplateValues binds them.
+func TemplateSpans(expression string) []string {
+	return multiRefPattern.FindAllString(expression, -1)
+}
+
+var templatePlaceholderPattern = regexp.MustCompile(`\{\{(\d+)\}\}`)
+
+// maskTemplates swaps each span for a numbered placeholder, so neither its
+// authored text nor its rendered value can be parsed as syntax.
+func maskTemplates(expression string) (string, []string) {
+	var spans []string
+	masked := multiRefPattern.ReplaceAllStringFunc(expression, func(span string) string {
+		spans = append(spans, span)
+		return "{{" + strconv.Itoa(len(spans)-1) + "}}"
+	})
+	return masked, spans
+}
+
+// unmask puts each span back: its rendered value, or its authored text.
+func (s Scope) unmask(text string, authored bool) string {
+	if len(s.templates) == 0 {
+		return text
+	}
+	return templatePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		index, _ := strconv.Atoi(placeholder[2 : len(placeholder)-2])
+		if index >= len(s.templates) {
+			return placeholder
+		}
+		if !authored && s.TemplateValues != nil && index < len(s.TemplateValues) {
+			return formatInterpolatedValue(s.TemplateValues[index])
+		}
+		return s.templates[index]
+	})
+}
+
+// maskedError reports the authored spans while keeping the cause for errors.Is.
+type maskedError struct {
+	error
+	message string
+}
+
+func (e maskedError) Error() string { return e.message }
+func (e maskedError) Unwrap() error { return e.error }
+
+func validateWith(expression string, isLiteral func(string) bool) ValidationResult {
+	_, err := evaluateInternal(expression, Scope{Context: map[string]any{}, Inputs: map[string]any{}, isLiteral: isLiteral}, true)
 	if err == nil {
 		return ValidationResult{Valid: true}
 	}
@@ -78,13 +147,79 @@ func ValidateExpression(expression string) ValidationResult {
 	case message == "Expression value cannot be empty":
 		return ValidationResult{Message: message, Code: "empty_value"}
 	case strings.HasPrefix(message, "Unsupported expression token: "):
-		return ValidationResult{
-			Message: message, Code: "unsupported_token",
-			Token: strings.TrimPrefix(message, "Unsupported expression token: "),
-		}
+		token := strings.TrimPrefix(message, "Unsupported expression token: ")
+		return ValidationResult{Message: message + wordOperatorHint(token), Code: "unsupported_token", Token: token}
 	default:
-		return ValidationResult{Message: message, Code: "invalid_expression"}
+		_, syntax := errors.AsType[syntaxError](err)
+		return ValidationResult{Message: message, Code: "invalid_expression", syntax: syntax}
 	}
+}
+
+// SyntaxError reports text that cannot be parsed, as opposed to a contract
+// error such as an operand of the wrong type.
+func (r ValidationResult) SyntaxError() bool {
+	return !r.Valid && (r.syntax || r.Code != "invalid_expression")
+}
+
+// syntaxError marks a malformed call or nesting whose message maps to
+// invalid_expression.
+type syntaxError struct{ error }
+
+func syntaxErrorf(format string, args ...any) error {
+	return syntaxError{fmt.Errorf(format, args...)}
+}
+
+// maxExpressionDepth bounds nested groups and negations: each level rescans
+// the text, so unbounded nesting costs quadratic time.
+const maxExpressionDepth = 32
+
+func errNestingTooDeep() error {
+	return syntaxErrorf("Expression nesting exceeds maximum depth %d", maxExpressionDepth)
+}
+
+// exceedsExpressionDepth catches wrapping parens, which stripOuterParens
+// removes in a loop; evaluateBoolean counts negations and groups it enters.
+func exceedsExpressionDepth(expression string) bool {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(expression); i++ {
+		char := expression[i]
+		if (char == '"' || char == '\'') && !isEscaped(expression, i) {
+			switch quote {
+			case char:
+				quote = 0
+			case 0:
+				quote = char
+			}
+		}
+		if quote != 0 || char == '"' || char == '\'' {
+			continue
+		}
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth > maxExpressionDepth {
+			return true
+		}
+	}
+	return false
+}
+
+var wordOperatorPattern = regexp.MustCompile(`(?i)[\s\v\x{85}\p{Z}"')\]](and|or)[\s\v\x{85}\p{Z}"'(\[!]`)
+
+func wordOperatorHint(token string) string {
+	match := wordOperatorPattern.FindStringSubmatch(token)
+	if match == nil {
+		return ""
+	}
+	symbol := "&&"
+	if strings.EqualFold(match[1], "or") {
+		symbol = "||"
+	}
+	return fmt.Sprintf(" (use %s instead of %q)", symbol, match[1])
 }
 
 // DomainValidator adapts ValidateExpression to the domain package's
@@ -94,25 +229,48 @@ func DomainValidator(expression string) (bool, string) {
 	return result.Valid, result.Message
 }
 
+// StoredDomainValidator is DomainValidator for versions already saved.
+func StoredDomainValidator(expression string) (bool, string) {
+	result := ValidateStoredExpression(expression)
+	return result.Valid, result.Message
+}
+
 func evaluateInternal(expression string, scope Scope, validateOnly bool) (bool, error) {
+	expression, scope.templates = maskTemplates(expression)
+	value, err := evaluateMasked(expression, scope, validateOnly)
+	if err != nil {
+		if message := scope.unmask(err.Error(), true); message != err.Error() {
+			return false, maskedError{err, message}
+		}
+	}
+	return value, err
+}
+
+func evaluateMasked(expression string, scope Scope, validateOnly bool) (bool, error) {
+	if exceedsExpressionDepth(expression) {
+		return false, errNestingTooDeep()
+	}
 	trimmed := stripOuterParens(strings.TrimSpace(expression))
 	if trimmed == "" {
 		return false, fmt.Errorf("Expression cannot be empty")
 	}
-	value, err := evaluateBoolean(trimmed, scope, validateOnly)
+	value, err := evaluateBoolean(trimmed, scope, validateOnly, 0)
 	if err != nil {
 		return false, err
 	}
 	return jsTruthy(value), nil
 }
 
-func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, error) {
+func evaluateBoolean(expression string, scope Scope, validateOnly bool, depth int) (any, error) {
+	if depth > maxExpressionDepth {
+		return nil, errNestingTooDeep()
+	}
 	if orParts := splitTopLevel(expression, "||"); len(orParts) > 1 {
 		// Static validation must visit every branch: runtime short-circuiting
 		// would otherwise hide an invalid contract behind `true || ...`.
 		result := false
 		for _, part := range orParts {
-			v, err := evaluateBoolean(part, scope, validateOnly)
+			v, err := evaluateBoolean(part, scope, validateOnly, depth)
 			if err != nil {
 				return nil, err
 			}
@@ -129,7 +287,7 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 	if andParts := splitTopLevel(expression, "&&"); len(andParts) > 1 {
 		result := true
 		for _, part := range andParts {
-			v, err := evaluateBoolean(part, scope, validateOnly)
+			v, err := evaluateBoolean(part, scope, validateOnly, depth)
 			if err != nil {
 				return nil, err
 			}
@@ -143,9 +301,13 @@ func evaluateBoolean(expression string, scope Scope, validateOnly bool) (any, er
 		return result, nil
 	}
 
-	trimmed := stripOuterParens(strings.TrimSpace(expression))
+	bare := strings.TrimSpace(expression)
+	trimmed := stripOuterParens(bare)
+	if trimmed != bare {
+		return evaluateBoolean(trimmed, scope, validateOnly, depth+1)
+	}
 	if strings.HasPrefix(trimmed, "!") {
-		inner, err := evaluateBoolean(trimmed[1:], scope, validateOnly)
+		inner, err := evaluateBoolean(trimmed[1:], scope, validateOnly, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -215,15 +377,21 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 	}
 
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		return parsePrimitiveArray(trimmed)
+		items, err := parsePrimitiveArray(trimmed, scope.literal)
+		for i, item := range items {
+			if text, ok := item.(string); ok {
+				items[i] = scope.unmask(text, false)
+			}
+		}
+		return items, err
 	}
 
 	if numberLiteralPattern.MatchString(trimmed) {
 		return jsNumber(trimmed), nil
 	}
 
-	if isQuoted(trimmed) {
-		return trimmed[1 : len(trimmed)-1], nil
+	if scope.literal(trimmed) {
+		return scope.unmask(trimmed[1:len(trimmed)-1], false), nil
 	}
 
 	if hasGrammarCallPrefix(trimmed) {
@@ -239,7 +407,7 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 
 // readPrimitiveArrayItem parses one published primitive-array item; paths
 // and nested arrays stay out of the grammar.
-func readPrimitiveArrayItem(token string) (any, error) {
+func readPrimitiveArrayItem(token string, isLiteral func(string) bool) (any, error) {
 	trimmed := stripOuterParens(strings.TrimSpace(token))
 	switch trimmed {
 	case "true":
@@ -252,10 +420,17 @@ func readPrimitiveArrayItem(token string) (any, error) {
 	if numberLiteralPattern.MatchString(trimmed) {
 		return jsNumber(trimmed), nil
 	}
-	if isQuoted(trimmed) {
+	if isLiteral(trimmed) {
 		return trimmed[1 : len(trimmed)-1], nil
 	}
 	return nil, fmt.Errorf("Unsupported expression token: %s", trimmed)
+}
+
+func (s Scope) literal(text string) bool {
+	if s.isLiteral != nil {
+		return s.isLiteral(text)
+	}
+	return isQuoted(text)
 }
 
 func isQuoted(s string) bool {

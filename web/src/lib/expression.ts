@@ -137,6 +137,7 @@ export function formatSimpleComparisonExpression(expression: SimpleComparisonExp
         ? `"${value}"`
         : null;
   if (right === null) return null;
+  if (typeof value === "string" && !isSingleLiteral(right)) return null;
   return `${expression.left.trim()} ${expression.operator} ${right}`;
 }
 
@@ -149,25 +150,52 @@ export function evaluateExpression(expression: string, scope: ExpressionScope) {
   return evaluateExpressionInternal(expression, scope, false);
 }
 
+// Spans of the expression being evaluated, swapped for numbered placeholders
+// so their text is never parsed as syntax.
+let activeSpans: string[] = [];
+
+function unmaskSpans(text: string): string {
+  return text.replace(/\{\{(\d+)\}\}/g, (placeholder, index: string) => activeSpans[Number(index)] ?? placeholder);
+}
+
 function evaluateExpressionInternal(expression: string, scope: ExpressionScope, validateOnly: boolean) {
+  const spans: string[] = [];
+  const masked = expression.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (span) => `{{${spans.push(span) - 1}}}`);
+  const previous = activeSpans;
+  activeSpans = spans;
+  try {
+    return evaluateMasked(masked, scope, validateOnly);
+  } catch (error) {
+    if (error instanceof Error) error.message = unmaskSpans(error.message);
+    throw error;
+  } finally {
+    activeSpans = previous;
+  }
+}
+
+function evaluateMasked(expression: string, scope: ExpressionScope, validateOnly: boolean) {
+  if (exceedsExpressionDepth(expression)) {
+    throw nestingTooDeep();
+  }
   const trimmed = stripOuterParens(expression.trim());
 
   if (!trimmed) {
     throw new Error("Expression cannot be empty");
   }
 
-  return Boolean(evaluateBoolean(trimmed, scope, validateOnly));
+  return Boolean(evaluateBoolean(trimmed, scope, validateOnly, 0));
 }
 
-function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnly: boolean): unknown {
+function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnly: boolean, depth: number): unknown {
+  if (depth > MAX_EXPRESSION_DEPTH) throw nestingTooDeep();
   const orParts = splitTopLevel(expression, "||");
   if (orParts.length > 1) {
     // Static validation must visit every branch: runtime short-circuiting would
     // otherwise hide an invalid contract behind `true || ...`.
     if (validateOnly) {
-      return orParts.map((part) => Boolean(evaluateBoolean(part, scope, true))).some(Boolean);
+      return orParts.map((part) => Boolean(evaluateBoolean(part, scope, true, depth))).some(Boolean);
     }
-    return orParts.some((part) => Boolean(evaluateBoolean(part, scope, false)));
+    return orParts.some((part) => Boolean(evaluateBoolean(part, scope, false, depth)));
   }
 
   const andParts = splitTopLevel(expression, "&&");
@@ -175,9 +203,9 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     // Mirror the OR handling so `false && invalid` is still rejected by the
     // authoring validator while runtime evaluation keeps normal short-circuiting.
     if (validateOnly) {
-      return andParts.map((part) => Boolean(evaluateBoolean(part, scope, true))).every(Boolean);
+      return andParts.map((part) => Boolean(evaluateBoolean(part, scope, true, depth))).every(Boolean);
     }
-    return andParts.every((part) => Boolean(evaluateBoolean(part, scope, false)));
+    return andParts.every((part) => Boolean(evaluateBoolean(part, scope, false, depth)));
   }
 
   const bare = expression.trim();
@@ -186,8 +214,8 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
   // top-level splits above skipped while they were nested (e.g. the
   // `(a || b)` part of `(a || b) && c`), so re-enter the boolean grammar
   // instead of falling through to the comparison stage.
-  if (trimmed !== bare) return evaluateBoolean(trimmed, scope, validateOnly);
-  if (trimmed.startsWith("!")) return !evaluateBoolean(trimmed.slice(1), scope, validateOnly);
+  if (trimmed !== bare) return evaluateBoolean(trimmed, scope, validateOnly, depth + 1);
+  if (trimmed.startsWith("!")) return !evaluateBoolean(trimmed.slice(1), scope, validateOnly, depth + 1);
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
 
@@ -195,8 +223,8 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     const parts = splitComparison(trimmed, operator);
     if (!parts) continue;
 
-    const left = readValue(parts.left, scope);
-    const right = readValue(parts.right, scope);
+    const left = readValue(parts.left, scope, validateOnly);
+    const right = readValue(parts.right, scope, validateOnly);
 
     switch (operator) {
       case "===":
@@ -228,10 +256,10 @@ function evaluateBoolean(expression: string, scope: ExpressionScope, validateOnl
     }
   }
 
-  return readValue(trimmed, scope);
+  return readValue(trimmed, scope, validateOnly);
 }
 
-function readValue(token: string, scope: ExpressionScope): unknown {
+function readValue(token: string, scope: ExpressionScope, validateOnly: boolean): unknown {
   const trimmed = stripOuterParens(token.trim());
 
   if (!trimmed) throw new Error("Expression value cannot be empty");
@@ -239,7 +267,7 @@ function readValue(token: string, scope: ExpressionScope): unknown {
   if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
     const inner = trimmed.slice(1, -1).trim();
     if (!inner) return [];
-    return splitTopLevel(inner, ",").map(readPrimitive);
+    return splitTopLevel(inner, ",").map((item) => readPrimitive(item, validateOnly));
   }
 
   if (safePathPattern.test(trimmed)) {
@@ -249,27 +277,65 @@ function readValue(token: string, scope: ExpressionScope): unknown {
   // The server checks argument counts, names and the suffix on save.
   const call = callPattern.exec(trimmed);
   if (call && wrapsWholeExpression(call[1]!)) {
-    splitTopLevel(call[1]!.slice(1, -1), ",").forEach((arg) => readValue(arg, scope));
+    splitTopLevel(call[1]!.slice(1, -1), ",").forEach((arg) => readValue(arg, scope, validateOnly));
     return undefined;
   }
 
-  return readPrimitive(trimmed);
+  return readPrimitive(trimmed, validateOnly);
 }
 
 /** Parse one literal or array item; paths and nested arrays stay out. */
-function readPrimitive(token: string): string | number | boolean | null {
+function readPrimitive(token: string, validateOnly: boolean): string | number | boolean | null {
   const trimmed = stripOuterParens(token.trim());
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
   if (trimmed === "null") return null;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-    || (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
+  if (validateOnly ? isSingleLiteral(trimmed) : isQuoted(trimmed)) {
+    return unmaskSpans(trimmed.slice(1, -1));
   }
   throw new Error(`Unsupported expression token: ${trimmed}`);
+}
+
+// Each nested group or negation rescans the text, so unbounded nesting costs
+// quadratic time.
+const MAX_EXPRESSION_DEPTH = 32;
+
+function nestingTooDeep(): Error {
+  return new Error(`Expression nesting exceeds maximum depth ${MAX_EXPRESSION_DEPTH}`);
+}
+
+// Catches wrapping parens, which stripOuterParens removes in a loop;
+// evaluateBoolean counts negations and groups it enters.
+function exceedsExpressionDepth(expression: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < expression.length; i++) {
+    const char = expression[i]!;
+    if ((char === '"' || char === "'") && !isEscaped(expression, i)) {
+      quote = quote === char ? null : quote ?? char;
+    }
+    if (quote || char === '"' || char === "'") continue;
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    if (depth > MAX_EXPRESSION_DEPTH) return true;
+  }
+  return false;
+}
+
+function isQuoted(s: string): boolean {
+  return s.length >= 2
+    && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")));
+}
+
+function isSingleLiteral(quoted: string): boolean {
+  if (!isQuoted(quoted)) return false;
+  for (let i = 1; i < quoted.length; i++) {
+    if (quoted[i] === quoted[0] && !isEscaped(quoted, i)) {
+      return i === quoted.length - 1;
+    }
+  }
+  return false;
 }
 
 function compareOrdered(

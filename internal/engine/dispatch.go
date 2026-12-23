@@ -200,6 +200,21 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		// run never binds a trigger root.
 		renderOpts.DeferredRoots = append([]string{"trigger"}, renderOpts.DeferredRoots...)
 	}
+	// A condition renders its spans as values bound into the authored text,
+	// so rendered data can never be read as expression syntax.
+	conditionExpression, isCondition := config["expression"].(string)
+	isCondition = isCondition && node.Type == "condition"
+	if isCondition {
+		if check := grammar.ValidateStoredExpression(conditionExpression); check.SyntaxError() {
+			return nil, errors.New(check.Message)
+		}
+		spans := []any{}
+		for _, span := range grammar.TemplateSpans(conditionExpression) {
+			spans = append(spans, span)
+		}
+		config = maps.Clone(config)
+		config["expression"] = spans
+	}
 	rendered, err := grammar.RenderTemplateWithRedactions(config, map[string]any{
 		"context": runContext,
 		"inputs":  config,
@@ -221,6 +236,11 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 	renderedConfig, _ := rendered.Rendered.(map[string]any)
 	if renderedConfig == nil {
 		renderedConfig = map[string]any{}
+	}
+	var templateValues []any
+	if isCondition {
+		templateValues, _ = renderedConfig["expression"].([]any)
+		renderedConfig["expression"] = conditionExpression
 	}
 	// The subworkflow node needs the engine (atomic child start + parent
 	// checkpoint), so it dispatches here instead of the executors map.
@@ -386,7 +406,7 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
 		RedactedValues: redactedValues,
-		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, CatalogRefused: refuseCatalog(node), DeferredCalls: rendered.DeferredCalls, Mcp: mcpDeps, Integrations: integrationDeps,
+		AI:             aiDeps, Memory: memoryDeps, Catalog: catalogDeps, LookupCatalog: renderOpts.LookupCatalog, CatalogRefused: refuseCatalog(node), TemplateValues: templateValues, DeferredCalls: rendered.DeferredCalls, Mcp: mcpDeps, Integrations: integrationDeps,
 		ResolveHTTPCredential:           resolveHTTPCredential,
 		AgentWritesAuthorized:           agentWritesAuthorized,
 		WriteRefused:                    writeRefused,

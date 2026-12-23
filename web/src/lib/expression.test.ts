@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   evaluateExpression,
@@ -5,6 +7,21 @@ import {
   parseSimpleComparisonExpression,
   validateExpression,
 } from './expression'
+
+type SharedExpressionCase = {
+  name: string
+  expression: string
+  scope: { context: Record<string, unknown>; inputs: Record<string, unknown> }
+  valid: boolean
+  result?: boolean
+  errorCode?: string
+}
+
+const sharedCasesPath = resolve(
+  import.meta.dirname,
+  '../../../internal/grammar/testdata/shared_expression_cases.json',
+)
+const sharedCases = JSON.parse(readFileSync(sharedCasesPath, 'utf8')) as SharedExpressionCase[]
 
 describe('evaluateExpression', () => {
   const scope = {
@@ -176,5 +193,23 @@ describe('evaluateExpression', () => {
       operator: '===',
       right: 'nope',
     })).toBeNull()
+    expect(formatSimpleComparisonExpression({
+      left: 'context.input.path',
+      operator: '===',
+      right: 'C:\\',
+    })).toBeNull()
+  })
+
+  it('matches the shared Go/web expression fixture cases', () => {
+    for (const tc of sharedCases) {
+      const validation = validateExpression(tc.expression)
+      expect(validation.valid, tc.name).toBe(tc.valid)
+      if (tc.errorCode) {
+        expect(validation.code, tc.name).toBe(tc.errorCode)
+      }
+      if (tc.result !== undefined) {
+        expect(evaluateExpression(tc.expression, tc.scope), tc.name).toBe(tc.result)
+      }
+    }
   })
 })
