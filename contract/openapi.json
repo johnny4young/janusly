@@ -14209,6 +14209,10 @@
                         "data": {
                           "additionalProperties": false,
                           "properties": {
+                            "cancelledChildren": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
                             "runId": {
                               "type": "string"
                             },
@@ -14218,7 +14222,8 @@
                           },
                           "required": [
                             "runId",
-                            "status"
+                            "status",
+                            "cancelledChildren"
                           ],
                           "type": "object"
                         }

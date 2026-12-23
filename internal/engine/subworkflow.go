@@ -246,11 +246,25 @@ type ParentCheckpoint struct {
 // when the child start tried to checkpoint it (a raced cancel/timeout).
 var ErrParentCheckpointConflict = errors.New("subworkflow parent checkpoint conflict")
 
-// commitParentCheckpoint runs INSIDE the child's start transaction: CAS
+// commitParentCheckpoint runs INSIDE the child's start transaction: serialize
+// on the parent's completion lock, refuse a cancelled parent run, CAS
 // the parent node running→waiting and append both parent events.
 func (e *Engine) commitParentCheckpoint(
 	ctx context.Context, q *store.Queries, checkpoint *ParentCheckpoint, childRunID string,
 ) error {
+	if err := q.AcquireRunCompletionLock(ctx, checkpoint.RunID); err != nil {
+		return fmt.Errorf("acquire parent completion lock: %w", err)
+	}
+	header, err := q.GetRunHeader(ctx, checkpoint.RunID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrParentCheckpointConflict
+		}
+		return fmt.Errorf("read parent run header: %w", err)
+	}
+	if header.Status == "cancelled" {
+		return ErrParentCheckpointConflict
+	}
 	checkpointAt := e.eventNow()
 	metadata := map[string]any{
 		"kind": "subworkflow", "reason": "Waiting for subworkflow",
@@ -518,28 +532,51 @@ const (
 	subworkflowReconcilerLease = 60 * time.Second
 )
 
-// ReconcileSubworkflowTerminals leases due markers and retries the parent
-// handoff with per-child fault isolation.
+// ReconcileSubworkflowTerminals runs two isolated repair passes: retrying
+// due child->parent terminal handoffs, and cancelling live subworkflow
+// descendants whose ancestor was already cancelled (e.g. crash between commits).
 func (e *Engine) ReconcileSubworkflowTerminals(ctx context.Context) (scanned, repaired int, err error) {
 	now := time.Now().UTC()
 	lease := now.Add(subworkflowReconcilerLease)
-	due, err := store.New(e.pool).ClaimDueParentNotifications(ctx, store.ClaimDueParentNotificationsParams{
+	q := store.New(e.pool)
+
+	due, handoffErr := q.ClaimDueParentNotifications(ctx, store.ClaimDueParentNotificationsParams{
 		Now: &now, LeaseUntil: &lease, RowLimit: subworkflowReconcilerLimit,
 	})
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, row := range due {
-		settled, _ := e.notifyParentOnTerminal(ctx, row.ID, row.Status)
-		if settled {
-			_ = store.New(e.pool).ClearParentNotification(ctx, store.ClearParentNotificationParams(row))
-			repaired++
-			// The parent's own flip may have armed ITS marker — chase it now
-			// rather than waiting a lease.
-			e.DeliverParentNotifications(ctx, row.ID)
+	if handoffErr == nil {
+		scanned += len(due)
+		for _, row := range due {
+			settled, _ := e.notifyParentOnTerminal(ctx, row.ID, row.Status)
+			if settled {
+				_ = q.ClearParentNotification(ctx, store.ClearParentNotificationParams(row))
+				repaired++
+				// The parent's own flip may have armed ITS marker — chase it now
+				// rather than waiting a lease.
+				e.DeliverParentNotifications(ctx, row.ID)
+			}
 		}
 	}
-	return len(due), repaired, nil
+
+	orphans, orphanErr := q.ListOrphanedSubworkflowChildrenOfCancelledAncestors(ctx, subworkflowReconcilerLimit)
+	if orphanErr == nil {
+		scanned += len(orphans)
+		for _, orphan := range orphans {
+			res, cancelErr := e.cancelRun(ctx, orphan.ID, "", map[string]any{
+				"reason":      "parent_run_cancelled",
+				"parentRunId": orphan.CancelledAncestorID,
+			}, nil)
+			if cancelErr != nil {
+				if !errors.Is(cancelErr, ErrRunAlreadyTerminal) {
+					slog.Warn("reconcile cancelled-parent orphan failed",
+						"childRunId", orphan.ID, "ancestorRunId", orphan.CancelledAncestorID, "error", cancelErr)
+				}
+				continue
+			}
+			repaired += 1 + res.CancelledChildren
+		}
+	}
+
+	return scanned, repaired, errors.Join(handoffErr, orphanErr)
 }
 
 // RunSubworkflowTerminalReconciler loops the repair sweep until the

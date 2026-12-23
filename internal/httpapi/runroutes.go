@@ -437,7 +437,8 @@ func (s *V1Server) cancelCore(r *http.Request, rc v1Request) opResult {
 			"Run is already {{status}}; cannot cancel",
 			map[string]any{"status": owner.Status})
 	}
-	if err := s.engine.CancelRun(r.Context(), body.RunID, engine.ApprovalActorID(rc.authContext), reason); err != nil {
+	res, err := s.engine.CancelRunWithResult(r.Context(), body.RunID, engine.ApprovalActorID(rc.authContext), reason)
+	if err != nil {
 		if errors.Is(err, engine.ErrRunAlreadyTerminal) {
 			// The pre-read above races the completion lock; the CAS is
 			// authoritative. Re-read for an honest status in the message.
@@ -453,9 +454,13 @@ func (s *V1Server) cancelCore(r *http.Request, rc v1Request) opResult {
 	}
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "run.cancelled", audit.Options{
 		TargetType: "run", TargetID: body.RunID,
-		Metadata: map[string]any{"reason": reason},
+		Metadata: map[string]any{"reason": reason, "cancelledChildren": res.CancelledChildren},
 	})
-	return opOK(map[string]any{"runId": body.RunID, "status": "cancelled"})
+	return opOK(map[string]any{
+		"runId":             body.RunID,
+		"status":            "cancelled",
+		"cancelledChildren": res.CancelledChildren,
+	})
 }
 
 var deadLetterStatuses = map[string]bool{"open": true, "replayed": true, "resolved": true}
@@ -635,9 +640,10 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 	return opOK(map[string]any{"ok": true})
 }
 
-// redriveConflictMessage keeps a refusal that names the rerun to open.
+// redriveConflictMessage preserves actionable conflict reasons (superseded by
+// rerun, or parent workflow run cancelled).
 func redriveConflictMessage(err error, fallback string) string {
-	if errors.Is(err, engine.ErrRedriveRerunExists) {
+	if errors.Is(err, engine.ErrRedriveRerunExists) || errors.Is(err, engine.ErrRedriveCancelledAncestor) {
 		return err.Error()
 	}
 	return fallback

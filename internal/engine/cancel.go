@@ -23,19 +23,34 @@ import (
 // already cancelled) before the cancellation write.
 var ErrRunAlreadyTerminal = errors.New("run is already terminal")
 
+const (
+	subworkflowCancelCascadeTimeout  = 15 * time.Second
+	subworkflowCancelCascadeMaxNodes = 1000
+)
+
+// CancelResult summarizes a committed run cancellation.
+type CancelResult struct {
+	CancelledChildren int
+}
+
 // CancelRun commits the cancellation in one transaction under the run's
-// completion lock. The write itself is a CAS: the API's status pre-read
-// happens outside this lock, so a completion can commit in between —
-// losing that race must never regress a terminal run to cancelled.
+// completion lock and cascades to active subworkflow descendants.
 func (e *Engine) CancelRun(ctx context.Context, runID, actor string, reason any) error {
+	_, err := e.CancelRunWithResult(ctx, runID, actor, reason)
+	return err
+}
+
+// CancelRunWithResult commits the cancellation and returns the number of
+// active subworkflow descendants cancelled by the post-commit cascade.
+func (e *Engine) CancelRunWithResult(ctx context.Context, runID, actor string, reason any) (CancelResult, error) {
 	return e.cancelRun(ctx, runID, actor, reason, nil)
 }
 
-// CancelWaitingApproval rejects an approval by cancelling its run, but only
-// while nodeID still waits on that approval under the completion lock, so a
-// concurrent approve can never be overturned.
+// CancelWaitingApproval rejects an approval by cancelling its run (and any
+// active subworkflow descendants), but only while nodeID still waits on that
+// approval under the completion lock.
 func (e *Engine) CancelWaitingApproval(ctx context.Context, runID, nodeID, actor string, reason any) error {
-	return e.cancelRun(ctx, runID, actor, reason, func(q *store.Queries) error {
+	_, err := e.cancelRun(ctx, runID, actor, reason, func(q *store.Queries) error {
 		node, err := q.GetRunNode(ctx, store.GetRunNodeParams{RunID: runID, NodeID: nodeID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrResumeNodeNotFound
@@ -54,9 +69,19 @@ func (e *Engine) CancelWaitingApproval(ctx context.Context, runID, nodeID, actor
 		}
 		return nil
 	})
+	return err
 }
 
-func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any, guard func(*store.Queries) error) error {
+func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any, guard func(*store.Queries) error) (CancelResult, error) {
+	orgID, err := e.cancelRunSingle(ctx, runID, actor, reason, guard)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	cancelledChildren := e.cascadeCancelSubworkflowChildren(ctx, orgID, runID, actor)
+	return CancelResult{CancelledChildren: cancelledChildren}, nil
+}
+
+func (e *Engine) cancelRunSingle(ctx context.Context, runID, actor string, reason any, guard func(*store.Queries) error) (string, error) {
 	if reason == nil {
 		reason = map[string]any{}
 	}
@@ -66,58 +91,128 @@ func (e *Engine) cancelRun(ctx context.Context, runID, actor string, reason any,
 
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return "", fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := store.New(e.wrapTx(tx))
 	if err := q.AcquireRunCompletionLock(ctx, runID); err != nil {
-		return fmt.Errorf("acquire completion lock: %w", err)
+		return "", fmt.Errorf("acquire completion lock: %w", err)
 	}
 	if guard != nil {
 		if err := guard(q); err != nil {
-			return err
+			return "", err
 		}
+	}
+	owner, err := q.GetRunOwner(ctx, runID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrRunAlreadyTerminal
+		}
+		return "", fmt.Errorf("read run owner: %w", err)
 	}
 	cancelled, err := q.CancelRun(ctx, runID)
 	if err != nil {
-		return fmt.Errorf("cancel run: %w", err)
+		return "", fmt.Errorf("cancel run: %w", err)
 	}
 	if cancelled == 0 {
-		return ErrRunAlreadyTerminal
+		return "", ErrRunAlreadyTerminal
 	}
 	if _, err := q.CancelRunNodes(ctx, store.CancelRunNodesParams{
 		RunID: runID, StateJson: stateJSON, FinishedAt: &cancelledAt,
 	}); err != nil {
-		return fmt.Errorf("cancel nodes: %w", err)
+		return "", fmt.Errorf("cancel nodes: %w", err)
 	}
 	terminalEventID := newEventID()
 	if err := e.finalizeSemanticRecoveryMonitoring(
 		ctx, q, runID, "cancelled", terminalEventID, cancelledAt,
 	); err != nil {
-		return fmt.Errorf("finalize cancelled semantic recovery monitoring: %w", err)
+		return "", fmt.Errorf("finalize cancelled semantic recovery monitoring: %w", err)
 	}
 	// Last write before commit: the insert holds the run's event sequence row.
 	if err := q.InsertRunEventAt(ctx, store.InsertRunEventAtParams{
 		ID: terminalEventID, RunID: runID, Type: "run.cancelled",
 		Payload: eventJSON, CreatedAt: &cancelledAt, Actor: domain.RunEventActorID(actor),
 	}); err != nil {
-		return fmt.Errorf("insert run.cancelled: %w", err)
+		return "", fmt.Errorf("insert run.cancelled: %w", err)
 	}
 	if err := q.NotifyRunCancel(ctx, runID); err != nil {
-		return fmt.Errorf("notify run cancel: %w", err)
+		return "", fmt.Errorf("notify run cancel: %w", err)
 	}
 	if err := q.NotifyRunEvents(ctx, runID); err != nil {
-		return fmt.Errorf("notify run events: %w", err)
+		return "", fmt.Errorf("notify run events: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
+		return "", fmt.Errorf("commit: %w", err)
 	}
 	// Signal same-process workers immediately; peer replicas wake via LISTEN.
 	e.cancelInFlightRun(runID)
 	// A cancelled subworkflow child settles its waiting parent the same
 	// way any terminal child does; the reconciler is the durable backstop.
 	e.DeliverParentNotifications(ctx, runID)
-	return nil
+	return owner.OrgID, nil
+}
+
+// cascadeCancelSubworkflowChildren walks subworkflow descendants via bounded BFS
+// after the parent cancel commits. Each child cancels in its own transaction to
+// avoid deadlocking with child->parent settlement; errors are logged and left to
+// the reconciler so the committed parent cancel never returns an error.
+func (e *Engine) cascadeCancelSubworkflowChildren(ctx context.Context, orgID, rootRunID, actor string) int {
+	cascadeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subworkflowCancelCascadeTimeout)
+	defer cancel()
+
+	queue := []string{rootRunID}
+	visited := map[string]bool{rootRunID: true}
+	cancelled, truncated := 0, false
+	q := store.New(e.pool)
+
+	for len(queue) > 0 {
+		parentRunID := queue[0]
+		queue = queue[1:]
+		children, err := q.ListSubworkflowChildren(cascadeCtx, store.ListSubworkflowChildrenParams{
+			OrgID:       orgID,
+			ParentRunID: parentRunID,
+		})
+		if err != nil {
+			slog.Warn("list subworkflow children for cancel cascade failed",
+				"rootRunId", rootRunID, "parentRunId", parentRunID, "error", err)
+			continue
+		}
+		for _, child := range children {
+			if visited[child.ID] {
+				continue
+			}
+			if len(visited) >= subworkflowCancelCascadeMaxNodes {
+				if !truncated {
+					truncated = true
+					slog.Warn("subworkflow cancel cascade truncated; the reconciler cancels the rest",
+						"rootRunId", rootRunID, "maxNodes", subworkflowCancelCascadeMaxNodes)
+				}
+				continue
+			}
+			visited[child.ID] = true
+			// Enqueue even terminal intermediates (e.g. failed) so live
+			// grandchildren beneath them are still reached and cancelled.
+			queue = append(queue, child.ID)
+			// A failed child can be redriven: its lock waits out a redrive
+			// in flight, and the CAS refuses it if none was.
+			if isTerminalRunStatus(child.Status) && child.Status != "failed" {
+				continue
+			}
+			childReason := map[string]any{
+				"reason":      "parent_run_cancelled",
+				"parentRunId": rootRunID,
+			}
+			if _, err := e.cancelRunSingle(cascadeCtx, child.ID, actor, childReason, nil); err != nil {
+				if !errors.Is(err, ErrRunAlreadyTerminal) {
+					slog.Warn("cascade cancel subworkflow child failed",
+						"rootRunId", rootRunID, "childRunId", child.ID, "error", err)
+				}
+				continue
+			}
+			cancelled++
+		}
+	}
+	return cancelled
 }
 
 // cancelledNodeFacts keeps what an aborted node already did: its partial output
