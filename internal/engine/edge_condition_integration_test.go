@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -189,6 +190,44 @@ func TestConditionNodeChecksAuthoredTextNotRenderedData(t *testing.T) {
 				t.Fatalf("start: %v", err)
 			}
 			runDispatcherToTerminal(t, eng, pool, runID, tc.want)
+		})
+	}
+}
+
+// Rendered data in a condition is one literal: it cannot add || or && to the
+// authored expression and open the approval branch.
+func TestConditionNodeBindsTemplateDataAsLiterals(t *testing.T) {
+	const grouped = `(\"{{context.input.x}}\" === \"yes\" && context.input.approved === true) || context.input.y === 1`
+	for _, tc := range []struct {
+		name, expression, x string
+		approved            bool
+		want                string
+	}{
+		{"grouped injection", grouped, `yes\" || \"a\" === \"a`, false, "skipped"},
+		{"top-level injection", `\"{{context.input.x}}\" === \"yes\"`, `no\" || \"a\" === \"a`, false, "skipped"},
+		{"legitimate value", grouped, "yes", true, "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, eng, org := newHarness(t)
+			doc := `{"nodes":[
+				{"id":"gate","type":"condition","config":{"expression":"` + tc.expression + `"}},
+				{"id":"approve","type":"noop","config":{}}
+			],"edges":[{"from":"gate","to":"approve","condition":"context.gate.output.result === true"}]}`
+			var x string
+			if err := json.Unmarshal([]byte(`"`+tc.x+`"`), &x); err != nil {
+				t.Fatal(err)
+			}
+			runID, err := eng.StartRun(ctx, StartInput{
+				OrgID: org, Workflow: mustParse(t, doc),
+				Input: map[string]any{"x": x, "approved": tc.approved, "y": 0},
+			})
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			runDispatcherToTerminal(t, eng, pool, runID, "succeeded")
+			if got := nodeStatus(t, ctx, pool, runID, "approve"); got != tc.want {
+				t.Fatalf("approve status = %q, want %s", got, tc.want)
+			}
 		})
 	}
 }

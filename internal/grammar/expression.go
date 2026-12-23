@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,11 @@ type Scope struct {
 	// isLiteral decides which quoted text is one string; nil means isQuoted,
 	// because rendered data may hold any quotes.
 	isLiteral func(string) bool
+	// TemplateValues are the rendered values of the expression's {{...}}
+	// spans, in order. A span reads as literal text, never as syntax; without
+	// values it keeps its authored text.
+	TemplateValues []any
+	templates      []string
 }
 
 // ValidationResult mirrors the contract's wire shape for authoring-side
@@ -72,7 +78,7 @@ func EvaluateExpression(expression string, scope Scope) (bool, error) {
 // ValidateExpression static-evaluates against empty scopes to surface
 // syntactic and contract errors, mapping them to the contract's codes.
 func ValidateExpression(expression string) ValidationResult {
-	return validateWith(expression, func(s string) bool { return isSingleLiteral(withoutTemplates(s)) })
+	return validateWith(expression, isSingleLiteral)
 }
 
 // ValidateStoredExpression checks a saved expression before it runs. It still
@@ -80,13 +86,54 @@ func ValidateExpression(expression string) ValidationResult {
 // text could hide a comparison. Pass authored text, never rendered text.
 func ValidateStoredExpression(expression string) ValidationResult {
 	return validateWith(expression, func(s string) bool {
-		s = withoutTemplates(s)
 		return isSingleLiteral(s) || isQuoted(s) && wordOperatorHint(s) == ""
 	})
 }
 
-// withoutTemplates hides {{...}} spans: their quotes belong to the template.
-func withoutTemplates(s string) string { return multiRefPattern.ReplaceAllString(s, "") }
+// TemplateSpans lists the expression's {{...}} spans in the order
+// Scope.TemplateValues binds them.
+func TemplateSpans(expression string) []string {
+	return multiRefPattern.FindAllString(expression, -1)
+}
+
+var templatePlaceholderPattern = regexp.MustCompile(`\{\{(\d+)\}\}`)
+
+// maskTemplates swaps each span for a numbered placeholder, so neither its
+// authored text nor its rendered value can be parsed as syntax.
+func maskTemplates(expression string) (string, []string) {
+	var spans []string
+	masked := multiRefPattern.ReplaceAllStringFunc(expression, func(span string) string {
+		spans = append(spans, span)
+		return "{{" + strconv.Itoa(len(spans)-1) + "}}"
+	})
+	return masked, spans
+}
+
+// unmask puts each span back: its rendered value, or its authored text.
+func (s Scope) unmask(text string, authored bool) string {
+	if len(s.templates) == 0 {
+		return text
+	}
+	return templatePlaceholderPattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		index, _ := strconv.Atoi(placeholder[2 : len(placeholder)-2])
+		if index >= len(s.templates) {
+			return placeholder
+		}
+		if !authored && s.TemplateValues != nil && index < len(s.TemplateValues) {
+			return formatInterpolatedValue(s.TemplateValues[index])
+		}
+		return s.templates[index]
+	})
+}
+
+// maskedError reports the authored spans while keeping the cause for errors.Is.
+type maskedError struct {
+	error
+	message string
+}
+
+func (e maskedError) Error() string { return e.message }
+func (e maskedError) Unwrap() error { return e.error }
 
 func validateWith(expression string, isLiteral func(string) bool) ValidationResult {
 	_, err := evaluateInternal(expression, Scope{Context: map[string]any{}, Inputs: map[string]any{}, isLiteral: isLiteral}, true)
@@ -189,6 +236,17 @@ func StoredDomainValidator(expression string) (bool, string) {
 }
 
 func evaluateInternal(expression string, scope Scope, validateOnly bool) (bool, error) {
+	expression, scope.templates = maskTemplates(expression)
+	value, err := evaluateMasked(expression, scope, validateOnly)
+	if err != nil {
+		if message := scope.unmask(err.Error(), true); message != err.Error() {
+			return false, maskedError{err, message}
+		}
+	}
+	return value, err
+}
+
+func evaluateMasked(expression string, scope Scope, validateOnly bool) (bool, error) {
 	if exceedsExpressionDepth(expression) {
 		return false, errNestingTooDeep()
 	}
@@ -319,7 +377,13 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 	}
 
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		return parsePrimitiveArray(trimmed, scope.literal)
+		items, err := parsePrimitiveArray(trimmed, scope.literal)
+		for i, item := range items {
+			if text, ok := item.(string); ok {
+				items[i] = scope.unmask(text, false)
+			}
+		}
+		return items, err
 	}
 
 	if numberLiteralPattern.MatchString(trimmed) {
@@ -327,7 +391,7 @@ func readValueDepth(token string, scope Scope, validateOnly bool, depth int) (an
 	}
 
 	if scope.literal(trimmed) {
-		return trimmed[1 : len(trimmed)-1], nil
+		return scope.unmask(trimmed[1:len(trimmed)-1], false), nil
 	}
 
 	if hasGrammarCallPrefix(trimmed) {

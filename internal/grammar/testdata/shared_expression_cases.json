@@ -218,5 +218,11 @@
     "scope": { "context": { "input": {} }, "inputs": {} },
     "valid": false,
     "errorCode": "invalid_expression"
+  },
+  {
+    "name": "template spans inside grouped literals pass validation",
+    "expression": "(\"{{context.input.x}}\" === \"yes\" && context.input.approved === true) || context.input.y === 1",
+    "scope": { "context": { "input": {} }, "inputs": {} },
+    "valid": true
   }
 ]

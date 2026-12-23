@@ -166,16 +166,16 @@ func TestLoopMappingRunsAuthoredCatalogCallsOnly(t *testing.T) {
 	}
 }
 
-// Run data rendered into a condition may add a call to it. The call must not
-// read the catalog, nor pass for a missing entry and flip the branch.
+// Run data rendered into a condition stays one literal: a call in it is text,
+// so it never reads the catalog or flips the branch.
 func TestTemplatedConditionNeverReadsTheCatalog(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	seedPaymentsTier(t, ctx, pool, org)
 	for _, tc := range []struct{ value, status, result string }{
-		{`" === "z" || catalog("service", "payments", "tier") === "tier-1" || "`, "failed", ""},
-		{`" === "z" || catalog("service", "missing", "tier") === null || "`, "failed", ""},
-		{`" === "z" || coalesce(catalog("service", "missing"), "x") === "x" || "`, "failed", ""},
-		{`" === "z" || catalog("service", context.input.none) === null || "`, "failed", ""},
+		{`" === "z" || catalog("service", "payments", "tier") === "tier-1" || "`, "succeeded", "false"},
+		{`" === "z" || catalog("service", "missing", "tier") === null || "`, "succeeded", "false"},
+		{`" === "z" || coalesce(catalog("service", "missing"), "x") === "x" || "`, "succeeded", "false"},
+		{`" === "z" || catalog("service", context.input.none) === null || "`, "succeeded", "false"},
 		{`say catalog("a", "b")`, "succeeded", "false"},
 		{"a", "succeeded", "true"},
 		{"b", "succeeded", "false"},

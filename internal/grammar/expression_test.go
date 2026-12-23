@@ -477,6 +477,43 @@ func TestSyntaxErrorCoversCallsAndNesting(t *testing.T) {
 	}
 }
 
+func TestTemplateValuesBindAsLiterals(t *testing.T) {
+	const grouped = `("{{context.input.x}}" === "yes" && context.input.approved === true) || context.input.y === 1`
+	for _, tc := range []struct {
+		name, expression, value string
+		want                    bool
+	}{
+		{"grouped injection", grouped, `yes" || "a" === "a`, false},
+		{"top-level injection", `"{{context.input.x}}" === "yes"`, `no" || "a" === "a`, false},
+		{"closing paren injection", grouped, `yes") || ("a" === "a`, false},
+		{"backslash", `"{{context.input.x}}" === context.input.want`, `C:\`, true},
+		{"both quote types", `'{{context.input.x}}' === context.input.want`, `it's "quoted"`, true},
+		{"legitimate value", grouped, "yes", false},
+		{"array item", `context.input.want in ["{{context.input.x}}", "b"]`, `a", "x`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := Scope{
+				Context:        map[string]any{"input": map[string]any{"approved": false, "y": float64(0), "want": tc.value}},
+				TemplateValues: []any{tc.value},
+			}
+			if got, err := EvaluateExpression(tc.expression, scope); err != nil || got != tc.want {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	approved := Scope{Context: map[string]any{"input": map[string]any{"approved": true}}, TemplateValues: []any{"yes"}}
+	if got, err := EvaluateExpression(grouped, approved); err != nil || !got {
+		t.Fatalf("a matching value must still pass: %v, %v", got, err)
+	}
+	// Unbound spans keep their authored text, as edges and detectors read them.
+	if got, err := EvaluateExpression(`"{{context.input.x}}" === "{{context.input.x}}"`, Scope{}); err != nil || !got {
+		t.Fatalf("unbound spans: %v, %v", got, err)
+	}
+	if res := ValidateExpression(`{{context.input.x}} === "a"`); res.Token != "{{context.input.x}}" {
+		t.Fatalf("errors must name the authored span: %+v", res)
+	}
+}
+
 // Saved comparisons may hold an unescaped inner quote; only authoring rejects it.
 func TestInnerQuoteInStoredLiteralStillRuns(t *testing.T) {
 	expr := `context.note === 'it's'`

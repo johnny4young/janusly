@@ -14,6 +14,11 @@
   than 32 groups and negations combined are rejected. Re-validate saved
   workflows with grouped conditions or word operators before upgrading.
 
+- **Template data in a condition node is always one literal.** A `{{...}}`
+  value in a `condition` expression is bound into the authored text instead of
+  being pasted into it, so quotes, `||`, `&&` or parentheses in the data can no
+  longer change the expression. Saved conditions keep working.
+
 - Added `janusly mcp install --target <claude-code|codex|cursor>[,...]` to
   configure Remote MCP clients without writing literal tokens to disk
   (supporting `--url`, `--name`, `--scope`, `--config`, `--token-env`,

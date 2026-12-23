@@ -150,7 +150,30 @@ export function evaluateExpression(expression: string, scope: ExpressionScope) {
   return evaluateExpressionInternal(expression, scope, false);
 }
 
+// Spans of the expression being evaluated, swapped for numbered placeholders
+// so their text is never parsed as syntax.
+let activeSpans: string[] = [];
+
+function unmaskSpans(text: string): string {
+  return text.replace(/\{\{(\d+)\}\}/g, (placeholder, index: string) => activeSpans[Number(index)] ?? placeholder);
+}
+
 function evaluateExpressionInternal(expression: string, scope: ExpressionScope, validateOnly: boolean) {
+  const spans: string[] = [];
+  const masked = expression.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (span) => `{{${spans.push(span) - 1}}}`);
+  const previous = activeSpans;
+  activeSpans = spans;
+  try {
+    return evaluateMasked(masked, scope, validateOnly);
+  } catch (error) {
+    if (error instanceof Error) error.message = unmaskSpans(error.message);
+    throw error;
+  } finally {
+    activeSpans = previous;
+  }
+}
+
+function evaluateMasked(expression: string, scope: ExpressionScope, validateOnly: boolean) {
   if (exceedsExpressionDepth(expression)) {
     throw nestingTooDeep();
   }
@@ -268,9 +291,8 @@ function readPrimitive(token: string, validateOnly: boolean): string | number | 
   if (trimmed === "false") return false;
   if (trimmed === "null") return null;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  // Quotes inside {{...}} belong to the template.
-  if (validateOnly ? isSingleLiteral(trimmed.replace(/\{\{\s*([^}]+?)\s*\}\}/g, "")) : isQuoted(trimmed)) {
-    return trimmed.slice(1, -1);
+  if (validateOnly ? isSingleLiteral(trimmed) : isQuoted(trimmed)) {
+    return unmaskSpans(trimmed.slice(1, -1));
   }
   throw new Error(`Unsupported expression token: ${trimmed}`);
 }
