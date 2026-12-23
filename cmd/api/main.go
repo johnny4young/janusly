@@ -119,13 +119,8 @@ func main() {
 }
 
 // runHook serves `janusly hook` inside an agent's hook runner: no
-// configuration, database or logs, and a panic never fails the agent.
-func runHook() (code int) {
-	defer func() {
-		if recover() != nil {
-			code = 0
-		}
-	}()
+// configuration, database or logs. hookbridge.Main owns panic recovery.
+func runHook() int {
 	return hookbridge.Main(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 }
 

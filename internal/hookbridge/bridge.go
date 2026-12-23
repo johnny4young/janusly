@@ -1,6 +1,7 @@
-// Package hookbridge is `janusly hook`: it reduces one Claude Code or Codex
-// hook payload on the user's machine and sends it as a signed Janusly event.
-// It never blocks the agent: nothing on stdout, and every outcome exits 0.
+// Package hookbridge is `janusly hook`: it reduces one Claude Code, Codex or
+// Cursor hook payload on the user's machine and sends it as a signed Janusly
+// event. Observation-only hooks never block the agent (exit 0); gated hooks
+// (--gate) fail closed, exiting 2 on an internal panic.
 package hookbridge
 
 import (
@@ -46,6 +47,14 @@ type Config struct {
 	// Gated marks a hook whose client lists gateTools: when Janusly cannot
 	// say whether a call is gated, the hook asks instead of staying silent.
 	Gated bool
+	// WorkDir and HomeDir override the directories Doctor inspects for local
+	// Claude Code settings; empty defaults to os.Getwd and os.UserHomeDir.
+	// ClaudeConfigDir, from CLAUDE_CONFIG_DIR, replaces HomeDir/.claude.
+	WorkDir         string
+	HomeDir         string
+	ClaudeConfigDir string
+	// Strict makes Doctor exit non-zero when it prints a warning.
+	Strict bool
 }
 
 // TokenEnv holds the hooks bridge token, a report-only agent client.
@@ -60,6 +69,7 @@ func ConfigFromEnv(getenv func(string) string, args []string) Config {
 			cfg.Token = strings.TrimSpace(string(raw))
 		}
 	}
+	cfg.ClaudeConfigDir = strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
 	cfg.GateWait = DefaultGateWait
 	if seconds, err := strconv.Atoi(strings.TrimSpace(getenv("JANUSLY_HOOK_GATE_SECONDS"))); err == nil {
 		cfg.GateWait = min(max(time.Duration(seconds)*time.Second, 0), MaxGateWait)
@@ -68,6 +78,8 @@ func ConfigFromEnv(getenv func(string) string, args []string) Config {
 		switch arg {
 		case "--gate":
 			cfg.Gated = true
+		case "--strict":
+			cfg.Strict = true
 		case hookwire.RuntimeClaudeCode, "claude":
 			cfg.Runtime = hookwire.RuntimeClaudeCode
 		case hookwire.RuntimeCodex:
