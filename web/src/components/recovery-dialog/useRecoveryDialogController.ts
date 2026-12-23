@@ -22,6 +22,7 @@ import type {
   ClusterApplyResult,
   PatchSuggestion,
   PreSaveBeforeSnapshot,
+  SavedFix,
   RecoveryPlaybookSummary,
   Step,
   SuggestionTab,
@@ -440,7 +441,7 @@ export function useRecoveryDialogController({
     }
   }
 
-  const applyAfterValidation = async (suggestion: PatchSuggestion, selectedIndex: number, validationRunId: string) => {
+  const applyAfterValidation = async (suggestion: PatchSuggestion, selectedIndex: number, validationRunId: string, saved?: SavedFix) => {
     const selected = suggestion.suggestions[selectedIndex]
     if (!selected) {
       setStep({ kind: 'error', message: t('recoveryDialog.errors.selectedSuggestionUnavailable') })
@@ -460,8 +461,8 @@ export function useRecoveryDialogController({
     // no recovery overlay yet. If this projection is unavailable, the delta
     // card fetches both sides after save instead of risking an expected 404.
     const targetWorkflowId = dlq.recovery?.metadataWorkflowId ?? null
-    let preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null = null
-    if (targetWorkflowId) {
+    let preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null = saved?.preSaveBeforeSnapshot ?? null
+    if (targetWorkflowId && !saved) {
       try {
         const snapshot: {
           score?: number
@@ -486,8 +487,8 @@ export function useRecoveryDialogController({
 
     try {
       // Unguarded: the save is durable, and the replay below must still run on an odd receipt.
-      const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } =
-        await contractApi('POST /workflows/save', '/workflows/save', { ...selected.workflow, source: 'recovery' })
+      const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } = saved
+        ?? await contractApi('POST /workflows/save', '/workflows/save', { ...selected.workflow, source: 'recovery' })
       const appliedWorkflowId = typeof saveResponse.workflowId === 'string' ? saveResponse.workflowId : undefined
       const sourceWorkflowVersionId = typeof saveResponse.versionId === 'string' ? saveResponse.versionId : undefined
       const appliedVersion = typeof saveResponse.version === 'number' ? saveResponse.version : undefined
@@ -533,7 +534,14 @@ export function useRecoveryDialogController({
           ...(flags.confirmUnknownItems ? { confirmUnknownItems: true } : {}),
         }), { confirmChangedInputs, confirmUnknownItems })
         if (replay.declined) {
-          setStep({ kind: 'error', message: t('recoveryDialog.errors.replayNotConfirmed') })
+          setStep({
+            kind: 'error',
+            message: t('recoveryDialog.errors.replayNotConfirmed'),
+            unconfirmedReplay: {
+              suggestion, selectedIndex, runId: validationRunId,
+              saved: { workflowId: appliedWorkflowId, versionId: sourceWorkflowVersionId, version: appliedVersion, preSaveBeforeSnapshot },
+            },
+          })
           return
         }
         applyOutcome = {}
@@ -646,6 +654,11 @@ export function useRecoveryDialogController({
   // A failed or ambiguous validation must not silently spend another AI call.
   // Return to the same patch for an explicit review and validation decision.
   const retry = () => {
+    if (step.kind === 'error' && step.unconfirmedReplay) {
+      const { suggestion, selectedIndex, runId, saved } = step.unconfirmedReplay
+      void applyAfterValidation(suggestion, selectedIndex, runId, saved)
+      return
+    }
     if (step.kind === 'error' && step.suggestion) {
       validationRequestPendingRef.current = false
       setStep({ kind: 'review', suggestion: step.suggestion })

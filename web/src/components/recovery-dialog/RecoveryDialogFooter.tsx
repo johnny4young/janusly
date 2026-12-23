@@ -46,7 +46,9 @@ export function RecoveryDialogFooter({ model }: { model: RecoveryDialogModel }) 
       break
     case 'error':
       action = model.retry
-      label = step.suggestion ? t('recoveryDialog.footer.reviewPatch') : t('common.retry')
+      label = step.unconfirmedReplay
+        ? t('loopReplayConfirm.confirm')
+        : step.suggestion ? t('recoveryDialog.footer.reviewPatch') : t('common.retry')
       break
     case 'applied':
       action = onClose

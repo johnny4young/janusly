@@ -133,10 +133,14 @@ func resultStatusCode(result map[string]any) int {
 	return 0
 }
 
-// providerRejectedWrite: only a provider 4xx proves the write was rejected. A
-// lost receipt, 5xx or unverifiable 2xx may follow an applied effect, and so
-// may a 4xx that answers the page a redirect led to instead of the write.
-func providerRejectedWrite(result map[string]any) bool {
+// writeNotApplied: only an unsent or rolled-back write, or a provider 4xx,
+// proves there was no effect. A lost receipt, 5xx or unverifiable 2xx may
+// follow an applied one, and so may a 4xx that answers the page a redirect
+// led to instead of the write.
+func writeNotApplied(result map[string]any) bool {
+	if result["dispatched"] == false {
+		return true
+	}
 	if details, ok := result["details"].(map[string]any); ok && details["effectOutcome"] == "unknown" {
 		return false
 	}
@@ -168,7 +172,7 @@ func NewToolExecutor(registry *tools.Registry, httpExecutors ...Func) Func {
 			message, _ := result["error"].(string)
 			statusCode := resultStatusCode(result)
 			var details any
-			if writeSide && !providerRejectedWrite(result) {
+			if writeSide && !writeNotApplied(result) {
 				details = map[string]any{"effectOutcome": "unknown"}
 			}
 			return nil, &ExecErrorShape{

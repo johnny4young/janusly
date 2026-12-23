@@ -1012,6 +1012,14 @@ describe('<RecoveryDialog />', () => {
       expect(replayBody.confirmUnknownItems).toBe(true)
     })
 
+    it('uses the singular when one item is left', () => {
+      const one = { ...loopDlq.loopProgress, totalCount: 4, succeededCount: 3, failedCount: 0, unknownCount: 1, notAttemptedCount: 0 }
+      render(<RecoveryDialog dlq={{ ...loopDlq, loopProgress: one }} onClose={vi.fn()} />)
+      expect(screen.getByTestId('recovery-loop-progress')).toHaveTextContent(
+        /replay will run the remaining item\.\s*1 item timed out, was interrupted/i,
+      )
+    })
+
     it('asks and retries only the replay when the server needs a confirmation the dialog did not offer', async () => {
       const replays: Record<string, unknown>[] = []
       mockLoopRecovery((body) => {

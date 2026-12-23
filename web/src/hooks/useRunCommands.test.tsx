@@ -236,7 +236,7 @@ describe('useRunCommands loop replay 409 confirmation', () => {
     })
 
     const confirmBtn = await screen.findByTestId('confirm-dialog-confirm')
-    expect(screen.getByRole('alertdialog')).toHaveTextContent(/1 of 5 items have unknown write outcomes/i)
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/1 of 5 items has an unknown write outcome.*retry it along/i)
     fireEvent.click(confirmBtn)
 
     await act(async () => {

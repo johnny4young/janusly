@@ -33,7 +33,7 @@ export function useLoopReplayConfirm() {
         body: t(bodyKey, {
           succeeded: loopProgress.succeededCount,
           total: loopProgress.totalCount,
-          unknown: loopProgress.unknownCount,
+          count: loopProgress.unknownCount,
           remaining: remainingLoopItems(loopProgress),
         }),
         confirmLabel: t('loopReplayConfirm.confirm'),

@@ -4,9 +4,10 @@ Run, task, event, waiting, scheduling, recovery, and deployment state is durable
 in PostgreSQL 18. `internal/engine` owns lifecycle ordering; `internal/store`
 owns generated SQL access.
 
-Critical transitions use transactions or compare-and-set predicates. A claim
-must match its generation before completion can write output. Cancellation,
-resume, replay, and timeout delivery cannot overwrite a newer terminal state.
+Critical transitions use transactions or compare-and-set predicates.
+Completing, failing or retrying a node requires it to still be `running`; those
+writes do not compare the claim's generation. Cancellation, resume, replay, and
+timeout delivery cannot overwrite a newer terminal state.
 `for_each` loop checkpoints (`run_loop_items`) are fenced by
 `run_nodes.loop_execution_id`: starting an execution requires the node to be
 `running` under the claim's own `queue_publication_generation`, which every

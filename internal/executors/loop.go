@@ -346,7 +346,7 @@ func classifyLoopItemResult(result map[string]any, isWrite bool, index int, reda
 		}
 		outcome.message = loopBoundedText(message, loopErrorMessageMaxChars)
 		// Safe to repeat: reads, writes that never left, and provider rejections.
-		if !isWrite || result["dispatched"] == false || providerRejectedWrite(result) {
+		if !isWrite || writeNotApplied(result) {
 			outcome.status = "failed"
 		} else {
 			outcome.status = "unknown"

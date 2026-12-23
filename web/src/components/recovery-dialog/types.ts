@@ -121,6 +121,14 @@ export type ClusterApplyResult = {
   downtimeEndedMs?: number
 }
 
+/** Receipt of a fix already saved, so a later replay does not save it again. */
+export type SavedFix = {
+  workflowId?: string
+  versionId?: string
+  version?: number
+  preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null
+}
+
 export type Step =
   | { kind: 'idle' }
   | { kind: 'loading' }
@@ -156,4 +164,10 @@ export type Step =
       playbookPromotionSource?: RecoveryPlaybookPromotionSource
       playbookUsePending?: boolean
     }
-  | { kind: 'error'; message: string; suggestion?: PatchSuggestion }
+  | {
+      kind: 'error'
+      message: string
+      suggestion?: PatchSuggestion
+      /** The fix is saved; only its replay is left to confirm. */
+      unconfirmedReplay?: { suggestion: PatchSuggestion; selectedIndex: number; runId: string; saved: SavedFix }
+    }

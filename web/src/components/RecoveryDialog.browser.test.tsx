@@ -201,6 +201,7 @@ describe('<RecoveryDialog /> keyboard focus (Chromium)', () => {
       }
       if (path === '/dlq/replay') {
         replays += 1
+        if (replays === 3) return Promise.resolve({ ok: true })
         return Promise.reject(Object.assign(new Error('confirm'), {
           statusCode: 409,
           code: 'loop_replay_confirmation_required',
@@ -225,5 +226,14 @@ describe('<RecoveryDialog /> keyboard focus (Chromium)', () => {
     fireEvent.click(cancel)
     expect(await screen.findByRole('alert')).toHaveTextContent(/fix was saved, but the replay was not confirmed/i)
     expect(replays).toBe(1)
+
+    // The fix is already saved: confirming later repeats only the replay.
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm replay' }))
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+    expect(await screen.findByText(/Patch applied/i)).toBeInTheDocument()
+    expect(replays).toBe(3)
+    const paths = vi.mocked(api).mock.calls.map(([path]) => path)
+    expect(paths.filter(path => path === '/workflows/save')).toHaveLength(1)
+    expect(paths.filter(path => path === '/ai/patch-workflow')).toHaveLength(1)
   })
 })

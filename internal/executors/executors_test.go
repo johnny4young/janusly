@@ -236,9 +236,11 @@ func TestToolResultPolicyDefaultsByWriteSide(t *testing.T) {
 func TestToolRequireOKMarksAmbiguousWriteFailure(t *testing.T) {
 	for _, test := range []struct {
 		statusCode    int
+		dispatched    any
 		effectOutcome any
 	}{
 		{statusCode: 0, effectOutcome: "unknown"},
+		{statusCode: 0, dispatched: false, effectOutcome: nil},
 		{statusCode: 503, effectOutcome: "unknown"},
 		{statusCode: 409, effectOutcome: nil},
 	} {
@@ -247,7 +249,7 @@ func TestToolRequireOKMarksAmbiguousWriteFailure(t *testing.T) {
 			Name: "test.ambiguous-write", Description: "test ambiguous write",
 			Required: []string{}, Fields: []tools.Field{}, WriteSide: true,
 			Execute: func(context.Context, map[string]any) (map[string]any, error) {
-				return map[string]any{"ok": false, "error": "receipt unavailable", "statusCode": test.statusCode}, nil
+				return map[string]any{"ok": false, "error": "receipt unavailable", "statusCode": test.statusCode, "dispatched": test.dispatched}, nil
 			},
 		})
 		exec := NewToolExecutor(registry)
@@ -258,10 +260,10 @@ func TestToolRequireOKMarksAmbiguousWriteFailure(t *testing.T) {
 		if !errors.As(err, &shape) || !shape.WriteSide || shape.Code != "TOOL_RESULT_NOT_OK" || shape.StatusCode != test.statusCode {
 			t.Fatalf("require_ok write failure lost no-retry identity: %#v", err)
 		}
-		// Only a provider rejection proves no effect was applied.
+		// Only a provider rejection or an unsent write proves no effect was applied.
 		details, _ := shape.Details.(map[string]any)
 		if details["effectOutcome"] != test.effectOutcome {
-			t.Fatalf("status %d effect outcome: %#v", test.statusCode, shape.Details)
+			t.Fatalf("status %d dispatched %v effect outcome: %#v", test.statusCode, test.dispatched, shape.Details)
 		}
 	}
 }

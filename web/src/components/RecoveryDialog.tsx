@@ -177,17 +177,17 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
                     ? t(loopNeedsInputsConfirm ? 'recoveryDialog.loopProgress.summaryChangedInputs' : 'recoveryDialog.loopProgress.summary', {
                         succeeded: loopProgress.succeededCount,
                         total: loopProgress.totalCount,
-                        remaining: loopRemaining,
+                        count: loopRemaining,
                       })
                     : t('recoveryDialog.loopProgress.unknownOnly', {
-                        unknown: loopProgress.unknownCount,
+                        count: loopProgress.unknownCount,
                         total: loopProgress.totalCount,
                       })}
                 </span>
               </div>
               {loopProgress.unknownCount > 0 && (
                 <p className="we-recovery-loop-progress__detail">
-                  {t('recoveryDialog.loopProgress.unknownDetail', { unknown: loopProgress.unknownCount })}
+                  {t('recoveryDialog.loopProgress.unknownDetail', { count: loopProgress.unknownCount })}
                 </p>
               )}
               {step.kind === 'validated' && (loopNeedsInputsConfirm || loopNeedsUnknownConfirm) && (
@@ -212,7 +212,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
                         data-testid="recovery-loop-confirm-unknown"
                       />
                       <span>
-                        {t('recoveryDialog.loopProgress.confirmUnknown', { unknown: loopProgress.unknownCount })}
+                        {t('recoveryDialog.loopProgress.confirmUnknown', { count: loopProgress.unknownCount })}
                       </span>
                     </label>
                   )}
