@@ -167,7 +167,9 @@ discarded before validation. A later valid poll can recover normally, and
 refreshing the latest event page never rewinds already-loaded history. A
 snapshot can predate a live stream event applied while it was in flight, and
 polling stops once the stream is live, so a node that changed after the request
-was sent keeps its live state, and terminal node states never regress.
+was sent keeps its live state, and terminal node states never regress. Every
+status load is its own request, never one the API client shares: an answer
+older than the reopened run would rewind a step the stream does not replay.
 
 Recovery AI patch and explicit playbook-use responses cross the generated
 guards and then `web/src/lib/recovery-patch-contract.ts` before entering dialog

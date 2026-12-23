@@ -51,13 +51,54 @@ describe('status transport in Chromium', () => {
     expect(useWorkflowStore.getState().runNodes).toEqual([{ nodeId: 'work', status: 'running' }])
     expect(commit).not.toHaveBeenCalled()
 
-    // The failed request's ordinary dedup TTL expires; a later poll succeeds.
-    await vi.waitFor(async () => {
-      await act(async () => { await result.current.loadStatus('browser-run') })
-      expect(useWorkflowStore.getState().runNodes).toEqual([expect.objectContaining({ nodeId: 'work', status: 'succeeded' })])
-    })
+    await act(async () => { await result.current.loadStatus('browser-run') })
+    expect(useWorkflowStore.getState().runNodes).toEqual([expect.objectContaining({ nodeId: 'work', status: 'succeeded' })])
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(commit).toHaveBeenCalledWith(expect.objectContaining({ id: 'browser-run', status: 'succeeded' }))
+  })
+
+  // The live stream resumes after the newest event and polling pauses behind it,
+  // so a node rewound by an earlier page's answer would never recover.
+  it.each([
+    ['has just answered', true],
+    ['is still in flight', false],
+  ])('reads a reopened run again when the earlier page\'s status %s', async (_case, answeredFirst) => {
+    let answerFirst!: () => void
+    const first = new Promise<Response>(resolve => {
+      answerFirst = () => resolve(new Response(JSON.stringify(snapshot('running')), { status: 200 }))
+    })
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(first)
+      .mockImplementation(async () => new Response(JSON.stringify(snapshot('waiting')), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useWorkflowStore
+    const onTerminal = vi.fn()
+    const { rerender } = renderHook(({ runId }: { runId: string | null }) => useRunPolling(runId, onTerminal), {
+      initialProps: { runId: null as string | null },
+    })
+
+    act(() => store.getState().setRunId('browser-run'))
+    rerender({ runId: 'browser-run' })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    if (answeredFirst) {
+      answerFirst()
+      await vi.waitFor(() => expect(store.getState().streamStatus).toBe('connected'))
+    }
+    act(() => store.getState().resetRun())
+    rerender({ runId: null })
+
+    // Reopening loads `/run`, which already shows the wait, and the stream goes live.
+    act(() => {
+      store.getState().setRunId('browser-run')
+      store.getState().setRunNodes([{ nodeId: 'work', status: 'waiting' }])
+      store.getState().setStreamTransport('sse')
+    })
+    rerender({ runId: 'browser-run' })
+    answerFirst()
+    await vi.waitFor(() => expect(store.getState().streamStatus).toBe('connected'))
+
+    expect(store.getState().runNodes).toEqual([expect.objectContaining({ nodeId: 'work', status: 'waiting' })])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('does not turn an aborted body stream into an empty success', async () => {
