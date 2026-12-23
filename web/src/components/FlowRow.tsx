@@ -47,6 +47,8 @@ export type FlowRowProps = {
 const STATUS_PAUSED_CIRCUIT_BREAKER = 'paused_circuit_breaker'
 /** `workflows.status` for a workflow a person or agent paused. */
 const STATUS_PAUSED_MANUAL = 'paused_manual'
+/** `workflows.status` for a workflow paused while a subscribed upstream is degraded. */
+const STATUS_PAUSED_UPSTREAM = 'paused_upstream_degraded'
 
 export const FlowRow = memo(function FlowRow({
   workflow,
@@ -73,6 +75,7 @@ export const FlowRow = memo(function FlowRow({
   // `status` is absent on older cached rows; treat that as active.
   const pausedByBreaker = workflow.status === STATUS_PAUSED_CIRCUIT_BREAKER
   const pausedManually = workflow.status === STATUS_PAUSED_MANUAL
+  const pausedByUpstream = workflow.status === STATUS_PAUSED_UPSTREAM
   const isPaused = Boolean(workflow.status) && workflow.status !== 'active'
   const hasBufferedTriggers = (workflow.bufferedTriggerCount ?? 0) > 0
   const openFailures = workflow.openFailureCount ?? 0
@@ -248,10 +251,10 @@ export const FlowRow = memo(function FlowRow({
       </td>
       <td>
         <div className="we-flows-table__cell we-flows-table__actions">
-          {/* An upstream-outage pause clears itself when the status page
-              recovers, so only manual and breaker pauses get a Resume. An
-              active workflow can continue a capped buffered window. */}
-          {canWrite && (pausedByBreaker || pausedManually) && (
+          {/* Upstream pauses normally clear automatically, but Resume stays
+              available to release an orphaned pause (still returning 409 while
+              a subscribed source is degraded). */}
+          {canWrite && (pausedByBreaker || pausedManually || pausedByUpstream) && (
             <Button
               size="sm"
               onClick={(event) => { event.stopPropagation(); void resumeWorkflow(workflow.id) }}

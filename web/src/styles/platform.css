@@ -564,6 +564,60 @@
   margin-top: 4px;
 }
 
+.we-upstream-health__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 12px 0 16px;
+  padding: 14px;
+  border: 1px solid var(--we-line);
+  border-radius: 10px;
+  background: var(--we-surface);
+}
+
+.we-upstream-health__form > label:not(.we-checkbox-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--we-text-1);
+}
+
+.we-upstream-health__form input:not([type="checkbox"]),
+.we-upstream-health__form select {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--we-line);
+  border-radius: 8px;
+  background: var(--we-bg);
+  color: var(--we-text-1);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.we-upstream-health__form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.we-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--we-text-1);
+  cursor: pointer;
+}
+
+.we-field-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--we-muted);
+  line-height: 1.4;
+}
+
 .we-rollout-panel__status {
   display: flex;
   flex-direction: column;

@@ -285,6 +285,7 @@ var baseRouteAuthz = map[string]routeGate{
 	"POST /mcp/connections/{alias}/rediscover":       {auth.RoleAdmin, "mcp.connections.write"},
 	"POST /mcp/connections/{alias}/tools/{toolName}": {auth.RoleAdmin, "mcp.connections.write"},
 	"POST /workflows/{workflowId}/slo":               {auth.RoleAdmin, "workflows.write"},
+	"POST /workflows/{workflowId}/upstream-sources":  {auth.RoleEditor, "workflows.write"},
 
 	// PromptOps registry (reference pairs: read for all, write editor+).
 	"GET /prompts":                                {auth.RoleViewer, "prompts.read"},

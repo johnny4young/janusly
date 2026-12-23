@@ -578,6 +578,52 @@ func (q *Queries) GetRunNodeRecoveryClaim(ctx context.Context, arg GetRunNodeRec
 	return i, err
 }
 
+const listActiveWorkflowsWithBufferedTriggers = `-- name: ListActiveWorkflowsWithBufferedTriggers :many
+SELECT DISTINCT te.org_id, te.workflow_id::text AS workflow_id
+FROM trigger_events AS te
+JOIN workflows AS w
+  ON w.org_id = te.org_id AND w.id = te.workflow_id
+WHERE te.status = 'buffered'
+  AND te.workflow_id IS NOT NULL
+  AND (te.backfill_claim_token IS NULL OR te.backfill_claimed_at < now() - interval '5 minutes')
+  AND w.status = 'active'
+  AND w.deleted_at IS NULL
+  AND (te.org_id, te.workflow_id) > ($1::text, $2::text)
+ORDER BY te.org_id ASC, te.workflow_id ASC
+LIMIT $3
+`
+
+type ListActiveWorkflowsWithBufferedTriggersParams struct {
+	AfterOrgID      string
+	AfterWorkflowID string
+	RowLimit        int32
+}
+
+type ListActiveWorkflowsWithBufferedTriggersRow struct {
+	OrgID      string
+	WorkflowID string
+}
+
+func (q *Queries) ListActiveWorkflowsWithBufferedTriggers(ctx context.Context, arg ListActiveWorkflowsWithBufferedTriggersParams) ([]ListActiveWorkflowsWithBufferedTriggersRow, error) {
+	rows, err := q.db.Query(ctx, listActiveWorkflowsWithBufferedTriggers, arg.AfterOrgID, arg.AfterWorkflowID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveWorkflowsWithBufferedTriggersRow
+	for rows.Next() {
+		var i ListActiveWorkflowsWithBufferedTriggersRow
+		if err := rows.Scan(&i.OrgID, &i.WorkflowID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueWaitingWakeups = `-- name: ListDueWaitingWakeups :many
 SELECT run_node_id, run_id, node_id, wake_at, reason
 FROM (

@@ -32,3 +32,11 @@ export const DEFAULT_CHECK_INTERVAL_SECONDS = 60
  *  rarely exceed a handful; the cap bounds the parse work and the persisted
  *  row size. */
 export const MAX_EXPECTED_COMPONENTS = 50
+
+/** Consecutive transport or non-2xx failure threshold before an http_probe
+ *  source flips degraded and pauses tagged workflows. */
+export const MIN_FAILURE_THRESHOLD = 1
+
+export const MAX_FAILURE_THRESHOLD = 20
+
+export const DEFAULT_FAILURE_THRESHOLD = 3

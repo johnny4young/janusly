@@ -92,10 +92,19 @@ breaker pause stays as it is (`status: paused_circuit_breaker`), so an agent
 cannot turn it into a manual pause it may lift.
 `POST /workflows/{id}/resume` (`workflows.resume`) lifts manual and breaker
 pauses (a breaker pause only for a person), then starts the buffered events
-oldest first in pages of 50. An
-upstream pause is refused with a 409 `upstream_degraded` because it clears
-itself; resuming a manual pause while a subscribed upstream is degraded hands
-the workflow to that upstream pause instead. Pause reasons are one line of at
-most 500 characters with secret-shaped literals removed.
+oldest first in pages of 50. An upstream pause lifts automatically only once
+every enabled subscribed source is healthy, and the background upstream sweep
+drains buffered trigger events across active workflows in bounded pages with
+round-robin fairness. Before draining, the sweep pauses any active workflow
+that watches a degraded source, such as one that subscribed mid-outage.
+Deleting, disabling, or renaming a source — or removing degraded subscriptions
+via `POST /workflows/{id}/upstream-sources` or a workflow save — releases
+workflows with no remaining degraded source. Editing a source's target makes it
+due at once and keeps the pause until the new target answers healthy. `POST /workflows/{id}/resume`
+returns 409 `upstream_degraded` while a subscribed source is still degraded,
+and lifts an orphaned upstream pause when none remains. Resuming a manual pause
+while a subscribed upstream is degraded hands the workflow to that upstream
+pause instead. Pause reasons are one line of at most 500 characters with
+secret-shaped literals removed.
 Moving a workflow to the trash (`workflows.deactivate`) is a different
 operation: it cancels the active rollout and removes the schedule entries.

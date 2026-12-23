@@ -15,6 +15,11 @@ vi.mock('./WorkflowRolloutPanel', () => ({
 vi.mock('./WorkflowSloPanel', () => ({
   WorkflowSloPanel: () => <div data-testid="reliability-panel" />,
 }))
+vi.mock('./WorkflowUpstreamSourcesCard', () => ({
+  WorkflowUpstreamSourcesCard: ({ readOnly }: { readOnly?: boolean }) => (
+    <div data-testid="upstream-sources-card" data-read-only={String(readOnly)} />
+  ),
+}))
 vi.mock('./ScheduleHistoryPanel', () => ({
   ScheduleHistoryPanel: () => <div data-testid="schedule-panel" />,
 }))
@@ -36,6 +41,10 @@ describe('<WorkflowOperationsPanel />', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Deployment' }))
     expect(await screen.findByTestId('deployment-panel')).toHaveAttribute('data-read-only', 'true')
     expect(screen.queryByTestId('versions-panel')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reliability' }))
+    expect(await screen.findByTestId('reliability-panel')).toBeInTheDocument()
+    expect(await screen.findByTestId('upstream-sources-card')).toHaveAttribute('data-read-only', 'true')
   })
 
   it('opens and focuses Versions when a jump names it, once', async () => {

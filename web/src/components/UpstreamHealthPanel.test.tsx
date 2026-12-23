@@ -98,7 +98,7 @@ describe('<UpstreamHealthPanel />', () => {
     expect(screen.getByText('Feed unreachable')).toBeInTheDocument()
   })
 
-  it('shows the create form and only shows the components field for statuspage kinds', async () => {
+  it('shows components for statuspage, and failureThreshold for http_probe', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => {
       if (path === '/upstream/sources') return { sources: [] }
       return null
@@ -108,12 +108,71 @@ describe('<UpstreamHealthPanel />', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /Add source/i }))
     expect(screen.getByTestId('upstream-source-form')).toBeInTheDocument()
-    // statuspage_io is the default kind → the components field is shown.
     expect(screen.getByText('Watched components')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/\/api\/v2\/summary\.json$/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Failed probes in a row/i)).not.toBeInTheDocument()
 
-    // Switch to http_probe → the components field disappears.
+    // Switch to http_probe → components disappear, failureThreshold appears.
     fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'http_probe' } })
     expect(screen.queryByText('Watched components')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Failed probes in a row/i)).toBeInTheDocument()
+  })
+
+  it('POSTs failureThreshold for http_probe sources and disables Check now for disabled sources', async () => {
+    const apiMock = vi.mocked(api)
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === '/upstream/sources') {
+        return {
+          sources: [
+            {
+              id: 's-dis',
+              name: 'disabled-probe',
+              kind: 'http_probe',
+              url: 'https://api.example.test/health',
+              expectedComponents: [],
+              checkIntervalSeconds: 60,
+              failureThreshold: 5,
+              consecutiveFailures: 2,
+              enabled: false,
+              lastStatus: null,
+              lastDegraded: false,
+              lastCheckedAt: null,
+              lastErrorReason: 'http_status',
+            },
+          ],
+        }
+      }
+      return null
+    })
+
+    render(<UpstreamHealthPanel />)
+    await waitFor(() => {
+      expect(screen.getByText('disabled-probe')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Non-2xx response')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check now' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /Add source/i }))
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'http_probe' } })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'payments-probe' } })
+    fireEvent.change(screen.getByLabelText('Status feed URL'), {
+      target: { value: 'https://api.example.test/health' },
+    })
+    fireEvent.change(screen.getByLabelText(/Failed probes in a row/i), { target: { value: '4' } })
+
+    apiMock.mockClear()
+    apiMock.mockResolvedValue({ source: { id: 's2' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }))
+
+    await waitFor(() => {
+      expect(apiMock).toHaveBeenCalledWith(
+        '/upstream/sources',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"failureThreshold":4'),
+        }),
+      )
+    })
   })
 
   it('POSTs the new source on save', async () => {
@@ -126,9 +185,9 @@ describe('<UpstreamHealthPanel />', () => {
     render(<UpstreamHealthPanel />)
     fireEvent.click(await screen.findByRole('button', { name: /Add source/i }))
 
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'stripe-prod' } })
-    fireEvent.change(screen.getByLabelText('Status feed URL'), {
-      target: { value: 'https://status.stripe.com/api/v2/status.json' },
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'github-prod' } })
+    fireEvent.change(screen.getByLabelText(/^Status feed URL/i), {
+      target: { value: 'https://www.githubstatus.com/api/v2/summary.json' },
     })
 
     apiMock.mockClear()

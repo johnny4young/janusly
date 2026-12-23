@@ -72,7 +72,11 @@ export function WorkflowSloPanel({ workflowId: explicit, readOnly = false }: Wor
   // it has been saved. An unsaved draft has no server row, so the health/SLO
   // lookup would 404; an explicit id always resolves.
   const workflowId = explicit ?? (storeWorkflowSaved ? storeWorkflowId : undefined)
-  const [slo, setSlo] = useState<WorkflowSlo>(DEFAULT_SLO)
+  const [saved, setSaved] = useState<WorkflowSlo>(DEFAULT_SLO)
+  // Unsaved edits of one workflow; a refetch after another panel saves keeps them.
+  const [draft, setDraft] = useState<{ workflowId: string | undefined; slo: WorkflowSlo } | null>(null)
+  const slo = draft && draft.workflowId === workflowId ? draft.slo : saved
+  const setSlo = (next: WorkflowSlo) => setDraft({ workflowId, slo: next })
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -87,9 +91,9 @@ export function WorkflowSloPanel({ workflowId: explicit, readOnly = false }: Wor
         // Validate the windowDays enum at read time — defense-in-depth against
         // an older code path or future schema drift writing a stale shape.
         if (incoming && ([7, 14, 30] as const).includes(incoming.windowDays)) {
-          setSlo(incoming)
+          setSaved(incoming)
         } else {
-          setSlo(DEFAULT_SLO)
+          setSaved(DEFAULT_SLO)
         }
         setLoading(false)
       })
@@ -113,7 +117,8 @@ export function WorkflowSloPanel({ workflowId: explicit, readOnly = false }: Wor
         body: JSON.stringify({ slo: next }),
       })
       addToast(t('workflowSlo.saved'), 'success')
-      setSlo(next ?? DEFAULT_SLO)
+      setSaved(next ?? DEFAULT_SLO)
+      setDraft(null)
       bumpPlatformVersion(WORKFLOW_SLO_MUTATION_TAGS)
     } catch (err) {
       addToast(

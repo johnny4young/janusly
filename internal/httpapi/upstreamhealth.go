@@ -6,11 +6,13 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/audit"
@@ -28,6 +30,7 @@ type upstreamSourceBody struct {
 		URL                  string   `json:"url"`
 		ExpectedComponents   []string `json:"expectedComponents"`
 		CheckIntervalSeconds *int     `json:"checkIntervalSeconds"`
+		FailureThreshold     *int     `json:"failureThreshold"`
 		Enabled              *bool    `json:"enabled"`
 	} `json:"source"`
 }
@@ -36,8 +39,11 @@ func upstreamSourceView(row store.UpstreamHealthSource) map[string]any {
 	return map[string]any{
 		"id": row.ID, "name": row.Name, "kind": row.Kind, "url": row.Url,
 		"expectedComponents":   upstream.ExpectedComponents(row.ExpectedComponents),
-		"checkIntervalSeconds": row.CheckIntervalSeconds, "enabled": row.Enabled,
-		"lastStatus": textOrNull(row.LastStatus), "lastDegraded": row.LastDegraded,
+		"checkIntervalSeconds": row.CheckIntervalSeconds,
+		"failureThreshold":     row.FailureThreshold,
+		"consecutiveFailures":  row.ConsecutiveFailures,
+		"enabled":              row.Enabled,
+		"lastStatus":           textOrNull(row.LastStatus), "lastDegraded": row.LastDegraded,
 		"lastCheckedAt": row.LastCheckedAt, "lastErrorReason": textOrNull(row.LastErrorReason),
 	}
 }
@@ -72,6 +78,13 @@ func (s *V1Server) parseUpstreamSourceBody(r *http.Request) (store.UpdateUpstrea
 			return store.UpdateUpstreamHealthSourceParams{}, fail("checkIntervalSeconds out of range")
 		}
 	}
+	var threshold pgtype.Int4
+	if source.FailureThreshold != nil {
+		if *source.FailureThreshold < upstream.MinFailureThreshold || *source.FailureThreshold > upstream.MaxFailureThreshold {
+			return store.UpdateUpstreamHealthSourceParams{}, fail("failureThreshold out of range")
+		}
+		threshold = pgtype.Int4{Int32: int32(*source.FailureThreshold), Valid: true}
+	}
 	enabled := true
 	if source.Enabled != nil {
 		enabled = *source.Enabled
@@ -84,7 +97,9 @@ func (s *V1Server) parseUpstreamSourceBody(r *http.Request) (store.UpdateUpstrea
 	return store.UpdateUpstreamHealthSourceParams{
 		Name: name, Kind: source.Kind, Url: url,
 		ExpectedComponents:   componentsJSON,
-		CheckIntervalSeconds: int32(interval), Enabled: enabled,
+		CheckIntervalSeconds: int32(interval),
+		FailureThreshold:     threshold,
+		Enabled:              enabled,
 	}, nil
 }
 
@@ -108,12 +123,18 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, *bad)
 			return
 		}
+		threshold := int32(upstream.DefaultFailureThreshold)
+		if params.FailureThreshold.Valid {
+			threshold = params.FailureThreshold.Int32
+		}
 		row, err := store.New(s.pool).InsertUpstreamHealthSource(r.Context(), store.InsertUpstreamHealthSourceParams{
 			ID: uuid.NewString(), OrgID: rc.orgID,
 			Name: params.Name, Kind: params.Kind, Url: params.Url,
 			ExpectedComponents:   params.ExpectedComponents,
-			CheckIntervalSeconds: params.CheckIntervalSeconds, Enabled: params.Enabled,
-			CreatedBy: pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
+			CheckIntervalSeconds: params.CheckIntervalSeconds,
+			FailureThreshold:     threshold,
+			Enabled:              params.Enabled,
+			CreatedBy:            pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 		})
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -137,44 +158,112 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			return
 		}
 		params.OrgID, params.ID = rc.orgID, r.PathValue("id")
-		row, err := store.New(s.pool).UpdateUpstreamHealthSource(r.Context(), params)
+		tx, err := s.pool.Begin(r.Context())
+		if err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		txq := store.New(tx)
+		before, err := txq.LockUpstreamHealthSource(r.Context(), store.LockUpstreamHealthSourceParams{
+			OrgID: params.OrgID, ID: params.ID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+				return
+			}
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		params.Recheck = before.Enabled != params.Enabled || !upstream.SameTarget(before, params.Kind, params.Url, params.ExpectedComponents)
+		row, err := txq.UpdateUpstreamHealthSource(r.Context(), params)
 		if err != nil {
 			if isUniqueViolation(err) {
 				writeUnversioned(w, opError(http.StatusConflict, "upstream_source_conflict", "source name already exists", nil))
 				return
 			}
-			writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+				return
+			}
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		resumed, err := txq.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{OrgID: rc.orgID})
+		if err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
 		s.audit.Write(r.Context(), s.pool, rc.authContext, "upstream_health.source.updated", audit.Options{
 			TargetType: "upstream-health-source", TargetID: row.ID,
 			Metadata: map[string]any{"name": row.Name, "kind": row.Kind},
 		})
+		for _, workflowID := range resumed {
+			s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.resumed.upstream", audit.Options{
+				TargetType: "workflow", TargetID: workflowID,
+				Metadata: map[string]any{"via": "upstream_source_updated", "sourceName": row.Name},
+			})
+		}
 		writeUnversioned(w, opOK(map[string]any{"source": upstreamSourceView(row)}))
 	})
 
 	s.route(mux, "DELETE /upstream/sources/{id}", routeGate{auth.RoleAdmin, "upstream.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
-		row, err := store.New(s.pool).DeleteUpstreamHealthSource(r.Context(), store.DeleteUpstreamHealthSourceParams{
+		tx, err := s.pool.Begin(r.Context())
+		if err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		txq := store.New(tx)
+		row, err := txq.DeleteUpstreamHealthSource(r.Context(), store.DeleteUpstreamHealthSourceParams{
 			OrgID: rc.orgID, ID: r.PathValue("id"),
 		})
 		if err != nil {
-			writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+				return
+			}
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		resumed, err := txq.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{OrgID: rc.orgID})
+		if err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
 		s.audit.Write(r.Context(), s.pool, rc.authContext, "upstream_health.source.deleted", audit.Options{
 			TargetType: "upstream-health-source", TargetID: row.ID,
 			Metadata: map[string]any{"name": row.Name},
 		})
+		for _, workflowID := range resumed {
+			s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.resumed.upstream", audit.Options{
+				TargetType: "workflow", TargetID: workflowID,
+				Metadata: map[string]any{"via": "upstream_source_deleted", "sourceName": row.Name},
+			})
+		}
 		writeUnversioned(w, opOK(map[string]any{"ok": true}))
 	})
 
-	// "Check now": an immediate one-off poll of a single source.
+	// "Check now": an immediate one-off poll of a single enabled source.
 	s.route(mux, "POST /upstream/sources/{id}/check", routeGate{auth.RoleAdmin, "upstream.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
 		source, err := store.New(s.pool).GetUpstreamHealthSource(r.Context(), store.GetUpstreamHealthSourceParams{
 			OrgID: rc.orgID, ID: r.PathValue("id"),
 		})
 		if err != nil {
 			writeUnversioned(w, opError(http.StatusNotFound, "upstream_source_not_found", "source not found", nil))
+			return
+		}
+		if !source.Enabled {
+			writeUnversioned(w, opError(http.StatusConflict, "upstream_source_disabled", "source is disabled", nil))
 			return
 		}
 		outcome := upstream.PollOneSource(r.Context(), s.pool, s.audit, source, upstream.DefaultFetcher)
@@ -186,9 +275,11 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			resumed = []string{}
 		}
 		response := map[string]any{
-			"failedOpen":         outcome.FailedOpen,
-			"pausedWorkflowIds":  paused,
-			"resumedWorkflowIds": resumed,
+			"failedOpen":          outcome.FailedOpen,
+			"pausedWorkflowIds":   paused,
+			"resumedWorkflowIds":  resumed,
+			"consecutiveFailures": outcome.ConsecutiveFailures,
+			"failureThreshold":    outcome.FailureThreshold,
 		}
 		if outcome.Parse.OK {
 			response["status"] = outcome.Parse.Status

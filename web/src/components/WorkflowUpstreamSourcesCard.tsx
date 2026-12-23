@@ -1,0 +1,188 @@
+import { useEffect, useState } from 'react'
+import { api, contractApi } from '../api'
+import { useWorkflowStore } from '../store'
+import { tApiError, useT } from '../i18n'
+import { Button } from '@/components/ui/Button'
+import { StatusSummary } from './ui/StatusSummary'
+import { PLATFORM_TAG, useResourceRefresh, type ResourceTag } from '../lib/query-cache'
+import { isGetWorkflowsLatestResponse } from '../lib/api-guards/operations/GetWorkflowsLatest'
+
+const WATCHED_TAGS = [PLATFORM_TAG, 'workflows', 'upstream'] as const
+const MUTATION_TAGS: readonly ResourceTag[] = ['workflows', 'upstream']
+
+type OrgUpstreamSource = {
+  id: string
+  name: string
+  enabled: boolean
+  lastDegraded: boolean
+}
+
+export type WorkflowUpstreamSourcesCardProps = {
+  workflowId?: string | undefined
+  readOnly?: boolean
+}
+
+function parseSourceList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+export function WorkflowUpstreamSourcesCard({
+  workflowId: explicit,
+  readOnly = false,
+}: WorkflowUpstreamSourcesCardProps = {}) {
+  const storeWorkflowId = useWorkflowStore((s) => s.currentWorkflowId)
+  const storeWorkflowSaved = useWorkflowStore((s) => s.currentWorkflowSaved)
+  const workflowId = explicit ?? (storeWorkflowSaved ? storeWorkflowId : undefined)
+  // Keyed so one workflow's selection can never be saved over another's.
+  return workflowId ? <SourcesCard key={workflowId} workflowId={workflowId} readOnly={readOnly} /> : null
+}
+
+function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: boolean }) {
+  const { t } = useT()
+  const addToast = useWorkflowStore((s) => s.addToast)
+  const bumpPlatformVersion = useWorkflowStore((s) => s.bumpPlatformVersion)
+  const [nonce, reload] = useResourceRefresh(WATCHED_TAGS)
+
+  const [available, setAvailable] = useState<OrgUpstreamSource[]>([])
+  const [saved, setSaved] = useState<string[] | null>(null)
+  // Unsaved choices; a refetch updates `saved` and leaves them alone.
+  const [draft, setDraft] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      contractApi(
+        'GET /workflows/latest',
+        `/workflows/latest?workflowId=${encodeURIComponent(workflowId)}`,
+        undefined,
+        { guard: isGetWorkflowsLatestResponse },
+      ),
+      api('/upstream/sources'),
+    ])
+      .then(([latest, sourcesPayload]) => {
+        if (cancelled) return
+        const list = ((sourcesPayload as { sources?: OrgUpstreamSource[] } | null)?.sources) ?? []
+        setAvailable(list)
+        setSaved(parseSourceList(latest?.upstreamHealthSources))
+        setFailed(false)
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId, nonce])
+
+  const initial = saved ?? []
+  const selected = draft ?? initial
+
+  const availableNames = new Set(available.map((s) => s.name))
+  const staleNames = selected.filter((name) => !availableNames.has(name))
+  const dirty =
+    selected.length !== initial.length ||
+    selected.some((name, index) => name !== initial[index])
+
+  function toggleSource(name: string): void {
+    setDraft(selected.includes(name) ? selected.filter((item) => item !== name) : [...selected, name])
+  }
+
+  async function onSave(): Promise<void> {
+    setSaving(true)
+    try {
+      const resp = (await api(
+        `/workflows/${encodeURIComponent(workflowId)}/upstream-sources`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ upstreamHealthSources: selected }),
+        },
+      )) as { upstreamHealthSources?: string[]; resumed?: boolean }
+      setSaved(parseSourceList(resp?.upstreamHealthSources ?? selected))
+      setDraft(null)
+      addToast(
+        resp?.resumed
+          ? t('workflowUpstreamSources.savedResumed')
+          : t('workflowUpstreamSources.saved'),
+        'success',
+      )
+      bumpPlatformVersion(MUTATION_TAGS)
+    } catch (err) {
+      addToast(tApiError(err) || t('workflowUpstreamSources.error'), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section
+      className="we-card we-slo-panel"
+      aria-labelledby="we-workflow-upstream-sources-title"
+      data-testid="workflow-upstream-sources-card"
+    >
+      <h3 id="we-workflow-upstream-sources-title" className="section-title">
+        {t('workflowUpstreamSources.title')}
+      </h3>
+
+      {saved === null ? (
+        failed ? (
+          <StatusSummary role="alert" tone="danger" title={t('workflowUpstreamSources.loadFailed')}
+            actions={<Button size="sm" onClick={reload}>{t('common.retry')}</Button>} />
+        ) : (
+          <p className="helper-text" role="status">{t('common.loading')}</p>
+        )
+      ) : available.length === 0 && staleNames.length === 0 ? (
+        <p className="helper-text" data-testid="workflow-upstream-sources-empty">
+          {t('workflowUpstreamSources.empty')}
+        </p>
+      ) : (
+        <div className="we-slo-panel__form">
+          {available.map((source) => (
+            <label key={source.id} className="we-checkbox-row">
+              <input
+                type="checkbox"
+                checked={selected.includes(source.name)}
+                disabled={readOnly || saving}
+                onChange={() => toggleSource(source.name)}
+              />
+              <span>{source.name}</span>
+              {source.lastDegraded && source.enabled && (
+                <span className="we-pill" data-tone="danger">{t('upstreamHealth.status.degraded_performance')}</span>
+              )}
+              {!source.enabled && (
+                <span className="we-pill" data-tone="neutral">{t('upstreamHealth.disabled')}</span>
+              )}
+            </label>
+          ))}
+          {staleNames.map((name) => (
+            <label key={`stale-${name}`} className="we-checkbox-row">
+              <input
+                type="checkbox"
+                checked
+                disabled={readOnly || saving}
+                onChange={() => toggleSource(name)}
+              />
+              <span>{name}</span>
+              <span className="we-pill" data-tone="warning">{t('workflowUpstreamSources.missingSource')}</span>
+            </label>
+          ))}
+          {!readOnly && (
+            <div className="we-slo-panel__actions">
+              <Button
+                variant="primary"
+                size="sm"
+                type="button"
+                disabled={saving || !dirty}
+                onClick={() => void onSave()}
+              >
+                {t('common.save')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}

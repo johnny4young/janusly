@@ -108,6 +108,10 @@ func (s *V1Server) mountWorkflowMetadataRoutes(mux *http.ServeMux) {
 		writeUnversioned(w, s.postWorkflowsSloCore(r, rc))
 	})
 
+	s.route(mux, "POST /workflows/{workflowId}/upstream-sources", routeGate{auth.RoleEditor, "workflows.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
+		writeUnversioned(w, s.setWorkflowUpstreamSourcesCore(r, rc, r.PathValue("workflowId")))
+	})
+
 	// The NARROW folder route: only the folder column moves.
 	s.route(mux, "POST /workflows/{workflowId}/folder", routeGate{auth.RoleEditor, "workflows.write"}, func(w http.ResponseWriter, r *http.Request, rc v1Request) {
 		writeUnversioned(w, s.postWorkflowsFolderCore(r, rc))
@@ -288,6 +292,81 @@ func declaredWorkflowSlo(slo *workflowSloBody) any {
 		return nil
 	}
 	return slo
+}
+
+func (s *V1Server) setWorkflowUpstreamSourcesCore(r *http.Request, rc v1Request, workflowID string) opResult {
+	var body struct {
+		UpstreamHealthSources []string `json:"upstreamHealthSources"`
+	}
+	if err := decodeBody(r, &body); err != nil || body.UpstreamHealthSources == nil {
+		return opError(http.StatusUnprocessableEntity, "workflow_upstream_sources_invalid",
+			"upstreamHealthSources must be an array of strings", nil)
+	}
+	sources, reason := validateUpstreamTags(body.UpstreamHealthSources)
+	if reason != "" {
+		return opError(http.StatusUnprocessableEntity, "workflow_upstream_sources_invalid", reason, nil)
+	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+	queries := store.New(tx)
+	if _, err := queries.LockWorkflowForRollout(r.Context(), store.LockWorkflowForRolloutParams{
+		OrgID: rc.orgID, ID: workflowID,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return opError(http.StatusNotFound, "workflow_not_found", "Workflow not found", nil)
+		}
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	latest, err := queries.GetLatestWorkflowVersionReliability(r.Context(), store.GetLatestWorkflowVersionReliabilityParams{
+		OrgID: rc.orgID, WorkflowID: workflowID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return opError(http.StatusNotFound, "workflow_not_found", "Workflow has no saved version", nil)
+		}
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	versionID, err := queries.SetLatestWorkflowUpstreamSources(r.Context(), store.SetLatestWorkflowUpstreamSourcesParams{
+		OrgID: rc.orgID, WorkflowID: workflowID, UpstreamHealthSources: sources,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return opError(http.StatusNotFound, "workflow_not_found", "Workflow has no saved version", nil)
+		}
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	resumed, err := queries.ResumeUpstreamPausedWorkflows(r.Context(), store.ResumeUpstreamPausedWorkflowsParams{
+		OrgID: rc.orgID, WorkflowID: pgtype.Text{String: workflowID, Valid: true},
+	})
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.upstream_sources.set", audit.Options{
+		TargetType: "workflow", TargetID: workflowID,
+		Metadata: map[string]any{
+			"workflowId": workflowID, "versionId": versionID,
+			"upstreamHealthSources":         sources,
+			"previousUpstreamHealthSources": rawOrNull(latest.UpstreamHealthSources),
+		},
+	})
+	for _, wfID := range resumed {
+		s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.resumed.upstream", audit.Options{
+			TargetType: "workflow", TargetID: wfID,
+			Metadata: map[string]any{"via": "workflow_upstream_sources_updated", "versionId": versionID},
+		})
+	}
+	return opOK(map[string]any{
+		"workflowId":            workflowID,
+		"versionId":             versionID,
+		"upstreamHealthSources": sources,
+		"resumed":               len(resumed) > 0,
+	})
 }
 
 func (s *V1Server) getWorkflowsMetadataCore(r *http.Request, rc v1Request) opResult {

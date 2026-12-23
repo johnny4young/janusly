@@ -304,7 +304,7 @@ func run() error {
 		eng.RunRetentionSweep(ctx, time.Hour, engine.RetentionDays(), logger)
 	})
 	runner.Go(observability.SweepUpstreamHealth, func(ctx context.Context) {
-		upstream.RunSweep(ctx, pool, auditWriter, time.Minute, logger)
+		upstream.RunSweep(ctx, pool, auditWriter, eng.BackfillBufferedTriggerEvents, time.Minute, logger)
 	})
 	runner.Go(observability.SweepSubworkflowReconciler, func(ctx context.Context) {
 		eng.RunSubworkflowTerminalReconciler(ctx, time.Minute, logger)
