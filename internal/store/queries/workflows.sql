@@ -398,14 +398,6 @@ WHERE org_id = $1
 ORDER BY last_observed_at DESC NULLS LAST, external_workflow_id ASC
 LIMIT 100;
 
--- name: ListLatestWorkflowVersionUpstreamTags :many
-SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.upstream_health_sources
-FROM workflow_versions wv
-JOIN workflows w ON w.id = wv.workflow_id AND w.org_id = wv.org_id
-WHERE wv.org_id = $1 AND w.deleted_at IS NULL
-ORDER BY wv.workflow_id, wv.version DESC
-LIMIT 1000;
-
 -- name: GetWorkflowVersionByNumber :one
 SELECT wv.id, wv.dag_json, wv.version
 FROM workflow_versions wv
@@ -418,6 +410,15 @@ SELECT * FROM schedule_entries WHERE org_id = $1 AND workflow_id = $2 ORDER BY n
 
 -- name: SetLatestWorkflowSlo :one
 UPDATE workflow_versions AS wv SET slo_json = $3
+WHERE wv.id = (
+  SELECT latest.id FROM workflow_versions AS latest
+  WHERE latest.org_id = $1 AND latest.workflow_id = $2
+  ORDER BY latest.version DESC LIMIT 1
+)
+RETURNING wv.id;
+
+-- name: SetLatestWorkflowUpstreamSources :one
+UPDATE workflow_versions AS wv SET upstream_health_sources = $3
 WHERE wv.id = (
   SELECT latest.id FROM workflow_versions AS latest
   WHERE latest.org_id = $1 AND latest.workflow_id = $2

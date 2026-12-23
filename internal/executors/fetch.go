@@ -35,6 +35,10 @@ type FetchOptions struct {
 	// 307/308 otherwise replays the request body — including form secrets —
 	// to the redirect target even when credential headers are stripped.
 	DisableRedirects bool
+	// DiscardBody skips reading the response body into memory and ignores
+	// MaxResponseBytes — used by status-code probes so large 200 OK pages
+	// never count as probe failures.
+	DiscardBody bool
 }
 
 // FetchResult carries the upstream answer; Ok is the plain 2xx bit.
@@ -106,6 +110,15 @@ func FetchHTTPTarget(ctx context.Context, rawURL string, opts FetchOptions) (Fet
 		return FetchResult{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
+	if opts.DiscardBody {
+		// Drain a bounded slice so keep-alive connections can be reused without failing on large responses.
+		_, _ = io.CopyN(io.Discard, res.Body, 4096)
+		return FetchResult{
+			StatusCode:  res.StatusCode,
+			Ok:          res.StatusCode >= 200 && res.StatusCode < 300,
+			ContentType: res.Header.Get("Content-Type"),
+		}, nil
+	}
 	limited := io.LimitReader(res.Body, int64(maxBytes)+1)
 	bodyBytes, err := io.ReadAll(limited)
 	if err != nil {

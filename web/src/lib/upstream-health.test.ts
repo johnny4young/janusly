@@ -15,8 +15,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CHECK_INTERVAL_SECONDS,
+  DEFAULT_FAILURE_THRESHOLD,
   MAX_CHECK_INTERVAL_SECONDS,
+  MAX_FAILURE_THRESHOLD,
   MIN_CHECK_INTERVAL_SECONDS,
+  MIN_FAILURE_THRESHOLD,
   UpstreamHealthSourceConfigSchema,
   isDegradedStatus,
   mapStatuspageStatus,
@@ -189,11 +192,18 @@ describe("UpstreamHealthSourceConfigSchema", () => {
     url: "https://status.stripe.com/api/v2/status.json",
   };
 
-  it("applies defaults for interval / components / enabled", () => {
+  it("applies defaults for interval / threshold / components / enabled", () => {
     const parsed = UpstreamHealthSourceConfigSchema.parse(valid);
     expect(parsed.checkIntervalSeconds).toBe(DEFAULT_CHECK_INTERVAL_SECONDS);
+    expect(parsed.failureThreshold).toBe(DEFAULT_FAILURE_THRESHOLD);
     expect(parsed.expectedComponents).toEqual([]);
     expect(parsed.enabled).toBe(true);
+  });
+
+  it("rejects an out-of-range failureThreshold", () => {
+    expect(UpstreamHealthSourceConfigSchema.safeParse({ ...valid, failureThreshold: MIN_FAILURE_THRESHOLD - 1 }).success).toBe(false);
+    expect(UpstreamHealthSourceConfigSchema.safeParse({ ...valid, failureThreshold: MAX_FAILURE_THRESHOLD + 1 }).success).toBe(false);
+    expect(UpstreamHealthSourceConfigSchema.safeParse({ ...valid, failureThreshold: 5 }).success).toBe(true);
   });
 
   it("rejects an out-of-range interval", () => {

@@ -1397,6 +1397,8 @@ CREATE TABLE public.upstream_health_sources (
     url text NOT NULL,
     expected_components jsonb DEFAULT '[]'::jsonb NOT NULL,
     check_interval_seconds integer DEFAULT 60 NOT NULL,
+    consecutive_failures integer DEFAULT 0 NOT NULL CONSTRAINT upstream_health_sources_consecutive_failures_check CHECK ((consecutive_failures >= 0)),
+    failure_threshold integer DEFAULT 3 NOT NULL CONSTRAINT upstream_health_sources_failure_threshold_check CHECK (((failure_threshold >= 1) AND (failure_threshold <= 20))),
     enabled boolean DEFAULT true NOT NULL,
     last_status text,
     last_degraded boolean DEFAULT false NOT NULL,

@@ -25,6 +25,9 @@ const (
 	MaxCheckIntervalSeconds     = 3600
 	DefaultCheckIntervalSeconds = 60
 	MaxExpectedComponents       = 50
+	MinFailureThreshold         = 1
+	MaxFailureThreshold         = 20
+	DefaultFailureThreshold     = 3
 )
 
 // ParseResult is the derived outcome; Degraded is the load-bearing field.

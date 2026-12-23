@@ -18,8 +18,11 @@ import { Activity, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { EmptyState } from './EmptyState'
 import {
   DEFAULT_CHECK_INTERVAL_SECONDS,
+  DEFAULT_FAILURE_THRESHOLD,
   MAX_CHECK_INTERVAL_SECONDS,
+  MAX_FAILURE_THRESHOLD,
   MIN_CHECK_INTERVAL_SECONDS,
+  MIN_FAILURE_THRESHOLD,
   UPSTREAM_HEALTH_KINDS,
   type UpstreamComponentStatus,
   type UpstreamHealthKind,
@@ -42,6 +45,8 @@ type UpstreamHealthSource = {
   url: string
   expectedComponents: string[]
   checkIntervalSeconds: number
+  failureThreshold?: number
+  consecutiveFailures?: number
   enabled: boolean
   lastStatus: UpstreamComponentStatus | null
   lastDegraded: boolean
@@ -56,6 +61,7 @@ type SourceForm = {
   /** Comma-separated component names; split on submit. */
   expectedComponents: string
   checkIntervalSeconds: number
+  failureThreshold: number
   enabled: boolean
 }
 
@@ -65,6 +71,7 @@ const EMPTY_FORM: SourceForm = {
   url: '',
   expectedComponents: '',
   checkIntervalSeconds: DEFAULT_CHECK_INTERVAL_SECONDS,
+  failureThreshold: DEFAULT_FAILURE_THRESHOLD,
   enabled: true,
 }
 
@@ -75,6 +82,7 @@ function sourceToForm(s: UpstreamHealthSource): SourceForm {
     url: s.url,
     expectedComponents: s.expectedComponents.join(', '),
     checkIntervalSeconds: s.checkIntervalSeconds,
+    failureThreshold: s.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD,
     enabled: s.enabled,
   }
 }
@@ -143,6 +151,7 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
             .map((c) => c.trim())
             .filter((c) => c.length > 0),
           checkIntervalSeconds: form.checkIntervalSeconds,
+          ...(form.kind === 'http_probe' ? { failureThreshold: form.failureThreshold } : {}),
           enabled: form.enabled,
         },
       }
@@ -238,6 +247,9 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
               maxLength={2048}
               placeholder={t('upstreamHealth.form.placeholder.url')}
             />
+            {(form.kind === 'statuspage_io' || form.kind === 'atlassian_statuspage') && (
+              <small className="we-field-hint">{t('upstreamHealth.form.hint.urlStatuspage')}</small>
+            )}
           </label>
           {(form.kind === 'statuspage_io' || form.kind === 'atlassian_statuspage') && (
             <label>
@@ -249,6 +261,19 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
                 placeholder={t('upstreamHealth.form.placeholder.expectedComponents')}
               />
               <small className="we-field-hint">{t('upstreamHealth.form.hint.expectedComponents')}</small>
+            </label>
+          )}
+          {form.kind === 'http_probe' && (
+            <label>
+              {t('upstreamHealth.form.failureThreshold')}
+              <input
+                type="number"
+                min={MIN_FAILURE_THRESHOLD}
+                max={MAX_FAILURE_THRESHOLD}
+                value={form.failureThreshold}
+                onChange={(e) => setForm({ ...form, failureThreshold: Number(e.target.value) })}
+              />
+              <small className="we-field-hint">{t('upstreamHealth.form.hint.failureThreshold')}</small>
             </label>
           )}
           <label>
@@ -302,13 +327,13 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
               <div className="we-list-row__main">
                 <span className={`we-status-dot we-status-dot--${statusTint(s)}`} aria-hidden />
                 <span className="we-list-row__title">{s.name}</span>
-                <span className="we-chip we-chip--muted">{t(`upstreamHealth.kinds.${s.kind}`)}</span>
+                <span className="we-pill" data-tone="neutral">{t(`upstreamHealth.kinds.${s.kind}`)}</span>
                 {s.lastStatus && (
-                  <span className={`we-chip ${s.lastDegraded ? 'we-chip--danger' : 'we-chip--ok'}`}>
+                  <span className="we-pill" data-tone={s.lastDegraded ? 'danger' : 'success'}>
                     {t(`upstreamHealth.status.${s.lastStatus}`)}
                   </span>
                 )}
-                {!s.enabled && <span className="we-chip we-chip--muted">{t('upstreamHealth.disabled')}</span>}
+                {!s.enabled && <span className="we-pill" data-tone="neutral">{t('upstreamHealth.disabled')}</span>}
               </div>
               <div className="we-list-row__meta">
                 {s.lastCheckedAt ? (
@@ -321,7 +346,18 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
                   <span className="we-muted">{t('upstreamHealth.neverChecked')}</span>
                 )}
                 {s.lastErrorReason && (
-                  <span className="we-chip we-chip--warn" title={t('upstreamHealth.failOpen')}>
+                  <span
+                    className="we-pill"
+                    data-tone="warning"
+                    title={
+                      s.kind === 'http_probe'
+                        ? t('upstreamHealth.probeThresholdHint', {
+                            failures: s.consecutiveFailures ?? 0,
+                            threshold: s.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD,
+                          })
+                        : t('upstreamHealth.failOpen')
+                    }
+                  >
                     {t(`upstreamHealth.errorReason.${s.lastErrorReason}`)}
                   </span>
                 )}
@@ -333,7 +369,7 @@ export function UpstreamHealthPanel({ canWrite = true }: { canWrite?: boolean } 
                   title={t('upstreamHealth.action.checkNow')}
                   aria-label={t('upstreamHealth.action.checkNow')}
                   onClick={() => void checkNow(s)}
-                  disabled={!canWrite || checkingId === s.id}
+                  disabled={!canWrite || !s.enabled || checkingId === s.id}
                 >
                   <RefreshCw size={14} aria-hidden className={checkingId === s.id ? 'we-spin' : undefined} />
                 </Button>

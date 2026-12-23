@@ -217,7 +217,9 @@ var rawAuditActions = map[Action]bool{
 
 // runtimeActions holds runtime-own additions, kept separate so the consistency pin
 // on the contract count stays exact.
-var runtimeActions = map[Action]bool{}
+var runtimeActions = map[Action]bool{
+	"workflow.upstream_sources.set": true,
+}
 
 // RegisterRuntimeAction admits a runtime-own action name (call at init).
 func RegisterRuntimeAction(action Action) { runtimeActions[action] = true }

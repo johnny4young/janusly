@@ -8,6 +8,7 @@ import { Button } from './ui/Button'
 const VersionHistoryPanel = lazy(() => import('./VersionHistoryPanel').then((module) => ({ default: module.VersionHistoryPanel })))
 const WorkflowRolloutPanel = lazy(() => import('./WorkflowRolloutPanel').then((module) => ({ default: module.WorkflowRolloutPanel })))
 const WorkflowSloPanel = lazy(() => import('./WorkflowSloPanel').then((module) => ({ default: module.WorkflowSloPanel })))
+const WorkflowUpstreamSourcesCard = lazy(() => import('./WorkflowUpstreamSourcesCard').then((module) => ({ default: module.WorkflowUpstreamSourcesCard })))
 const ScheduleHistoryPanel = lazy(() => import('./ScheduleHistoryPanel').then((module) => ({ default: module.ScheduleHistoryPanel })))
 const WorkflowMetadataPanel = lazy(() => import('./WorkflowMetadataPanel').then((module) => ({ default: module.WorkflowMetadataPanel })))
 const WorkflowStatusPageCard = lazy(() => import('./WorkflowStatusPageCard').then((module) => ({ default: module.WorkflowStatusPageCard })))
@@ -18,7 +19,12 @@ type ControlProps = { readOnly?: boolean }
 
 const VersionsControl = () => <VersionHistoryPanel />
 const DeploymentControl = ({ readOnly }: ControlProps) => <WorkflowRolloutPanel readOnly={readOnly} />
-const ReliabilityControl = ({ readOnly }: ControlProps) => <WorkflowSloPanel readOnly={readOnly} />
+const ReliabilityControl = ({ readOnly }: ControlProps) => (
+  <>
+    <WorkflowSloPanel readOnly={readOnly} />
+    <WorkflowUpstreamSourcesCard readOnly={readOnly} />
+  </>
+)
 const ScheduleControl = () => <ScheduleHistoryPanel />
 const AboutControl = ({ readOnly }: ControlProps) => (
   <>

@@ -256,6 +256,20 @@ SET status = 'failed', skipped_reason = sqlc.arg(reason)::text, backfill_claim_t
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id) AND status = 'buffered'
   AND backfill_claim_token = sqlc.arg(claim_token);
 
+-- name: ListActiveWorkflowsWithBufferedTriggers :many
+SELECT DISTINCT te.org_id, te.workflow_id::text AS workflow_id
+FROM trigger_events AS te
+JOIN workflows AS w
+  ON w.org_id = te.org_id AND w.id = te.workflow_id
+WHERE te.status = 'buffered'
+  AND te.workflow_id IS NOT NULL
+  AND (te.backfill_claim_token IS NULL OR te.backfill_claimed_at < now() - interval '5 minutes')
+  AND w.status = 'active'
+  AND w.deleted_at IS NULL
+  AND (te.org_id, te.workflow_id) > (sqlc.arg(after_org_id)::text, sqlc.arg(after_workflow_id)::text)
+ORDER BY te.org_id ASC, te.workflow_id ASC
+LIMIT sqlc.arg(row_limit);
+
 -- name: ClaimDueParentNotifications :many
 UPDATE runs SET parent_notification_after = sqlc.arg(lease_until)
 WHERE id IN (

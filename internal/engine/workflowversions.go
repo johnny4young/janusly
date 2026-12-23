@@ -199,6 +199,28 @@ func (e *Engine) saveWorkflowVersionAttempt(
 	); err != nil {
 		return SaveWorkflowVersionResult{}, err
 	}
+	if input.UpstreamHealthSourcesProvided {
+		resumed, err := q.ResumeOrphanedUpstreamPausedWorkflow(ctx, store.ResumeOrphanedUpstreamPausedWorkflowParams{
+			OrgID:      input.OrgID,
+			WorkflowID: input.Workflow.ID,
+		})
+		if err != nil {
+			return SaveWorkflowVersionResult{}, err
+		}
+		for _, wfID := range resumed {
+			metadata, _ := json.Marshal(map[string]any{"via": "workflow_version_saved", "versionId": versionID})
+			if err := q.InsertAuditLogRow(ctx, store.InsertAuditLogRowParams{
+				ID: newID(), OrgID: input.OrgID,
+				UserID:     pgtype.Text{String: input.UserID, Valid: input.UserID != ""},
+				Action:     "workflow.resumed.upstream",
+				TargetType: pgtype.Text{String: "workflow", Valid: true},
+				TargetID:   pgtype.Text{String: wfID, Valid: true},
+				Metadata:   metadata,
+			}); err != nil {
+				return SaveWorkflowVersionResult{}, err
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return SaveWorkflowVersionResult{}, err
 	}

@@ -36,6 +36,9 @@ import {
   MAX_CHECK_INTERVAL_SECONDS,
   DEFAULT_CHECK_INTERVAL_SECONDS,
   MAX_EXPECTED_COMPONENTS,
+  MIN_FAILURE_THRESHOLD,
+  MAX_FAILURE_THRESHOLD,
+  DEFAULT_FAILURE_THRESHOLD,
 } from './upstream-health-values'
 export * from './upstream-health-values'
 
@@ -44,13 +47,13 @@ export * from './upstream-health-values'
 /**
  * Closed set of upstream feed providers.
  *  - `statuspage_io` / `atlassian_statuspage` — the Statuspage.io hosted-status
- *    JSON shape (`/api/v2/status.json` + `/api/v2/components.json`). Both
- *    constants map to the same parser; the two names let operators label the
- *    source by their vendor without changing the wire format.
- *  - `http_probe` — a plain HTTP GET where a 2xx response means healthy and a
- *    non-2xx (or unreachable) means degraded. No component list applies.
+ *    JSON shape (`/api/v2/summary.json` exposes both `status.indicator` and
+ *    `components[]`; `/api/v2/status.json` carries only `status.indicator`).
+ *  - `http_probe` — a plain HTTP GET where 2xx is healthy and repeated
+ *    transport/DNS or non-2xx failures pause tagged workflows once the
+ *    configured `failureThreshold` is reached. No component list applies.
  *  - `custom_feed` — a generic JSON feed exposing a top-level `status` string
- *    (or `{ status }` object) using the Statuspage status vocabulary.
+ *    using the Statuspage status vocabulary.
  */
 export const UpstreamHealthKindSchema = /* @__PURE__ */ z.enum(UPSTREAM_HEALTH_KINDS)
 export type UpstreamHealthKind = z.infer<typeof UpstreamHealthKindSchema>
@@ -132,6 +135,10 @@ export const UpstreamHealthSourceConfigSchema = /* @__PURE__ */ z.object({
       .int()
       .check(z.minimum(MIN_CHECK_INTERVAL_SECONDS), z.maximum(MAX_CHECK_INTERVAL_SECONDS)),
     DEFAULT_CHECK_INTERVAL_SECONDS,
+  ),
+  failureThreshold: z._default(
+    z.int().check(z.minimum(MIN_FAILURE_THRESHOLD), z.maximum(MAX_FAILURE_THRESHOLD)),
+    DEFAULT_FAILURE_THRESHOLD,
   ),
   enabled: z._default(z.boolean(), true),
 })

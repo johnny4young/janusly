@@ -261,6 +261,31 @@ func (e *Engine) ResumeWorkflow(ctx context.Context, orgID, workflowID string, a
 			}
 		}
 		lifted = status
+	case "paused_upstream_degraded":
+		if _, err := txq.GetDegradedUpstreamForWorkflow(ctx, store.GetDegradedUpstreamForWorkflowParams{
+			OrgID: orgID, WorkflowID: workflowID,
+		}); err == nil {
+			return outcome, "", &ErrWorkflowNotResumable{Status: status}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return outcome, "", fmt.Errorf("read upstream state: %w", err)
+		}
+		if err := txq.SetWorkflowPauseState(ctx, store.SetWorkflowPauseStateParams{
+			OrgID: orgID, ID: workflowID, Status: "active",
+		}); err != nil {
+			return outcome, "", fmt.Errorf("resume flip: %w", err)
+		}
+		metadata, _ := json.Marshal(map[string]any{"via": "operator_resume_orphan"})
+		if err := txq.InsertAuditLogRow(ctx, store.InsertAuditLogRowParams{
+			ID: e.newID(), OrgID: orgID,
+			UserID:     pgtype.Text{String: userID, Valid: userID != ""},
+			Action:     "workflow.resumed.upstream",
+			TargetType: pgtype.Text{String: "workflow", Valid: true},
+			TargetID:   pgtype.Text{String: workflowID, Valid: true},
+			Metadata:   metadata,
+		}); err != nil {
+			return outcome, "", fmt.Errorf("audit upstream resume: %w", err)
+		}
+		lifted = status
 	default:
 		return outcome, "", &ErrWorkflowNotResumable{Status: status}
 	}
@@ -269,6 +294,12 @@ func (e *Engine) ResumeWorkflow(ctx context.Context, orgID, workflowID string, a
 	}
 	outcome = e.backfillBufferedTriggerEvents(ctx, orgID, workflowID, userID)
 	return outcome, lifted, nil
+}
+
+// BackfillBufferedTriggerEvents drains one bounded page of buffered trigger
+// events for an active workflow. Exposed for the upstream-health poller seam.
+func (e *Engine) BackfillBufferedTriggerEvents(ctx context.Context, orgID, workflowID, userID string) BackfillOutcome {
+	return e.backfillBufferedTriggerEvents(ctx, orgID, workflowID, userID)
 }
 
 // backfillBufferedTriggerEvents claims a bounded oldest-first page of

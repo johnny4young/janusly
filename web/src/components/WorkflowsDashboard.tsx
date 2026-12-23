@@ -28,6 +28,7 @@ const WORKFLOW_DASHBOARD_TAGS = [PLATFORM_TAG, 'workflows', 'org-config', 'runs'
 
 const STATUS_PAUSED_CIRCUIT_BREAKER = 'paused_circuit_breaker'
 const STATUS_PAUSED_MANUAL = 'paused_manual'
+const STATUS_PAUSED_UPSTREAM = 'paused_upstream_degraded'
 
 const PAGE_SIZE = 100
 
@@ -479,7 +480,10 @@ function useWorkflowsDashboardController({
       if (!prior) return
       recoveryBusyRef.current.add(workflowId)
       setRecoveryBusyIds((current) => new Set(current).add(workflowId))
-      const wasPaused = prior.status === STATUS_PAUSED_CIRCUIT_BREAKER || prior.status === STATUS_PAUSED_MANUAL
+      const wasPaused =
+        prior.status === STATUS_PAUSED_CIRCUIT_BREAKER ||
+        prior.status === STATUS_PAUSED_MANUAL ||
+        prior.status === STATUS_PAUSED_UPSTREAM
       setWorkflows((prev) =>
         prev.map((w) => (w.id === workflowId ? { ...w, status: 'active', pausedReason: null } : w)),
       )

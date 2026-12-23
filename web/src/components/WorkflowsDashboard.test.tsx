@@ -270,8 +270,29 @@ describe('<WorkflowsDashboard />', () => {
     fireEvent.click(await screen.findByTestId('workflows-resume-wf1'))
     await waitFor(() => {
       expect(within(screen.getByTestId('workflows-row-wf1')).getByText('Paused')).toBeInTheDocument()
+      expect(screen.getByTestId('workflows-resume-wf1')).toBeInTheDocument()
+    })
+  })
+
+  it('shows the resumed toast when manually resuming an orphaned upstream-paused workflow', async () => {
+    let status = 'paused_upstream_degraded'
+    vi.mocked(api).mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/workflows/tags') return { tags: [] }
+      if (url === '/workflows/folders') return { folders: [] }
+      if (url === '/workflows/wf1/resume' && options?.method === 'POST') {
+        status = 'active'
+        return { ok: true, backfilled: 0, remaining: 0 }
+      }
+      return [{ id: 'wf1', orgId: 'o', name: 'Nightly cleanup', status }]
+    })
+
+    render(<WorkflowsDashboard onOpen={() => {}} />)
+    fireEvent.click(await screen.findByTestId('workflows-resume-wf1'))
+    await waitFor(() => {
       expect(screen.queryByTestId('workflows-resume-wf1')).not.toBeInTheDocument()
     })
+    const toasts = useWorkflowStore.getState().toasts
+    expect(toasts.some((toast) => toast.message === 'Workflow resumed')).toBe(true)
   })
 
   it('populates the add-tag picker from GET /workflows/tags (placeholder + one option per org tag)', async () => {

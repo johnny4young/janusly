@@ -1231,6 +1231,8 @@ type UpstreamHealthSource struct {
 	Url                  string
 	ExpectedComponents   json.RawMessage
 	CheckIntervalSeconds int32
+	ConsecutiveFailures  int32
+	FailureThreshold     int32
 	Enabled              bool
 	LastStatus           pgtype.Text
 	LastDegraded         bool

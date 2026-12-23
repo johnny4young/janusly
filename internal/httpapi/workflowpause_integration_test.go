@@ -169,7 +169,14 @@ func TestWorkflowPausePrecedenceAndTenancy(t *testing.T) {
 	h := newAPIHarnessWithoutWorkers(t)
 	pool := testPool(t)
 	workflowID := fmt.Sprintf("pause-precedence-%d", time.Now().UnixNano())
-	if res := h.call("POST", "/v1/workflows/save", webhookWorkflow(workflowID, "pause-precedence"), ""); res.status != 200 {
+	source := "vendor-" + workflowID
+	if _, err := pool.Exec(context.Background(), `INSERT INTO upstream_health_sources (id, org_id, name, kind, url, last_status, last_degraded)
+		VALUES ($1, $2, $3, 'statuspage_io', 'https://status.example.test', 'major_outage', true)`, source, h.org, source); err != nil {
+		t.Fatal(err)
+	}
+	doc := webhookWorkflow(workflowID, "pause-precedence")
+	doc["upstreamHealthSources"] = []any{source}
+	if res := h.call("POST", "/v1/workflows/save", doc, ""); res.status != 200 {
 		t.Fatalf("save: %d %+v", res.status, res.body)
 	}
 	setStatus := func(status string) {
@@ -187,8 +194,12 @@ func TestWorkflowPausePrecedenceAndTenancy(t *testing.T) {
 	if res := h.call("POST", "/v1/workflows/"+workflowID+"/pause", map[string]any{}, ""); res.status != 200 {
 		t.Fatalf("pause over upstream: %d %+v", res.status, res.body)
 	}
+	if _, err := pool.Exec(context.Background(), `UPDATE upstream_health_sources SET last_degraded = false WHERE org_id = $1 AND id = $2`,
+		h.org, source); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.New(pool).ResumeWorkflowsForUpstream(context.Background(), store.ResumeWorkflowsForUpstreamParams{
-		OrgID: h.org, Column2: []string{workflowID},
+		OrgID: h.org, SourceName: source,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -248,8 +259,12 @@ func TestWorkflowResumeHandsOverToADegradedUpstream(t *testing.T) {
 	if status, _ := workflowStatus(t, h.org, workflowID); status != "paused_upstream_degraded" {
 		t.Fatalf("after hand-over: %s", status)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE upstream_health_sources SET last_degraded = false WHERE org_id = $1 AND id = $2`,
+		h.org, source); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.New(pool).ResumeWorkflowsForUpstream(ctx, store.ResumeWorkflowsForUpstreamParams{
-		OrgID: h.org, Column2: []string{workflowID},
+		OrgID: h.org, SourceName: source,
 	}); err != nil {
 		t.Fatal(err)
 	}

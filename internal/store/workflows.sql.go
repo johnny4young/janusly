@@ -1559,40 +1559,6 @@ func (q *Queries) ListLatestWorkflowVersionDags(ctx context.Context, orgID strin
 	return items, nil
 }
 
-const listLatestWorkflowVersionUpstreamTags = `-- name: ListLatestWorkflowVersionUpstreamTags :many
-SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.upstream_health_sources
-FROM workflow_versions wv
-JOIN workflows w ON w.id = wv.workflow_id AND w.org_id = wv.org_id
-WHERE wv.org_id = $1 AND w.deleted_at IS NULL
-ORDER BY wv.workflow_id, wv.version DESC
-LIMIT 1000
-`
-
-type ListLatestWorkflowVersionUpstreamTagsRow struct {
-	WorkflowID            string
-	UpstreamHealthSources json.RawMessage
-}
-
-func (q *Queries) ListLatestWorkflowVersionUpstreamTags(ctx context.Context, orgID string) ([]ListLatestWorkflowVersionUpstreamTagsRow, error) {
-	rows, err := q.db.Query(ctx, listLatestWorkflowVersionUpstreamTags, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListLatestWorkflowVersionUpstreamTagsRow
-	for rows.Next() {
-		var i ListLatestWorkflowVersionUpstreamTagsRow
-		if err := rows.Scan(&i.WorkflowID, &i.UpstreamHealthSources); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOrgsWithSoftDeletedWorkflows = `-- name: ListOrgsWithSoftDeletedWorkflows :many
 SELECT DISTINCT org_id FROM workflows WHERE deleted_at IS NOT NULL
 `
@@ -2564,6 +2530,29 @@ type SetLatestWorkflowSloParams struct {
 
 func (q *Queries) SetLatestWorkflowSlo(ctx context.Context, arg SetLatestWorkflowSloParams) (string, error) {
 	row := q.db.QueryRow(ctx, setLatestWorkflowSlo, arg.OrgID, arg.WorkflowID, arg.SloJson)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const setLatestWorkflowUpstreamSources = `-- name: SetLatestWorkflowUpstreamSources :one
+UPDATE workflow_versions AS wv SET upstream_health_sources = $3
+WHERE wv.id = (
+  SELECT latest.id FROM workflow_versions AS latest
+  WHERE latest.org_id = $1 AND latest.workflow_id = $2
+  ORDER BY latest.version DESC LIMIT 1
+)
+RETURNING wv.id
+`
+
+type SetLatestWorkflowUpstreamSourcesParams struct {
+	OrgID                 string
+	WorkflowID            string
+	UpstreamHealthSources json.RawMessage
+}
+
+func (q *Queries) SetLatestWorkflowUpstreamSources(ctx context.Context, arg SetLatestWorkflowUpstreamSourcesParams) (string, error) {
+	row := q.db.QueryRow(ctx, setLatestWorkflowUpstreamSources, arg.OrgID, arg.WorkflowID, arg.UpstreamHealthSources)
 	var id string
 	err := row.Scan(&id)
 	return id, err

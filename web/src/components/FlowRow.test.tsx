@@ -76,15 +76,19 @@ describe('<FlowRow /> paused state', () => {
     expect(screen.getByTestId('workflows-resume-wf-1')).toBeInTheDocument()
   })
 
-  it('marks an upstream-paused row but offers NO Resume — that pause clears itself', () => {
+  it('marks an upstream-paused row and offers Resume for orphaned upstream pauses', () => {
+    const resumeWorkflow = vi.fn()
     renderRow(<FlowRow {...props({
       ...base,
       status: 'paused_upstream_degraded',
       pausedReason: 'Stripe reports a partial outage',
-    })} />)
+    })} resumeWorkflow={resumeWorkflow} />)
 
     expect(screen.getByText('workflowsDashboard.paused')).toBeInTheDocument()
-    expect(screen.queryByTestId('workflows-resume-wf-1')).toBeNull()
+    const resume = screen.getByTestId('workflows-resume-wf-1')
+    expect(resume).toBeInTheDocument()
+    fireEvent.click(resume)
+    expect(resumeWorkflow).toHaveBeenCalledWith('wf-1')
   })
 
   it('resumes by id without opening the row', () => {

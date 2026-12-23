@@ -25,7 +25,7 @@ FROM (
   FOR UPDATE SKIP LOCKED
 ) AS claimed
 WHERE upstream_health_sources.id = claimed.id
-RETURNING upstream_health_sources.id, upstream_health_sources.org_id, upstream_health_sources.name, upstream_health_sources.kind, upstream_health_sources.url, upstream_health_sources.expected_components, upstream_health_sources.check_interval_seconds, upstream_health_sources.enabled, upstream_health_sources.last_status, upstream_health_sources.last_degraded, upstream_health_sources.last_checked_at, upstream_health_sources.last_error_reason, upstream_health_sources.created_by, upstream_health_sources.created_at, upstream_health_sources.updated_at
+RETURNING upstream_health_sources.id, upstream_health_sources.org_id, upstream_health_sources.name, upstream_health_sources.kind, upstream_health_sources.url, upstream_health_sources.expected_components, upstream_health_sources.check_interval_seconds, upstream_health_sources.consecutive_failures, upstream_health_sources.failure_threshold, upstream_health_sources.enabled, upstream_health_sources.last_status, upstream_health_sources.last_degraded, upstream_health_sources.last_checked_at, upstream_health_sources.last_error_reason, upstream_health_sources.created_by, upstream_health_sources.created_at, upstream_health_sources.updated_at
 `
 
 // Claim-to-poll: the due check reads last_checked_at and the poller only
@@ -49,6 +49,8 @@ func (q *Queries) ClaimDueUpstreamHealthSources(ctx context.Context, rowLimit in
 			&i.Url,
 			&i.ExpectedComponents,
 			&i.CheckIntervalSeconds,
+			&i.ConsecutiveFailures,
+			&i.FailureThreshold,
 			&i.Enabled,
 			&i.LastStatus,
 			&i.LastDegraded,
@@ -268,7 +270,7 @@ func (q *Queries) DeleteSlackInteractionConnection(ctx context.Context, arg Dele
 const deleteUpstreamHealthSource = `-- name: DeleteUpstreamHealthSource :one
 DELETE FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2
-RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
+RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
 `
 
 type DeleteUpstreamHealthSourceParams struct {
@@ -287,6 +289,8 @@ func (q *Queries) DeleteUpstreamHealthSource(ctx context.Context, arg DeleteUpst
 		&i.Url,
 		&i.ExpectedComponents,
 		&i.CheckIntervalSeconds,
+		&i.ConsecutiveFailures,
+		&i.FailureThreshold,
 		&i.Enabled,
 		&i.LastStatus,
 		&i.LastDegraded,
@@ -711,7 +715,7 @@ func (q *Queries) GetTriggerResourceDedupe(ctx context.Context, arg GetTriggerRe
 }
 
 const getUpstreamHealthSource = `-- name: GetUpstreamHealthSource :one
-SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
+SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
 WHERE org_id = $1 AND id = $2
 `
 
@@ -731,6 +735,8 @@ func (q *Queries) GetUpstreamHealthSource(ctx context.Context, arg GetUpstreamHe
 		&i.Url,
 		&i.ExpectedComponents,
 		&i.CheckIntervalSeconds,
+		&i.ConsecutiveFailures,
+		&i.FailureThreshold,
 		&i.Enabled,
 		&i.LastStatus,
 		&i.LastDegraded,
@@ -807,6 +813,34 @@ func (q *Queries) HasSlackInteractionReceipt(ctx context.Context, arg HasSlackIn
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const incrementUpstreamProbeFailure = `-- name: IncrementUpstreamProbeFailure :one
+UPDATE upstream_health_sources
+SET consecutive_failures = LEAST(consecutive_failures + 1, 1000000),
+    last_checked_at = now(),
+    last_error_reason = $1,
+    updated_at = now()
+WHERE org_id = $2 AND id = $3
+RETURNING consecutive_failures, failure_threshold
+`
+
+type IncrementUpstreamProbeFailureParams struct {
+	LastErrorReason pgtype.Text
+	OrgID           string
+	ID              string
+}
+
+type IncrementUpstreamProbeFailureRow struct {
+	ConsecutiveFailures int32
+	FailureThreshold    int32
+}
+
+func (q *Queries) IncrementUpstreamProbeFailure(ctx context.Context, arg IncrementUpstreamProbeFailureParams) (IncrementUpstreamProbeFailureRow, error) {
+	row := q.db.QueryRow(ctx, incrementUpstreamProbeFailure, arg.LastErrorReason, arg.OrgID, arg.ID)
+	var i IncrementUpstreamProbeFailureRow
+	err := row.Scan(&i.ConsecutiveFailures, &i.FailureThreshold)
+	return i, err
 }
 
 const insertCredential = `-- name: InsertCredential :exec
@@ -1041,9 +1075,9 @@ func (q *Queries) InsertTriggerEvent(ctx context.Context, arg InsertTriggerEvent
 const insertUpstreamHealthSource = `-- name: InsertUpstreamHealthSource :one
 INSERT INTO upstream_health_sources (id, org_id, name, kind, url,
                                      expected_components, check_interval_seconds,
-                                     enabled, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
+                                     failure_threshold, enabled, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
 `
 
 type InsertUpstreamHealthSourceParams struct {
@@ -1054,6 +1088,7 @@ type InsertUpstreamHealthSourceParams struct {
 	Url                  string
 	ExpectedComponents   json.RawMessage
 	CheckIntervalSeconds int32
+	FailureThreshold     int32
 	Enabled              bool
 	CreatedBy            pgtype.Text
 }
@@ -1067,6 +1102,7 @@ func (q *Queries) InsertUpstreamHealthSource(ctx context.Context, arg InsertUpst
 		arg.Url,
 		arg.ExpectedComponents,
 		arg.CheckIntervalSeconds,
+		arg.FailureThreshold,
 		arg.Enabled,
 		arg.CreatedBy,
 	)
@@ -1079,6 +1115,8 @@ func (q *Queries) InsertUpstreamHealthSource(ctx context.Context, arg InsertUpst
 		&i.Url,
 		&i.ExpectedComponents,
 		&i.CheckIntervalSeconds,
+		&i.ConsecutiveFailures,
+		&i.FailureThreshold,
 		&i.Enabled,
 		&i.LastStatus,
 		&i.LastDegraded,
@@ -1494,7 +1532,7 @@ func (q *Queries) ListTemplateSecretCredentials(ctx context.Context, arg ListTem
 }
 
 const listUpstreamHealthSources = `-- name: ListUpstreamHealthSources :many
-SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
+SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
 WHERE org_id = $1
 ORDER BY lower(name)
 `
@@ -1516,6 +1554,8 @@ func (q *Queries) ListUpstreamHealthSources(ctx context.Context, orgID string) (
 			&i.Url,
 			&i.ExpectedComponents,
 			&i.CheckIntervalSeconds,
+			&i.ConsecutiveFailures,
+			&i.FailureThreshold,
 			&i.Enabled,
 			&i.LastStatus,
 			&i.LastDegraded,
@@ -1625,6 +1665,42 @@ func (q *Queries) LockCredentialByName(ctx context.Context, arg LockCredentialBy
 	return i, err
 }
 
+const lockUpstreamHealthSourceForPoll = `-- name: LockUpstreamHealthSourceForPoll :one
+SELECT id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at FROM upstream_health_sources
+WHERE org_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type LockUpstreamHealthSourceForPollParams struct {
+	OrgID string
+	ID    string
+}
+
+func (q *Queries) LockUpstreamHealthSourceForPoll(ctx context.Context, arg LockUpstreamHealthSourceForPollParams) (UpstreamHealthSource, error) {
+	row := q.db.QueryRow(ctx, lockUpstreamHealthSourceForPoll, arg.OrgID, arg.ID)
+	var i UpstreamHealthSource
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.Kind,
+		&i.Url,
+		&i.ExpectedComponents,
+		&i.CheckIntervalSeconds,
+		&i.ConsecutiveFailures,
+		&i.FailureThreshold,
+		&i.Enabled,
+		&i.LastStatus,
+		&i.LastDegraded,
+		&i.LastCheckedAt,
+		&i.LastErrorReason,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const markTriggerEventOutcome = `-- name: MarkTriggerEventOutcome :execrows
 UPDATE trigger_events
 SET status = $3, skipped_reason = $4
@@ -1711,20 +1787,50 @@ func (q *Queries) NextCredentialSecretVersion(ctx context.Context, arg NextCrede
 }
 
 const pauseWorkflowsForUpstream = `-- name: PauseWorkflowsForUpstream :many
-UPDATE workflows
-SET status = 'paused_upstream_degraded', paused_reason = $3
-WHERE org_id = $1 AND id = ANY($2::text[]) AND status = 'active'
-RETURNING id
+UPDATE workflows AS w
+SET status = 'paused_upstream_degraded', paused_reason = $1
+WHERE w.org_id = $2
+  AND w.deleted_at IS NULL
+  AND w.status = 'active'
+  AND EXISTS (
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = $2
+      AND s.id = $3
+      AND s.name = $4
+      AND s.kind = $5
+      AND s.url = $6
+      AND s.expected_components = $7
+      AND s.enabled = true
+      AND s.last_degraded = true
+  )
+  AND (
+    SELECT v.upstream_health_sources FROM workflow_versions AS v
+    WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+    ORDER BY v.version DESC LIMIT 1
+  ) @> jsonb_build_array($4::text)
+RETURNING w.id
 `
 
 type PauseWorkflowsForUpstreamParams struct {
-	OrgID        string
-	Column2      []string
-	PausedReason pgtype.Text
+	PausedReason       pgtype.Text
+	OrgID              string
+	SourceID           string
+	SourceName         string
+	SourceKind         string
+	SourceUrl          string
+	ExpectedComponents json.RawMessage
 }
 
 func (q *Queries) PauseWorkflowsForUpstream(ctx context.Context, arg PauseWorkflowsForUpstreamParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, pauseWorkflowsForUpstream, arg.OrgID, arg.Column2, arg.PausedReason)
+	rows, err := q.db.Query(ctx, pauseWorkflowsForUpstream,
+		arg.PausedReason,
+		arg.OrgID,
+		arg.SourceID,
+		arg.SourceName,
+		arg.SourceKind,
+		arg.SourceUrl,
+		arg.ExpectedComponents,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1778,24 +1884,30 @@ func (q *Queries) RecordUpstreamPollError(ctx context.Context, arg RecordUpstrea
 
 const recordUpstreamStatus = `-- name: RecordUpstreamStatus :exec
 UPDATE upstream_health_sources
-SET last_status = $3, last_degraded = $4, last_checked_at = now(),
-    last_error_reason = NULL, updated_at = now()
-WHERE org_id = $1 AND id = $2
+SET last_status = $1,
+    last_degraded = $2,
+    last_checked_at = now(),
+    last_error_reason = $3,
+    consecutive_failures = CASE WHEN $2::boolean THEN consecutive_failures ELSE 0 END,
+    updated_at = now()
+WHERE org_id = $4 AND id = $5
 `
 
 type RecordUpstreamStatusParams struct {
-	OrgID        string
-	ID           string
-	LastStatus   pgtype.Text
-	LastDegraded bool
+	LastStatus      pgtype.Text
+	LastDegraded    bool
+	LastErrorReason pgtype.Text
+	OrgID           string
+	ID              string
 }
 
 func (q *Queries) RecordUpstreamStatus(ctx context.Context, arg RecordUpstreamStatusParams) error {
 	_, err := q.db.Exec(ctx, recordUpstreamStatus,
-		arg.OrgID,
-		arg.ID,
 		arg.LastStatus,
 		arg.LastDegraded,
+		arg.LastErrorReason,
+		arg.OrgID,
+		arg.ID,
 	)
 	return err
 }
@@ -1825,20 +1937,167 @@ func (q *Queries) ReleaseTriggerResourceDedupe(ctx context.Context, arg ReleaseT
 	return err
 }
 
-const resumeWorkflowsForUpstream = `-- name: ResumeWorkflowsForUpstream :many
-UPDATE workflows
+const resumeOrphanedUpstreamPausedWorkflow = `-- name: ResumeOrphanedUpstreamPausedWorkflow :many
+UPDATE workflows AS w
 SET status = 'active', paused_reason = NULL
-WHERE org_id = $1 AND id = ANY($2::text[]) AND status = 'paused_upstream_degraded'
-RETURNING id
+WHERE w.org_id = $1
+  AND w.id = $2
+  AND w.deleted_at IS NULL
+  AND w.status = 'paused_upstream_degraded'
+  AND NOT EXISTS (
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = w.org_id
+      AND s.enabled = true
+      AND s.last_degraded = true
+      AND (
+        SELECT v.upstream_health_sources FROM workflow_versions AS v
+        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+        ORDER BY v.version DESC LIMIT 1
+      ) @> jsonb_build_array(s.name)
+  )
+RETURNING w.id
+`
+
+type ResumeOrphanedUpstreamPausedWorkflowParams struct {
+	OrgID      string
+	WorkflowID string
+}
+
+func (q *Queries) ResumeOrphanedUpstreamPausedWorkflow(ctx context.Context, arg ResumeOrphanedUpstreamPausedWorkflowParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, resumeOrphanedUpstreamPausedWorkflow, arg.OrgID, arg.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resumeOrphanedUpstreamPausedWorkflowsForOrg = `-- name: ResumeOrphanedUpstreamPausedWorkflowsForOrg :many
+UPDATE workflows AS w
+SET status = 'active', paused_reason = NULL
+WHERE w.org_id = $1
+  AND w.deleted_at IS NULL
+  AND w.status = 'paused_upstream_degraded'
+  AND NOT EXISTS (
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = w.org_id
+      AND s.enabled = true
+      AND s.last_degraded = true
+      AND (
+        SELECT v.upstream_health_sources FROM workflow_versions AS v
+        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+        ORDER BY v.version DESC LIMIT 1
+      ) @> jsonb_build_array(s.name)
+  )
+RETURNING w.id
+`
+
+func (q *Queries) ResumeOrphanedUpstreamPausedWorkflowsForOrg(ctx context.Context, orgID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, resumeOrphanedUpstreamPausedWorkflowsForOrg, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resumeOrphanedUpstreamPausedWorkflowsGlobal = `-- name: ResumeOrphanedUpstreamPausedWorkflowsGlobal :many
+UPDATE workflows AS w
+SET status = 'active', paused_reason = NULL
+WHERE w.deleted_at IS NULL
+  AND w.status = 'paused_upstream_degraded'
+  AND NOT EXISTS (
+    SELECT 1 FROM upstream_health_sources AS s
+    WHERE s.org_id = w.org_id
+      AND s.enabled = true
+      AND s.last_degraded = true
+      AND (
+        SELECT v.upstream_health_sources FROM workflow_versions AS v
+        WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+        ORDER BY v.version DESC LIMIT 1
+      ) @> jsonb_build_array(s.name)
+  )
+RETURNING w.org_id, w.id
+`
+
+type ResumeOrphanedUpstreamPausedWorkflowsGlobalRow struct {
+	OrgID string
+	ID    string
+}
+
+func (q *Queries) ResumeOrphanedUpstreamPausedWorkflowsGlobal(ctx context.Context) ([]ResumeOrphanedUpstreamPausedWorkflowsGlobalRow, error) {
+	rows, err := q.db.Query(ctx, resumeOrphanedUpstreamPausedWorkflowsGlobal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResumeOrphanedUpstreamPausedWorkflowsGlobalRow
+	for rows.Next() {
+		var i ResumeOrphanedUpstreamPausedWorkflowsGlobalRow
+		if err := rows.Scan(&i.OrgID, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resumeWorkflowsForUpstream = `-- name: ResumeWorkflowsForUpstream :many
+UPDATE workflows AS w
+SET status = 'active', paused_reason = NULL
+FROM (
+  SELECT DISTINCT ON (wv.workflow_id) wv.workflow_id, wv.upstream_health_sources
+  FROM workflow_versions AS wv
+  WHERE wv.org_id = $1
+  ORDER BY wv.workflow_id, wv.version DESC
+) AS latest
+WHERE w.org_id = $1
+  AND w.id = latest.workflow_id
+  AND w.deleted_at IS NULL
+  AND w.status = 'paused_upstream_degraded'
+  AND latest.upstream_health_sources @> jsonb_build_array($2::text)
+  AND NOT EXISTS (
+    SELECT 1 FROM upstream_health_sources AS other
+    WHERE other.org_id = w.org_id
+      AND other.enabled = true
+      AND other.last_degraded = true
+      AND latest.upstream_health_sources @> jsonb_build_array(other.name)
+  )
+RETURNING w.id
 `
 
 type ResumeWorkflowsForUpstreamParams struct {
-	OrgID   string
-	Column2 []string
+	OrgID      string
+	SourceName string
 }
 
 func (q *Queries) ResumeWorkflowsForUpstream(ctx context.Context, arg ResumeWorkflowsForUpstreamParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, resumeWorkflowsForUpstream, arg.OrgID, arg.Column2)
+	rows, err := q.db.Query(ctx, resumeWorkflowsForUpstream, arg.OrgID, arg.SourceName)
 	if err != nil {
 		return nil, err
 	}
@@ -2088,33 +2347,73 @@ func (q *Queries) UpdateSlackInteractionConnection(ctx context.Context, arg Upda
 
 const updateUpstreamHealthSource = `-- name: UpdateUpstreamHealthSource :one
 UPDATE upstream_health_sources
-SET name = $3, kind = $4, url = $5, expected_components = $6,
-    check_interval_seconds = $7, enabled = $8, updated_at = now()
-WHERE org_id = $1 AND id = $2
-RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
+SET name = $1,
+    kind = $2,
+    url = $3,
+    expected_components = $4,
+    check_interval_seconds = $5,
+    failure_threshold = COALESCE($6, failure_threshold),
+    enabled = $7,
+    last_degraded = CASE
+      WHEN kind IS DISTINCT FROM $2
+        OR url IS DISTINCT FROM $3
+        OR expected_components IS DISTINCT FROM $4
+        OR enabled IS DISTINCT FROM $7
+      THEN false
+      ELSE last_degraded
+    END,
+    last_status = CASE
+      WHEN kind IS DISTINCT FROM $2
+        OR url IS DISTINCT FROM $3
+        OR expected_components IS DISTINCT FROM $4
+        OR enabled IS DISTINCT FROM $7
+      THEN NULL
+      ELSE last_status
+    END,
+    last_error_reason = CASE
+      WHEN kind IS DISTINCT FROM $2
+        OR url IS DISTINCT FROM $3
+        OR expected_components IS DISTINCT FROM $4
+        OR enabled IS DISTINCT FROM $7
+      THEN NULL
+      ELSE last_error_reason
+    END,
+    consecutive_failures = CASE
+      WHEN kind IS DISTINCT FROM $2
+        OR url IS DISTINCT FROM $3
+        OR expected_components IS DISTINCT FROM $4
+        OR enabled IS DISTINCT FROM $7
+      THEN 0
+      ELSE consecutive_failures
+    END,
+    updated_at = now()
+WHERE org_id = $8 AND id = $9
+RETURNING id, org_id, name, kind, url, expected_components, check_interval_seconds, consecutive_failures, failure_threshold, enabled, last_status, last_degraded, last_checked_at, last_error_reason, created_by, created_at, updated_at
 `
 
 type UpdateUpstreamHealthSourceParams struct {
-	OrgID                string
-	ID                   string
 	Name                 string
 	Kind                 string
 	Url                  string
 	ExpectedComponents   json.RawMessage
 	CheckIntervalSeconds int32
+	FailureThreshold     pgtype.Int4
 	Enabled              bool
+	OrgID                string
+	ID                   string
 }
 
 func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpstreamHealthSourceParams) (UpstreamHealthSource, error) {
 	row := q.db.QueryRow(ctx, updateUpstreamHealthSource,
-		arg.OrgID,
-		arg.ID,
 		arg.Name,
 		arg.Kind,
 		arg.Url,
 		arg.ExpectedComponents,
 		arg.CheckIntervalSeconds,
+		arg.FailureThreshold,
 		arg.Enabled,
+		arg.OrgID,
+		arg.ID,
 	)
 	var i UpstreamHealthSource
 	err := row.Scan(
@@ -2125,6 +2424,8 @@ func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpst
 		&i.Url,
 		&i.ExpectedComponents,
 		&i.CheckIntervalSeconds,
+		&i.ConsecutiveFailures,
+		&i.FailureThreshold,
 		&i.Enabled,
 		&i.LastStatus,
 		&i.LastDegraded,

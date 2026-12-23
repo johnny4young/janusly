@@ -216,18 +216,48 @@ func normalizeHTTPOptions(opts HTTPOptions) HTTPOptions {
 	return opts
 }
 
+// ErrTargetBlocked marks URL-validation and SSRF rejections (invalid syntax,
+// disallowed scheme, or private/loopback host or resolved address). DNS
+// lookup failures (ENOTFOUND / empty results) are transport errors and must
+// not wrap ErrTargetBlocked.
+var ErrTargetBlocked = errors.New("HTTP target blocked")
+
+// IsTargetBlocked reports whether err came from URL validation or SSRF policy.
+func IsTargetBlocked(err error) bool {
+	return errors.Is(err, ErrTargetBlocked)
+}
+
+type targetBlockedError struct {
+	msg string
+	err error
+}
+
+func (e targetBlockedError) Error() string {
+	if e.msg != "" {
+		return e.msg
+	}
+	return e.err.Error()
+}
+
+func (e targetBlockedError) Unwrap() []error {
+	if e.err != nil {
+		return []error{e.err, ErrTargetBlocked}
+	}
+	return []error{ErrTargetBlocked}
+}
+
 // validate checks scheme and hostname classes and, for public targets,
 // resolves and pins the first validated address.
 func (e *httpExecutor) validate(ctx context.Context, rawURL string, pins *pinnedDialer) (*url.URL, error) {
 	if strings.TrimSpace(rawURL) == "" {
-		return nil, fmt.Errorf("HTTP target url is required") //nolint:staticcheck // contract message is the wire contract
+		return nil, targetBlockedError{msg: "HTTP target url is required"}
 	}
 	target, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, targetBlockedError{err: err}
 	}
 	if target.Scheme != "http" && target.Scheme != "https" {
-		return nil, fmt.Errorf("Unsupported HTTP target protocol: %s:", target.Scheme) //nolint:staticcheck // contract message is the wire contract
+		return nil, targetBlockedError{msg: fmt.Sprintf("Unsupported HTTP target protocol: %s:", target.Scheme)}
 	}
 	if e.opts.AllowPrivate() {
 		// The explicit bypass mirrors the contract: no pinning, ordinary
@@ -238,10 +268,10 @@ func (e *httpExecutor) validate(ctx context.Context, rawURL string, pins *pinned
 	hostname := target.Hostname()
 	normalized := normalizeHostname(hostname)
 	if privateHostnames[normalized] || strings.HasSuffix(normalized, ".localhost") {
-		return nil, fmt.Errorf("HTTP target is private and blocked: %s", hostname) //nolint:staticcheck // contract message is the wire contract
+		return nil, targetBlockedError{msg: fmt.Sprintf("HTTP target is private and blocked: %s", hostname)}
 	}
 	if isPrivateHost(normalized) {
-		return nil, fmt.Errorf("HTTP target is private and blocked: %s", hostname) //nolint:staticcheck // contract message is the wire contract
+		return nil, targetBlockedError{msg: fmt.Sprintf("HTTP target is private and blocked: %s", hostname)}
 	}
 	if ip := net.ParseIP(normalized); ip != nil {
 		pins.pin(hostname, ip)
@@ -255,7 +285,7 @@ func (e *httpExecutor) validate(ctx context.Context, rawURL string, pins *pinned
 		}
 	}
 	if slices.ContainsFunc(ips, IsPrivateIP) {
-		return nil, fmt.Errorf("HTTP target resolves to a private address and is blocked: %s", hostname) //nolint:staticcheck // contract message is the wire contract
+		return nil, targetBlockedError{msg: fmt.Sprintf("HTTP target resolves to a private address and is blocked: %s", hostname)}
 	}
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("HTTP target did not resolve to any address: %s", hostname) //nolint:staticcheck // contract message is the wire contract
