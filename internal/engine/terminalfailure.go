@@ -90,23 +90,24 @@ func (e *Engine) RetryOrFail(ctx context.Context, claim ClaimedNode, node domain
 // snapshots for replay, the node.failed event, and the run flipped to
 // failed — one transaction, so a half-failed run can never strand.
 func (e *Engine) FailNode(ctx context.Context, claim ClaimedNode, execErr error) error {
-	return e.failNodeWithEventFields(ctx, claim, execErr, nil)
+	_, err := e.failNodeWithEventFields(ctx, claim, execErr, nil)
+	return err
 }
 
 // failNodeWithEventFields preserves the ordinary atomic failure boundary while
 // allowing a server-owned recovery mechanism to attach bounded causal facts to
 // node.failed. Executor errors must use FailNode; callers cannot replace the
 // canonical error or attempt fields.
-func (e *Engine) failNodeWithEventFields(ctx context.Context, claim ClaimedNode, execErr error, fields map[string]any) error {
+func (e *Engine) failNodeWithEventFields(ctx context.Context, claim ClaimedNode, execErr error, fields map[string]any) (bool, error) {
 	committed, handled, err := e.failNodeTx(ctx, claim, execErr, fields)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !committed {
 		// The CAS went to someone else (a racing reaper, a cancellation).
 		// That winner owns the post-commit side effects; running them here
 		// too would page twice for one failure.
-		return nil
+		return false, nil
 	}
 	if handled {
 		// A handled failure is not an incident: no breaker, no DLQ alert.
@@ -116,12 +117,12 @@ func (e *Engine) failNodeWithEventFields(ctx context.Context, claim ClaimedNode,
 		// run terminal inside this very transaction.
 		e.maybeRecordRolloutOutcome(ctx, claim.RunID)
 		e.maybeCommitRunSummaryMemory(ctx, claim.RunID)
-		return nil
+		return true, nil
 	}
 	// Containment rides OUTSIDE the durable failure: a breaker fault must
 	// never break the DLQ path that already committed.
 	e.afterTerminalFailure(ctx, claim)
-	return nil
+	return true, nil
 }
 
 func (e *Engine) failNodeTx(ctx context.Context, claim ClaimedNode, execErr error, fields map[string]any) (committed, handled bool, err error) {

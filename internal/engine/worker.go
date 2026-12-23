@@ -337,7 +337,7 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 			cancelTimeout()
 		}()
 	}
-	if errors.Is(cause, errClaimLost) || loopSuperseded(execErr) {
+	if errors.Is(cause, errClaimLost) || errors.Is(execErr, errClaimLost) || loopSuperseded(execErr) {
 		logger.Warn("node claim lost while executing; skipping outcome persistence",
 			"runId", claim.RunID, "nodeId", claim.NodeID, "attempt", claim.Attempt)
 		return

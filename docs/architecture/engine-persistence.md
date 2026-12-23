@@ -6,13 +6,15 @@ owns generated SQL access.
 
 Critical transitions use transactions or compare-and-set predicates.
 Completing, failing, retrying, cancelling or pausing a `running` node, starting
-its subworkflow child, and its heartbeat all require the claim's own
+its subworkflow child, requesting or spending its tool approval, and its
+heartbeat all require the claim's own
 `queue_publication_generation`. Every queueing bumps it, while a redrive resets
 attempts, so attempts cannot tell claims apart. A claim that lost its node
 drops its outcome with a warning: no event, dead letter, downstream scheduling
 or run change. The reaper carries the generation it scanned, and a claim built
-without one is refused. Resume, approval, timer and subworkflow delivery settle
-`waiting` nodes, which no worker holds, so they compare that state instead.
+without one is refused. Resume, a person's approval decision, approval deadlines,
+timers and subworkflow delivery act on `waiting` nodes, which no worker holds, so
+they compare that state instead.
 Cancellation, resume, replay, and timeout delivery cannot overwrite a newer
 terminal state.
 `for_each` loop checkpoints (`run_loop_items`) are fenced by

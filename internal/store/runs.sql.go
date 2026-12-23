@@ -1219,21 +1219,26 @@ func (q *Queries) GetRunNode(ctx context.Context, arg GetRunNodeParams) (GetRunN
 	return i, err
 }
 
-const getRunNodeGeneration = `-- name: GetRunNodeGeneration :one
-SELECT queue_publication_generation FROM run_nodes
+const getRunNodeClaim = `-- name: GetRunNodeClaim :one
+SELECT status, queue_publication_generation FROM run_nodes
 WHERE run_id = $1 AND node_id = $2
 `
 
-type GetRunNodeGenerationParams struct {
+type GetRunNodeClaimParams struct {
 	RunID  string
 	NodeID string
 }
 
-func (q *Queries) GetRunNodeGeneration(ctx context.Context, arg GetRunNodeGenerationParams) (int32, error) {
-	row := q.db.QueryRow(ctx, getRunNodeGeneration, arg.RunID, arg.NodeID)
-	var queue_publication_generation int32
-	err := row.Scan(&queue_publication_generation)
-	return queue_publication_generation, err
+type GetRunNodeClaimRow struct {
+	Status                     string
+	QueuePublicationGeneration int32
+}
+
+func (q *Queries) GetRunNodeClaim(ctx context.Context, arg GetRunNodeClaimParams) (GetRunNodeClaimRow, error) {
+	row := q.db.QueryRow(ctx, getRunNodeClaim, arg.RunID, arg.NodeID)
+	var i GetRunNodeClaimRow
+	err := row.Scan(&i.Status, &i.QueuePublicationGeneration)
+	return i, err
 }
 
 const getRunNodeSnapshot = `-- name: GetRunNodeSnapshot :one

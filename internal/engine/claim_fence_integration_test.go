@@ -3,8 +3,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -18,9 +20,6 @@ import (
 // reaped and redriven, and the claim that replaced it. Both read attempt 1.
 func supersededClaim(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eng *Engine, org string) (stale, current ClaimedNode) {
 	t.Helper()
-	t.Cleanup(func() { // Later tests run workers on this database.
-		_, _ = pool.Exec(context.Background(), `UPDATE runs SET status = 'cancelled' WHERE org_id = $1`, org)
-	})
 	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, `{"id":"wf-fence","name":"Fence","dslVersion":"1.0",
 		"nodes":[{"id":"first","type":"noop","config":{}},{"id":"second","type":"noop","config":{}}],
 		"edges":[{"from":"first","to":"second"}]}`)})
@@ -186,7 +185,10 @@ func TestReaperCarriesTheGenerationItScanned(t *testing.T) {
 			Attempt: claim.Attempt, Generation: claim.generation, RunStatus: "running"}
 	}
 	before := readRunFacts(t, ctx, pool, current.RunID)
-	eng.reapStalledCandidate(ctx, scanned(stale), time.Hour, nil, quietLogger())
+	var logs bytes.Buffer
+	if eng.reapStalledCandidate(ctx, scanned(stale), time.Hour, nil, slog.New(slog.NewTextHandler(&logs, nil))) || logs.Len() != 0 {
+		t.Fatalf("outdated scan was reported as a reap: %s", logs.String())
+	}
 	if after := readRunFacts(t, ctx, pool, current.RunID); after != before {
 		t.Fatalf("outdated scan reaped the new claim:\nbefore %+v\nafter  %+v", before, after)
 	}
@@ -197,6 +199,83 @@ func TestReaperCarriesTheGenerationItScanned(t *testing.T) {
 	if after := readRunFacts(t, ctx, pool, current.RunID); err != nil || result.Reaped != 1 || after.node != "failed" {
 		t.Fatalf("stalled claim not reaped: result=%+v err=%v facts=%+v", result, err, after)
 	}
+}
+
+// A stalled worker reaches the approval gate after its node moved on. It must
+// not spend the new claim's decision nor open a request nobody waits on.
+func TestStaleClaimCannotUseToolApprovals(t *testing.T) {
+	input := map[string]any{"value": "a"}
+	type rows struct{ total, spent int }
+	setup := func(t *testing.T) (context.Context, *Engine, func() ClaimedNode, func(ClaimedNode), func() rows) {
+		ctx, pool, eng, org := newHarness(t)
+		runID := startToolApprovalRun(t, ctx, eng, org, "alice", []domain.Node{approvalTool(input)}, nil)
+		next := func() ClaimedNode { return claimNext(t, ctx, pool, org, runID) }
+		reap := func(claim ClaimedNode) {
+			if err := eng.FailNode(ctx, claim, errors.New("worker stalled")); err != nil {
+				t.Fatalf("reap: %v", err)
+			}
+		}
+		count := func() (got rows) {
+			if err := pool.QueryRow(ctx, `SELECT count(*), count(consumed_at) FROM tool_approval_requests WHERE run_id = $1`, runID).Scan(&got.total, &got.spent); err != nil {
+				t.Fatalf("count approvals: %v", err)
+			}
+			return got
+		}
+		return ctx, eng, next, reap, count
+	}
+	redrive := func(t *testing.T, ctx context.Context, eng *Engine, claim ClaimedNode) {
+		if err := eng.RedriveRunNode(ctx, claim.OrgID, claim.RunID, claim.NodeID, "operator"); err != nil {
+			t.Fatalf("redrive: %v", err)
+		}
+	}
+	refused := func(t *testing.T, ctx context.Context, eng *Engine, stale ClaimedNode, count func() rows, want rows) {
+		t.Helper()
+		_, paused, err := eng.gateToolApproval(ctx, stale, "text.uppercase", input, nil)
+		if got := count(); !errors.Is(err, errClaimLost) || paused || got != want {
+			t.Fatalf("stale gate: err=%v paused=%v approvals=%+v, want claim lost and %+v", err, paused, got, want)
+		}
+	}
+
+	for status, code := range map[string]string{ToolApprovalApproved: "", ToolApprovalDenied: "TOOL_APPROVAL_DENIED"} {
+		t.Run(status, func(t *testing.T) {
+			ctx, eng, next, reap, count := setup(t)
+			stale := next()
+			reap(stale)
+			redrive(t, ctx, eng, stale)
+			current := next()
+			waiting, paused, err := eng.gateToolApproval(ctx, current, "text.uppercase", input, nil)
+			if err != nil || !paused {
+				t.Fatalf("request approval: paused=%v err=%v", paused, err)
+			}
+			if err := eng.MarkNodeWaiting(ctx, current, waiting); err != nil {
+				t.Fatalf("wait: %v", err)
+			}
+			if _, _, err := eng.DecideToolApproval(ctx, ToolApprovalDecision{OrgID: stale.OrgID, ApprovalID: waiting.Metadata["approvalId"].(string),
+				Actor: "bob", ParamsDigest: waiting.Metadata["paramsDigest"].(string), Status: status}); err != nil {
+				t.Fatalf("decide: %v", err)
+			}
+			current = next()
+			refused(t, ctx, eng, stale, count, rows{total: 1})
+
+			_, paused, err = eng.gateToolApproval(ctx, current, "text.uppercase", input, nil)
+			var coded *ExecError
+			if errors.As(err, &coded) != (code != "") || (coded != nil && coded.Code != code) || paused || count().spent != 1 {
+				t.Fatalf("current gate: err=%v paused=%v approvals=%+v", err, paused, count())
+			}
+		})
+	}
+	t.Run("new request", func(t *testing.T) {
+		ctx, eng, next, reap, count := setup(t)
+		stale := next()
+		reap(stale)
+		refused(t, ctx, eng, stale, count, rows{}) // Same generation, no longer running.
+		redrive(t, ctx, eng, stale)
+		current := next()
+		refused(t, ctx, eng, stale, count, rows{})
+		if _, paused, err := eng.gateToolApproval(ctx, current, "text.uppercase", input, nil); err != nil || !paused || count().total != 1 {
+			t.Fatalf("current gate: paused=%v err=%v approvals=%+v", paused, err, count())
+		}
+	})
 }
 
 // A claim built without its generation is a bug to surface, not a lost race.

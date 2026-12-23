@@ -122,7 +122,7 @@ func (e *Engine) reapStalledCandidate(ctx context.Context, row stalledCandidate,
 	} else if row.StartedAt != nil {
 		since = row.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
-	err := e.failNodeWithEventFields(ctx, claim, &ExecError{
+	failed, err := e.failNodeWithEventFields(ctx, claim, &ExecError{
 		Message: fmt.Sprintf(
 			"Node was left running since %s, past the %d-minute stall threshold — the worker executing it most likely crashed or was evicted mid-node. Failed by the stalled-node reaper so the run reaches a terminal state; replay from the dead-letter queue once the cause is understood (the node may have already run a side effect).",
 			since, minutes,
@@ -135,13 +135,15 @@ func (e *Engine) reapStalledCandidate(ctx context.Context, row stalledCandidate,
 		}
 		return false
 	}
-	metricReapedNodes.Inc()
-	logger.Warn("stalled node reaped into the DLQ",
-		"runId", row.RunID, "nodeId", row.NodeID, "attempt", row.Attempt)
+	if failed {
+		metricReapedNodes.Inc()
+		logger.Warn("stalled node reaped into the DLQ",
+			"runId", row.RunID, "nodeId", row.NodeID, "attempt", row.Attempt)
+	}
 	// The reap may have flipped a subworkflow child terminal; hand off to
 	// its parent now instead of waiting for the reconciler.
 	e.DeliverParentNotifications(ctx, row.RunID)
-	return true
+	return failed
 }
 
 // StartReaper runs the periodic sweep until ctx cancels. The threshold

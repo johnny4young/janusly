@@ -23,6 +23,8 @@
   reaped and redriven while its first worker was only stalled, that worker's
   late result could complete, fail, retry, pause or cancel the new attempt. Its
   outcome is now dropped with a warning, and its heartbeat stops the execution.
+  It can no longer spend a tool approval given to the new attempt, or open a
+  request nobody waits on.
 
 - **Saved workflows may route differently.** Nested boolean groups such as
   `a && (b || c)` now evaluate as written; before, some were rejected and

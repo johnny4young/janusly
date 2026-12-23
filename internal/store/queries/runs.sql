@@ -207,8 +207,8 @@ WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'running'
   AND queue_publication_generation = sqlc.arg(claim_generation);
 
--- name: GetRunNodeGeneration :one
-SELECT queue_publication_generation FROM run_nodes
+-- name: GetRunNodeClaim :one
+SELECT status, queue_publication_generation FROM run_nodes
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id);
 
 -- name: ListRunNodeStatuses :many
