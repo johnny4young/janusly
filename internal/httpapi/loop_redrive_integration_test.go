@@ -44,8 +44,8 @@ func TestForEachLoopProgressAndRedriveConfirmationHTTPMatrix(t *testing.T) {
 		t.Fatalf("seed run: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO run_nodes (id, run_id, org_id, node_id, status, attempts, error_json, loop_execution_id, loop_item_count, loop_write_side)
-		VALUES ($1, $2, $3, 'batch', 'failed', 1, '{"code":"LOOP_FAILURE_BUDGET_EXCEEDED","message":"item timed out"}'::jsonb, 'exec-1', 4, true)
+		INSERT INTO run_nodes (id, run_id, org_id, node_id, status, attempts, error_json, loop_execution_id, loop_item_count)
+		VALUES ($1, $2, $3, 'batch', 'failed', 1, '{"code":"LOOP_FAILURE_BUDGET_EXCEEDED","message":"item timed out"}'::jsonb, 'exec-1', 4)
 	`, "rn-"+runID, runID, h.org); err != nil {
 		t.Fatalf("seed run_node: %v", err)
 	}
@@ -54,8 +54,8 @@ func TestForEachLoopProgressAndRedriveConfirmationHTTPMatrix(t *testing.T) {
 		status string
 	}{{0, "succeeded"}, {1, "succeeded"}, {2, "in_flight"}} {
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, write_side, input_hash, status, execution_id, result_json)
-			VALUES ($1, 'batch', $2, $3, 'http.request', true, 'hash', $4, 'exec-1', '{"ok":true}'::jsonb)
+			INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id, result_json)
+			VALUES ($1, 'batch', $2, $3, 'http.request', 'hash', $4, 'exec-1', '{"ok":true}'::jsonb)
 		`, runID, row.idx, h.org, row.status); err != nil {
 			t.Fatalf("seed loop item %d: %v", row.idx, err)
 		}

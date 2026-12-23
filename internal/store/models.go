@@ -972,14 +972,11 @@ type RunLoopItem struct {
 	ItemIndex       int32
 	OrgID           string
 	Tool            string
-	WriteSide       bool
 	InputHash       string
 	Status          string
 	ExecutionID     string
 	ResultJson      json.RawMessage
 	ResultTruncated bool
-	ErrorCode       pgtype.Text
-	ErrorMessage    pgtype.Text
 	UpdatedAt       time.Time
 }
 
@@ -1006,7 +1003,6 @@ type RunNode struct {
 	EnqueuedAt                  time.Time
 	LoopExecutionID             pgtype.Text
 	LoopItemCount               pgtype.Int4
-	LoopWriteSide               bool
 	LoopConfigDigest            pgtype.Text
 	LoopReplayConfirmInputs     bool
 	LoopReplayConfirmUnknown    bool

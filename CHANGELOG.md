@@ -3,9 +3,9 @@
 ## Unreleased
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
-  `for_each` loops now persist per-item checkpoints in `run_loop_items` fenced
-  by `run_nodes.loop_execution_id` (skipped in validation/dry-run mode and
-  purged by run retention). Redriving a failed `for_each` node skips items that
+  `for_each` loops now persist a checkpoint per external write in
+  `run_loop_items` fenced by `run_nodes.loop_execution_id` (skipped for reads and
+  in validation/dry-run mode, purged by run retention). Redriving a failed `for_each` node skips items that
   already succeeded with matching redacted inputs and reuses their stored
   results instead of repeating external writes. Workflows can pass
   `{{idempotencyKey}}` inside `for_each` tool inputs (for example in

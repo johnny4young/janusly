@@ -97,26 +97,24 @@ type Input struct {
 	// Only ApprovedTool, already approved at the tool-step gate, may run.
 	ApprovalRequired func(name string) bool
 	ApprovedTool     string
-	// LoopItems persists per-item checkpoints for for_each loops without
-	// coupling executors to pgx. Nil (or DryRun) skips checkpoint persistence.
+	// LoopItems persists per-item checkpoints for for_each loops that write,
+	// without coupling executors to pgx. Nil (or DryRun) skips them.
 	LoopItems *LoopItemStore
 	// LoopConfigDigest is the authored tool/items/input digest of a loop node,
 	// recorded alongside checkpoints so redrive detects workflow edits.
 	LoopConfigDigest string
 }
 
-// LoopItemCheckpoint is one persisted for_each item row loaded at loop start
-// or written back as items run.
+// LoopItemCheckpoint is one persisted for_each write loaded at loop start or
+// written back as items run. Error text stays out: only the failure budget
+// details carry it, redacted.
 type LoopItemCheckpoint struct {
 	Index           int
 	Tool            string
-	WriteSide       bool
 	InputHash       string
 	Status          string // in_flight | succeeded | failed | unknown
 	Result          any
 	ResultTruncated bool
-	ErrorCode       string
-	ErrorMessage    string
 }
 
 // LoopExecutionState carries the fenced execution token, one-shot replay
@@ -131,11 +129,10 @@ type LoopExecutionState struct {
 // LoopItemStore wraps org-scoped loop item persistence without coupling
 // executors to database packages.
 type LoopItemStore struct {
-	StartExecution     func(ctx context.Context, itemCount int, writeSide bool, configDigest string) (LoopExecutionState, error)
-	MarkInFlight       func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
-	SaveWriteOutcome   func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
-	SaveReadOutcomes   func(ctx context.Context, executionID string, items []LoopItemCheckpoint) error
-	UpdateConfigDigest func(ctx context.Context, executionID string, configDigest string) error
+	StartExecution func(ctx context.Context, itemCount int, configDigest string) (LoopExecutionState, error)
+	MarkInFlight   func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
+	SaveOutcome    func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
+	SettleReplay   func(ctx context.Context, executionID string, configDigest string) error
 }
 
 // MemoryDeps are thin closures over the memory substrate — the vector

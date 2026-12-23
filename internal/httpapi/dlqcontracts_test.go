@@ -44,7 +44,7 @@ func TestDLQDetailManifestMatchesWire(t *testing.T) {
 	data["drill"] = map[string]any{"kind": "solution_pack_drill", "packId": "pack", "fixtureId": "fixture", "recoveryPath": "runtime_failure"}
 	data["loopProgress"] = map[string]any{
 		"totalCount": 4, "succeededCount": 3, "failedCount": 1, "unknownCount": 0,
-		"notAttemptedCount": 0, "tool": "http.request", "writeSide": true,
+		"notAttemptedCount": 0, "tool": "http.request",
 	}
 	requireManifestData(t, path, data)
 }

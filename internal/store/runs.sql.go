@@ -196,16 +196,19 @@ WITH prev AS (
          p.loop_replay_confirm_inputs AS prev_confirm_inputs,
          p.loop_replay_confirm_unknown AS prev_confirm_unknown
   FROM run_nodes p
-  WHERE p.org_id = $5
-    AND p.run_id = $6
-    AND p.node_id = $7
+  WHERE p.org_id = $4
+    AND p.run_id = $5
+    AND p.node_id = $6
   FOR UPDATE
 )
 UPDATE run_nodes rn
 SET loop_execution_id = $1,
     loop_item_count = $2,
-    loop_write_side = (rn.loop_write_side OR $3::boolean),
-    loop_config_digest = COALESCE(rn.loop_config_digest, $4),
+    loop_config_digest = CASE WHEN EXISTS (
+      SELECT 1 FROM run_loop_items rli
+      WHERE rli.org_id = rn.org_id AND rli.run_id = rn.run_id AND rli.node_id = rn.node_id
+        AND rli.status = 'succeeded'
+    ) THEN rn.loop_config_digest ELSE $3 END,
     loop_replay_confirm_inputs = false,
     loop_replay_confirm_unknown = false
 FROM prev
@@ -217,7 +220,6 @@ RETURNING prev.prev_confirm_inputs AS confirm_changed_inputs,
 type ClaimRunLoopExecutionParams struct {
 	ExecutionID  pgtype.Text
 	ItemCount    pgtype.Int4
-	WriteSide    bool
 	ConfigDigest pgtype.Text
 	OrgID        string
 	RunID        string
@@ -230,12 +232,12 @@ type ClaimRunLoopExecutionRow struct {
 }
 
 // Atomically installs a new fencing token for a for_each execution and
-// consumes any one-shot replay confirmations stored on the node.
+// consumes any one-shot replay confirmations stored on the node. The recorded
+// digest only changes here while no item has succeeded under it.
 func (q *Queries) ClaimRunLoopExecution(ctx context.Context, arg ClaimRunLoopExecutionParams) (ClaimRunLoopExecutionRow, error) {
 	row := q.db.QueryRow(ctx, claimRunLoopExecution,
 		arg.ExecutionID,
 		arg.ItemCount,
-		arg.WriteSide,
 		arg.ConfigDigest,
 		arg.OrgID,
 		arg.RunID,
@@ -1104,7 +1106,7 @@ const getRunLoopItemSummary = `-- name: GetRunLoopItemSummary :one
 SELECT
   rn.status AS node_status,
   COALESCE(rn.error_json->>'code', '')::text AS node_error_code,
-  COALESCE(rn.loop_item_count, COUNT(rli.item_index)::int)::int AS total_count,
+  COALESCE(rn.loop_item_count, 0)::int AS total_count,
   COUNT(*) FILTER (WHERE rli.status = 'succeeded')::int AS succeeded_count,
   COUNT(*) FILTER (WHERE rli.status = 'failed')::int AS failed_count,
   COUNT(*) FILTER (
@@ -1113,9 +1115,8 @@ SELECT
   )::int AS unknown_count,
   COUNT(*) FILTER (WHERE rli.status = 'in_flight' AND rn.status <> 'failed')::int AS in_flight_count,
   COALESCE(MAX(rli.tool), '')::text AS tool,
-  (rn.loop_write_side OR COALESCE(BOOL_OR(rli.write_side), false))::boolean AS write_side,
   COALESCE(rn.loop_config_digest, '')::text AS loop_config_digest,
-  (rn.loop_item_count IS NOT NULL OR COUNT(rli.item_index) > 0)::boolean AS has_loop_state
+  (rn.loop_item_count IS NOT NULL)::boolean AS has_loop_state
 FROM run_nodes rn
 LEFT JOIN run_loop_items rli
   ON rli.org_id = rn.org_id
@@ -1142,7 +1143,6 @@ type GetRunLoopItemSummaryRow struct {
 	UnknownCount     int32
 	InFlightCount    int32
 	Tool             string
-	WriteSide        bool
 	LoopConfigDigest string
 	HasLoopState     bool
 }
@@ -1159,7 +1159,6 @@ func (q *Queries) GetRunLoopItemSummary(ctx context.Context, arg GetRunLoopItemS
 		&i.UnknownCount,
 		&i.InFlightCount,
 		&i.Tool,
-		&i.WriteSide,
 		&i.LoopConfigDigest,
 		&i.HasLoopState,
 	)
@@ -2277,8 +2276,7 @@ func (q *Queries) ListRunEventsForOrg(ctx context.Context, arg ListRunEventsForO
 }
 
 const listRunLoopItems = `-- name: ListRunLoopItems :many
-SELECT item_index, tool, write_side, input_hash, status, execution_id,
-       result_json, result_truncated, error_code, error_message
+SELECT item_index, tool, input_hash, status, result_json, result_truncated
 FROM run_loop_items
 WHERE org_id = $1
   AND run_id = $2
@@ -2295,14 +2293,10 @@ type ListRunLoopItemsParams struct {
 type ListRunLoopItemsRow struct {
 	ItemIndex       int32
 	Tool            string
-	WriteSide       bool
 	InputHash       string
 	Status          string
-	ExecutionID     string
 	ResultJson      json.RawMessage
 	ResultTruncated bool
-	ErrorCode       pgtype.Text
-	ErrorMessage    pgtype.Text
 }
 
 func (q *Queries) ListRunLoopItems(ctx context.Context, arg ListRunLoopItemsParams) ([]ListRunLoopItemsRow, error) {
@@ -2317,14 +2311,10 @@ func (q *Queries) ListRunLoopItems(ctx context.Context, arg ListRunLoopItemsPara
 		if err := rows.Scan(
 			&i.ItemIndex,
 			&i.Tool,
-			&i.WriteSide,
 			&i.InputHash,
 			&i.Status,
-			&i.ExecutionID,
 			&i.ResultJson,
 			&i.ResultTruncated,
-			&i.ErrorCode,
-			&i.ErrorMessage,
 		); err != nil {
 			return nil, err
 		}
@@ -2770,12 +2760,11 @@ WITH guard AS (
   WHERE rn.org_id = $4::text
     AND rn.run_id = $1::text
     AND rn.node_id = $2::text
-    AND rn.loop_execution_id = $8::text
+    AND rn.loop_execution_id = $7::text
   FOR SHARE
 )
 INSERT INTO run_loop_items (
-  run_id, node_id, item_index, org_id, tool, write_side, input_hash,
-  status, execution_id, result_json, result_truncated, error_code, error_message, updated_at
+  run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id
 )
 SELECT
   $1::text,
@@ -2783,26 +2772,17 @@ SELECT
   $3::integer,
   $4::text,
   $5::text,
-  $6::boolean,
-  $7::text,
+  $6::text,
   'in_flight',
-  $8::text,
-  NULL,
-  false,
-  NULL,
-  NULL,
-  now()
+  $7::text
 FROM guard
 ON CONFLICT (run_id, node_id, item_index) DO UPDATE
 SET tool = EXCLUDED.tool,
-    write_side = EXCLUDED.write_side,
     input_hash = EXCLUDED.input_hash,
     status = 'in_flight',
     execution_id = EXCLUDED.execution_id,
     result_json = NULL,
     result_truncated = false,
-    error_code = NULL,
-    error_message = NULL,
     updated_at = now()
 `
 
@@ -2812,12 +2792,11 @@ type MarkRunLoopItemInFlightParams struct {
 	ItemIndex   int32
 	OrgID       string
 	Tool        string
-	WriteSide   bool
 	InputHash   string
 	ExecutionID string
 }
 
-// Fenced pre-dispatch write-side checkpoint: affects 0 rows if a newer
+// Fenced pre-dispatch checkpoint: affects 0 rows if a newer
 // execution took over the node, stopping a stale worker before dispatch.
 func (q *Queries) MarkRunLoopItemInFlight(ctx context.Context, arg MarkRunLoopItemInFlightParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markRunLoopItemInFlight,
@@ -2826,7 +2805,6 @@ func (q *Queries) MarkRunLoopItemInFlight(ctx context.Context, arg MarkRunLoopIt
 		arg.ItemIndex,
 		arg.OrgID,
 		arg.Tool,
-		arg.WriteSide,
 		arg.InputHash,
 		arg.ExecutionID,
 	)
@@ -2914,8 +2892,6 @@ const promoteInFlightLoopItemsToUnknown = `-- name: PromoteInFlightLoopItemsToUn
 UPDATE run_loop_items
 SET status = 'unknown',
     execution_id = $1,
-    error_code = COALESCE(NULLIF(error_code, ''), 'LOOP_ITEM_INTERRUPTED'),
-    error_message = COALESCE(NULLIF(error_message, ''), 'Previous attempt ended before item outcome was recorded'),
     updated_at = now()
 WHERE org_id = $2
   AND run_id = $3
@@ -3134,14 +3110,12 @@ UPDATE run_loop_items
 SET status = $1,
     result_json = $2,
     result_truncated = $3,
-    error_code = $4,
-    error_message = $5,
     updated_at = now()
-WHERE org_id = $6
-  AND run_id = $7
-  AND node_id = $8
-  AND item_index = $9
-  AND execution_id = $10
+WHERE org_id = $4
+  AND run_id = $5
+  AND node_id = $6
+  AND item_index = $7
+  AND execution_id = $8
   AND status = 'in_flight'
 `
 
@@ -3149,8 +3123,6 @@ type SaveRunLoopItemOutcomeParams struct {
 	Status          string
 	ResultJson      json.RawMessage
 	ResultTruncated bool
-	ErrorCode       pgtype.Text
-	ErrorMessage    pgtype.Text
 	OrgID           string
 	RunID           string
 	NodeID          string
@@ -3158,15 +3130,13 @@ type SaveRunLoopItemOutcomeParams struct {
 	ExecutionID     string
 }
 
-// Fenced write-side outcome persistence: requires matching execution_id and
+// Fenced outcome persistence: requires matching execution_id and
 // status = 'in_flight' so promoted unknown rows cannot be clobbered.
 func (q *Queries) SaveRunLoopItemOutcome(ctx context.Context, arg SaveRunLoopItemOutcomeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, saveRunLoopItemOutcome,
 		arg.Status,
 		arg.ResultJson,
 		arg.ResultTruncated,
-		arg.ErrorCode,
-		arg.ErrorMessage,
 		arg.OrgID,
 		arg.RunID,
 		arg.NodeID,
@@ -3309,6 +3279,43 @@ func (q *Queries) SettleAutoHealingProposal(ctx context.Context, arg SettleAutoH
 	return result.RowsAffected(), nil
 }
 
+const settleRunLoopReplay = `-- name: SettleRunLoopReplay :exec
+WITH settled AS (
+  UPDATE run_nodes rn
+  SET loop_config_digest = $1
+  WHERE rn.org_id = $2
+    AND rn.run_id = $3
+    AND rn.node_id = $4
+    AND rn.loop_execution_id = $5
+  RETURNING rn.org_id, rn.run_id, rn.node_id, rn.loop_item_count
+)
+DELETE FROM run_loop_items rli
+USING settled s
+WHERE rli.org_id = s.org_id AND rli.run_id = s.run_id AND rli.node_id = s.node_id
+  AND rli.item_index >= s.loop_item_count
+`
+
+type SettleRunLoopReplayParams struct {
+	ConfigDigest pgtype.Text
+	OrgID        string
+	RunID        string
+	NodeID       string
+	ExecutionID  pgtype.Text
+}
+
+// After a confirmed pass covered every item: records its config and drops the
+// checkpoints of items the loop no longer has, which would ask again forever.
+func (q *Queries) SettleRunLoopReplay(ctx context.Context, arg SettleRunLoopReplayParams) error {
+	_, err := q.db.Exec(ctx, settleRunLoopReplay,
+		arg.ConfigDigest,
+		arg.OrgID,
+		arg.RunID,
+		arg.NodeID,
+		arg.ExecutionID,
+	)
+	return err
+}
+
 const skipRunNode = `-- name: SkipRunNode :execrows
 UPDATE run_nodes
 SET status = 'skipped', state_json = $1,
@@ -3376,34 +3383,6 @@ func (q *Queries) UpdateExternalRuntimeConnection(ctx context.Context, arg Updat
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updateRunNodeLoopConfigDigest = `-- name: UpdateRunNodeLoopConfigDigest :exec
-UPDATE run_nodes
-SET loop_config_digest = $1
-WHERE org_id = $2
-  AND run_id = $3
-  AND node_id = $4
-  AND loop_execution_id = $5
-`
-
-type UpdateRunNodeLoopConfigDigestParams struct {
-	ConfigDigest pgtype.Text
-	OrgID        string
-	RunID        string
-	NodeID       string
-	ExecutionID  pgtype.Text
-}
-
-func (q *Queries) UpdateRunNodeLoopConfigDigest(ctx context.Context, arg UpdateRunNodeLoopConfigDigestParams) error {
-	_, err := q.db.Exec(ctx, updateRunNodeLoopConfigDigest,
-		arg.ConfigDigest,
-		arg.OrgID,
-		arg.RunID,
-		arg.NodeID,
-		arg.ExecutionID,
-	)
-	return err
 }
 
 const updateRunStatusCAS = `-- name: UpdateRunStatusCAS :execrows
@@ -3554,85 +3533,4 @@ func (q *Queries) UpsertExternalRunPlaceholder(ctx context.Context, arg UpsertEx
 		arg.ExternalRunID,
 	)
 	return err
-}
-
-const upsertReadSideLoopItemOutcome = `-- name: UpsertReadSideLoopItemOutcome :execrows
-WITH guard AS (
-  SELECT 1 FROM run_nodes rn
-  WHERE rn.org_id = $4::text
-    AND rn.run_id = $1::text
-    AND rn.node_id = $2::text
-    AND rn.loop_execution_id = $8::text
-  FOR SHARE
-)
-INSERT INTO run_loop_items (
-  run_id, node_id, item_index, org_id, tool, write_side, input_hash,
-  status, execution_id, result_json, result_truncated, error_code, error_message, updated_at
-)
-SELECT
-  $1::text,
-  $2::text,
-  $3::integer,
-  $4::text,
-  $5::text,
-  false,
-  $6::text,
-  $7::text,
-  $8::text,
-  $9::jsonb,
-  $10::boolean,
-  $11::text,
-  $12::text,
-  now()
-FROM guard
-ON CONFLICT (run_id, node_id, item_index) DO UPDATE
-SET tool = EXCLUDED.tool,
-    write_side = false,
-    input_hash = EXCLUDED.input_hash,
-    status = EXCLUDED.status,
-    execution_id = EXCLUDED.execution_id,
-    result_json = EXCLUDED.result_json,
-    result_truncated = EXCLUDED.result_truncated,
-    error_code = EXCLUDED.error_code,
-    error_message = EXCLUDED.error_message,
-    updated_at = now()
-WHERE run_loop_items.status <> 'succeeded'
-   OR run_loop_items.input_hash <> EXCLUDED.input_hash
-   OR run_loop_items.tool <> EXCLUDED.tool
-`
-
-type UpsertReadSideLoopItemOutcomeParams struct {
-	RunID           string
-	NodeID          string
-	ItemIndex       int32
-	OrgID           string
-	Tool            string
-	InputHash       string
-	Status          string
-	ExecutionID     string
-	ResultJson      json.RawMessage
-	ResultTruncated bool
-	ErrorCode       pgtype.Text
-	ErrorMessage    pgtype.Text
-}
-
-func (q *Queries) UpsertReadSideLoopItemOutcome(ctx context.Context, arg UpsertReadSideLoopItemOutcomeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertReadSideLoopItemOutcome,
-		arg.RunID,
-		arg.NodeID,
-		arg.ItemIndex,
-		arg.OrgID,
-		arg.Tool,
-		arg.InputHash,
-		arg.Status,
-		arg.ExecutionID,
-		arg.ResultJson,
-		arg.ResultTruncated,
-		arg.ErrorCode,
-		arg.ErrorMessage,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

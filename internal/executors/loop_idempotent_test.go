@@ -26,7 +26,6 @@ type memoryLoopItemStore struct {
 	startCalls           int
 	markInFlightCalls    int
 	saveWriteCalls       int
-	saveReadCalls        int
 	failMarkAt           int
 	loseFenceAtMark      int
 	failSaveAt           int
@@ -39,7 +38,7 @@ func newMemoryLoopItemStore() *memoryLoopItemStore {
 
 func (m *memoryLoopItemStore) store() *LoopItemStore {
 	return &LoopItemStore{
-		StartExecution: func(_ context.Context, _ int, _ bool, digest string) (LoopExecutionState, error) {
+		StartExecution: func(_ context.Context, _ int, digest string) (LoopExecutionState, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.startCalls++
@@ -50,7 +49,6 @@ func (m *memoryLoopItemStore) store() *LoopItemStore {
 			for idx, cp := range m.items {
 				if cp.Status == "in_flight" {
 					cp.Status = "unknown"
-					cp.ErrorCode = "LOOP_ITEM_INTERRUPTED"
 					m.items[idx] = cp
 				}
 			}
@@ -84,7 +82,7 @@ func (m *memoryLoopItemStore) store() *LoopItemStore {
 			m.items[item.Index] = item
 			return true, nil
 		},
-		SaveWriteOutcome: func(_ context.Context, execID string, item LoopItemCheckpoint) (bool, error) {
+		SaveOutcome: func(_ context.Context, execID string, item LoopItemCheckpoint) (bool, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.saveWriteCalls++
@@ -104,16 +102,7 @@ func (m *memoryLoopItemStore) store() *LoopItemStore {
 			m.items[item.Index] = item
 			return true, nil
 		},
-		SaveReadOutcomes: func(_ context.Context, _ string, items []LoopItemCheckpoint) error {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.saveReadCalls++
-			for _, item := range items {
-				m.items[item.Index] = item
-			}
-			return nil
-		},
-		UpdateConfigDigest: func(_ context.Context, _ string, digest string) error {
+		SettleReplay: func(_ context.Context, _ string, digest string) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.configDigest = digest
@@ -399,5 +388,65 @@ func TestForEachSecretRotationRedactionAndSingleCatalogPassWithIdempotencyKey(t 
 	}
 	if seenKeys[1] != seenKeys[2] {
 		t.Fatalf("retry key drifted for item 1: %q != %q", seenKeys[1], seenKeys[2])
+	}
+}
+
+func TestForEachReadOnlyLoopKeepsNoCheckpoints(t *testing.T) {
+	t.Parallel()
+	mem := newMemoryLoopItemStore()
+	reg := tools.NewRegistry()
+	reg.Register(tools.Definition{
+		Name:   "test.read",
+		Fields: []tools.Field{{Name: "id", Type: "string", Required: true}},
+		Execute: func(_ context.Context, input map[string]any) (map[string]any, error) {
+			return map[string]any{"ok": true, "id": input["id"]}, nil
+		},
+	})
+	if _, err := NewLoopExecutor(reg)(context.Background(), Input{
+		RunID: "run-1", NodeID: "loop-1",
+		Config: map[string]any{
+			"mode": "for_each", "tool": "test.read", "items": []any{"a", "b"},
+			"input": map[string]any{"id": "{{item}}"},
+		},
+		LoopItems: mem.store(),
+	}); err != nil {
+		t.Fatalf("read-only loop: %v", err)
+	}
+	if mem.startCalls != 0 || len(mem.items) != 0 {
+		t.Fatalf("read-only loop started %d executions and stored %+v, want nothing persisted", mem.startCalls, mem.items)
+	}
+}
+
+func TestForEachCheckpointsNeverCarrySecrets(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cr3t-token-value"
+	mem := newMemoryLoopItemStore()
+	reg := tools.NewRegistry()
+	reg.Register(tools.Definition{
+		Name:      "test.write",
+		WriteSide: true,
+		Fields:    []tools.Field{{Name: "id", Type: "string", Required: true}},
+		Execute: func(_ context.Context, input map[string]any) (map[string]any, error) {
+			if input["id"] == "b" {
+				return map[string]any{"ok": false, "error": "Post https://api.test/?token=" + secret + ": refused"}, nil
+			}
+			return map[string]any{"ok": true, "echo": secret}, nil
+		},
+	})
+	_, _ = NewLoopExecutor(reg)(context.Background(), Input{
+		RunID: "run-1", NodeID: "loop-1",
+		Config: map[string]any{
+			"mode": "for_each", "tool": "test.write", "items": []any{"a", "b"},
+			"input": map[string]any{"id": "{{item}}"},
+		},
+		RedactedValues: []string{secret},
+		LoopItems:      mem.store(),
+	})
+	raw, err := json.Marshal(mem.items)
+	if err != nil || len(mem.items) != 2 {
+		t.Fatalf("checkpoints = %s (err=%v), want two items", raw, err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("checkpoint carries a resolved secret: %s", raw)
 	}
 }

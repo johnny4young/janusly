@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -319,7 +321,7 @@ func TestForEachMidBatchCrashUnknownProgressAndOneShotConfirmation(t *testing.T)
 	// Simulate a mid-batch crash: 2 succeeded, 1 left in_flight, 2 not attempted, node failed.
 	if _, err := pool.Exec(ctx, `
 		UPDATE run_nodes
-		SET status = 'failed', loop_execution_id = 'crashed-exec', loop_item_count = 5, loop_write_side = true
+		SET status = 'failed', loop_execution_id = 'crashed-exec', loop_item_count = 5
 		WHERE org_id = $1 AND run_id = $2 AND node_id = 'batch'
 	`, org, runID); err != nil {
 		t.Fatalf("seed crashed run_node: %v", err)
@@ -332,8 +334,8 @@ func TestForEachMidBatchCrashUnknownProgressAndOneShotConfirmation(t *testing.T)
 		status string
 	}{{0, "succeeded"}, {1, "succeeded"}, {2, "in_flight"}} {
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, write_side, input_hash, status, execution_id, result_json)
-			VALUES ($1, 'batch', $2, $3, 'http.request', true, 'h', $4, 'crashed-exec', '{"ok":true}'::jsonb)
+			INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id, result_json)
+			VALUES ($1, 'batch', $2, $3, 'http.request', 'h', $4, 'crashed-exec', '{"ok":true}'::jsonb)
 		`, runID, row.idx, org, row.status); err != nil {
 			t.Fatalf("seed loop item %d: %v", row.idx, err)
 		}
@@ -359,7 +361,7 @@ func TestForEachMidBatchCrashUnknownProgressAndOneShotConfirmation(t *testing.T)
 		t.Fatalf("confirmed redrive: %v", err)
 	}
 	storeAdapter := eng.newLoopItemStore(ClaimedNode{OrgID: org, RunID: runID, NodeID: "batch"})
-	state, err := storeAdapter.StartExecution(ctx, 5, true, "")
+	state, err := storeAdapter.StartExecution(ctx, 5, "")
 	if err != nil {
 		t.Fatalf("StartExecution: %v", err)
 	}
@@ -464,5 +466,80 @@ func TestForEachDryRunWritesNoLoopItemsAndRetentionPurgesExpiredRows(t *testing.
 	}
 	if prodCount != 0 {
 		t.Fatalf("retention left %d orphan rows in run_loop_items, want 0", prodCount)
+	}
+}
+
+// A changed-inputs answer covers the change it was asked about: once a pass
+// ran under the new config, a later redrive of the same config must not ask.
+func TestForEachRedriveDoesNotReaskForSettledInputs(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	for _, tc := range []struct {
+		name          string
+		failFirst     string // items the provider rejects in the first pass
+		fixedItems    string
+		confirm       bool
+		wantDelivered map[string]int
+	}{
+		{"fix after no item succeeded", "a,b,c", `["a","b"]`, false, map[string]int{"a": 1, "b": 1}},
+		{"confirmed fix that drops a sent item", "b", `["a","b"]`, true, map[string]int{"a": 1, "b": 1, "c": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, eng, org := newHarness(t)
+			q := store.New(pool)
+			var mu sync.Mutex
+			reject := tc.failFirst
+			delivered := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				id := r.URL.Query().Get("id")
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(reject, id) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				delivered[id]++
+			}))
+			defer srv.Close()
+			setReject := func(ids string) { mu.Lock(); defer mu.Unlock(); reject = ids }
+			workflow := func(items string) string {
+				return fmt.Sprintf(`{"id":"wf-foreach-settled","name":"For-each settled","dslVersion":"1.0","edges":[],
+					"nodes":[{"id":"batch","type":"loop","config":{"mode":"for_each","tool":"http.request","concurrency":1,
+					"items":%s,"input":{"url":"%s/?id={{item}}","method":"POST"}}}]}`, items, srv.URL)
+			}
+			redrive := func(runID string, opts RedriveOptions) error {
+				dlqID, err := q.FindOpenDeadLetterForNode(ctx, store.FindOpenDeadLetterForNodeParams{OrgID: org, RunID: runID, NodeID: "batch"})
+				if err != nil {
+					t.Fatalf("find dead letter: %v", err)
+				}
+				return eng.RedriveDeadLetterWithOptions(ctx, org, dlqID, opts)
+			}
+
+			runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, workflow(`["a","b","c"]`))})
+			if err != nil {
+				t.Fatalf("start run: %v", err)
+			}
+			if status := runWorkersUntilTerminal(t, ctx, eng, runID); status != "failed" {
+				t.Fatalf("first pass = %q, want failed", status)
+			}
+			setReject("b")
+			if err := redrive(runID, RedriveOptions{FixWorkflowJSON: []byte(workflow(tc.fixedItems)), ConfirmChangedInputs: tc.confirm}); err != nil {
+				t.Fatalf("redrive with the fix: %v", err)
+			}
+			if status := runWorkersUntilTerminal(t, ctx, eng, runID); status != "failed" {
+				t.Fatalf("second pass = %q, want failed on b", status)
+			}
+			setReject("-")
+			if err := redrive(runID, RedriveOptions{}); err != nil {
+				t.Fatalf("redrive of the settled config asked again: %v", err)
+			}
+			if status := runWorkersUntilTerminal(t, ctx, eng, runID); status != "succeeded" {
+				t.Fatalf("third pass = %q, want succeeded", status)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !maps.Equal(delivered, tc.wantDelivered) {
+				t.Fatalf("delivered = %v, want %v", delivered, tc.wantDelivered)
+			}
+		})
 	}
 }

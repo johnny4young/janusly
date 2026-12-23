@@ -1816,9 +1816,6 @@
                   "unknownCount": {
                     "minimum": 0,
                     "type": "integer"
-                  },
-                  "writeSide": {
-                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -1827,8 +1824,7 @@
                   "failedCount",
                   "unknownCount",
                   "notAttemptedCount",
-                  "tool",
-                  "writeSide"
+                  "tool"
                 ],
                 "type": "object"
               },

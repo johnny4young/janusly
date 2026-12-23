@@ -937,7 +937,6 @@ describe('<RecoveryDialog />', () => {
         unknownCount: 2,
         notAttemptedCount: 597,
         tool: 'http.request',
-        writeSide: true,
       },
     }
 

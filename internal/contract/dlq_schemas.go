@@ -46,8 +46,7 @@ var loopProgress = closedObj(map[string]any{
 	"unknownCount":      map[string]any{"type": "integer", "minimum": 0},
 	"notAttemptedCount": map[string]any{"type": "integer", "minimum": 0},
 	"tool":              str(),
-	"writeSide":         boolT(),
-}, "totalCount", "succeededCount", "failedCount", "unknownCount", "notAttemptedCount", "tool", "writeSide")
+}, "totalCount", "succeededCount", "failedCount", "unknownCount", "notAttemptedCount", "tool")
 
 var deadLetterDetail = closedObj(map[string]any{
 	"id": str(), "orgId": str(), "runId": str(), "nodeId": str(),

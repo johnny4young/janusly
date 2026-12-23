@@ -375,20 +375,6 @@ func classifyLoopItemResult(result map[string]any, isWrite bool, index int, reda
 	return outcome
 }
 
-func checkpointFromOutcome(outcome loopItemOutcome, tool string, writeSide bool, inputHash string) LoopItemCheckpoint {
-	return LoopItemCheckpoint{
-		Index:           outcome.index,
-		Tool:            tool,
-		WriteSide:       writeSide,
-		InputHash:       inputHash,
-		Status:          outcome.status,
-		Result:          outcome.result,
-		ResultTruncated: outcome.trunc,
-		ErrorCode:       outcome.code,
-		ErrorMessage:    outcome.message,
-	}
-}
-
 type forEachRunPlan struct {
 	loopWriteSide bool
 	persistActive bool
@@ -437,9 +423,6 @@ func runForEachItems(
 		return persistErr != nil
 	}
 
-	var readMu sync.Mutex
-	var readCheckpoints []LoopItemCheckpoint
-
 	workerCount := min(cfg.concurrency, len(pendingIndices))
 	var wg sync.WaitGroup
 	for range workerCount {
@@ -451,14 +434,10 @@ func runForEachItems(
 				}
 				index := pendingIndices[pos]
 				isWrite := ToolCallWriteSide(registry, cfg.tool, renderedInputs[index])
-				if isWrite && plan.persistActive && in.LoopItems.MarkInFlight != nil {
-					acquired, err := in.LoopItems.MarkInFlight(ctx, plan.executionID, LoopItemCheckpoint{
-						Index:     index,
-						Tool:      cfg.tool,
-						WriteSide: true,
-						InputHash: inputHashes[index],
-						Status:    "in_flight",
-					})
+				checkpointed := isWrite && plan.persistActive
+				checkpoint := LoopItemCheckpoint{Index: index, Tool: cfg.tool, InputHash: inputHashes[index], Status: "in_flight"}
+				if checkpointed {
+					acquired, err := in.LoopItems.MarkInFlight(ctx, plan.executionID, checkpoint)
 					if err != nil {
 						setPersistErr(err)
 						return
@@ -473,41 +452,27 @@ func runForEachItems(
 				outcome := classifyLoopItemResult(result, isWrite, index, in.RedactedValues)
 				outcomes[index] = outcome
 
-				if plan.persistActive && outcome.status != "skipped" {
-					cp := checkpointFromOutcome(outcome, cfg.tool, isWrite, inputHashes[index])
-					if isWrite && in.LoopItems.SaveWriteOutcome != nil {
-						// Persist with a detached context so an item that finished
-						// right as the node timed out does not stay in_flight.
-						saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), loopCheckpointTimeout)
-						saved, err := in.LoopItems.SaveWriteOutcome(saveCtx, plan.executionID, cp)
-						cancelSave()
-						if err != nil {
-							setPersistErr(err)
-							return
-						}
-						if !saved {
-							fencingLost.Store(true)
-							return
-						}
-					} else if !isWrite && in.LoopItems.SaveReadOutcomes != nil {
-						readMu.Lock()
-						readCheckpoints = append(readCheckpoints, cp)
-						readMu.Unlock()
+				if checkpointed && outcome.status != "skipped" {
+					checkpoint.Status = outcome.status
+					checkpoint.Result, checkpoint.ResultTruncated = outcome.result, outcome.trunc
+					// Persist with a detached context so an item that finished
+					// right as the node timed out does not stay in_flight.
+					saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), loopCheckpointTimeout)
+					saved, err := in.LoopItems.SaveOutcome(saveCtx, plan.executionID, checkpoint)
+					cancelSave()
+					if err != nil {
+						setPersistErr(err)
+						return
+					}
+					if !saved {
+						fencingLost.Store(true)
+						return
 					}
 				}
 			}
 		})
 	}
 	wg.Wait()
-
-	if plan.persistActive && len(readCheckpoints) > 0 && in.LoopItems.SaveReadOutcomes != nil {
-		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), loopCheckpointTimeout)
-		err := in.LoopItems.SaveReadOutcomes(saveCtx, plan.executionID, readCheckpoints)
-		cancelSave()
-		if err != nil {
-			setPersistErr(err)
-		}
-	}
 
 	if fencingLost.Load() {
 		return nil, &ExecErrorShape{
@@ -651,13 +616,14 @@ func executeForEachLoop(ctx context.Context, registry *tools.Registry, httpExec 
 
 	plan := forEachRunPlan{
 		loopWriteSide: loopWriteSide,
-		persistActive: !in.DryRun && in.LoopItems != nil && in.LoopItems.StartExecution != nil,
+		// Repeating a read is harmless, and a redrive should see fresh data.
+		persistActive: loopWriteSide && !in.DryRun && in.LoopItems != nil,
 		reused:        map[int]loopItemOutcome{},
 	}
 
 	var execState LoopExecutionState
 	if plan.persistActive {
-		execState, err = in.LoopItems.StartExecution(ctx, len(items), loopWriteSide, configDigest)
+		execState, err = in.LoopItems.StartExecution(ctx, len(items), configDigest)
 		if err != nil {
 			return nil, &ExecErrorShape{
 				Message:   fmt.Sprintf("Loop checkpoint start failed: %v", err),
@@ -736,11 +702,11 @@ func executeForEachLoop(ctx context.Context, registry *tools.Registry, httpExec 
 		return nil, err
 	}
 
-	// Once every item in a confirmed changed-inputs replay has been processed,
-	// advance loop_config_digest so subsequent retries do not re-prompt.
-	if plan.persistActive && execState.ConfirmChangedInputs && in.LoopItems.UpdateConfigDigest != nil {
+	// Once a confirmed replay has processed every item, settle what was
+	// confirmed so subsequent retries do not re-prompt.
+	if execState.ConfirmChangedInputs || execState.ConfirmUnknownItems {
 		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), loopCheckpointTimeout)
-		_ = in.LoopItems.UpdateConfigDigest(saveCtx, plan.executionID, configDigest)
+		_ = in.LoopItems.SettleReplay(saveCtx, plan.executionID, configDigest)
 		cancelSave()
 	}
 

@@ -415,7 +415,6 @@ export type DeadLetterDetail = {
     "tool": string
     "totalCount": number
     "unknownCount": number
-    "writeSide": boolean
   } | null
   "nodeId": string
   "nodeJson": DlqSnapshot

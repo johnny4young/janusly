@@ -2,7 +2,7 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isAny, isBoolean, isInteger, isNull, isShape, isString, nullable, shape } from "../../guards"
+import { isAny, isInteger, isNull, isShape, isString, nullable, shape } from "../../guards"
 import { isDeadLetterStatus } from "./DeadLetterStatus"
 import { isDrillOutcome } from "./DrillOutcome"
 import { isDrillProvenance } from "./DrillProvenance"
@@ -22,7 +22,6 @@ export function isDeadLetterDetail(value: unknown): value is Api.DeadLetterDetai
       tool: isString,
       totalCount: isInteger,
       unknownCount: isInteger,
-      writeSide: isBoolean,
     })),
     nodeId: isString,
     nodeJson: isAny,

@@ -28,7 +28,6 @@ export function isLoopProgress(value: unknown): value is LoopProgress {
     && isNonNegativeInt(record.unknownCount)
     && isNonNegativeInt(record.notAttemptedCount)
     && typeof record.tool === 'string'
-    && typeof record.writeSide === 'boolean'
   )
 }
 

@@ -1088,14 +1088,11 @@ CREATE TABLE public.run_loop_items (
     item_index integer NOT NULL,
     org_id text NOT NULL,
     tool text NOT NULL,
-    write_side boolean DEFAULT false NOT NULL,
     input_hash text NOT NULL,
     status text NOT NULL,
     execution_id text NOT NULL,
     result_json jsonb,
     result_truncated boolean DEFAULT false NOT NULL,
-    error_code text,
-    error_message text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT run_loop_items_status_check CHECK ((status = ANY (ARRAY['in_flight'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text])))
 );
@@ -1128,7 +1125,6 @@ CREATE TABLE public.run_nodes (
     enqueued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     loop_execution_id text,
     loop_item_count integer,
-    loop_write_side boolean DEFAULT false NOT NULL,
     loop_config_digest text,
     loop_replay_confirm_inputs boolean DEFAULT false NOT NULL,
     loop_replay_confirm_unknown boolean DEFAULT false NOT NULL
@@ -3078,13 +3074,6 @@ CREATE INDEX run_nodes_queue_publication_repair_idx ON public.run_nodes USING bt
 -- worker's FIFO order, so terminal run history cannot make queue polling
 -- degrade into a full run_nodes scan.
 CREATE INDEX run_nodes_queued_claim_idx ON public.run_nodes USING btree (enqueued_at, id) WHERE (status = 'queued'::text);
-
-
---
--- Name: run_loop_items_org_run_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX run_loop_items_org_run_idx ON public.run_loop_items USING btree (org_id, run_id);
 
 
 --

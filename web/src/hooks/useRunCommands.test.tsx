@@ -218,7 +218,6 @@ describe('useRunCommands loop replay 409 confirmation', () => {
         unknownCount: 1,
         notAttemptedCount: 2,
         tool: 'http.request',
-        writeSide: true,
       },
     },
   })

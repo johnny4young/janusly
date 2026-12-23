@@ -23,7 +23,6 @@ type LoopProgressSummary struct {
 	UnknownCount      int    `json:"unknownCount"`
 	NotAttemptedCount int    `json:"notAttemptedCount"`
 	Tool              string `json:"tool"`
-	WriteSide         bool   `json:"writeSide"`
 }
 
 // LoopReplayConfirmationError reports that replaying a for_each node requires
@@ -67,7 +66,6 @@ func loopProgressFromRow(row store.GetRunLoopItemSummaryRow, fallbackTool string
 		UnknownCount:      unknown,
 		NotAttemptedCount: notAttempted,
 		Tool:              tool,
-		WriteSide:         row.WriteSide,
 	}
 }
 
@@ -101,7 +99,7 @@ func rawWorkflowFromRunInput(inputJSON []byte) []byte {
 }
 
 // QueryLoopProgress returns a for_each loop node's persisted item summary, or
-// nil when the node has no loop checkpoint state.
+// nil when the node is not a loop that writes.
 func QueryLoopProgress(ctx context.Context, q *store.Queries, orgID, runID, nodeID string, nodeJSON []byte) *LoopProgressSummary {
 	row, err := q.GetRunLoopItemSummary(ctx, store.GetRunLoopItemSummaryParams{
 		OrgID: orgID, RunID: runID, NodeID: nodeID,
@@ -173,7 +171,7 @@ func checkLoopReplayConfirmation(
 
 func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 	return &executors.LoopItemStore{
-		StartExecution: func(ctx context.Context, itemCount int, writeSide bool, configDigest string) (executors.LoopExecutionState, error) {
+		StartExecution: func(ctx context.Context, itemCount int, configDigest string) (executors.LoopExecutionState, error) {
 			tx, err := e.pool.Begin(ctx)
 			if err != nil {
 				return executors.LoopExecutionState{}, fmt.Errorf("begin loop start: %w", err)
@@ -188,7 +186,6 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 				NodeID:       claim.NodeID,
 				ExecutionID:  pgtype.Text{String: executionID, Valid: true},
 				ItemCount:    pgtype.Int4{Int32: int32(itemCount), Valid: true},
-				WriteSide:    writeSide,
 				ConfigDigest: pgtype.Text{String: configDigest, Valid: configDigest != ""},
 			})
 			if err != nil {
@@ -222,13 +219,10 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 				items = append(items, executors.LoopItemCheckpoint{
 					Index:           int(row.ItemIndex),
 					Tool:            row.Tool,
-					WriteSide:       row.WriteSide,
 					InputHash:       row.InputHash,
 					Status:          row.Status,
 					Result:          decoded,
 					ResultTruncated: row.ResultTruncated,
-					ErrorCode:       row.ErrorCode.String,
-					ErrorMessage:    row.ErrorMessage.String,
 				})
 			}
 			return executors.LoopExecutionState{
@@ -245,7 +239,6 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 				ItemIndex:   int32(item.Index),
 				OrgID:       claim.OrgID,
 				Tool:        item.Tool,
-				WriteSide:   item.WriteSide,
 				InputHash:   item.InputHash,
 				ExecutionID: executionID,
 			})
@@ -254,7 +247,7 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 			}
 			return n > 0, nil
 		},
-		SaveWriteOutcome: func(ctx context.Context, executionID string, item executors.LoopItemCheckpoint) (bool, error) {
+		SaveOutcome: func(ctx context.Context, executionID string, item executors.LoopItemCheckpoint) (bool, error) {
 			var resultJSON []byte
 			if item.Status == "succeeded" {
 				encoded, err := json.Marshal(item.Result)
@@ -272,51 +265,14 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 				Status:          item.Status,
 				ResultJson:      resultJSON,
 				ResultTruncated: item.ResultTruncated,
-				ErrorCode:       pgtype.Text{String: item.ErrorCode, Valid: item.ErrorCode != ""},
-				ErrorMessage:    pgtype.Text{String: item.ErrorMessage, Valid: item.ErrorMessage != ""},
 			})
 			if err != nil {
 				return false, err
 			}
 			return n > 0, nil
 		},
-		SaveReadOutcomes: func(ctx context.Context, executionID string, items []executors.LoopItemCheckpoint) error {
-			tx, err := e.pool.Begin(ctx)
-			if err != nil {
-				return fmt.Errorf("begin read loop batch: %w", err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			q := store.New(e.wrapTx(tx))
-			for _, item := range items {
-				var resultJSON []byte
-				if item.Status == "succeeded" {
-					encoded, err := json.Marshal(item.Result)
-					if err != nil {
-						return fmt.Errorf("marshal loop item result: %w", err)
-					}
-					resultJSON = encoded
-				}
-				if _, err := q.UpsertReadSideLoopItemOutcome(ctx, store.UpsertReadSideLoopItemOutcomeParams{
-					RunID:           claim.RunID,
-					NodeID:          claim.NodeID,
-					ItemIndex:       int32(item.Index),
-					OrgID:           claim.OrgID,
-					Tool:            item.Tool,
-					InputHash:       item.InputHash,
-					Status:          item.Status,
-					ExecutionID:     executionID,
-					ResultJson:      resultJSON,
-					ResultTruncated: item.ResultTruncated,
-					ErrorCode:       pgtype.Text{String: item.ErrorCode, Valid: item.ErrorCode != ""},
-					ErrorMessage:    pgtype.Text{String: item.ErrorMessage, Valid: item.ErrorMessage != ""},
-				}); err != nil {
-					return err
-				}
-			}
-			return tx.Commit(ctx)
-		},
-		UpdateConfigDigest: func(ctx context.Context, executionID string, configDigest string) error {
-			return store.New(e.pool).UpdateRunNodeLoopConfigDigest(ctx, store.UpdateRunNodeLoopConfigDigestParams{
+		SettleReplay: func(ctx context.Context, executionID string, configDigest string) error {
+			return store.New(e.pool).SettleRunLoopReplay(ctx, store.SettleRunLoopReplayParams{
 				OrgID:        claim.OrgID,
 				RunID:        claim.RunID,
 				NodeID:       claim.NodeID,

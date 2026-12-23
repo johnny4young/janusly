@@ -198,20 +198,23 @@ includes failures before the call is sent, such as the local rate limit. An
 `agent` or `multi_agent` node observes tool failures as results and does not
 raise them.
 
-`for_each` loops persist per-item checkpoints in `run_loop_items` (never in
-validation/dry-run mode) fenced by `run_nodes.loop_execution_id`. Each item's
+`for_each` loops that write persist a checkpoint per write in `run_loop_items`
+(never in validation/dry-run mode; reads store nothing and always run again)
+fenced by `run_nodes.loop_execution_id`. Each item's
 rendered input is redacted before SHA-256 hashing (`input_hash`) so secret
 rotation does not invalidate completed items, and `{{idempotencyKey}}` resolves
-per item after `catalog(...)` without re-evaluating templates. Write-side items
-write `in_flight` before dispatch and persist outcomes with a detached context;
-HTTP `4xx`/`5xx`, read-side failures, and `dispatched: false` rejections record
+per item after `catalog(...)` without re-evaluating templates. Writes record
+`in_flight` before dispatch and persist outcomes with a detached context;
+HTTP `4xx`/`5xx` and `dispatched: false` rejections record
 `failed`, while post-dispatch timeouts, transport errors, crashes, and
 unverifiable 2xx responses record `unknown` (counted against the failure
 budget). On redrive, matching `succeeded` items are skipped and their stored
 results reused; `unknown` items or changed loop inputs (`tool`/`items`/`input`
 digest or `LOOP_INPUTS_CHANGED`) fail closed until confirmed via one-shot
 `confirmChangedInputs` / `confirmUnknownItems` flags, and unattended bulk or
-automation redrives never confirm.
+automation redrives never confirm. Once a confirmed pass has covered every item,
+its config becomes the recorded one and the next redrive does not ask again.
+Checkpoints hold no error text; failure details live in the node error, redacted.
 
 When a run flips to `failed`, its still-queued siblings go back to `pending`
 in the same transaction: a failed run can never claim again, and queued rows

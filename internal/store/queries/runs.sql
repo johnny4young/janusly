@@ -497,7 +497,8 @@ WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
 RETURNING COALESCE(attempts, 1)::int AS attempt;
 
 -- Atomically installs a new fencing token for a for_each execution and
--- consumes any one-shot replay confirmations stored on the node.
+-- consumes any one-shot replay confirmations stored on the node. The recorded
+-- digest only changes here while no item has succeeded under it.
 -- name: ClaimRunLoopExecution :one
 WITH prev AS (
   SELECT p.id AS prev_id,
@@ -512,8 +513,11 @@ WITH prev AS (
 UPDATE run_nodes rn
 SET loop_execution_id = sqlc.arg(execution_id),
     loop_item_count = sqlc.arg(item_count),
-    loop_write_side = (rn.loop_write_side OR sqlc.arg(write_side)::boolean),
-    loop_config_digest = COALESCE(rn.loop_config_digest, sqlc.arg(config_digest)),
+    loop_config_digest = CASE WHEN EXISTS (
+      SELECT 1 FROM run_loop_items rli
+      WHERE rli.org_id = rn.org_id AND rli.run_id = rn.run_id AND rli.node_id = rn.node_id
+        AND rli.status = 'succeeded'
+    ) THEN rn.loop_config_digest ELSE sqlc.arg(config_digest) END,
     loop_replay_confirm_inputs = false,
     loop_replay_confirm_unknown = false
 FROM prev
@@ -521,13 +525,22 @@ WHERE rn.id = prev.prev_id
 RETURNING prev.prev_confirm_inputs AS confirm_changed_inputs,
           prev.prev_confirm_unknown AS confirm_unknown_items;
 
--- name: UpdateRunNodeLoopConfigDigest :exec
-UPDATE run_nodes
-SET loop_config_digest = sqlc.arg(config_digest)
-WHERE org_id = sqlc.arg(org_id)
-  AND run_id = sqlc.arg(run_id)
-  AND node_id = sqlc.arg(node_id)
-  AND loop_execution_id = sqlc.arg(execution_id);
+-- After a confirmed pass covered every item: records its config and drops the
+-- checkpoints of items the loop no longer has, which would ask again forever.
+-- name: SettleRunLoopReplay :exec
+WITH settled AS (
+  UPDATE run_nodes rn
+  SET loop_config_digest = sqlc.arg(config_digest)
+  WHERE rn.org_id = sqlc.arg(org_id)
+    AND rn.run_id = sqlc.arg(run_id)
+    AND rn.node_id = sqlc.arg(node_id)
+    AND rn.loop_execution_id = sqlc.arg(execution_id)
+  RETURNING rn.org_id, rn.run_id, rn.node_id, rn.loop_item_count
+)
+DELETE FROM run_loop_items rli
+USING settled s
+WHERE rli.org_id = s.org_id AND rli.run_id = s.run_id AND rli.node_id = s.node_id
+  AND rli.item_index >= s.loop_item_count;
 
 -- Promotes crashed in-flight writes to unknown and stamps the active fencing
 -- token so a stale worker can never overwrite them later.
@@ -535,8 +548,6 @@ WHERE org_id = sqlc.arg(org_id)
 UPDATE run_loop_items
 SET status = 'unknown',
     execution_id = sqlc.arg(execution_id),
-    error_code = COALESCE(NULLIF(error_code, ''), 'LOOP_ITEM_INTERRUPTED'),
-    error_message = COALESCE(NULLIF(error_message, ''), 'Previous attempt ended before item outcome was recorded'),
     updated_at = now()
 WHERE org_id = sqlc.arg(org_id)
   AND run_id = sqlc.arg(run_id)
@@ -544,15 +555,14 @@ WHERE org_id = sqlc.arg(org_id)
   AND status = 'in_flight';
 
 -- name: ListRunLoopItems :many
-SELECT item_index, tool, write_side, input_hash, status, execution_id,
-       result_json, result_truncated, error_code, error_message
+SELECT item_index, tool, input_hash, status, result_json, result_truncated
 FROM run_loop_items
 WHERE org_id = sqlc.arg(org_id)
   AND run_id = sqlc.arg(run_id)
   AND node_id = sqlc.arg(node_id)
 ORDER BY item_index ASC;
 
--- Fenced pre-dispatch write-side checkpoint: affects 0 rows if a newer
+-- Fenced pre-dispatch checkpoint: affects 0 rows if a newer
 -- execution took over the node, stopping a stale worker before dispatch.
 -- name: MarkRunLoopItemInFlight :execrows
 WITH guard AS (
@@ -564,8 +574,7 @@ WITH guard AS (
   FOR SHARE
 )
 INSERT INTO run_loop_items (
-  run_id, node_id, item_index, org_id, tool, write_side, input_hash,
-  status, execution_id, result_json, result_truncated, error_code, error_message, updated_at
+  run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id
 )
 SELECT
   sqlc.arg(run_id)::text,
@@ -573,37 +582,26 @@ SELECT
   sqlc.arg(item_index)::integer,
   sqlc.arg(org_id)::text,
   sqlc.arg(tool)::text,
-  sqlc.arg(write_side)::boolean,
   sqlc.arg(input_hash)::text,
   'in_flight',
-  sqlc.arg(execution_id)::text,
-  NULL,
-  false,
-  NULL,
-  NULL,
-  now()
+  sqlc.arg(execution_id)::text
 FROM guard
 ON CONFLICT (run_id, node_id, item_index) DO UPDATE
 SET tool = EXCLUDED.tool,
-    write_side = EXCLUDED.write_side,
     input_hash = EXCLUDED.input_hash,
     status = 'in_flight',
     execution_id = EXCLUDED.execution_id,
     result_json = NULL,
     result_truncated = false,
-    error_code = NULL,
-    error_message = NULL,
     updated_at = now();
 
--- Fenced write-side outcome persistence: requires matching execution_id and
+-- Fenced outcome persistence: requires matching execution_id and
 -- status = 'in_flight' so promoted unknown rows cannot be clobbered.
 -- name: SaveRunLoopItemOutcome :execrows
 UPDATE run_loop_items
 SET status = sqlc.arg(status),
     result_json = sqlc.narg(result_json),
     result_truncated = sqlc.arg(result_truncated),
-    error_code = sqlc.narg(error_code),
-    error_message = sqlc.narg(error_message),
     updated_at = now()
 WHERE org_id = sqlc.arg(org_id)
   AND run_id = sqlc.arg(run_id)
@@ -612,55 +610,11 @@ WHERE org_id = sqlc.arg(org_id)
   AND execution_id = sqlc.arg(execution_id)
   AND status = 'in_flight';
 
--- name: UpsertReadSideLoopItemOutcome :execrows
-WITH guard AS (
-  SELECT 1 FROM run_nodes rn
-  WHERE rn.org_id = sqlc.arg(org_id)::text
-    AND rn.run_id = sqlc.arg(run_id)::text
-    AND rn.node_id = sqlc.arg(node_id)::text
-    AND rn.loop_execution_id = sqlc.arg(execution_id)::text
-  FOR SHARE
-)
-INSERT INTO run_loop_items (
-  run_id, node_id, item_index, org_id, tool, write_side, input_hash,
-  status, execution_id, result_json, result_truncated, error_code, error_message, updated_at
-)
-SELECT
-  sqlc.arg(run_id)::text,
-  sqlc.arg(node_id)::text,
-  sqlc.arg(item_index)::integer,
-  sqlc.arg(org_id)::text,
-  sqlc.arg(tool)::text,
-  false,
-  sqlc.arg(input_hash)::text,
-  sqlc.arg(status)::text,
-  sqlc.arg(execution_id)::text,
-  sqlc.narg(result_json)::jsonb,
-  sqlc.arg(result_truncated)::boolean,
-  sqlc.narg(error_code)::text,
-  sqlc.narg(error_message)::text,
-  now()
-FROM guard
-ON CONFLICT (run_id, node_id, item_index) DO UPDATE
-SET tool = EXCLUDED.tool,
-    write_side = false,
-    input_hash = EXCLUDED.input_hash,
-    status = EXCLUDED.status,
-    execution_id = EXCLUDED.execution_id,
-    result_json = EXCLUDED.result_json,
-    result_truncated = EXCLUDED.result_truncated,
-    error_code = EXCLUDED.error_code,
-    error_message = EXCLUDED.error_message,
-    updated_at = now()
-WHERE run_loop_items.status <> 'succeeded'
-   OR run_loop_items.input_hash <> EXCLUDED.input_hash
-   OR run_loop_items.tool <> EXCLUDED.tool;
-
 -- name: GetRunLoopItemSummary :one
 SELECT
   rn.status AS node_status,
   COALESCE(rn.error_json->>'code', '')::text AS node_error_code,
-  COALESCE(rn.loop_item_count, COUNT(rli.item_index)::int)::int AS total_count,
+  COALESCE(rn.loop_item_count, 0)::int AS total_count,
   COUNT(*) FILTER (WHERE rli.status = 'succeeded')::int AS succeeded_count,
   COUNT(*) FILTER (WHERE rli.status = 'failed')::int AS failed_count,
   COUNT(*) FILTER (
@@ -669,9 +623,8 @@ SELECT
   )::int AS unknown_count,
   COUNT(*) FILTER (WHERE rli.status = 'in_flight' AND rn.status <> 'failed')::int AS in_flight_count,
   COALESCE(MAX(rli.tool), '')::text AS tool,
-  (rn.loop_write_side OR COALESCE(BOOL_OR(rli.write_side), false))::boolean AS write_side,
   COALESCE(rn.loop_config_digest, '')::text AS loop_config_digest,
-  (rn.loop_item_count IS NOT NULL OR COUNT(rli.item_index) > 0)::boolean AS has_loop_state
+  (rn.loop_item_count IS NOT NULL)::boolean AS has_loop_state
 FROM run_nodes rn
 LEFT JOIN run_loop_items rli
   ON rli.org_id = rn.org_id
