@@ -170,8 +170,10 @@ func TestInboundWebhookGitHubAndGenericHMACIntegration(t *testing.T) {
 	}
 	genericCallback := h.server.URL + "/webhooks/inbound/generic_hmac/" + genericWfID + "/on_hook"
 	genericBody := `{"invoiceId":"inv_42","amount":120}`
+	// The signed second is part of the event identity, so a replay reuses it.
+	genericSignature := signInboundJanusly(genericSecret, genericBody, time.Now().UTC().Unix())
 	st, genResp := postRawWebhook(t, genericCallback, genericBody, map[string]string{
-		"X-Janusly-Signature": signInboundJanusly(genericSecret, genericBody, time.Now().UTC().Unix()),
+		"X-Janusly-Signature": genericSignature,
 		"X-Event-Id":          "evt-inv-42-" + suffix,
 		"X-Event-Type":        "invoice.paid",
 	})
@@ -189,7 +191,7 @@ func TestInboundWebhookGitHubAndGenericHMACIntegration(t *testing.T) {
 		t.Fatalf("github replay with a new delivery id must dedupe, got %d %v", st, ghReplay)
 	}
 	st, genReplay := postRawWebhook(t, genericCallback, genericBody, map[string]string{
-		"X-Janusly-Signature": signInboundJanusly(genericSecret, genericBody, time.Now().UTC().Unix()),
+		"X-Janusly-Signature": genericSignature,
 		"X-Event-Id":          "evt-forged-" + suffix,
 		"X-Event-Type":        "invoice.refunded",
 	})

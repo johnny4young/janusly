@@ -3,8 +3,9 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 project=${JANUSLY_E2E_PROJECT:-janusly-e2e-${UID:-0}-$$}
-app_port=${JANUSLY_E2E_PORT:-33001}
-postgres_port=${JANUSLY_E2E_POSTGRES_PORT:-35432}
+# Below 32768: Linux may hand any higher port to an outgoing connection.
+app_port=${JANUSLY_E2E_PORT:-23001}
+postgres_port=${JANUSLY_E2E_POSTGRES_PORT:-25432}
 internal_port=${JANUSLY_E2E_INTERNAL_PORT:-}
 pnpm_command=${PNPM:-pnpm --ignore-workspace}
 docker_bin=${JANUSLY_E2E_DOCKER_BIN:-docker}
