@@ -324,6 +324,8 @@ func (e *Engine) RunStalledNodeDrill(ctx context.Context, input RecoveryDrillInp
 		ID: e.newID(), RunID: runID, NodeID: input.FailedNodeID, Status: "running",
 		Attempts: pgtype.Int4{Int32: 1, Valid: true}, StateJson: json.RawMessage(`{}`),
 		StartedAt: &stalledAt,
+		// No worker queued it, but the reaper settles it like any claim.
+		QueuePublicationGeneration: 1,
 	}); err != nil {
 		return StalledNodeDrillResult{}, fmt.Errorf("insert stalled-node recovery drill node: %w", err)
 	}

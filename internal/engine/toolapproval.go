@@ -129,7 +129,8 @@ func maskedPaths(original, masked any, path string, out []string) []string {
 // gateToolCall runs immediately before the call, under the run's completion
 // lock. It pauses on a missing or pending request, executes only after
 // spending an approval whose digest matches, and otherwise fails. The digest,
-// credential revision included, is computed under that lock.
+// credential revision included, is computed under that lock. A claim that lost
+// its node gets errClaimLost and touches no request.
 func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool string, input map[string]any, redacted []string) (executors.Waiting, bool, map[string]tools.CredentialRevision, error) {
 	masked := grammar.RedactSensitiveKeys(grammar.RedactValues(input, redacted))
 	params, err := json.Marshal(map[string]any{"values": masked, "masked": maskedPaths(input, masked, "", []string{})})
@@ -142,6 +143,9 @@ func (e *Engine) gateToolCall(ctx context.Context, claim ClaimedNode, tool strin
 	var pinned map[string]tools.CredentialRevision
 	implicitCredential := e.implicitToolCredential(ctx, claim.OrgID, tool)
 	err = e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, _ *runEventBuffer) error {
+		if err := requireClaim(ctx, q, claim); err != nil {
+			return err
+		}
 		digest, raw, revisions, err := toolParamsDigest(ctx, q, claim.OrgID, tool, input, implicitCredential)
 		if err != nil {
 			outcome = toolApprovalError("TOOL_APPROVAL_UNREVIEWABLE", "Tool parameters cannot be bound to an approval")

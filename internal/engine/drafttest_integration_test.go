@@ -35,8 +35,8 @@ func TestDraftStandInReplacesExecutionOnlyInValidationRuns(t *testing.T) {
 			VALUES ($1, $2, $1, 'running', $3, NULLIF($4, ''))`, runID, org, input, tc.mode); err != nil {
 			t.Fatalf("seed run: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at)
-			VALUES ($1, $2, $3, 'running', 1, now())`, runID+"-node", runID, tc.node); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at, queue_publication_generation)
+			VALUES ($1, $2, $3, 'running', 1, now(), 1)`, runID+"-node", runID, tc.node); err != nil {
 			t.Fatalf("seed node: %v", err)
 		}
 		var calls atomic.Int32
@@ -44,7 +44,7 @@ func TestDraftStandInReplacesExecutionOnlyInValidationRuns(t *testing.T) {
 			calls.Add(1)
 			return map[string]any{"v": "executed"}, nil
 		}
-		eng.executeClaim(ctx, ClaimedNode{RowID: runID + "-node", RunID: runID, NodeID: tc.node, Attempt: 1, OrgID: org}, execute, quietLogger())
+		eng.executeClaim(ctx, ClaimedNode{RowID: runID + "-node", RunID: runID, NodeID: tc.node, Attempt: 1, OrgID: org, generation: 1}, execute, quietLogger())
 		var state string
 		if err := pool.QueryRow(ctx, `SELECT state_json::text FROM run_nodes WHERE run_id=$1 AND node_id=$2`, runID, tc.node).Scan(&state); err != nil {
 			t.Fatalf("read node: %v", err)
@@ -71,8 +71,8 @@ func TestReplayRunsLeaveRoutingStatsUntouched(t *testing.T) {
 			VALUES ($1, $2, $1, 'running', $3, NULLIF($4, ''))`, runID, org, input, tc.mode); err != nil {
 			t.Fatalf("seed run: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at)
-			VALUES ($1, $2, $3, 'running', 1, now())`, runID+"-node", runID, nodeID); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at, queue_publication_generation)
+			VALUES ($1, $2, $3, 'running', 1, now(), 1)`, runID+"-node", runID, nodeID); err != nil {
 			t.Fatalf("seed node: %v", err)
 		}
 		execute := func(context.Context, ClaimedNode, domain.Node, *domain.Workflow, map[string]any) (any, error) {
@@ -81,7 +81,7 @@ func TestReplayRunsLeaveRoutingStatsUntouched(t *testing.T) {
 			}
 			return map[string]any{}, nil
 		}
-		eng.executeClaim(ctx, ClaimedNode{RowID: runID + "-node", RunID: runID, NodeID: nodeID, Attempt: 1, OrgID: org}, execute, quietLogger())
+		eng.executeClaim(ctx, ClaimedNode{RowID: runID + "-node", RunID: runID, NodeID: nodeID, Attempt: 1, OrgID: org, generation: 1}, execute, quietLogger())
 		var rows int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM routing_stats WHERE org_id=$1 AND node_id=$2`, org, nodeID).Scan(&rows); err != nil {
 			t.Fatalf("read routing stats: %v", err)

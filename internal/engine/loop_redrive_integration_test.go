@@ -192,12 +192,7 @@ func TestForEachRedriveSkipsSucceededWritesAndPreservesIdempotencyKey(t *testing
 // claimLoopNode moves the queued node to running, as a worker's claim does.
 func claimLoopNode(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, runID string) ClaimedNode {
 	t.Helper()
-	claim := ClaimedNode{OrgID: org, RunID: runID, NodeID: "batch", Attempt: 1}
-	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE org_id = $1 AND run_id = $2 AND node_id = 'batch'
-		RETURNING id, queue_publication_generation`, org, runID).Scan(&claim.RowID, &claim.generation); err != nil {
-		t.Fatalf("claim loop node: %v", err)
-	}
-	return claim
+	return claimQueuedNode(t, ctx, pool, org, runID, "batch")
 }
 
 func TestForEachRedriveBlocksChangedInputsUntilConfirmed(t *testing.T) {

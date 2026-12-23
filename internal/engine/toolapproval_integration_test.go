@@ -60,7 +60,7 @@ func claimNext(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, runID
 	t.Helper()
 	claim := ClaimedNode{RunID: runID, NodeID: "call", OrgID: org}
 	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running', started_at = now()
-		WHERE run_id = $1 AND node_id = 'call' AND status = 'queued' RETURNING id, coalesce(attempts, 1)`, runID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		WHERE run_id = $1 AND node_id = 'call' AND status = 'queued' RETURNING id, coalesce(attempts, 1), queue_publication_generation`, runID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	return claim

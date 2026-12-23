@@ -34,7 +34,7 @@ func TestProcessPersistenceBoundsDispatchAndCompletionNotState(t *testing.T) {
 			t.Fatal(err)
 		}
 		claim := ClaimedNode{RunID: runID, NodeID: "one", OrgID: org}
-		if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running',started_at=now() WHERE run_id=$1 RETURNING id,attempts`, runID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running',started_at=now() WHERE run_id=$1 RETURNING id, attempts, queue_publication_generation`, runID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 			t.Fatal(err)
 		}
 		eng.executeClaim(ctx, claim, dispatcher.Execute, quietLogger())

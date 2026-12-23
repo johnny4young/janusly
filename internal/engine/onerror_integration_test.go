@@ -15,12 +15,12 @@ import (
 // minus the queue) and returns the claim handle for Complete/FailNode.
 func claimOnErrorNode(t *testing.T, ctx context.Context, pool *pgxpool.Pool, runID, nodeID string) ClaimedNode {
 	t.Helper()
-	var rowID string
+	claim := ClaimedNode{RunID: runID, NodeID: nodeID, Attempt: 1}
 	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running', attempts = attempts + 1
-		WHERE run_id = $1 AND node_id = $2 AND status = 'queued' RETURNING id`, runID, nodeID).Scan(&rowID); err != nil {
+		WHERE run_id = $1 AND node_id = $2 AND status = 'queued' RETURNING id, queue_publication_generation`, runID, nodeID).Scan(&claim.RowID, &claim.generation); err != nil {
 		t.Fatalf("claim %s: %v", nodeID, err)
 	}
-	return ClaimedNode{RowID: rowID, RunID: runID, NodeID: nodeID, Attempt: 1}
+	return claim
 }
 
 func onErrorNodeStatuses(t *testing.T, ctx context.Context, pool *pgxpool.Pool, runID string) map[string]string {

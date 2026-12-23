@@ -98,7 +98,8 @@ func claimQueuedNode(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org,
 	claim := ClaimedNode{RunID: runID, NodeID: nodeID, OrgID: org}
 	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status='running', started_at=now()
 		WHERE run_id=$1 AND node_id=$2 AND status='queued'
-		RETURNING id, attempts`, runID, nodeID).Scan(&claim.RowID, &claim.Attempt); err != nil {
+		RETURNING id, coalesce(attempts, 1), queue_publication_generation`,
+		runID, nodeID).Scan(&claim.RowID, &claim.Attempt, &claim.generation); err != nil {
 		t.Fatalf("claim %s: %v", nodeID, err)
 	}
 	return claim

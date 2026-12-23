@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -33,7 +34,7 @@ type ClaimedNode struct {
 	NodeID  string
 	Attempt int32
 	// generation is the queueing this claim consumed; unlike Attempt, a
-	// redrive never resets it.
+	// redrive never resets it. Settling a running node requires it (fence).
 	generation int32
 	// OrgID is populated from the run row at execution time so downstream
 	// per-tenant resolution (org config bounds) never re-reads the run.
@@ -48,6 +49,47 @@ type ClaimedNode struct {
 	// What the executor returned after its run was cancelled.
 	cancelledOutput any
 	cancelledErr    error
+}
+
+var errClaimUnfenced = errors.New("node claim carries no queue generation")
+
+// fence returns the generation every write to a running node compares. Queueing
+// always bumps it past zero, so zero means the claim was built without it.
+func (c ClaimedNode) fence() (int32, error) {
+	if c.generation <= 0 {
+		return 0, fmt.Errorf("%w: run %s node %s", errClaimUnfenced, c.RunID, c.NodeID)
+	}
+	return c.generation, nil
+}
+
+// skipLostOutcome ends a transaction whose node CAS matched nothing. Another
+// actor settling the same claim is routine; a newer queueing is worth a log. It
+// can be this claim's own retry, replayed after its commit was not acknowledged.
+func skipLostOutcome(ctx context.Context, q *store.Queries, claim ClaimedNode, outcome string) error {
+	latest, err := q.GetRunNodeClaim(ctx, store.GetRunNodeClaimParams{RunID: claim.RunID, NodeID: claim.NodeID})
+	if err == nil && latest.QueuePublicationGeneration != claim.generation {
+		slog.Warn("node outcome not applied: the node was queued again after this claim",
+			"outcome", outcome, "runId", claim.RunID, "nodeId", claim.NodeID, "attempt", claim.Attempt,
+			"claimGeneration", claim.generation, "nodeGeneration", latest.QueuePublicationGeneration)
+	}
+	return errSkipCommit
+}
+
+// requireClaim returns errClaimLost unless the claim still holds its running
+// node. The caller owns the run's completion lock, so the answer holds until commit.
+func requireClaim(ctx context.Context, q *store.Queries, claim ClaimedNode) error {
+	generation, err := claim.fence()
+	if err != nil {
+		return err
+	}
+	node, err := q.GetRunNodeClaim(ctx, store.GetRunNodeClaimParams{RunID: claim.RunID, NodeID: claim.NodeID})
+	if err != nil {
+		return fmt.Errorf("read node claim: %w", err)
+	}
+	if node.Status != "running" || node.QueuePublicationGeneration != generation {
+		return errClaimLost
+	}
+	return nil
 }
 
 type claimSnapshot struct {
@@ -128,8 +170,8 @@ type completionOptions struct {
 // output, the node.succeeded event (output inlined only under the 8 KB
 // threshold), ready successors queued with their node.queued events, and the
 // run rolled up to a terminal status when no work remains. Returns without
-// error when the CAS finds the node no longer running — another actor owns
-// that transition.
+// error when the CAS finds the node no longer running under this claim —
+// another actor owns that transition.
 func (e *Engine) CompleteNode(ctx context.Context, claim ClaimedNode, output any) error {
 	return e.completeNode(ctx, claim, output, completionOptions{})
 }
@@ -219,8 +261,12 @@ func (e *Engine) completeNode(ctx context.Context, claim ClaimedNode, output any
 	terminal := false
 	if err := e.inCompletionTx(ctx, claim.RunID, func(q *store.Queries, events *runEventBuffer) error {
 		events.scope(claim.OrgID)
+		generation, err := claim.fence()
+		if err != nil {
+			return err
+		}
 		completed, err := q.CompleteRunNode(ctx, store.CompleteRunNodeParams{
-			RunID: claim.RunID, NodeID: claim.NodeID,
+			RunID: claim.RunID, NodeID: claim.NodeID, ClaimGeneration: generation,
 			StateJson:  stateJSON,
 			FinishedAt: &finishedAt,
 		})
@@ -228,7 +274,7 @@ func (e *Engine) completeNode(ctx context.Context, claim ClaimedNode, output any
 			return fmt.Errorf("complete node: %w", err)
 		}
 		if completed == 0 {
-			return errSkipCommit
+			return skipLostOutcome(ctx, q, claim, "complete")
 		}
 		if err := e.recordRoutingOutcome(ctx, q, claim, 1, true, finishedAt); err != nil {
 			return err

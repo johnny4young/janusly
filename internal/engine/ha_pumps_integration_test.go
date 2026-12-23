@@ -27,8 +27,8 @@ func TestHAConcurrentReapersNeverDoubleReap(t *testing.T) {
 			VALUES ($1, $2, 'running', $3, 'wv-reap')`, runID, org, workflowJSON); err != nil {
 			t.Fatalf("seed run: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at)
-			VALUES ($1, $2, 'stuck', 'running', 1, $3)`, runID+"-stuck", runID, staleStart); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at, queue_publication_generation)
+			VALUES ($1, $2, 'stuck', 'running', 1, $3, 1)`, runID+"-stuck", runID, staleStart); err != nil {
 			t.Fatalf("seed node: %v", err)
 		}
 	}

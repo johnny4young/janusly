@@ -44,12 +44,12 @@ func TestReaperPreservesCommittedEffectAfterLostCompletion(t *testing.T) {
 		VALUES ($1, $2, $1, 'running', $3)`, runID, org, inputJSON); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at)
-		VALUES ($1, $2, 'mutate', 'running', 1, now()), ($3, $2, 'after', 'pending', 0, NULL)`,
+	if _, err := pool.Exec(ctx, `INSERT INTO run_nodes (id, run_id, node_id, status, attempts, started_at, queue_publication_generation)
+		VALUES ($1, $2, 'mutate', 'running', 1, now(), 1), ($3, $2, 'after', 'pending', 0, NULL, 0)`,
 		runID+"-mutate", runID, runID+"-after"); err != nil {
 		t.Fatalf("seed claimed nodes: %v", err)
 	}
-	claim := ClaimedNode{RowID: runID + "-mutate", RunID: runID, NodeID: "mutate", Attempt: 1, OrgID: org}.
+	claim := ClaimedNode{RowID: runID + "-mutate", RunID: runID, NodeID: "mutate", Attempt: 1, OrgID: org, generation: 1}.
 		withSnapshot(wf, map[string]any{}, "", runID)
 	output, err := eng.NewDispatcher(grammar.RenderOptions{}).Execute(ctx, claim, wf.Nodes[0], wf, map[string]any{})
 	if err != nil || effects.Load() != 1 {

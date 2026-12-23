@@ -130,15 +130,15 @@ SET status = 'cancelled', state_json = $1,
     finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
-  AND ($5::int <= 0 OR COALESCE(attempts, 1) = $5::int)
+  AND queue_publication_generation = $5
 `
 
 type CancelRunningRunNodeParams struct {
-	StateJson  json.RawMessage
-	FinishedAt *time.Time
-	RunID      string
-	NodeID     string
-	Attempt    int32
+	StateJson       json.RawMessage
+	FinishedAt      *time.Time
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 func (q *Queries) CancelRunningRunNode(ctx context.Context, arg CancelRunningRunNodeParams) (int64, error) {
@@ -147,7 +147,7 @@ func (q *Queries) CancelRunningRunNode(ctx context.Context, arg CancelRunningRun
 		arg.FinishedAt,
 		arg.RunID,
 		arg.NodeID,
-		arg.Attempt,
+		arg.ClaimGeneration,
 	)
 	if err != nil {
 		return 0, err
@@ -271,13 +271,15 @@ SET status = 'succeeded', state_json = $1,
     finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
+  AND queue_publication_generation = $5
 `
 
 type CompleteRunNodeParams struct {
-	StateJson  json.RawMessage
-	FinishedAt *time.Time
-	RunID      string
-	NodeID     string
+	StateJson       json.RawMessage
+	FinishedAt      *time.Time
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 // The claim is the queue's consume operation, split in TWO statements
@@ -292,12 +294,15 @@ type CompleteRunNodeParams struct {
 // Serializes node-completion transactions per run: the xact lock releases
 // on commit, so a concurrent sibling's readiness scan always observes this
 // completion — the fan-in gate for joins.
+// Every outcome of a claim compares the generation it consumed: a redrive
+// resets attempts, so a stalled worker's claim would match the newer one.
 func (q *Queries) CompleteRunNode(ctx context.Context, arg CompleteRunNodeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, completeRunNode,
 		arg.StateJson,
 		arg.FinishedAt,
 		arg.RunID,
 		arg.NodeID,
+		arg.ClaimGeneration,
 	)
 	if err != nil {
 		return 0, err
@@ -602,13 +607,15 @@ SET status = 'failed', error_json = $1,
     finished_at = $2, heartbeat_at = NULL
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
+  AND queue_publication_generation = $5
 `
 
 type FailRunNodeParams struct {
-	ErrorJson  json.RawMessage
-	FinishedAt *time.Time
-	RunID      string
-	NodeID     string
+	ErrorJson       json.RawMessage
+	FinishedAt      *time.Time
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 func (q *Queries) FailRunNode(ctx context.Context, arg FailRunNodeParams) (int64, error) {
@@ -617,6 +624,7 @@ func (q *Queries) FailRunNode(ctx context.Context, arg FailRunNodeParams) (int64
 		arg.FinishedAt,
 		arg.RunID,
 		arg.NodeID,
+		arg.ClaimGeneration,
 	)
 	if err != nil {
 		return 0, err
@@ -1208,6 +1216,28 @@ func (q *Queries) GetRunNode(ctx context.Context, arg GetRunNodeParams) (GetRunN
 		&i.FinishedAt,
 		&i.ErrorJson,
 	)
+	return i, err
+}
+
+const getRunNodeClaim = `-- name: GetRunNodeClaim :one
+SELECT status, queue_publication_generation FROM run_nodes
+WHERE run_id = $1 AND node_id = $2
+`
+
+type GetRunNodeClaimParams struct {
+	RunID  string
+	NodeID string
+}
+
+type GetRunNodeClaimRow struct {
+	Status                     string
+	QueuePublicationGeneration int32
+}
+
+func (q *Queries) GetRunNodeClaim(ctx context.Context, arg GetRunNodeClaimParams) (GetRunNodeClaimRow, error) {
+	row := q.db.QueryRow(ctx, getRunNodeClaim, arg.RunID, arg.NodeID)
+	var i GetRunNodeClaimRow
+	err := row.Scan(&i.Status, &i.QueuePublicationGeneration)
 	return i, err
 }
 
@@ -2823,16 +2853,23 @@ const markRunNodeWaiting = `-- name: MarkRunNodeWaiting :execrows
 UPDATE run_nodes SET status = 'waiting', state_json = $1, heartbeat_at = NULL
 WHERE run_id = $2 AND node_id = $3
   AND status = 'running'
+  AND queue_publication_generation = $4
 `
 
 type MarkRunNodeWaitingParams struct {
-	StateJson json.RawMessage
-	RunID     string
-	NodeID    string
+	StateJson       json.RawMessage
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 func (q *Queries) MarkRunNodeWaiting(ctx context.Context, arg MarkRunNodeWaitingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markRunNodeWaiting, arg.StateJson, arg.RunID, arg.NodeID)
+	result, err := q.db.Exec(ctx, markRunNodeWaiting,
+		arg.StateJson,
+		arg.RunID,
+		arg.NodeID,
+		arg.ClaimGeneration,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -2981,13 +3018,15 @@ SET status = 'queued', attempts = $1,
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = $3 AND node_id = $4
   AND status = 'running'
+  AND queue_publication_generation = $5
 `
 
 type RequeueRunNodeForRetryParams struct {
-	Attempt pgtype.Int4
-	WakeAt  *time.Time
-	RunID   string
-	NodeID  string
+	Attempt         pgtype.Int4
+	WakeAt          *time.Time
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 // The Node outbox deadline is the same instant as Go's retry wakeup. Node's
@@ -2998,6 +3037,7 @@ func (q *Queries) RequeueRunNodeForRetry(ctx context.Context, arg RequeueRunNode
 		arg.WakeAt,
 		arg.RunID,
 		arg.NodeID,
+		arg.ClaimGeneration,
 	)
 	if err != nil {
 		return 0, err

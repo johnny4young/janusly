@@ -106,14 +106,18 @@ func (e *Engine) MarkNodeWaiting(ctx context.Context, claim ClaimedNode, waiting
 			cancelledInTx = true
 			return e.cancelRunningNodeInTx(ctx, q, events, claim, checkpointAt)
 		}
+		generation, err := claim.fence()
+		if err != nil {
+			return err
+		}
 		marked, err := q.MarkRunNodeWaiting(ctx, store.MarkRunNodeWaitingParams{
-			RunID: claim.RunID, NodeID: claim.NodeID, StateJson: stateJSON,
+			RunID: claim.RunID, NodeID: claim.NodeID, ClaimGeneration: generation, StateJson: stateJSON,
 		})
 		if err != nil {
 			return fmt.Errorf("mark waiting: %w", err)
 		}
 		if marked == 0 {
-			return errSkipCommit
+			return skipLostOutcome(ctx, q, claim, "waiting")
 		}
 		events.add(newEventID(), claim.RunID, claim.NodeID, "node.waiting", eventJSON, checkpointAt)
 		// A claim may arrive after a retry wakeup became due. Replacing or
@@ -730,6 +734,7 @@ func (e *Engine) failInvalidSnapshotTimer(ctx context.Context, runID, nodeID str
 			return fmt.Errorf("clear failed timer wakeup: %w", err)
 		}
 		events.scope(run.OrgID)
+		// Unfenced: this settled a waiting node, which no worker holds.
 		claim := ClaimedNode{RowID: node.ID, RunID: runID, NodeID: nodeID, Attempt: node.Attempts.Int32, OrgID: run.OrgID}
 		if err := e.insertDeadLetter(ctx, q, claim, run, serr); err != nil {
 			return err

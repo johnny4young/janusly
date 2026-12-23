@@ -28,13 +28,13 @@ func TestValidationFailureDoesNotBecomeOperatorWork(t *testing.T) {
 	}
 	var rowID string
 	if err := pool.QueryRow(ctx, `INSERT INTO run_nodes
-		(id, run_id, node_id, status, attempts, state_json)
-		VALUES ($1, $2, 'fetch', 'running', 1, '{}') RETURNING id`,
+		(id, run_id, node_id, status, attempts, state_json, queue_publication_generation)
+		VALUES ($1, $2, 'fetch', 'running', 1, '{}', 1) RETURNING id`,
 		runID+"-fetch", runID).Scan(&rowID); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
 
-	claim := ClaimedNode{RowID: rowID, RunID: runID, NodeID: "fetch", Attempt: 1}
+	claim := ClaimedNode{RowID: rowID, RunID: runID, NodeID: "fetch", Attempt: 1, generation: 1}
 	if err := eng.FailNode(ctx, claim, errors.New("deliberate validation failure")); err != nil {
 		t.Fatalf("fail node: %v", err)
 	}

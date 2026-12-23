@@ -158,19 +158,23 @@ ORDER BY run_id, metadata->>'nodeId';
 
 -- completion — the fan-in gate for joins.
 
+-- Every outcome of a claim compares the generation it consumed: a redrive
+-- resets attempts, so a stalled worker's claim would match the newer one.
 -- name: CompleteRunNode :execrows
 UPDATE run_nodes
 SET status = 'succeeded', state_json = sqlc.arg(state_json),
     finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
-  AND status = 'running';
+  AND status = 'running'
+  AND queue_publication_generation = sqlc.arg(claim_generation);
 
 -- name: FailRunNode :execrows
 UPDATE run_nodes
 SET status = 'failed', error_json = sqlc.arg(error_json),
     finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
-  AND status = 'running';
+  AND status = 'running'
+  AND queue_publication_generation = sqlc.arg(claim_generation);
 
 -- name: GetRunExecution :one
 SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind FROM runs WHERE id = $1;
@@ -200,7 +204,12 @@ SET status = 'queued', attempts = sqlc.arg(attempt),
     queue_publication_repair_after = sqlc.arg(wake_at),
     queue_publication_generation = queue_publication_generation + 1
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
-  AND status = 'running';
+  AND status = 'running'
+  AND queue_publication_generation = sqlc.arg(claim_generation);
+
+-- name: GetRunNodeClaim :one
+SELECT status, queue_publication_generation FROM run_nodes
+WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id);
 
 -- name: ListRunNodeStatuses :many
 SELECT node_id, status FROM run_nodes WHERE run_id = $1;
@@ -318,7 +327,7 @@ SET status = 'cancelled', state_json = sqlc.arg(state_json),
     finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
   AND status = 'running'
-  AND (sqlc.arg(attempt)::int <= 0 OR COALESCE(attempts, 1) = sqlc.arg(attempt)::int);
+  AND queue_publication_generation = sqlc.arg(claim_generation);
 
 -- name: MarkRunTerminalFromRunning :execrows
 UPDATE runs SET status = sqlc.arg(status), output_json = sqlc.arg(output_json),
@@ -332,7 +341,8 @@ WHERE id = sqlc.arg(id) AND status = 'running';
 -- name: MarkRunNodeWaiting :execrows
 UPDATE run_nodes SET status = 'waiting', state_json = sqlc.arg(state_json), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id) AND node_id = sqlc.arg(node_id)
-  AND status = 'running';
+  AND status = 'running'
+  AND queue_publication_generation = sqlc.arg(claim_generation);
 
 -- A tool approval resumes only through its decision, which runs the tool.
 -- name: MarkWaitingNodeSucceeded :one

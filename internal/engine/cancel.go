@@ -268,18 +268,22 @@ func (e *Engine) cancelRunningNodeInTx(
 	ctx context.Context, q *store.Queries, events *runEventBuffer, claim ClaimedNode, cancelledAt time.Time,
 ) error {
 	stateJSON, eventJSON := e.cancelledNodeFacts(claim)
+	generation, err := claim.fence()
+	if err != nil {
+		return err
+	}
 	cancelled, err := q.CancelRunningRunNode(ctx, store.CancelRunningRunNodeParams{
-		RunID:      claim.RunID,
-		NodeID:     claim.NodeID,
-		Attempt:    claim.Attempt,
-		StateJson:  stateJSON,
-		FinishedAt: &cancelledAt,
+		RunID:           claim.RunID,
+		NodeID:          claim.NodeID,
+		ClaimGeneration: generation,
+		StateJson:       stateJSON,
+		FinishedAt:      &cancelledAt,
 	})
 	if err != nil {
 		return fmt.Errorf("cancel running node: %w", err)
 	}
 	if cancelled == 0 {
-		return errSkipCommit
+		return skipLostOutcome(ctx, q, claim, "cancel")
 	}
 	if err := q.DeleteWakeup(ctx, claim.RowID); err != nil {
 		return fmt.Errorf("clear wakeup: %w", err)

@@ -184,9 +184,9 @@ func (e *Engine) startNodeHeartbeat(
 			}
 			tickCtx, cancelTick := context.WithTimeout(hbCtx, heartbeatTickTimeout)
 			runStatus, err := q.TouchRunningNodeHeartbeat(tickCtx, store.TouchRunningNodeHeartbeatParams{
-				RunID:   claim.RunID,
-				NodeID:  claim.NodeID,
-				Attempt: claim.Attempt,
+				RunID:           claim.RunID,
+				NodeID:          claim.NodeID,
+				ClaimGeneration: claim.generation,
 			})
 			cancelTick()
 			if err != nil {
