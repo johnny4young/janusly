@@ -187,3 +187,15 @@ func TestNormalizeJSONFailsClosedForCyclicAndPanickingValues(t *testing.T) {
 		})
 	}
 }
+
+// jsonb refuses the NUL escape, so it must never reach a column.
+func TestSafePersistPayloadReplacesNul(t *testing.T) {
+	raw := SafePersistPayload(map[string]any{"body": "%PDF\x00\x00end", "literal": `C:\u0000`}, PersistOptions{})
+	var got map[string]string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("payload is not JSON: %v", err)
+	}
+	if got["body"] != "%PDF\ufffd\ufffdend" || got["literal"] != `C:\u0000` {
+		t.Fatalf("payload = %q", got)
+	}
+}

@@ -1,15 +1,11 @@
 import { resolveDeadLetterEntry } from '../lib/dead-letter-contract'
 import { useCallback } from 'react'
 import { api, contractApi } from '../api'
-import { useConfirm } from '../components/ConfirmDialog'
 import { formatStatusLabel } from '../constants'
 import { tApiError } from '../i18n/server-events'
-import {
-  parseLoopReplayConfirmationError,
-  remainingLoopItems,
-  type LoopReplayConfirmFlags,
-} from '../lib/loop-replay'
+import type { LoopReplayConfirmFlags } from '../lib/loop-replay'
 import { isRunRequestCurrent } from '../run-transition'
+import { useLoopReplayConfirm } from './useLoopReplayConfirm'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab } from '../types'
 import type { ToolApprovalDecision } from '../run-observability'
@@ -61,7 +57,7 @@ export function useRunCommands(
   const canStartRuns = permissions.includes('runs.start')
   const canReadRuns = permissions.includes('runs.read')
   const { validateWorkflow } = workflowCommands
-  const confirm = useConfirm()
+  const replayWithLoopConfirm = useLoopReplayConfirm()
 
   const runLoopConfirmableReplay = useCallback(async <T,>(params: {
     request: (flags: LoopReplayConfirmFlags) => Promise<T>
@@ -70,48 +66,16 @@ export function useRunCommands(
     onSuccess: (value: T) => void | Promise<void>
   }) => {
     try {
-      const value = await params.request({})
-      await params.onSuccess(value)
+      const outcome = await replayWithLoopConfirm(params.request)
+      if (outcome.declined) return false
+      await params.onSuccess(outcome.value)
       addToast(params.successToast.message, params.successToast.tone)
       return true
     } catch (error) {
-      const confirmation = parseLoopReplayConfirmationError(error)
-      if (!confirmation) {
-        addToast(tApiError(error) || params.failureMessage, 'error')
-        return false
-      }
-      const { reason, loopProgress } = confirmation
-      const remaining = remainingLoopItems(loopProgress)
-      const bodyKey = reason === 'both'
-        ? 'loopReplayConfirm.bodyBoth'
-        : reason === 'unknown_items'
-          ? 'loopReplayConfirm.bodyUnknown'
-          : 'loopReplayConfirm.bodyInputs'
-      const confirmed = await confirm({
-        title: t('loopReplayConfirm.title'),
-        body: t(bodyKey, {
-          succeeded: loopProgress.succeededCount,
-          total: loopProgress.totalCount,
-          unknown: loopProgress.unknownCount,
-          remaining,
-        }),
-        confirmLabel: t('loopReplayConfirm.confirm'),
-        tone: 'danger',
-      })
-      if (!confirmed) return false
-      const flags: LoopReplayConfirmFlags = {
-        confirmChangedInputs: reason === 'inputs_changed' || reason === 'both',
-        confirmUnknownItems: reason === 'unknown_items' || reason === 'both',
-      }
-      const retryResult = await runPlatformMutation({
-        request: () => params.request(flags),
-        failureMessage: params.failureMessage,
-        successToast: params.successToast,
-        onSuccess: params.onSuccess,
-      })
-      return retryResult.ok
+      addToast(tApiError(error) || params.failureMessage, 'error')
+      return false
     }
-  }, [addToast, confirm, runPlatformMutation, t])
+  }, [addToast, replayWithLoopConfirm])
 
   const startRunWith = useCallback(async (
     input: unknown | undefined,

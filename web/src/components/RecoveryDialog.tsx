@@ -174,7 +174,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
                   : <CheckCircle2 size={15} aria-hidden="true" />}
                 <span>
                   {loopProgress.succeededCount > 0
-                    ? t('recoveryDialog.loopProgress.summary', {
+                    ? t(loopNeedsInputsConfirm ? 'recoveryDialog.loopProgress.summaryChangedInputs' : 'recoveryDialog.loopProgress.summary', {
                         succeeded: loopProgress.succeededCount,
                         total: loopProgress.totalCount,
                         remaining: loopRemaining,

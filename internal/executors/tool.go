@@ -123,6 +123,27 @@ func ToolCallWriteSide(registry *tools.Registry, name string, input map[string]a
 	return registry.IsWriteSide(name)
 }
 
+func resultStatusCode(result map[string]any) int {
+	switch value := result["statusCode"].(type) {
+	case int:
+		return value
+	case float64:
+		return int(value)
+	}
+	return 0
+}
+
+// providerRejectedWrite: only a provider 4xx proves the write was rejected. A
+// lost receipt, 5xx or unverifiable 2xx may follow an applied effect, and so
+// may a 4xx that answers the page a redirect led to instead of the write.
+func providerRejectedWrite(result map[string]any) bool {
+	if details, ok := result["details"].(map[string]any); ok && details["effectOutcome"] == "unknown" {
+		return false
+	}
+	statusCode := resultStatusCode(result)
+	return statusCode >= 400 && statusCode < 500
+}
+
 // NewToolExecutor builds the tool-node executor over a registry.
 func NewToolExecutor(registry *tools.Registry, httpExecutors ...Func) Func {
 	httpExec := NewHTTPExecutor(HTTPOptions{})
@@ -145,17 +166,9 @@ func NewToolExecutor(registry *tools.Registry, httpExecutors ...Func) Func {
 		result := executeRegisteredTool(ctx, registry, httpExec, name, input, in)
 		if result["ok"] == false && requireOK {
 			message, _ := result["error"].(string)
-			statusCode := 0
-			switch value := result["statusCode"].(type) {
-			case int:
-				statusCode = value
-			case float64:
-				statusCode = int(value)
-			}
+			statusCode := resultStatusCode(result)
 			var details any
-			if writeSide && (statusCode < 400 || statusCode >= 500) {
-				// Only a provider 4xx proves the write was rejected. A lost
-				// receipt, 5xx or unverifiable 2xx may follow an applied effect.
+			if writeSide && !providerRejectedWrite(result) {
 				details = map[string]any{"effectOutcome": "unknown"}
 			}
 			return nil, &ExecErrorShape{

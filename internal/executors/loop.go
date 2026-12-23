@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -200,7 +201,6 @@ type forEachSummary struct {
 	details      map[string]any
 	items        []any
 	failedCount  int
-	unknownCount int
 	skippedCount int
 }
 
@@ -345,18 +345,8 @@ func classifyLoopItemResult(result map[string]any, isWrite bool, index int, reda
 			message = "Tool returned ok=false"
 		}
 		outcome.message = loopBoundedText(message, loopErrorMessageMaxChars)
-		statusCode := 0
-		switch value := result["statusCode"].(type) {
-		case int:
-			statusCode = value
-		case float64:
-			statusCode = int(value)
-		}
-		dispatchedFalse := result["dispatched"] == false
-		// Read-side calls, explicit pre-dispatch refusals, and HTTP 4xx/5xx
-		// rejections are safely retryable ("failed"). Any other write-side
-		// error (timeout, transport fault, unverifiable 2xx) is ambiguous.
-		if !isWrite || dispatchedFalse || statusCode >= 400 {
+		// Safe to repeat: reads, writes that never left, and provider rejections.
+		if !isWrite || result["dispatched"] == false || providerRejectedWrite(result) {
 			outcome.status = "failed"
 		} else {
 			outcome.status = "unknown"
@@ -373,6 +363,15 @@ func classifyLoopItemResult(result map[string]any, isWrite bool, index int, reda
 		outcome.result, outcome.trunc = boundLoopValue(result, loopItemResultMaxBytes, redactedValues)
 	}
 	return outcome
+}
+
+func loopSupersededError(writeSide bool) error {
+	return &ExecErrorShape{
+		Message:   ErrLoopSuperseded.Error(),
+		Name:      "LoopExecutionSupersededError",
+		Code:      LoopSupersededCode,
+		WriteSide: writeSide,
+	}
 }
 
 type forEachRunPlan struct {
@@ -475,12 +474,7 @@ func runForEachItems(
 	wg.Wait()
 
 	if fencingLost.Load() {
-		return nil, &ExecErrorShape{
-			Message:   "Loop execution superseded by a newer attempt",
-			Name:      "LoopExecutionSupersededError",
-			Code:      "LOOP_EXECUTION_SUPERSEDED",
-			WriteSide: !in.DryRun && plan.loopWriteSide,
-		}
+		return nil, loopSupersededError(plan.loopWriteSide)
 	}
 	if persistErr != nil {
 		return nil, &ExecErrorShape{
@@ -523,15 +517,10 @@ func summarizeForEach(cfg forEachConfig, items []any, outcomes []loopItemOutcome
 			}
 		case "skipped":
 			skippedCount++
-		case "unknown":
-			unknownIndices = append(unknownIndices, outcome.index)
-			if len(failureSample) < loopFailureSampleLimit {
-				failureSample = append(failureSample, map[string]any{
-					"index": outcome.index,
-					"error": map[string]any{"message": outcome.message, "code": outcome.code},
-				})
+		case "failed", "unknown":
+			if outcome.status == "unknown" {
+				unknownIndices = append(unknownIndices, outcome.index)
 			}
-		case "failed":
 			failedIndices = append(failedIndices, outcome.index)
 			if len(failureSample) < loopFailureSampleLimit {
 				failureSample = append(failureSample, map[string]any{
@@ -550,11 +539,9 @@ func summarizeForEach(cfg forEachConfig, items []any, outcomes []loopItemOutcome
 		boundedItems = append(boundedItems, entry)
 	}
 	failedCount := len(failedIndices)
-	unknownCount := len(unknownIndices)
-	unsuccessfulCount := failedCount + unknownCount
 	failedPercentage := 0.0
 	if len(items) > 0 {
-		failedPercentage = float64(unsuccessfulCount) / float64(len(items)) * 100
+		failedPercentage = float64(failedCount) / float64(len(items)) * 100
 	}
 	if failedIndices == nil {
 		failedIndices = []any{}
@@ -568,11 +555,11 @@ func summarizeForEach(cfg forEachConfig, items []any, outcomes []loopItemOutcome
 	details := map[string]any{
 		"tool": cfg.tool, "count": len(items),
 		"succeededCount": succeededCount, "reusedCount": reusedCount, "skippedCount": skippedCount,
-		"failedCount": failedCount, "unknownCount": unknownCount,
+		"failedCount": failedCount, "unknownCount": len(unknownIndices),
 		"failedPercentage": failedPercentage,
 		"failedIndices":    failedIndices, "unknownIndices": unknownIndices,
 		"failures":                failureSample,
-		"failureDetailsTruncated": unsuccessfulCount > len(failureSample),
+		"failureDetailsTruncated": failedCount > len(failureSample),
 		"resultTruncatedCount":    resultTruncatedCount,
 	}
 	if cfg.toleratedCount != nil {
@@ -583,7 +570,7 @@ func summarizeForEach(cfg forEachConfig, items []any, outcomes []loopItemOutcome
 	}
 	return forEachSummary{
 		details: details, items: boundedItems,
-		failedCount: failedCount, unknownCount: unknownCount, skippedCount: skippedCount,
+		failedCount: failedCount, skippedCount: skippedCount,
 	}
 }
 
@@ -624,12 +611,15 @@ func executeForEachLoop(ctx context.Context, registry *tools.Registry, httpExec 
 	var execState LoopExecutionState
 	if plan.persistActive {
 		execState, err = in.LoopItems.StartExecution(ctx, len(items), configDigest)
+		if errors.Is(err, ErrLoopSuperseded) {
+			return nil, loopSupersededError(loopWriteSide)
+		}
 		if err != nil {
+			// Nothing was dispatched yet, so the node's retry policy may apply.
 			return nil, &ExecErrorShape{
-				Message:   fmt.Sprintf("Loop checkpoint start failed: %v", err),
-				Name:      "LoopCheckpointError",
-				Code:      "LOOP_CHECKPOINT_FAILED",
-				WriteSide: loopWriteSide,
+				Message: fmt.Sprintf("Loop checkpoint start failed: %v", err),
+				Name:    "LoopCheckpointError",
+				Code:    "LOOP_CHECKPOINT_FAILED",
 			}
 		}
 		plan.executionID = execState.ExecutionID
@@ -717,13 +707,12 @@ func executeForEachLoop(ctx context.Context, registry *tools.Registry, httpExec 
 		})
 	}
 
-	unsuccessfulCount := summary.failedCount + summary.unknownCount
-	if loopBudgetExceeded(unsuccessfulCount, len(items), cfg.toleratedCount, cfg.toleratedPercentage) {
+	if loopBudgetExceeded(summary.failedCount, len(items), cfg.toleratedCount, cfg.toleratedPercentage) {
 		if in.Emit != nil {
 			in.Emit("loop.failure_budget.exceeded", summary.details)
 		}
 		return nil, &ExecErrorShape{
-			Message: fmt.Sprintf("Loop failure budget exceeded: %d of %d items failed", unsuccessfulCount, len(items)),
+			Message: fmt.Sprintf("Loop failure budget exceeded: %d of %d items failed", summary.failedCount, len(items)),
 			Name:    "LoopFailureBudgetExceededError", Code: "LOOP_FAILURE_BUDGET_EXCEEDED",
 			Details: summary.details,
 			// Effects may already have happened: never whole-node retry.
@@ -740,6 +729,17 @@ func executeForEachLoop(ctx context.Context, registry *tools.Registry, httpExec 
 	return output, nil
 }
 
+// failedLoopItemEntry keeps "failed" for every unsuccessful item, so existing
+// conditions still catch one whose effect is unknown.
+func failedLoopItemEntry(outcome loopItemOutcome, message, code string) map[string]any {
+	entry := map[string]any{"index": outcome.index, "status": "failed",
+		"error": map[string]any{"message": message, "code": code}}
+	if outcome.status == "unknown" {
+		entry["effectOutcome"] = "unknown"
+	}
+	return entry
+}
+
 func loopItemEntry(outcome loopItemOutcome) map[string]any {
 	switch outcome.status {
 	case "succeeded":
@@ -753,12 +753,8 @@ func loopItemEntry(outcome loopItemOutcome) map[string]any {
 		return entry
 	case "skipped":
 		return map[string]any{"index": outcome.index, "status": "skipped", "dryRun": true}
-	case "unknown":
-		return map[string]any{"index": outcome.index, "status": "unknown",
-			"error": map[string]any{"message": outcome.message, "code": outcome.code}}
 	default:
-		return map[string]any{"index": outcome.index, "status": "failed",
-			"error": map[string]any{"message": outcome.message, "code": outcome.code}}
+		return failedLoopItemEntry(outcome, outcome.message, outcome.code)
 	}
 }
 
@@ -775,12 +771,10 @@ func loopItemBudgetEntry(outcome loopItemOutcome) map[string]any {
 		}
 		return entry
 	case "failed", "unknown":
-		return map[string]any{"index": outcome.index, "status": outcome.status,
-			"error": map[string]any{
-				"message": "Failure details omitted from the per-item list; inspect the failure sample",
-				"code":    "LOOP_RESULT_BUDGET_EXCEEDED",
-			},
-			"errorTruncated": true}
+		entry := failedLoopItemEntry(outcome,
+			"Failure details omitted from the per-item list; inspect the failure sample", "LOOP_RESULT_BUDGET_EXCEEDED")
+		entry["errorTruncated"] = true
+		return entry
 	default:
 		return map[string]any{"index": outcome.index, "status": "skipped", "dryRun": true}
 	}

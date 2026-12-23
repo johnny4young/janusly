@@ -11,6 +11,7 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -125,6 +126,13 @@ type LoopExecutionState struct {
 	ConfirmUnknownItems  bool
 	Items                []LoopItemCheckpoint
 }
+
+// LoopSupersededCode marks an execution that lost its node to a newer claim:
+// its outcome must be dropped, never persisted over the newer one.
+const LoopSupersededCode = "LOOP_EXECUTION_SUPERSEDED"
+
+// ErrLoopSuperseded is StartExecution's answer to a claim that is no longer current.
+var ErrLoopSuperseded = errors.New("Loop execution superseded by a newer attempt") //nolint:staticcheck // contract message is the wire contract
 
 // LoopItemStore wraps org-scoped loop item persistence without coupling
 // executors to database packages.

@@ -34,14 +34,16 @@ type LoopReplayConfirmationError struct {
 }
 
 func (e *LoopReplayConfirmationError) Error() string {
-	switch e.Reason {
-	case "both":
-		return "for_each replay requires confirming both changed loop inputs and retrying items with unknown write outcomes"
-	case "unknown_items":
-		return "for_each replay requires confirming retry of items with unknown write outcomes"
-	default:
-		return "for_each replay requires confirming changed loop inputs over previously succeeded items"
+	if message, ok := loopConfirmationMessages[e.Reason]; ok {
+		return message
 	}
+	return loopConfirmationMessages["inputs_changed"]
+}
+
+var loopConfirmationMessages = map[string]string{
+	"both":           "for_each replay requires confirming both changed loop inputs and retrying items with unknown write outcomes",
+	"unknown_items":  "for_each replay requires confirming retry of items with unknown write outcomes",
+	"inputs_changed": "for_each replay requires confirming changed loop inputs over previously succeeded items",
 }
 
 func (e *LoopReplayConfirmationError) Is(target error) bool {
@@ -118,6 +120,33 @@ func QueryLoopProgress(ctx context.Context, q *store.Queries, orgID, runID, node
 	return &summary
 }
 
+// CheckLoopReplay reports the confirmation RedriveDeadLetterWithOptions would
+// demand, for callers that must settle their own state before the redrive.
+func (e *Engine) CheckLoopReplay(ctx context.Context, orgID, deadLetterID string, opts RedriveOptions) error {
+	q := store.New(e.pool)
+	deadLetter, err := q.GetDeadLetter(ctx, store.GetDeadLetterParams{ID: deadLetterID, OrgID: orgID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDeadLetterNotFound
+		}
+		return fmt.Errorf("read dead letter: %w", err)
+	}
+	return checkDeadLetterLoopReplay(ctx, q, orgID, deadLetter, opts)
+}
+
+func checkDeadLetterLoopReplay(ctx context.Context, q *store.Queries, orgID string, deadLetter store.GetDeadLetterRow, opts RedriveOptions) error {
+	effectiveWorkflow := opts.FixWorkflowJSON
+	if len(effectiveWorkflow) == 0 {
+		if run, runErr := q.GetRun(ctx, store.GetRunParams{ID: deadLetter.RunID, OrgID: orgID}); runErr == nil {
+			effectiveWorkflow = rawWorkflowFromRunInput(run.InputJson)
+		}
+		if len(effectiveWorkflow) == 0 {
+			effectiveWorkflow = deadLetter.WorkflowJson
+		}
+	}
+	return checkLoopReplayConfirmation(ctx, q, orgID, deadLetter.RunID, deadLetter.NodeID, effectiveWorkflow, opts)
+}
+
 func checkLoopReplayConfirmation(
 	ctx context.Context,
 	q *store.Queries,
@@ -181,13 +210,17 @@ func (e *Engine) newLoopItemStore(claim ClaimedNode) *executors.LoopItemStore {
 
 			executionID := e.newID()
 			claimed, err := q.ClaimRunLoopExecution(ctx, store.ClaimRunLoopExecutionParams{
-				OrgID:        claim.OrgID,
-				RunID:        claim.RunID,
-				NodeID:       claim.NodeID,
-				ExecutionID:  pgtype.Text{String: executionID, Valid: true},
-				ItemCount:    pgtype.Int4{Int32: int32(itemCount), Valid: true},
-				ConfigDigest: pgtype.Text{String: configDigest, Valid: configDigest != ""},
+				OrgID:           claim.OrgID,
+				RunID:           claim.RunID,
+				NodeID:          claim.NodeID,
+				ExecutionID:     pgtype.Text{String: executionID, Valid: true},
+				ItemCount:       pgtype.Int4{Int32: int32(itemCount), Valid: true},
+				ConfigDigest:    pgtype.Text{String: configDigest, Valid: configDigest != ""},
+				ClaimGeneration: claim.generation,
 			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return executors.LoopExecutionState{}, executors.ErrLoopSuperseded
+			}
 			if err != nil {
 				return executors.LoopExecutionState{}, fmt.Errorf("claim loop execution: %w", err)
 			}

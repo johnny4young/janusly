@@ -104,6 +104,14 @@ func TestDbQueryToolsLoop(t *testing.T) {
 		t.Fatalf("described shape: %+v", described)
 	}
 
+	// A statement PostgreSQL refuses is rolled back, so a loop may resend it.
+	result = call("db.query.write", map[string]any{
+		"sql": fmt.Sprintf("insert into %s values ('ord-1', 'dup', 1)", table),
+	})
+	if result["ok"] != false || result["dispatched"] != false {
+		t.Fatalf("refused write must report no effect: %+v", result)
+	}
+
 	// read: parameterized + bounded (maxRows 1 → truncated).
 	result = call("db.query.read", map[string]any{
 		"sql":     fmt.Sprintf("select id, status from %s where status = $1 order by id", table),

@@ -576,6 +576,11 @@ func (d Deps) redrive(ctx context.Context, deadLetterID string) (*mcp.CallToolRe
 		return hiddenResult(err, "dead letter not found")
 	}
 	err := d.Engine.RedriveDeadLetterWithOptions(ctx, d.OrgID, deadLetterID, engine.RedriveOptions{Actor: d.UserID})
+	if confirm, needed := errors.AsType[*engine.LoopReplayConfirmationError](err); needed {
+		return expectedReport(confirm.Error()+"; a person must confirm it in Janusly", map[string]any{
+			"code": "loop_replay_confirmation_required", "reason": confirm.Reason, "loopProgress": confirm.Progress,
+		})
+	}
 	switch {
 	case err == nil:
 		d.Audit.Write(ctx, d.Pool, d.auditContext(), "dlq.replayed", audit.Options{

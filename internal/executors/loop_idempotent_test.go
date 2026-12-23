@@ -26,6 +26,7 @@ type memoryLoopItemStore struct {
 	startCalls           int
 	markInFlightCalls    int
 	saveWriteCalls       int
+	failStart            error
 	failMarkAt           int
 	loseFenceAtMark      int
 	failSaveAt           int
@@ -41,6 +42,9 @@ func (m *memoryLoopItemStore) store() *LoopItemStore {
 		StartExecution: func(_ context.Context, _ int, digest string) (LoopExecutionState, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			if m.failStart != nil {
+				return LoopExecutionState{}, m.failStart
+			}
 			m.startCalls++
 			m.executionID = fmt.Sprintf("exec-%d", m.startCalls)
 			if m.configDigest == "" {
@@ -120,7 +124,9 @@ func TestForEachClassifyFailedVsUnknownMatrix(t *testing.T) {
 		want    string
 	}{
 		{"http 4xx write", true, map[string]any{"ok": false, "statusCode": 422, "error": "bad"}, "failed"},
-		{"http 500 write", true, map[string]any{"ok": false, "statusCode": 500, "error": "server"}, "failed"},
+		{"http 500 write", true, map[string]any{"ok": false, "statusCode": 500, "error": "server"}, "unknown"},
+		{"http 504 read", false, map[string]any{"ok": false, "statusCode": 504, "error": "gateway"}, "failed"},
+		{"http 404 after a redirected write", true, map[string]any{"ok": false, "statusCode": 404, "details": map[string]any{"effectOutcome": "unknown"}}, "unknown"},
 		{"pre-dispatch refusal write", true, map[string]any{"ok": false, "dispatched": false, "error": "mailer not configured"}, "failed"},
 		{"timeout write", true, map[string]any{"ok": false, "code": "ETIMEDOUT", "writeSide": true, "error": "timeout"}, "unknown"},
 		{"transport write", true, map[string]any{"ok": false, "writeSide": true, "error": "connection reset"}, "unknown"},
@@ -272,7 +278,7 @@ func TestForEachFencingAbortsBeforeDispatchAndProtectsOutcome(t *testing.T) {
 		t.Fatalf("err=%v dispatched=%d, want LOOP_CHECKPOINT_FAILED with 0 dispatches", err, dispatched.Load())
 	}
 
-	// SaveWriteOutcome loses fence -> returns LOOP_EXECUTION_SUPERSEDED and does not overwrite.
+	// SaveOutcome loses fence -> returns LOOP_EXECUTION_SUPERSEDED and does not overwrite.
 	memSave := newMemoryLoopItemStore()
 	memSave.loseFenceAtSave = 1
 	_, err = exec(context.Background(), Input{
@@ -300,7 +306,7 @@ func TestForEachSecretRotationRedactionAndSingleCatalogPassWithIdempotencyKey(t 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenKeys = append(seenKeys, r.Header.Get("Idempotency-Key"))
 		if r.URL.Path == "/fail" && failSecond.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = w.Write([]byte(`{"error":"boom"}`))
 			return
 		}
@@ -448,5 +454,77 @@ func TestForEachCheckpointsNeverCarrySecrets(t *testing.T) {
 	}
 	if strings.Contains(string(raw), secret) {
 		t.Fatalf("checkpoint carries a resolved secret: %s", raw)
+	}
+}
+
+// A 5xx, or a 4xx that answers the page a redirect led to, does not prove the
+// provider refused the write.
+func TestForEachHTTPWriteOutcomeFollowsTheProviderAnswer(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /gateway", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) })
+	mux.HandleFunc("POST /moved", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/gone", http.StatusSeeOther)
+	})
+	mux.HandleFunc("POST /rejected", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	mem := newMemoryLoopItemStore()
+	out, err := NewLoopExecutor(NewToolRegistry(), testHTTPExecutor())(t.Context(), Input{
+		RunID: "run-1", NodeID: "loop-1",
+		Config: map[string]any{
+			"mode": "for_each", "tool": "http.request", "toleratedFailureCount": float64(3),
+			"items": []any{"gateway", "moved", "rejected"},
+			"input": map[string]any{"method": "POST", "url": srv.URL + "/{{item}}"},
+		},
+		LoopItems: mem.store(),
+	})
+	if err != nil {
+		t.Fatalf("tolerated loop: %v", err)
+	}
+	for index, want := range []string{"unknown", "unknown", "failed"} {
+		if got := mem.items[index].Status; got != want {
+			t.Errorf("item %d checkpoint = %q, want %q", index, got, want)
+		}
+	}
+	// Unknown items stay inside the failed counts that conditions already read.
+	result := out.(map[string]any)
+	if result["failedCount"] != 3 || len(result["failedIndices"].([]any)) != 3 ||
+		result["unknownCount"] != 2 || len(result["unknownIndices"].([]any)) != 2 {
+		t.Fatalf("counts = %+v, want 3 failed of which 2 unknown", result)
+	}
+	first := result["items"].([]any)[0].(map[string]any)
+	if first["status"] != "failed" || first["effectOutcome"] != "unknown" {
+		t.Fatalf("item entry = %+v, want failed with an unknown effect", first)
+	}
+}
+
+func TestForEachStartFailureIsRetryableUnlessSuperseded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err       error
+		code      string
+		writeSide bool
+	}{
+		{errors.New("db unavailable"), "LOOP_CHECKPOINT_FAILED", false},
+		{ErrLoopSuperseded, LoopSupersededCode, true},
+	} {
+		mem := newMemoryLoopItemStore()
+		mem.failStart = tc.err
+		_, err := NewLoopExecutor(NewToolRegistry(), testHTTPExecutor())(t.Context(), Input{
+			RunID: "run-1", NodeID: "loop-1",
+			Config: map[string]any{
+				"mode": "for_each", "tool": "http.request", "items": []any{"a"},
+				"input": map[string]any{"method": "POST", "url": "https://api.test"},
+			},
+			LoopItems: mem.store(),
+		})
+		shape, ok := errors.AsType[*ExecErrorShape](err)
+		if !ok || shape.Code != tc.code || shape.WriteSide != tc.writeSide {
+			t.Errorf("start error %v became %+v, want %s writeSide=%t", tc.err, shape, tc.code, tc.writeSide)
+		}
 	}
 }

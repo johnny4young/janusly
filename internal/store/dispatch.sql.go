@@ -707,17 +707,19 @@ WHERE id = ANY($1::text[])
     WHERE w.run_node_id = run_nodes.id AND w.wake_at > now()
   )
 RETURNING id, run_id, org_id, node_id, COALESCE(attempts, 1)::int AS attempt,
+  queue_publication_generation,
   GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - enqueued_at), 0)::float8
     AS queue_wait_seconds
 `
 
 type MarkLockedNodesRunningRow struct {
-	ID               string
-	RunID            string
-	OrgID            string
-	NodeID           string
-	Attempt          int32
-	QueueWaitSeconds float64
+	ID                         string
+	RunID                      string
+	OrgID                      string
+	NodeID                     string
+	Attempt                    int32
+	QueuePublicationGeneration int32
+	QueueWaitSeconds           float64
 }
 
 // A successful Go claim consumes this generation's rollback marker.
@@ -736,6 +738,7 @@ func (q *Queries) MarkLockedNodesRunning(ctx context.Context, ids []string) ([]M
 			&i.OrgID,
 			&i.NodeID,
 			&i.Attempt,
+			&i.QueuePublicationGeneration,
 			&i.QueueWaitSeconds,
 		); err != nil {
 			return nil, err

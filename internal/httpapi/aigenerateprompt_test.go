@@ -304,6 +304,12 @@ func TestAuthoringProviderPromptScrubsLiteralSecretsAndPreservesReferences(t *te
 	}
 }
 
+func TestPromptReferencesIncludeTheLoopIdempotencyKey(t *testing.T) {
+	if missing := missingPromptTemplateReferences("Send Idempotency-Key: {{idempotencyKey}}", []byte(`{}`)); len(missing) != 1 {
+		t.Fatalf("missing references = %v, want the dropped idempotencyKey", missing)
+	}
+}
+
 func TestAuthoringNeverAcceptsAWorkflowThatDropsOperatorReferences(t *testing.T) {
 	omitted := `{"dslVersion":"1.0","id":"omitted","name":"Omitted","nodes":[{"id":"done","type":"noop","config":{}}],"edges":[]}`
 	client := &scriptedAuthoringClient{replies: []string{omitted, omitted}}

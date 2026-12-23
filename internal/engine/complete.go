@@ -32,6 +32,9 @@ type ClaimedNode struct {
 	RunID   string
 	NodeID  string
 	Attempt int32
+	// generation is the queueing this claim consumed; unlike Attempt, a
+	// redrive never resets it.
+	generation int32
 	// OrgID is populated from the run row at execution time so downstream
 	// per-tenant resolution (org config bounds) never re-reads the run.
 	OrgID string

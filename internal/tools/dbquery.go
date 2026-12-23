@@ -744,7 +744,8 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	}
 	result, err := runDbTool(ctx, tx, name, input, plan)
 	if err != nil {
-		return answerError(safeErr(err))
+		// Never committed, so nothing was applied; only a failed commit is ambiguous.
+		return answerPreDispatchError(safeErr(err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return answerError(safeErr(err))

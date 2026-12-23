@@ -53,6 +53,7 @@ WHERE id = ANY(sqlc.arg(ids)::text[])
     WHERE w.run_node_id = run_nodes.id AND w.wake_at > now()
   )
 RETURNING id, run_id, org_id, node_id, COALESCE(attempts, 1)::int AS attempt,
+  queue_publication_generation,
   GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - enqueued_at), 0)::float8
     AS queue_wait_seconds;
 

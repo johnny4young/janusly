@@ -199,6 +199,8 @@ WITH prev AS (
   WHERE p.org_id = $4
     AND p.run_id = $5
     AND p.node_id = $6
+    AND p.status = 'running'
+    AND p.queue_publication_generation = $7
   FOR UPDATE
 )
 UPDATE run_nodes rn
@@ -218,12 +220,13 @@ RETURNING prev.prev_confirm_inputs AS confirm_changed_inputs,
 `
 
 type ClaimRunLoopExecutionParams struct {
-	ExecutionID  pgtype.Text
-	ItemCount    pgtype.Int4
-	ConfigDigest pgtype.Text
-	OrgID        string
-	RunID        string
-	NodeID       string
+	ExecutionID     pgtype.Text
+	ItemCount       pgtype.Int4
+	ConfigDigest    pgtype.Text
+	OrgID           string
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
 }
 
 type ClaimRunLoopExecutionRow struct {
@@ -233,7 +236,8 @@ type ClaimRunLoopExecutionRow struct {
 
 // Atomically installs a new fencing token for a for_each execution and
 // consumes any one-shot replay confirmations stored on the node. The recorded
-// digest only changes here while no item has succeeded under it.
+// digest only changes here while no item has succeeded under it. Every queueing
+// bumps the generation, so a claim that is no longer current matches no row.
 func (q *Queries) ClaimRunLoopExecution(ctx context.Context, arg ClaimRunLoopExecutionParams) (ClaimRunLoopExecutionRow, error) {
 	row := q.db.QueryRow(ctx, claimRunLoopExecution,
 		arg.ExecutionID,
@@ -242,6 +246,7 @@ func (q *Queries) ClaimRunLoopExecution(ctx context.Context, arg ClaimRunLoopExe
 		arg.OrgID,
 		arg.RunID,
 		arg.NodeID,
+		arg.ClaimGeneration,
 	)
 	var i ClaimRunLoopExecutionRow
 	err := row.Scan(&i.ConfirmChangedInputs, &i.ConfirmUnknownItems)

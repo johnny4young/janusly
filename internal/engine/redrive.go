@@ -142,16 +142,7 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 	if err := refuseRedriveUnderCancelledAncestor(ctx, q, orgID, deadLetter.RunID); err != nil {
 		return err
 	}
-	effectiveWorkflow := opts.FixWorkflowJSON
-	if len(effectiveWorkflow) == 0 {
-		if run, runErr := q.GetRun(ctx, store.GetRunParams{ID: deadLetter.RunID, OrgID: orgID}); runErr == nil {
-			effectiveWorkflow = rawWorkflowFromRunInput(run.InputJson)
-		}
-		if len(effectiveWorkflow) == 0 {
-			effectiveWorkflow = deadLetter.WorkflowJson
-		}
-	}
-	if err := checkLoopReplayConfirmation(ctx, q, orgID, deadLetter.RunID, deadLetter.NodeID, effectiveWorkflow, opts); err != nil {
+	if err := checkDeadLetterLoopReplay(ctx, q, orgID, deadLetter, opts); err != nil {
 		return err
 	}
 	claimed, err := q.ClaimDeadLetterReplay(ctx, store.ClaimDeadLetterReplayParams{

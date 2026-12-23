@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { normalizeErrorSignature } from '@/lib/error-signature'
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
+import { ConfirmProvider } from './ConfirmDialog'
 import { RecoveryDialog } from './RecoveryDialog'
 import type { DeadLetter } from './DeadLettersPanel'
 
@@ -940,7 +941,7 @@ describe('<RecoveryDialog />', () => {
       },
     }
 
-    it('shows loop progress and blocks saving or replaying until changed-input and unknown confirmations are checked', async () => {
+    const mockLoopRecovery = (replay: (body: Record<string, unknown>) => unknown) => {
       const changedWorkflow = {
         ...loopWorkflow,
         nodes: [{
@@ -951,7 +952,7 @@ describe('<RecoveryDialog />', () => {
           },
         }],
       }
-      vi.mocked(api).mockImplementation(async (path) => {
+      vi.mocked(api).mockImplementation(async (path, init?: unknown) => {
         if (typeof path === 'string' && path.includes('/recovery/playbooks/match')) return { playbook: null }
         if (typeof path === 'string' && path.endsWith('/ai/patch-workflow')) {
           return {
@@ -973,9 +974,13 @@ describe('<RecoveryDialog />', () => {
           }
         }
         if (typeof path === 'string' && path.endsWith('/workflows/save')) return { workflowId: 'wf-loop', versionId: 'v2', version: 2 }
-        if (typeof path === 'string' && path.endsWith('/dlq/replay')) return { ok: true }
+        if (typeof path === 'string' && path.endsWith('/dlq/replay')) return replay(JSON.parse((init as { body: string }).body))
         return inertFallback(path)
       })
+    }
+
+    it('shows loop progress and blocks saving or replaying until changed-input and unknown confirmations are checked', async () => {
+      mockLoopRecovery(() => ({ ok: true }))
 
       render(<RecoveryDialog dlq={loopDlq} onClose={vi.fn()} />)
 
@@ -1005,6 +1010,36 @@ describe('<RecoveryDialog />', () => {
       const replayBody = JSON.parse((replayCall![1] as { body: string }).body)
       expect(replayBody.confirmChangedInputs).toBe(true)
       expect(replayBody.confirmUnknownItems).toBe(true)
+    })
+
+    it('asks and retries only the replay when the server needs a confirmation the dialog did not offer', async () => {
+      const replays: Record<string, unknown>[] = []
+      mockLoopRecovery((body) => {
+        replays.push(body)
+        if (body.confirmUnknownItems) return { ok: true }
+        throw Object.assign(new Error('confirm'), {
+          statusCode: 409,
+          code: 'loop_replay_confirmation_required',
+          params: { reason: 'unknown_items', loopProgress: { ...loopDlq.loopProgress, unknownCount: 1 } },
+        })
+      })
+      render(
+        <ConfirmProvider>
+          <RecoveryDialog dlq={{ ...loopDlq, loopProgress: { ...loopDlq.loopProgress, unknownCount: 0 } }} onClose={vi.fn()} />
+        </ConfirmProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      fireEvent.click(await screen.findByRole('button', { name: /Validate in sandbox/i }))
+      const applyBtn = await screen.findByRole('button', { name: /Apply validated fix/i })
+      expect(screen.getByTestId('recovery-loop-progress')).toHaveTextContent(/those whose input changed will be sent again/i)
+      fireEvent.click(screen.getByTestId('recovery-loop-confirm-inputs'))
+      fireEvent.click(applyBtn)
+
+      fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+      expect(await screen.findByText(/Patch applied/i)).toBeInTheDocument()
+      expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/workflows/save')).toHaveLength(1)
+      expect(replays).toHaveLength(2)
+      expect(replays[1]).toMatchObject({ confirmChangedInputs: true, confirmUnknownItems: true })
     })
   })
 })

@@ -37,6 +37,7 @@ import {
   type LoopProgress,
 } from '../../lib/loop-replay'
 import { MalformedResponseError } from '../../lib/malformed-response'
+import { useLoopReplayConfirm } from '../../hooks/useLoopReplayConfirm'
 
 const VALIDATION_POLL_INTERVAL_MS = 1500
 // A sandbox run that never reaches a terminal status used to hold the
@@ -127,6 +128,7 @@ export function useRecoveryDialogController({
   const suggestionRequestPendingRef = useRef(false)
   const [matchingPlaybook, setMatchingPlaybook] = useState<RecoveryPlaybookSummary | null>(null)
   const [playbookBusy, setPlaybookBusy] = useState<'use' | 'retire' | null>(null)
+  const replayWithLoopConfirm = useLoopReplayConfirm()
   const [fetchedLoopProgress, setFetchedLoopProgress] = useState<LoopProgress | null | undefined>(undefined)
   const [confirmChangedInputs, setConfirmChangedInputs] = useState(false)
   const [confirmUnknownItems, setConfirmUnknownItems] = useState(false)
@@ -482,10 +484,6 @@ export function useRecoveryDialogController({
       }
     }
 
-    if (!isClusterMode && !loopConfirmSatisfied) {
-      return
-    }
-
     try {
       // Unguarded: the save is durable, and the replay below must still run on an odd receipt.
       const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } =
@@ -524,16 +522,20 @@ export function useRecoveryDialogController({
       } else {
         // Replay the applied fix, not the original failed snapshot.
         // The replay receipt is `{ ok: true }`; it names no run.
-        await contractApi('POST /dlq/replay', '/dlq/replay', {
+        const replay = await replayWithLoopConfirm((flags) => contractApi('POST /dlq/replay', '/dlq/replay', {
           deadLetterId: dlq.id,
           suggestedWorkflow: selected.workflow,
           ...(suggestion.playbook ? {
             recoveryPlaybookId: suggestion.playbook.id,
             recoveryValidationRunId: validationRunId,
           } : {}),
-          ...(confirmChangedInputs ? { confirmChangedInputs: true } : {}),
-          ...(confirmUnknownItems ? { confirmUnknownItems: true } : {}),
-        })
+          ...(flags.confirmChangedInputs ? { confirmChangedInputs: true } : {}),
+          ...(flags.confirmUnknownItems ? { confirmUnknownItems: true } : {}),
+        }), { confirmChangedInputs, confirmUnknownItems })
+        if (replay.declined) {
+          setStep({ kind: 'error', message: t('recoveryDialog.errors.replayNotConfirmed') })
+          return
+        }
         applyOutcome = {}
         addToast(t('toasts.deadLetterReplayed'), 'success')
       }

@@ -51,6 +51,11 @@ func (e *Engine) auditCampaignCompleted(ctx context.Context, campaign store.Repl
 // ReplayItemFailureCode maps an item's stored error to a stable code: the text
 // can wrap internal detail, so it stays in the database and the audit trail.
 func ReplayItemFailureCode(message string) string {
+	for _, confirmation := range loopConfirmationMessages {
+		if message == confirmation {
+			return "loop_confirmation_required"
+		}
+	}
 	switch message {
 	case ErrRedriveRerunExists.Error():
 		return "rerun_exists"

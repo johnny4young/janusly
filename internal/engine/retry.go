@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/signature"
 )
 
@@ -164,7 +165,7 @@ func shouldRetry(serr map[string]any, policy *RetryPolicy) bool {
 	// Loop replay guards need operator confirmation or a fresh redrive.
 	code, _ := serr["code"].(string)
 	if policy == nil || serr["writeSide"] == true || serr["name"] == "ToolApprovalError" ||
-		code == "LOOP_INPUTS_CHANGED" || code == "LOOP_AMBIGUOUS_ITEMS" || code == "LOOP_EXECUTION_SUPERSEDED" {
+		code == "LOOP_INPUTS_CHANGED" || code == "LOOP_AMBIGUOUS_ITEMS" || code == executors.LoopSupersededCode {
 		return false
 	}
 	labels := classifyError(serr)

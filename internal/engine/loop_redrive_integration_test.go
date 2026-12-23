@@ -16,6 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -120,8 +124,8 @@ func TestForEachRedriveSkipsSucceededWritesAndPreservesIdempotencyKey(t *testing
 	}
 
 	progress := QueryLoopProgress(ctx, q, org, runID, "charge", nil)
-	if progress == nil || progress.TotalCount != 4 || progress.SucceededCount != 3 || progress.FailedCount != 1 || progress.UnknownCount != 0 || progress.NotAttemptedCount != 0 {
-		t.Fatalf("attempt 1 progress = %+v, want total=4 succeeded=3 failed=1 unknown=0 notAttempted=0", progress)
+	if progress == nil || progress.TotalCount != 4 || progress.SucceededCount != 3 || progress.FailedCount != 0 || progress.UnknownCount != 1 || progress.NotAttemptedCount != 0 {
+		t.Fatalf("attempt 1 progress = %+v, want total=4 succeeded=3 failed=0 unknown=1 notAttempted=0", progress)
 	}
 
 	// Operational-only fix (timeoutMs) must NOT require changed-inputs confirmation.
@@ -150,9 +154,15 @@ func TestForEachRedriveSkipsSucceededWritesAndPreservesIdempotencyKey(t *testing
 	}`, srv.URL)
 
 	failItem3.Store(false)
+	// A 500 may follow an applied write, so resending it needs an answer.
+	err = eng.RedriveDeadLetterWithOptions(ctx, org, dlqID, RedriveOptions{FixWorkflowJSON: []byte(tunedFix), Actor: "operator"})
+	if confirmErr, ok := errors.AsType[*LoopReplayConfirmationError](err); !ok || confirmErr.Reason != "unknown_items" {
+		t.Fatalf("unconfirmed redrive of a 500 err = %v, want unknown_items", err)
+	}
 	if err := eng.RedriveDeadLetterWithOptions(ctx, org, dlqID, RedriveOptions{
-		FixWorkflowJSON: []byte(tunedFix),
-		Actor:           "operator",
+		FixWorkflowJSON:     []byte(tunedFix),
+		ConfirmUnknownItems: true,
+		Actor:               "operator",
 	}); err != nil {
 		t.Fatalf("redrive after server fix: %v", err)
 	}
@@ -179,6 +189,17 @@ func TestForEachRedriveSkipsSucceededWritesAndPreservesIdempotencyKey(t *testing
 	}
 }
 
+// claimLoopNode moves the queued node to running, as a worker's claim does.
+func claimLoopNode(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, runID string) ClaimedNode {
+	t.Helper()
+	claim := ClaimedNode{OrgID: org, RunID: runID, NodeID: "batch", Attempt: 1}
+	if err := pool.QueryRow(ctx, `UPDATE run_nodes SET status = 'running' WHERE org_id = $1 AND run_id = $2 AND node_id = 'batch'
+		RETURNING id, queue_publication_generation`, org, runID).Scan(&claim.RowID, &claim.generation); err != nil {
+		t.Fatalf("claim loop node: %v", err)
+	}
+	return claim
+}
+
 func TestForEachRedriveBlocksChangedInputsUntilConfirmed(t *testing.T) {
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	ctx, pool, eng, org := newHarness(t)
@@ -200,7 +221,7 @@ func TestForEachRedriveBlocksChangedInputsUntilConfirmed(t *testing.T) {
 		seenKeys[body.ID] = append(seenKeys[body.ID], r.Header.Get("Idempotency-Key"))
 		mu.Unlock()
 		if body.ID == "b" && failSecond.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -360,7 +381,7 @@ func TestForEachMidBatchCrashUnknownProgressAndOneShotConfirmation(t *testing.T)
 	}); err != nil {
 		t.Fatalf("confirmed redrive: %v", err)
 	}
-	storeAdapter := eng.newLoopItemStore(ClaimedNode{OrgID: org, RunID: runID, NodeID: "batch"})
+	storeAdapter := eng.newLoopItemStore(claimLoopNode(t, ctx, pool, org, runID))
 	state, err := storeAdapter.StartExecution(ctx, 5, "")
 	if err != nil {
 		t.Fatalf("StartExecution: %v", err)
@@ -494,7 +515,7 @@ func TestForEachRedriveDoesNotReaskForSettledInputs(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				if strings.Contains(reject, id) {
-					w.WriteHeader(http.StatusInternalServerError)
+					w.WriteHeader(http.StatusUnprocessableEntity)
 					return
 				}
 				delivered[id]++
@@ -541,5 +562,66 @@ func TestForEachRedriveDoesNotReaskForSettledInputs(t *testing.T) {
 				t.Fatalf("delivered = %v, want %v", delivered, tc.wantDelivered)
 			}
 		})
+	}
+}
+
+// Redrive re-arms attempts to 1, so a stalled worker's claim looks current by
+// attempt alone. It must not take the loop from the worker that replaced it.
+func TestForEachStaleClaimCannotTakeOverRedrivenLoop(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, `{"id":"wf-foreach-stale","name":"Stale","dslVersion":"1.0","edges":[],
+		"nodes":[{"id":"batch","type":"loop","config":{"mode":"for_each","tool":"http.request","items":["a"],
+		"input":{"url":"https://api.test","method":"POST"}}}]}`)})
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	stale := claimLoopNode(t, ctx, pool, org, runID)
+	if _, err := pool.Exec(ctx, `UPDATE run_nodes SET status = 'failed' WHERE run_id = $1`, runID); err != nil {
+		t.Fatalf("reap node: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE runs SET status = 'failed' WHERE id = $1`, runID); err != nil {
+		t.Fatalf("fail run: %v", err)
+	}
+	if err := eng.RedriveRunNode(ctx, org, runID, "batch", "operator"); err != nil {
+		t.Fatalf("redrive: %v", err)
+	}
+	current := eng.newLoopItemStore(claimLoopNode(t, ctx, pool, org, runID))
+	state, err := current.StartExecution(ctx, 1, "digest")
+	if err != nil {
+		t.Fatalf("current claim start: %v", err)
+	}
+
+	if _, err := eng.newLoopItemStore(stale).StartExecution(ctx, 1, "digest"); !errors.Is(err, executors.ErrLoopSuperseded) {
+		t.Fatalf("stale claim start err = %v, want ErrLoopSuperseded", err)
+	}
+	if held, err := current.MarkInFlight(ctx, state.ExecutionID, executors.LoopItemCheckpoint{Tool: "http.request", InputHash: "h"}); err != nil || !held {
+		t.Fatalf("current claim lost its fence: held=%t err=%v", held, err)
+	}
+	// The stale worker's failure is not the node's: the node keeps running.
+	eng.executeClaim(ctx, stale, func(context.Context, ClaimedNode, domain.Node, *domain.Workflow, map[string]any) (any, error) {
+		return nil, &executors.ExecErrorShape{Code: executors.LoopSupersededCode, Message: "superseded", WriteSide: true}
+	}, quietLogger())
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id = $1`, runID).Scan(&status); err != nil || status != "running" {
+		t.Fatalf("node status = %q err=%v, want running", status, err)
+	}
+}
+
+// A binary response holds NUL bytes, which jsonb refuses.
+func TestForEachCheckpointsBinaryResponses(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	ctx, _, eng, org := newHarness(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("%PDF\x00\x01"))
+	}))
+	defer srv.Close()
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, fmt.Sprintf(`{"id":"wf-foreach-binary","name":"Binary","dslVersion":"1.0","edges":[],
+		"nodes":[{"id":"batch","type":"loop","config":{"mode":"for_each","tool":"http.request","items":["a","b"],
+		"input":{"url":"%s","method":"POST","body":{"id":"{{item}}"}}}}]}`, srv.URL))})
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if status := runWorkersUntilTerminal(t, ctx, eng, runID); status != "succeeded" {
+		t.Fatalf("status = %q, want succeeded", status)
 	}
 }

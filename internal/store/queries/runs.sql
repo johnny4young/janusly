@@ -498,7 +498,8 @@ RETURNING COALESCE(attempts, 1)::int AS attempt;
 
 -- Atomically installs a new fencing token for a for_each execution and
 -- consumes any one-shot replay confirmations stored on the node. The recorded
--- digest only changes here while no item has succeeded under it.
+-- digest only changes here while no item has succeeded under it. Every queueing
+-- bumps the generation, so a claim that is no longer current matches no row.
 -- name: ClaimRunLoopExecution :one
 WITH prev AS (
   SELECT p.id AS prev_id,
@@ -508,6 +509,8 @@ WITH prev AS (
   WHERE p.org_id = sqlc.arg(org_id)
     AND p.run_id = sqlc.arg(run_id)
     AND p.node_id = sqlc.arg(node_id)
+    AND p.status = 'running'
+    AND p.queue_publication_generation = sqlc.arg(claim_generation)
   FOR UPDATE
 )
 UPDATE run_nodes rn

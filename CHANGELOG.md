@@ -10,8 +10,9 @@
   results instead of repeating external writes. Workflows can pass
   `{{idempotencyKey}}` inside `for_each` tool inputs (for example in
   `http.request` headers) to emit a stable key per `(run, node, index, inputHash)`.
-  Interrupted or timed-out writes are classified as `unknown` (never silently
-  retried); replaying over `unknown` items or changed loop inputs requires
+  Interrupted or timed-out writes, and those answered with a 5xx, are classified
+  as `unknown` (never silently retried) and stay inside the loop's `failedCount`;
+  replaying over `unknown` items or changed loop inputs requires
   explicit operator confirmation (`409 loop_replay_confirmation_required` with
   `loopProgress`), while bulk and unattended redrives fail closed.
   `GET /v1/dlq/entries/{deadLetterId}` now returns nullable `loopProgress`, and

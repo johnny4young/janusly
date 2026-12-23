@@ -35,6 +35,7 @@ import { ValidationEvidencePill } from './ValidationEvidencePill'
 import './AutoHealingPendingCard.css'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { Button } from './ui/Button'
+import { useLoopReplayConfirm } from '../hooks/useLoopReplayConfirm'
 
 const AUTO_HEALING_MUTATION_TAGS = ['auto-healing', 'dlq', 'recovery', 'runs'] as const
 
@@ -112,6 +113,7 @@ function readAutonomyAssessment(
 
 export function AutoHealingPendingCard({ canDecide = true }: { canDecide?: boolean }) {
   const { t } = useT()
+  const replayWithLoopConfirm = useLoopReplayConfirm()
   const platformVersion = useInvalidationNonce(AUTO_HEALING_TAGS)
   const bumpPlatformVersion = useWorkflowStore((state) => state.bumpPlatformVersion)
   const [rows, setRows] = useState<PendingRow[] | null>(null)
@@ -196,15 +198,17 @@ export function AutoHealingPendingCard({ canDecide = true }: { canDecide?: boole
     setBusy(id)
     setNotice(null)
     try {
-      const result = await api(`/auto-healing/${encodeURIComponent(id)}/decide`, {
+      const outcome = await replayWithLoopConfirm((flags) => api(`/auto-healing/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         body: JSON.stringify({
           accepted,
           acknowledgeValidationRisk: accepted && riskAcknowledged[id] === true,
+          ...flags,
         }),
         headers: { 'content-type': 'application/json' },
-      }) as { status?: 'applied' | 'pending' }
-      if (accepted && result.status === 'pending') {
+      }) as Promise<{ status?: 'applied' | 'pending' }>)
+      if (outcome.declined) return
+      if (accepted && outcome.value.status === 'pending') {
         setNotice(t('autoHealing.publicationPending'))
       }
       bumpPlatformVersion(AUTO_HEALING_MUTATION_TAGS)

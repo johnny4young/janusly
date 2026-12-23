@@ -100,10 +100,28 @@ func TestAutoHealingSupervisedLoop(t *testing.T) {
 	if res.status != 409 {
 		t.Fatalf("risk ack required: %d %+v", res.status, res.body)
 	}
-	// With the ack: CAS to applied + fix-snapshot redrive revives the run.
-	calls.Store(100)
+	// A redrive that needs a loop confirmation asks before the row is spent.
+	var healedRun string
+	if err := pool.QueryRow(ctx, `
+		UPDATE run_nodes rn SET loop_item_count = 1
+		FROM auto_healing_runs a JOIN dead_letters d ON d.id = a.dead_letter_id
+		WHERE a.id = $1 AND rn.run_id = d.run_id AND rn.node_id = d.node_id RETURNING rn.run_id`, healingID).Scan(&healedRun); err != nil {
+		t.Fatalf("seed loop state: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id)
+		VALUES ($1, 'call', 0, $2, 'http.request', 'h', 'unknown', 'exec')`, healedRun, h.org); err != nil {
+		t.Fatalf("seed loop item: %v", err)
+	}
 	res = h.call("POST", "/auto-healing/"+healingID+"/decide", map[string]any{
 		"accepted": true, "acknowledgeValidationRisk": true,
+	}, "")
+	if res.status != 409 || !strings.Contains(fmt.Sprint(res.body), "loop_replay_confirmation_required") {
+		t.Fatalf("loop confirmation required: %d %+v", res.status, res.body)
+	}
+	// With both answers: CAS to applied + fix-snapshot redrive revives the run.
+	calls.Store(100)
+	res = h.call("POST", "/auto-healing/"+healingID+"/decide", map[string]any{
+		"accepted": true, "acknowledgeValidationRisk": true, "confirmUnknownItems": true,
 	}, "")
 	if res.status != 200 || res.body["ok"] != true {
 		t.Fatalf("apply: %d %+v", res.status, res.body)
