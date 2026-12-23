@@ -13,9 +13,9 @@ vi.mock('../api', () => {
     ...module,
     // Typed reads route through contractApi; delegate to the same mock so the
     // path-keyed expectations below keep working.
-    // The response guard is not a fetch option.
+    // The response guard is not a fetch option, and every load carries its own signal.
     contractApi: (_operation: string, path: string, _request: unknown, options?: RequestInit & { guard?: unknown }) => {
-      const { guard: _guard, ...init } = options ?? {}
+      const { guard: _guard, signal: _signal, ...init } = options ?? {}
       return Object.keys(init).length === 0 ? module.api(path) : module.api(path, init)
     },
   }

@@ -13,6 +13,7 @@
  * - The tick is a no-op while `streamTransport === 'sse'` (read imperatively
  *   from the store, NEVER an effect dep) and resumes the moment SSE drops to
  *   `'polling'`.
+ * - Every load is its own request, never one shared with an earlier page.
  * - Events merge via `addEvents` — DON'T replace events wholesale or you
  *   re-introduce the timeline-clobber bug.
  * - On terminal status the `onTerminal` callback fires (the caller bumps
@@ -63,9 +64,15 @@ export function useRunPolling(
   const setStreamStatus = useWorkflowStore((s) => s.setStreamStatus)
   const addToast = useWorkflowStore((s) => s.addToast)
   const requestSequence = useRef(0)
+  const activeRequest = useRef<AbortController | null>(null)
 
   const loadStatus = useCallback(async (id: string): Promise<RunStatusLoadResult> => {
     const requestId = ++requestSequence.current
+    // The signal also opts out of request sharing: an answer sent before this
+    // load could rewind a reopened run, and the live stream would not replay it.
+    activeRequest.current?.abort()
+    const controller = new AbortController()
+    activeRequest.current = controller
     const commitRunSummary = beginRunSummaryUpdate?.(id)
     const { runTransitionGeneration, runNodes: basis } = useWorkflowStore.getState()
     const context = { runId: id, generation: runTransitionGeneration }
@@ -75,7 +82,7 @@ export function useRunPolling(
     )
     let payload: unknown
     try {
-      payload = await contractApi('GET /status', `/status?runId=${encodeURIComponent(id)}`, undefined, { guard: isGetStatusResponse })
+      payload = await contractApi('GET /status', `/status?runId=${encodeURIComponent(id)}`, undefined, { signal: controller.signal, guard: isGetStatusResponse })
     } catch (error) {
       if (!isCurrentRequest()) return { discarded: true }
       throw error
@@ -156,6 +163,7 @@ export function useRunPolling(
     return () => {
       closed = true
       requestSequence.current += 1
+      activeRequest.current?.abort()
       window.clearInterval(interval)
       setStreamStatus('idle')
     }
