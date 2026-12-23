@@ -44,17 +44,7 @@ export * from './upstream-health-values'
 
 // ---------- provider kind ----------
 
-/**
- * Closed set of upstream feed providers.
- *  - `statuspage_io` / `atlassian_statuspage` — the Statuspage.io hosted-status
- *    JSON shape (`/api/v2/summary.json` exposes both `status.indicator` and
- *    `components[]`; `/api/v2/status.json` carries only `status.indicator`).
- *  - `http_probe` — a plain HTTP GET where 2xx is healthy and repeated
- *    transport/DNS or non-2xx failures pause tagged workflows once the
- *    configured `failureThreshold` is reached. No component list applies.
- *  - `custom_feed` — a generic JSON feed exposing a top-level `status` string
- *    using the Statuspage status vocabulary.
- */
+/** Closed provider kinds (Statuspage summary.json/status.json, http_probe, custom_feed). */
 export const UpstreamHealthKindSchema = /* @__PURE__ */ z.enum(UPSTREAM_HEALTH_KINDS)
 export type UpstreamHealthKind = z.infer<typeof UpstreamHealthKindSchema>
 

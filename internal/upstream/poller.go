@@ -1,19 +1,7 @@
-// Background poller for upstream status feeds and HTTP probes. A single sweep
-// visits enabled due sources across all orgs on a fixed tick, fetches through
-// the SSRF chokepoint, parses via pure feed helpers, and reconciles pauses:
-//
-//	DEGRADED  → pause active workflows tagged with the source's name
-//	            (workflows.status = paused_upstream_degraded), audit
-//	            `workflow.paused.upstream` once per actual flip.
-//	RECOVERED → resume tagged workflows that have no other enabled degraded
-//	            subscribed source, audit `workflow.resumed.upstream`, and
-//	            drain buffered trigger events.
-//
-// Status-page feeds (statuspage_io, atlassian_statuspage, custom_feed) remain
-// strictly FAIL-OPEN on unreachable/unparseable responses. HTTP probes
-// (http_probe) count consecutive transport/DNS/non-2xx failures and pause once
-// consecutive_failures reaches failure_threshold; SSRF blocks and shutdown
-// cancellations never increment the failure counter.
+// Package upstream polls vendor status feeds and HTTP probes to pause and resume
+// tagged workflows and drain buffered trigger events on recovery. Status-page
+// feeds remain fail-open on transport/parse errors; http_probe pauses after
+// failure_threshold consecutive transport, DNS, or non-2xx failures.
 package upstream
 
 import (

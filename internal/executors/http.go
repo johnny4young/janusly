@@ -216,10 +216,7 @@ func normalizeHTTPOptions(opts HTTPOptions) HTTPOptions {
 	return opts
 }
 
-// ErrTargetBlocked marks URL-validation and SSRF rejections (invalid syntax,
-// disallowed scheme, or private/loopback host or resolved address). DNS
-// lookup failures (ENOTFOUND / empty results) are transport errors and must
-// not wrap ErrTargetBlocked.
+// ErrTargetBlocked marks URL-policy and SSRF rejections; DNS lookup errors stay transport failures.
 var ErrTargetBlocked = errors.New("HTTP target blocked")
 
 // IsTargetBlocked reports whether err came from URL validation or SSRF policy.
