@@ -53,6 +53,8 @@ type Config struct {
 	WorkDir         string
 	HomeDir         string
 	ClaudeConfigDir string
+	// Strict makes Doctor exit non-zero when it prints a warning.
+	Strict bool
 }
 
 // TokenEnv holds the hooks bridge token, a report-only agent client.
@@ -76,6 +78,8 @@ func ConfigFromEnv(getenv func(string) string, args []string) Config {
 		switch arg {
 		case "--gate":
 			cfg.Gated = true
+		case "--strict":
+			cfg.Strict = true
 		case hookwire.RuntimeClaudeCode, "claude":
 			cfg.Runtime = hookwire.RuntimeClaudeCode
 		case hookwire.RuntimeCodex:

@@ -725,6 +725,7 @@ it (or set `JANUSLY_AGENT_TOKEN`), and set `JANUSLY_URL`:
 
 ```bash
 janusly hook doctor                 # token, capability and signature, nothing stored
+janusly hook doctor --strict        # also exits 1 on a warning
 janusly hook config claude-code     # merge into .claude/settings.json
 janusly hook config codex           # merge into .codex/hooks.json
 ```

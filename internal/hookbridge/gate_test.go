@@ -463,3 +463,34 @@ func TestIsGateCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorStrictFailsOnWarnings(t *testing.T) {
+	token := "jly_agent_" + strings.Repeat("s", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	workDir, homeDir := t.TempDir(), t.TempDir()
+	doctor := func(args ...string) int {
+		cfg := ConfigFromEnv(env(server.URL, token), args)
+		cfg.WorkDir, cfg.HomeDir = workDir, homeDir
+		return Doctor(context.Background(), io.Discard, cfg)
+	}
+	if code := doctor("--strict"); code != 0 {
+		t.Fatalf("strict without warnings: exit = %d, want 0", code)
+	}
+	if err := os.MkdirAll(filepath.Join(workDir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []string{
+		"{",
+		`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"janusly hook claude-code --gate"}]}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(workDir, ".claude", "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if relaxed, strict := doctor(), doctor("--strict"); relaxed != 0 || strict != 1 {
+			t.Errorf("%s: exit = %d and %d with --strict, want 0 and 1", settings, relaxed, strict)
+		}
+	}
+}

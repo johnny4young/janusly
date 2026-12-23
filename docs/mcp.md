@@ -122,7 +122,9 @@ start or times out lets the call through. Run `janusly hook doctor` to verify
 server connectivity and flag settings files (the current directory's and
 repository root's `.claude/`, and `CLAUDE_CONFIG_DIR` or `~/.claude`) whose
 `--gate` entry is missing `"onFailure": "block"`, or that cannot be parsed
-(managed or plugin-supplied hooks are not inspected). **Codex** defaults to
+(managed or plugin-supplied hooks are not inspected). Warnings leave the exit
+code at 0; `janusly hook doctor --strict` exits 1 on any warning, for use in
+scripts and CI. **Codex** defaults to
 fail-open (`onFailure: "continue"`) on hook infrastructure failures and has no
 `ask` decision. Codex CLI `>= 0.173.0` supports `"onFailure": "block"`, but
 `janusly hook config codex --gate` does not set it.

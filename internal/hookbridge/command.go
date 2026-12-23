@@ -31,7 +31,7 @@ var hookEvents = map[string][]string{
 		"subagentStart", "subagentStop", "stop", "sessionEnd"},
 }
 
-// Main serves `janusly hook [claude-code|codex|cursor]`, `janusly hook doctor` and
+// Main serves `janusly hook [claude-code|codex|cursor]`, `janusly hook doctor [--strict]` and
 // `janusly hook config <runtime>`. Observation-only hooks always exit 0. On a
 // panic, `--gate` hooks exit 2 to block, and doctor and config exit 1.
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) (code int) {
@@ -69,9 +69,10 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 
 // Doctor checks local Claude Code hook settings, validates the environment, and
 // sends a signed, deliberately empty event: the server answers 400 only after
-// the token, capability and signature pass, so nothing is stored.
+// the token, capability and signature pass, so nothing is stored. Warnings only
+// change the exit code with --strict.
 func Doctor(ctx context.Context, stdout io.Writer, cfg Config) int {
-	inspectClaudeGateConfigs(stdout, cfg)
+	warned := inspectClaudeGateConfigs(stdout, cfg)
 	say := func(ok bool, format string, args ...any) {
 		mark := "ok  "
 		if !ok {
@@ -96,6 +97,9 @@ func Doctor(ctx context.Context, stdout io.Writer, cfg Config) int {
 		say(false, "%s", err)
 	case status == http.StatusBadRequest:
 		say(true, "token, report capability and signature accepted")
+		if cfg.Strict && warned {
+			return 1
+		}
 		return 0
 	case status == http.StatusUnauthorized:
 		say(false, "token or signature refused (HTTP 401): revoked, expired, or clocks more than 5 minutes apart")
@@ -112,7 +116,7 @@ func Doctor(ctx context.Context, stdout io.Writer, cfg Config) int {
 // inspectClaudeGateConfigs checks project and user Claude Code settings files
 // for PreToolUse --gate hooks missing `"onFailure": "block"`, and reports files
 // it cannot inspect. Managed and plugin-supplied hooks are not inspected.
-func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
+func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) (warned bool) {
 	workDir := cfg.WorkDir
 	if workDir == "" {
 		workDir, _ = os.Getwd()
@@ -170,12 +174,14 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 		}
 		if err != nil {
 			// No skip: a mistyped field still leaves the other hooks decoded.
+			warned = true
 			_, _ = fmt.Fprintf(stdout, "warn %s: not fully inspected: it cannot be read or parsed\n", clean)
 		}
 		for _, matcher := range settings.Hooks.PreToolUse {
 			for _, hook := range matcher.Hooks {
 				command := strings.Join(append([]string{hook.Command}, hook.Args...), " ")
 				if hook.OnFailure != "block" && isGateCommand(command) {
+					warned = true
 					_, _ = fmt.Fprintf(stdout,
 						"warn %s: Claude Code PreToolUse --gate hook is missing \"onFailure\": \"block\"; regenerate with janusly hook config claude-code --gate\n",
 						clean,
@@ -184,6 +190,7 @@ func inspectClaudeGateConfigs(stdout io.Writer, cfg Config) {
 			}
 		}
 	}
+	return warned
 }
 
 func repositoryRoot(dir string) string {
