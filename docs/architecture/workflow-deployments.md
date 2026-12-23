@@ -95,10 +95,12 @@ pauses (a breaker pause only for a person), then starts the buffered events
 oldest first in pages of 50. An upstream pause lifts automatically only once
 every enabled subscribed source is healthy, and the background upstream sweep
 drains buffered trigger events across active workflows in bounded pages with
-round-robin fairness. Deleting, disabling, renaming, or editing a source's
-probe target — or removing degraded subscriptions via
-`POST /workflows/{id}/upstream-sources` or a workflow save — reconciles and
-releases workflows with no remaining degraded source. `POST /workflows/{id}/resume`
+round-robin fairness. Before draining, the sweep pauses any active workflow
+that watches a degraded source, such as one that subscribed mid-outage.
+Deleting, disabling, or renaming a source — or removing degraded subscriptions
+via `POST /workflows/{id}/upstream-sources` or a workflow save — releases
+workflows with no remaining degraded source. Editing a source's target makes it
+due at once and keeps the pause until the new target answers healthy. `POST /workflows/{id}/resume`
 returns 409 `upstream_degraded` while a subscribed source is still degraded,
 and lifts an orphaned upstream pause when none remains. Resuming a manual pause
 while a subscribed upstream is degraded hands the workflow to that upstream

@@ -3,7 +3,8 @@ import { api, contractApi } from '../api'
 import { useWorkflowStore } from '../store'
 import { tApiError, useT } from '../i18n'
 import { Button } from '@/components/ui/Button'
-import { PLATFORM_TAG, useInvalidationNonce, type ResourceTag } from '../lib/query-cache'
+import { StatusSummary } from './ui/StatusSummary'
+import { PLATFORM_TAG, useResourceRefresh, type ResourceTag } from '../lib/query-cache'
 import { isGetWorkflowsLatestResponse } from '../lib/api-guards/operations/GetWorkflowsLatest'
 
 const WATCHED_TAGS = [PLATFORM_TAG, 'workflows', 'upstream'] as const
@@ -30,24 +31,28 @@ export function WorkflowUpstreamSourcesCard({
   workflowId: explicit,
   readOnly = false,
 }: WorkflowUpstreamSourcesCardProps = {}) {
-  const { t } = useT()
-  const addToast = useWorkflowStore((s) => s.addToast)
-  const bumpPlatformVersion = useWorkflowStore((s) => s.bumpPlatformVersion)
-  const invalidationNonce = useInvalidationNonce(WATCHED_TAGS)
   const storeWorkflowId = useWorkflowStore((s) => s.currentWorkflowId)
   const storeWorkflowSaved = useWorkflowStore((s) => s.currentWorkflowSaved)
   const workflowId = explicit ?? (storeWorkflowSaved ? storeWorkflowId : undefined)
+  // Keyed so one workflow's selection can never be saved over another's.
+  return workflowId ? <SourcesCard key={workflowId} workflowId={workflowId} readOnly={readOnly} /> : null
+}
+
+function SourcesCard({ workflowId, readOnly }: { workflowId: string; readOnly: boolean }) {
+  const { t } = useT()
+  const addToast = useWorkflowStore((s) => s.addToast)
+  const bumpPlatformVersion = useWorkflowStore((s) => s.bumpPlatformVersion)
+  const [nonce, reload] = useResourceRefresh(WATCHED_TAGS)
 
   const [available, setAvailable] = useState<OrgUpstreamSource[]>([])
-  const [selected, setSelected] = useState<string[]>([])
-  const [initial, setInitial] = useState<string[]>([])
-  const [loading, setLoading] = useState(false)
+  const [saved, setSaved] = useState<string[] | null>(null)
+  // Unsaved choices; a refetch updates `saved` and leaves them alone.
+  const [draft, setDraft] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (!workflowId) return
     let cancelled = false
-    setLoading(true)
     Promise.all([
       contractApi(
         'GET /workflows/latest',
@@ -59,22 +64,21 @@ export function WorkflowUpstreamSourcesCard({
     ])
       .then(([latest, sourcesPayload]) => {
         if (cancelled) return
-        const current = parseSourceList(latest?.upstreamHealthSources)
         const list = ((sourcesPayload as { sources?: OrgUpstreamSource[] } | null)?.sources) ?? []
         setAvailable(list)
-        setSelected(current)
-        setInitial(current)
-        setLoading(false)
+        setSaved(parseSourceList(latest?.upstreamHealthSources))
+        setFailed(false)
       })
       .catch(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setFailed(true)
       })
     return () => {
       cancelled = true
     }
-  }, [workflowId, invalidationNonce])
+  }, [workflowId, nonce])
 
-  if (!workflowId) return null
+  const initial = saved ?? []
+  const selected = draft ?? initial
 
   const availableNames = new Set(available.map((s) => s.name))
   const staleNames = selected.filter((name) => !availableNames.has(name))
@@ -83,13 +87,10 @@ export function WorkflowUpstreamSourcesCard({
     selected.some((name, index) => name !== initial[index])
 
   function toggleSource(name: string): void {
-    setSelected((prev) =>
-      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name],
-    )
+    setDraft(selected.includes(name) ? selected.filter((item) => item !== name) : [...selected, name])
   }
 
   async function onSave(): Promise<void> {
-    if (!workflowId) return
     setSaving(true)
     try {
       const resp = (await api(
@@ -99,9 +100,8 @@ export function WorkflowUpstreamSourcesCard({
           body: JSON.stringify({ upstreamHealthSources: selected }),
         },
       )) as { upstreamHealthSources?: string[]; resumed?: boolean }
-      const saved = parseSourceList(resp?.upstreamHealthSources ?? selected)
-      setSelected(saved)
-      setInitial(saved)
+      setSaved(parseSourceList(resp?.upstreamHealthSources ?? selected))
+      setDraft(null)
       addToast(
         resp?.resumed
           ? t('workflowUpstreamSources.savedResumed')
@@ -126,8 +126,13 @@ export function WorkflowUpstreamSourcesCard({
         {t('workflowUpstreamSources.title')}
       </h3>
 
-      {loading ? (
-        <p className="helper-text" role="status">{t('common.loading')}</p>
+      {saved === null ? (
+        failed ? (
+          <StatusSummary role="alert" tone="danger" title={t('workflowUpstreamSources.loadFailed')}
+            actions={<Button size="sm" onClick={reload}>{t('common.retry')}</Button>} />
+        ) : (
+          <p className="helper-text" role="status">{t('common.loading')}</p>
+        )
       ) : available.length === 0 && staleNames.length === 0 ? (
         <p className="helper-text" data-testid="workflow-upstream-sources-empty">
           {t('workflowUpstreamSources.empty')}

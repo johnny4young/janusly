@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -261,13 +262,9 @@ func TestUpstreamMultiSourceRecoveryAndBufferedBackfillSweep(t *testing.T) {
 	}
 	eng := engine.New(pool)
 	auditWriter := audit.NewWriter(grammar.Persister{})
-	backfill := func(ctx context.Context, orgID, workflowID, actor string) (int, int, int) {
-		out := eng.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, actor)
-		return out.Backfilled, out.Failed, out.Remaining
-	}
 	// Start at this org, so rows other tests left buffered stay out of the page.
 	cursor := upstream.BackfillCursor{OrgID: h.org}
-	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
+	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, eng.BackfillBufferedTriggerEvents, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 1: %v", err)
 	}
 	if status, _ := workflowStatus(t, h.org, wfID); status != "active" {
@@ -279,7 +276,7 @@ func TestUpstreamMultiSourceRecoveryAndBufferedBackfillSweep(t *testing.T) {
 		t.Fatalf("a tick must start one page of 50 against a provider that just recovered: %d left", bufferedRemaining)
 	}
 	cursor = upstream.BackfillCursor{OrgID: h.org}
-	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
+	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, eng.BackfillBufferedTriggerEvents, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 2: %v", err)
 	}
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM trigger_events WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID).Scan(&bufferedRemaining)
@@ -323,18 +320,20 @@ func TestUpstreamBackfillSweepRoundRobinFairnessAndNoAuditSpam(t *testing.T) {
 	auditWriter := audit.NewWriter(grammar.Persister{})
 	healthyWF := wfIDs[20]
 	var healthyDrained atomic.Bool
-	backfill := func(ctx context.Context, orgID, workflowID, actor string) (int, int, int) {
+	backfill := func(ctx context.Context, orgID, workflowID, actor string) (engine.BackfillOutcome, error) {
 		if workflowID == healthyWF {
 			healthyDrained.Store(true)
-			out := eng.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, actor)
-			return out.Backfilled, out.Failed, out.Remaining
+			return eng.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, actor)
 		}
-		return 0, 1, 1
+		if workflowID == wfIDs[0] {
+			return engine.BackfillOutcome{}, errors.New("claim failed")
+		}
+		return engine.BackfillOutcome{Failed: 1, Remaining: 1}, nil
 	}
 
 	cursor := upstream.BackfillCursor{OrgID: h.org}
-	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
-		t.Fatalf("sweep tick 1: %v", err)
+	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err == nil {
+		t.Fatal("a failed backfill must fail the pass")
 	}
 	if err := upstream.Sweep(ctx, pool, auditWriter, upstream.DefaultFetcher, backfill, &cursor, logger); err != nil {
 		t.Fatalf("sweep tick 2: %v", err)
@@ -516,6 +515,17 @@ func TestUpstreamSourceReconciliationAndInFlightPollRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Same for a rename: the outcome of the old name's fetch is dropped.
+	renamingFetcher := func(ctx context.Context, _, _ string) (int, string, error) {
+		_, _ = pool.Exec(ctx, `UPDATE upstream_health_sources SET name = name || '-new' WHERE id = $1`, raceSrcID)
+		return http.StatusServiceUnavailable, "", nil
+	}
+	renamed := upstream.PollOneSource(ctx, pool, audit.NewWriter(grammar.Persister{}), sourceRow, renamingFetcher)
+	var renamedFailures int
+	_ = pool.QueryRow(ctx, `SELECT consecutive_failures FROM upstream_health_sources WHERE id = $1`, raceSrcID).Scan(&renamedFailures)
+	if renamed.ConsecutiveFailures != 0 || renamedFailures != 0 {
+		t.Fatalf("source renamed mid-poll must drop the outcome: %+v failures=%d", renamed, renamedFailures)
+	}
 	racyFetcher := func(ctx context.Context, _, _ string) (int, string, error) {
 		_, _ = store.New(pool).DeleteUpstreamHealthSource(ctx, store.DeleteUpstreamHealthSourceParams{OrgID: h.org, ID: raceSrcID})
 		return http.StatusServiceUnavailable, "", nil
@@ -527,6 +537,112 @@ func TestUpstreamSourceReconciliationAndInFlightPollRace(t *testing.T) {
 	}
 	if status, _ := workflowStatus(t, h.org, raceWF); status != "active" {
 		t.Fatalf("workflow must remain active after racy poll: %s", status)
+	}
+}
+
+// The sweep never starts a buffered event while a subscribed source is degraded
+// or still has to be polled after an edit.
+func TestUpstreamSweepHoldsEventsUntilTheSourceIsHealthy(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	pool := testPool(t)
+	ctx := t.Context()
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	eng := engine.New(pool)
+	auditWriter := audit.NewWriter(grammar.Persister{})
+	var healthy atomic.Bool
+	fetch := func(_ context.Context, _, url string) (int, string, error) {
+		if healthy.Load() && strings.Contains(url, suffix) {
+			return http.StatusOK, "", nil
+		}
+		return http.StatusServiceUnavailable, "", nil
+	}
+	sweep := func() {
+		t.Helper()
+		cursor := upstream.BackfillCursor{OrgID: h.org}
+		if err := upstream.Sweep(ctx, pool, auditWriter, fetch, eng.BackfillBufferedTriggerEvents, &cursor, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+	}
+	count := func(query string, args ...any) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	sourceName, wfID := "hold-"+suffix, "wf-hold-"+suffix
+	source := map[string]any{
+		"name": sourceName, "kind": "http_probe", "url": "https://probe.example.test/" + suffix,
+		"checkIntervalSeconds": 3600, "failureThreshold": 1,
+	}
+	created := h.call("POST", "/upstream/sources", map[string]any{"source": source}, "")
+	if created.status != 201 {
+		t.Fatalf("create source: %d %+v", created.status, created.body)
+	}
+	sourceID := created.body["source"].(map[string]any)["id"].(string)
+	sweep()
+
+	// An active workflow that subscribes during the outage is paused with its event held.
+	if res := h.call("POST", "/v1/workflows/save", webhookWorkflow(wfID, "hold"), ""); res.status != 200 {
+		t.Fatalf("save: %d %+v", res.status, res.body)
+	}
+	if res := h.call("POST", "/v1/workflows/"+wfID+"/pause", map[string]any{}, ""); res.status != 200 {
+		t.Fatalf("pause: %d", res.status)
+	}
+	if res := h.call("POST", "/v1/webhooks/"+wfID, map[string]any{"endpointKey": "hold", "eventId": "te-" + suffix}, ""); res.status != 202 {
+		t.Fatalf("buffer: %d %+v", res.status, res.body)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE workflows SET status = 'active' WHERE org_id = $1 AND id = $2`, h.org, wfID); err != nil {
+		t.Fatal(err)
+	}
+	if res := h.call("POST", "/workflows/"+wfID+"/upstream-sources", map[string]any{"upstreamHealthSources": []string{sourceName}}, ""); res.status != 200 {
+		t.Fatalf("subscribe: %d %+v", res.status, res.body)
+	}
+	held := func(when string) {
+		t.Helper()
+		status, _ := workflowStatus(t, h.org, wfID)
+		buffered := count(`SELECT count(*) FROM trigger_events WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID)
+		if status != "paused_upstream_degraded" || buffered != 1 {
+			t.Fatalf("%s: status=%s buffered=%d, want the pause and the event kept", when, status, buffered)
+		}
+	}
+	sweep()
+	held("subscribed to a degraded source")
+	if n := count(`SELECT count(*) FROM audit_logs WHERE org_id = $1 AND action = 'workflow.paused.upstream' AND target_id = $2`, h.org, wfID); n != 1 {
+		t.Fatalf("pause audits = %d, want 1", n)
+	}
+
+	// Editing the target mid-outage polls the new one before anything resumes.
+	source["url"] = "https://probe.example.test/v2/" + suffix
+	source["failureThreshold"] = 3
+	edited := h.call("POST", "/upstream/sources/"+sourceID, map[string]any{"source": source}, "")
+	if edited.status != 200 || edited.body["source"].(map[string]any)["lastCheckedAt"] != nil {
+		t.Fatalf("an edited target must be due at once: %d %+v", edited.status, edited.body)
+	}
+	held("edited target, not polled yet")
+	sweep()
+	held("edited target still failing below its threshold")
+
+	// The saved version rejects the event, so recovery settles it with an audit row.
+	doc := webhookWorkflow(wfID, "hold")
+	doc["inputs"] = map[string]any{"type": "object", "properties": map[string]any{
+		"event": map[string]any{"type": "object", "required": []any{"never"}},
+	}}
+	if res := h.call("POST", "/v1/workflows/save", doc, ""); res.status != 200 {
+		t.Fatalf("save stricter inputs: %d %+v", res.status, res.body)
+	}
+	healthy.Store(true)
+	if _, err := pool.Exec(ctx, `UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	if status, _ := workflowStatus(t, h.org, wfID); status != "active" {
+		t.Fatalf("a healthy new target must resume the workflow: %s", status)
+	}
+	if n := count(`SELECT count(*) FROM audit_logs WHERE org_id = $1 AND action = 'workflow.trigger_backfill'
+		AND target_id = $2 AND metadata->>'discarded' = '1'`, h.org, wfID); n != 1 {
+		t.Fatalf("discarded event audits = %d, want 1", n)
 	}
 }
 
@@ -595,10 +711,10 @@ func TestHTTPProbeFailureThresholdAndErrorClassification(t *testing.T) {
 		}
 	}
 
-	// Failure 3 reaches threshold → marks degraded with closed reason "unreachable" and pauses workflow.
+	// Failure 3 reaches threshold → an outage is a conclusive reading, so no poll error remains and the workflow pauses.
 	out = upstream.PollOneSource(ctx, pool, auditWriter, getSource(), unreachableFetcher)
 	row := getSource()
-	if row.ConsecutiveFailures != 3 || !row.LastDegraded || row.LastStatus.String != "major_outage" || row.LastErrorReason.String != "unreachable" {
+	if row.ConsecutiveFailures != 3 || !row.LastDegraded || row.LastStatus.String != "major_outage" || row.LastErrorReason.Valid {
 		t.Fatalf("failure 3 state mismatch: out=%+v row=%+v", out, row)
 	}
 	if len(out.PausedWorkflowIDs) != 1 {

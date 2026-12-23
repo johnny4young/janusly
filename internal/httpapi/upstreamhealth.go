@@ -176,8 +176,7 @@ func (s *V1Server) mountUpstreamHealthRoutes(mux *http.ServeMux) {
 			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 			return
 		}
-		// A new target or enabled state makes the recorded health stale.
-		params.ResetHealth = before.Enabled != params.Enabled || !upstream.SameTarget(before, params.Kind, params.Url, params.ExpectedComponents)
+		params.Recheck = before.Enabled != params.Enabled || !upstream.SameTarget(before, params.Kind, params.Url, params.ExpectedComponents)
 		row, err := txq.UpdateUpstreamHealthSource(r.Context(), params)
 		if err != nil {
 			if isUniqueViolation(err) {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/observability"
 	"github.com/johnny4young/janusly/internal/store"
@@ -33,9 +35,8 @@ const (
 // without the network). Default: the guarded FetchHTTPTarget GET.
 type Fetcher func(ctx context.Context, kind, url string) (statusCode int, body string, err error)
 
-// BackfillFunc drains one bounded page of buffered trigger events for a
-// newly active workflow without coupling internal/upstream to internal/engine.
-type BackfillFunc func(ctx context.Context, orgID, workflowID, actor string) (backfilled, failed, remaining int)
+// BackfillFunc starts one bounded page of a workflow's buffered trigger events.
+type BackfillFunc func(ctx context.Context, orgID, workflowID, actor string) (engine.BackfillOutcome, error)
 
 // BackfillCursor tracks round-robin progress across Sweep ticks so persistent
 // backfill failures on a subset of workflows never starve healthy workflows.
@@ -160,7 +161,7 @@ func PollOneSource(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer,
 	if err := q.RecordUpstreamStatus(ctx, store.RecordUpstreamStatusParams{
 		OrgID: locked.OrgID, ID: locked.ID,
 		LastStatus:   pgtype.Text{String: parse.Status, Valid: true},
-		LastDegraded: parse.Degraded, LastErrorReason: errorReason,
+		LastDegraded: parse.Degraded,
 	}); err != nil {
 		return outcome
 	}
@@ -197,8 +198,9 @@ func PollOneSource(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer,
 	return outcome
 }
 
-// Sweep polls every enabled + due source, reconciles orphaned upstream pauses,
-// and drains buffered trigger events on active workflows using a round-robin cursor.
+// Sweep polls every enabled + due source, then makes workflow pauses match the
+// recorded health, and only then drains buffered trigger events, so no event
+// starts against a source known to be down.
 func Sweep(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -211,10 +213,7 @@ func Sweep(
 	q := store.New(pool)
 	sources, err := q.ClaimDueUpstreamHealthSources(ctx, upstreamSweepLimit)
 	if err != nil {
-		if ctx.Err() == nil && logger != nil {
-			logger.Error("upstream-health: failed to claim sources", "error", err)
-		}
-		return err
+		return fmt.Errorf("claim sources: %w", err)
 	}
 	for _, source := range sources {
 		if ctx.Err() != nil {
@@ -223,26 +222,29 @@ func Sweep(
 		PollOneSource(ctx, pool, writer, source, fetch)
 	}
 
-	// Safety net for concurrent source deletions/edits that raced across transactions.
+	paused, err := q.PauseUnpausedUpstreamWorkflowsGlobal(ctx)
+	if err != nil {
+		return fmt.Errorf("reconcile missing pauses: %w", err)
+	}
+	for _, row := range paused {
+		writer.Write(ctx, pool, systemActor(row.OrgID), "workflow.paused.upstream", audit.Options{
+			TargetType: "workflow", TargetID: row.ID,
+			Metadata: map[string]any{
+				"via": "reconcile_sweep", "sourceName": row.SourceName, "sourceKind": row.SourceKind, "status": row.LastStatus,
+			},
+		})
+	}
 	orphans, orphanErr := q.ResumeOrphanedUpstreamPausedWorkflowsGlobal(ctx)
 	if orphanErr != nil {
-		if ctx.Err() == nil && logger != nil {
-			logger.Warn("upstream-health: failed to reconcile orphaned pauses", "error", orphanErr)
-		}
-	} else {
-		for _, row := range orphans {
-			writer.Write(ctx, pool, systemActor(row.OrgID), "workflow.resumed.upstream", audit.Options{
-				TargetType: "workflow", TargetID: row.ID,
-				Metadata: map[string]any{"via": "orphan_reconcile_sweep"},
-			})
-		}
+		orphanErr = fmt.Errorf("reconcile orphaned pauses: %w", orphanErr)
 	}
-
-	if backfill == nil || ctx.Err() != nil {
-		return nil
+	for _, row := range orphans {
+		writer.Write(ctx, pool, systemActor(row.OrgID), "workflow.resumed.upstream", audit.Options{
+			TargetType: "workflow", TargetID: row.ID,
+			Metadata: map[string]any{"via": "orphan_reconcile_sweep"},
+		})
 	}
-	drainBufferedActiveWorkflows(ctx, pool, writer, backfill, cursor, logger)
-	return nil
+	return errors.Join(orphanErr, drainBufferedActiveWorkflows(ctx, pool, writer, backfill, cursor, logger))
 }
 
 func drainBufferedActiveWorkflows(
@@ -252,61 +254,52 @@ func drainBufferedActiveWorkflows(
 	backfill BackfillFunc,
 	cursor *BackfillCursor,
 	logger *slog.Logger,
-) {
-	if cursor == nil {
-		cursor = &BackfillCursor{}
-	}
+) error {
 	q := store.New(pool)
-	rows, err := q.ListActiveWorkflowsWithBufferedTriggers(ctx, store.ListActiveWorkflowsWithBufferedTriggersParams{
-		AfterOrgID:      cursor.OrgID,
-		AfterWorkflowID: cursor.WorkflowID,
-		RowLimit:        backfillSweepWorkflowLimit,
-	})
-	if err != nil {
-		if !errors.Is(err, context.Canceled) && ctx.Err() == nil && logger != nil {
-			logger.Warn("upstream-health: failed to list active buffered workflows", "error", err)
-		}
-		return
-	}
-	if len(rows) == 0 && (cursor.OrgID != "" || cursor.WorkflowID != "") {
-		cursor.OrgID, cursor.WorkflowID = "", ""
-		rows, err = q.ListActiveWorkflowsWithBufferedTriggers(ctx, store.ListActiveWorkflowsWithBufferedTriggersParams{
-			AfterOrgID:      "",
-			AfterWorkflowID: "",
-			RowLimit:        backfillSweepWorkflowLimit,
+	list := func() ([]store.ListActiveWorkflowsWithBufferedTriggersRow, error) {
+		return q.ListActiveWorkflowsWithBufferedTriggers(ctx, store.ListActiveWorkflowsWithBufferedTriggersParams{
+			AfterOrgID: cursor.OrgID, AfterWorkflowID: cursor.WorkflowID, RowLimit: backfillSweepWorkflowLimit,
 		})
-		if err != nil {
-			if !errors.Is(err, context.Canceled) && ctx.Err() == nil && logger != nil {
-				logger.Warn("upstream-health: failed to list active buffered workflows after wrap", "error", err)
-			}
-			return
-		}
 	}
+	rows, err := list()
+	if err == nil && len(rows) == 0 && *cursor != (BackfillCursor{}) {
+		*cursor = BackfillCursor{}
+		rows, err = list()
+	}
+	if err != nil {
+		return fmt.Errorf("list buffered workflows: %w", err)
+	}
+	var errs []error
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return
+			return errors.Join(append(errs, ctx.Err())...)
 		}
-		backfilled, failed, remaining := backfill(ctx, row.OrgID, row.WorkflowID, "system:upstream-health")
-		if backfilled > 0 {
+		outcome, err := backfill(ctx, row.OrgID, row.WorkflowID, "system:upstream-health")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("backfill %s: %w", row.WorkflowID, err))
+		}
+		// Released events come back every tick, so only a settled one is audited.
+		if outcome.Backfilled > 0 || outcome.Discarded > 0 {
 			writer.Write(ctx, pool, systemActor(row.OrgID), "workflow.trigger_backfill", audit.Options{
 				TargetType: "workflow", TargetID: row.WorkflowID,
 				Metadata: map[string]any{
-					"backfilled": backfilled, "failed": failed, "remaining": remaining,
+					"backfilled": outcome.Backfilled, "failed": outcome.Failed,
+					"discarded": outcome.Discarded, "remaining": outcome.Remaining,
 				},
 			})
 		}
-		if failed > 0 && logger != nil {
+		if outcome.Failed > 0 {
 			logger.Warn("upstream-health: buffered trigger backfill had failures",
-				"orgId", row.OrgID, "workflowId", row.WorkflowID,
-				"backfilled", backfilled, "failed", failed, "remaining", remaining)
+				"orgId", row.OrgID, "workflowId", row.WorkflowID, "backfilled", outcome.Backfilled,
+				"failed", outcome.Failed, "discarded", outcome.Discarded, "remaining", outcome.Remaining)
 		}
 	}
-	if len(rows) < backfillSweepWorkflowLimit {
-		cursor.OrgID, cursor.WorkflowID = "", ""
-	} else {
+	*cursor = BackfillCursor{}
+	if len(rows) == backfillSweepWorkflowLimit {
 		last := rows[len(rows)-1]
-		cursor.OrgID, cursor.WorkflowID = last.OrgID, last.WorkflowID
+		*cursor = BackfillCursor{OrgID: last.OrgID, WorkflowID: last.WorkflowID}
 	}
+	return errors.Join(errs...)
 }
 
 // RunSweep loops the sweep on an interval until the context ends (wired
@@ -323,6 +316,9 @@ func RunSweep(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, back
 		}
 		started := time.Now()
 		err := Sweep(ctx, pool, writer, DefaultFetcher, backfill, &cursor, logger)
+		if err != nil && ctx.Err() == nil {
+			logger.Error("upstream-health: sweep failed", "error", err)
+		}
 		observability.ObserveSweepPass(observability.SweepUpstreamHealth, started, err)
 	}
 }

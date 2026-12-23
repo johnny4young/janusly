@@ -192,7 +192,9 @@ var ErrBreakerResumeNeedsPerson = errors.New("only a person can resume a workflo
 type BackfillOutcome struct {
 	Backfilled int `json:"backfilled"`
 	Failed     int `json:"failed"`
-	Remaining  int `json:"remaining"`
+	// Discarded counts the failed events that will never be retried.
+	Discarded int `json:"discarded"`
+	Remaining int `json:"remaining"`
 }
 
 // backfillPageLimit bounds one resume call's drain; repeated calls drain
@@ -289,14 +291,17 @@ func (e *Engine) ResumeWorkflow(ctx context.Context, orgID, workflowID string, a
 	if err := tx.Commit(ctx); err != nil {
 		return outcome, "", fmt.Errorf("commit resume: %w", err)
 	}
-	outcome = e.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, userID)
+	outcome, err = e.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, userID)
+	if err != nil {
+		slog.Warn("[circuit-breaker] resume backfill failed", "workflowId", workflowID, "error", err)
+	}
 	return outcome, lifted, nil
 }
 
 // BackfillBufferedTriggerEvents claims a bounded oldest-first page of
 // buffered events and starts each one through the ordinary trigger-start
 // machinery (the trigger-event CAS makes a double backfill impossible).
-func (e *Engine) BackfillBufferedTriggerEvents(ctx context.Context, orgID, workflowID, userID string) BackfillOutcome {
+func (e *Engine) BackfillBufferedTriggerEvents(ctx context.Context, orgID, workflowID, userID string) (BackfillOutcome, error) {
 	outcome := BackfillOutcome{}
 	q := store.New(e.pool)
 	claimToken := pgtype.Text{String: e.newID(), Valid: true}
@@ -306,16 +311,18 @@ func (e *Engine) BackfillBufferedTriggerEvents(ctx context.Context, orgID, workf
 		PageLimit:  backfillPageLimit,
 	})
 	if err != nil {
-		return outcome
+		return outcome, fmt.Errorf("claim buffered events: %w", err)
 	}
 	page := backfillPage{q: q, orgID: orgID, workflowID: workflowID, claimToken: claimToken}
 	outcome = e.startBackfillPage(ctx, page, userID, claimed)
-	if remaining, err := q.CountBufferedTriggerEvents(ctx, store.CountBufferedTriggerEventsParams{
+	remaining, err := q.CountBufferedTriggerEvents(ctx, store.CountBufferedTriggerEventsParams{
 		OrgID: orgID, WorkflowID: pgtype.Text{String: workflowID, Valid: true},
-	}); err == nil {
-		outcome.Remaining = int(remaining)
+	})
+	if err != nil {
+		return outcome, fmt.Errorf("count buffered events: %w", err)
 	}
-	return outcome
+	outcome.Remaining = int(remaining)
+	return outcome, nil
 }
 
 type backfillPage struct {
@@ -382,6 +389,7 @@ func (e *Engine) startBackfillPage(ctx context.Context, page backfillPage, userI
 				if err := q.FailClaimedTriggerEvent(context.WithoutCancel(ctx), store.FailClaimedTriggerEventParams{
 					OrgID: orgID, ID: event.ID, ClaimToken: page.claimToken, Reason: "input_invalid",
 				}); err == nil {
+					outcome.Discarded++
 					continue
 				}
 			}

@@ -4875,6 +4875,7 @@
   "workflowUpstreamSources.missingSource": "Removed source",
   "workflowUpstreamSources.saved": "Upstream subscriptions saved",
   "workflowUpstreamSources.savedResumed": "Upstream subscriptions saved and workflow resumed",
+  "workflowUpstreamSources.loadFailed": "Couldn't load upstream subscriptions",
   "workflowUpstreamSources.error": "Couldn't save upstream subscriptions",
   "emptyState.alerts.kicker": "No recent alerts",
   "emptyState.alerts.body": "Nothing fired in this window. New deliveries land here as policies catch matching events.",

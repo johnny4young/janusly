@@ -304,11 +304,7 @@ func run() error {
 		eng.RunRetentionSweep(ctx, time.Hour, engine.RetentionDays(), logger)
 	})
 	runner.Go(observability.SweepUpstreamHealth, func(ctx context.Context) {
-		backfill := func(ctx context.Context, orgID, workflowID, actor string) (int, int, int) {
-			out := eng.BackfillBufferedTriggerEvents(ctx, orgID, workflowID, actor)
-			return out.Backfilled, out.Failed, out.Remaining
-		}
-		upstream.RunSweep(ctx, pool, auditWriter, backfill, time.Minute, logger)
+		upstream.RunSweep(ctx, pool, auditWriter, eng.BackfillBufferedTriggerEvents, time.Minute, logger)
 	})
 	runner.Go(observability.SweepSubworkflowReconciler, func(ctx context.Context) {
 		eng.RunSubworkflowTerminalReconciler(ctx, time.Minute, logger)

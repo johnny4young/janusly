@@ -7,10 +7,11 @@
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
   keeps a workflow paused until every enabled subscribed source is healthy; the
   upstream sweep drains buffered trigger events continuously across active
-  workflows with round-robin fairness; deleting, disabling, renaming, or
-  editing a source's target (or removing degraded subscriptions via
-  `POST /workflows/{workflowId}/upstream-sources` or workflow save) reconciles
-  and resumes workflows with no remaining degraded source, and manual
+  workflows with round-robin fairness; deleting, disabling, or
+  renaming a source (or removing degraded subscriptions via
+  `POST /workflows/{workflowId}/upstream-sources` or workflow save) resumes
+  workflows with no remaining degraded source, editing a source's target keeps
+  the pause until the new target is polled healthy, and manual
   `POST /workflows/{id}/resume` lifts orphaned upstream pauses while still
   returning `409 upstream_degraded` when a subscribed source is degraded.
   `http_probe` sources pause after `failure_threshold` consecutive transport,

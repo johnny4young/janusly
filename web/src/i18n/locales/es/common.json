@@ -4875,6 +4875,7 @@
   "workflowUpstreamSources.missingSource": "Fuente eliminada",
   "workflowUpstreamSources.saved": "Suscripciones upstream guardadas",
   "workflowUpstreamSources.savedResumed": "Suscripciones upstream guardadas y workflow reanudado",
+  "workflowUpstreamSources.loadFailed": "No se pudieron cargar las suscripciones upstream",
   "workflowUpstreamSources.error": "No se pudieron guardar las suscripciones upstream",
   "emptyState.alerts.kicker": "Sin alertas recientes",
   "emptyState.alerts.body": "Nada se disparó en esta ventana. Las nuevas entregas aparecen aquí cuando una política captura un evento que coincide.",

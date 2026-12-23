@@ -363,6 +363,8 @@ FROM (
 WHERE upstream_health_sources.id = claimed.id
 RETURNING upstream_health_sources.*;
 
+-- recheck (new target or enabled state) makes the source due at once. A
+-- degraded source stays degraded until that poll: nothing resumes on a guess.
 -- name: UpdateUpstreamHealthSource :one
 UPDATE upstream_health_sources
 SET name = sqlc.arg(name),
@@ -372,10 +374,11 @@ SET name = sqlc.arg(name),
     check_interval_seconds = sqlc.arg(check_interval_seconds),
     failure_threshold = COALESCE(sqlc.narg(failure_threshold), failure_threshold),
     enabled = sqlc.arg(enabled),
-    last_degraded = last_degraded AND NOT sqlc.arg(reset_health)::boolean,
-    last_status = CASE WHEN sqlc.arg(reset_health)::boolean THEN NULL ELSE last_status END,
-    last_error_reason = CASE WHEN sqlc.arg(reset_health)::boolean THEN NULL ELSE last_error_reason END,
-    consecutive_failures = CASE WHEN sqlc.arg(reset_health)::boolean THEN 0 ELSE consecutive_failures END,
+    last_degraded = last_degraded AND enabled = sqlc.arg(enabled),
+    last_status = CASE WHEN enabled = sqlc.arg(enabled) THEN last_status END,
+    last_checked_at = CASE WHEN NOT sqlc.arg(recheck)::boolean THEN last_checked_at END,
+    last_error_reason = CASE WHEN NOT sqlc.arg(recheck)::boolean THEN last_error_reason END,
+    consecutive_failures = CASE WHEN sqlc.arg(recheck)::boolean THEN 0 ELSE consecutive_failures END,
     updated_at = now()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id)
 RETURNING *;
@@ -390,7 +393,7 @@ UPDATE upstream_health_sources
 SET last_status = sqlc.arg(last_status),
     last_degraded = sqlc.arg(last_degraded),
     last_checked_at = now(),
-    last_error_reason = sqlc.narg(last_error_reason),
+    last_error_reason = NULL,
     consecutive_failures = CASE WHEN sqlc.arg(last_degraded)::boolean THEN consecutive_failures ELSE 0 END,
     updated_at = now()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id);
@@ -448,6 +451,28 @@ WHERE w.org_id = sqlc.arg(org_id)
       ) @> jsonb_build_array(s.name)
   )
 RETURNING w.id;
+
+-- Pauses every active workflow whose latest version watches a degraded source:
+-- a new subscription, or a pause that raced another source's resume.
+-- name: PauseUnpausedUpstreamWorkflowsGlobal :many
+UPDATE workflows AS w
+SET status = 'paused_upstream_degraded',
+    paused_reason = 'Upstream "' || degraded.name || '" degraded (' || degraded.last_status || ')'
+FROM (
+  SELECT DISTINCT ON (active.id) active.id, s.org_id, s.name, s.kind, COALESCE(s.last_status, '') AS last_status
+  FROM upstream_health_sources AS s
+  JOIN workflows AS active
+    ON active.org_id = s.org_id AND active.status = 'active' AND active.deleted_at IS NULL
+  WHERE s.enabled AND s.last_degraded
+    AND (
+      SELECT v.upstream_health_sources FROM workflow_versions AS v
+      WHERE v.org_id = active.org_id AND v.workflow_id = active.id
+      ORDER BY v.version DESC LIMIT 1
+    ) @> jsonb_build_array(s.name)
+  ORDER BY active.id, s.name
+) AS degraded
+WHERE w.org_id = degraded.org_id AND w.id = degraded.id AND w.status = 'active'
+RETURNING w.org_id, w.id, degraded.name AS source_name, degraded.kind AS source_kind, degraded.last_status::text AS last_status;
 
 -- name: ResumeOrphanedUpstreamPausedWorkflowsGlobal :many
 UPDATE workflows AS w

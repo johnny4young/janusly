@@ -1786,6 +1786,63 @@ func (q *Queries) NextCredentialSecretVersion(ctx context.Context, arg NextCrede
 	return next_version, err
 }
 
+const pauseUnpausedUpstreamWorkflowsGlobal = `-- name: PauseUnpausedUpstreamWorkflowsGlobal :many
+UPDATE workflows AS w
+SET status = 'paused_upstream_degraded',
+    paused_reason = 'Upstream "' || degraded.name || '" degraded (' || degraded.last_status || ')'
+FROM (
+  SELECT DISTINCT ON (active.id) active.id, s.org_id, s.name, s.kind, COALESCE(s.last_status, '') AS last_status
+  FROM upstream_health_sources AS s
+  JOIN workflows AS active
+    ON active.org_id = s.org_id AND active.status = 'active' AND active.deleted_at IS NULL
+  WHERE s.enabled AND s.last_degraded
+    AND (
+      SELECT v.upstream_health_sources FROM workflow_versions AS v
+      WHERE v.org_id = active.org_id AND v.workflow_id = active.id
+      ORDER BY v.version DESC LIMIT 1
+    ) @> jsonb_build_array(s.name)
+  ORDER BY active.id, s.name
+) AS degraded
+WHERE w.org_id = degraded.org_id AND w.id = degraded.id AND w.status = 'active'
+RETURNING w.org_id, w.id, degraded.name AS source_name, degraded.kind AS source_kind, degraded.last_status::text AS last_status
+`
+
+type PauseUnpausedUpstreamWorkflowsGlobalRow struct {
+	OrgID      string
+	ID         string
+	SourceName string
+	SourceKind string
+	LastStatus string
+}
+
+// Pauses every active workflow whose latest version watches a degraded source:
+// a new subscription, or a pause that raced another source's resume.
+func (q *Queries) PauseUnpausedUpstreamWorkflowsGlobal(ctx context.Context) ([]PauseUnpausedUpstreamWorkflowsGlobalRow, error) {
+	rows, err := q.db.Query(ctx, pauseUnpausedUpstreamWorkflowsGlobal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PauseUnpausedUpstreamWorkflowsGlobalRow
+	for rows.Next() {
+		var i PauseUnpausedUpstreamWorkflowsGlobalRow
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.ID,
+			&i.SourceName,
+			&i.SourceKind,
+			&i.LastStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pauseWorkflowsForUpstream = `-- name: PauseWorkflowsForUpstream :many
 UPDATE workflows AS w
 SET status = 'paused_upstream_degraded', paused_reason = $1
@@ -1864,25 +1921,23 @@ UPDATE upstream_health_sources
 SET last_status = $1,
     last_degraded = $2,
     last_checked_at = now(),
-    last_error_reason = $3,
+    last_error_reason = NULL,
     consecutive_failures = CASE WHEN $2::boolean THEN consecutive_failures ELSE 0 END,
     updated_at = now()
-WHERE org_id = $4 AND id = $5
+WHERE org_id = $3 AND id = $4
 `
 
 type RecordUpstreamStatusParams struct {
-	LastStatus      pgtype.Text
-	LastDegraded    bool
-	LastErrorReason pgtype.Text
-	OrgID           string
-	ID              string
+	LastStatus   pgtype.Text
+	LastDegraded bool
+	OrgID        string
+	ID           string
 }
 
 func (q *Queries) RecordUpstreamStatus(ctx context.Context, arg RecordUpstreamStatusParams) error {
 	_, err := q.db.Exec(ctx, recordUpstreamStatus,
 		arg.LastStatus,
 		arg.LastDegraded,
-		arg.LastErrorReason,
 		arg.OrgID,
 		arg.ID,
 	)
@@ -2250,9 +2305,10 @@ SET name = $1,
     check_interval_seconds = $5,
     failure_threshold = COALESCE($6, failure_threshold),
     enabled = $7,
-    last_degraded = last_degraded AND NOT $8::boolean,
-    last_status = CASE WHEN $8::boolean THEN NULL ELSE last_status END,
-    last_error_reason = CASE WHEN $8::boolean THEN NULL ELSE last_error_reason END,
+    last_degraded = last_degraded AND enabled = $7,
+    last_status = CASE WHEN enabled = $7 THEN last_status END,
+    last_checked_at = CASE WHEN NOT $8::boolean THEN last_checked_at END,
+    last_error_reason = CASE WHEN NOT $8::boolean THEN last_error_reason END,
     consecutive_failures = CASE WHEN $8::boolean THEN 0 ELSE consecutive_failures END,
     updated_at = now()
 WHERE org_id = $9 AND id = $10
@@ -2267,11 +2323,13 @@ type UpdateUpstreamHealthSourceParams struct {
 	CheckIntervalSeconds int32
 	FailureThreshold     pgtype.Int4
 	Enabled              bool
-	ResetHealth          bool
+	Recheck              bool
 	OrgID                string
 	ID                   string
 }
 
+// recheck (new target or enabled state) makes the source due at once. A
+// degraded source stays degraded until that poll: nothing resumes on a guess.
 func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpstreamHealthSourceParams) (UpstreamHealthSource, error) {
 	row := q.db.QueryRow(ctx, updateUpstreamHealthSource,
 		arg.Name,
@@ -2281,7 +2339,7 @@ func (q *Queries) UpdateUpstreamHealthSource(ctx context.Context, arg UpdateUpst
 		arg.CheckIntervalSeconds,
 		arg.FailureThreshold,
 		arg.Enabled,
-		arg.ResetHealth,
+		arg.Recheck,
 		arg.OrgID,
 		arg.ID,
 	)
