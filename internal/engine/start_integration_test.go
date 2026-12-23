@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -35,7 +36,32 @@ func newHarness(t *testing.T) (context.Context, *pgxpool.Pool, *Engine, string) 
 	t.Cleanup(pool.Close)
 	raw := make([]byte, 8)
 	_, _ = rand.Read(raw)
-	return ctx, pool, New(pool), "org-start-" + hex.EncodeToString(raw)
+	org := "org-start-" + hex.EncodeToString(raw)
+	t.Cleanup(func() { settleLeftovers(t, dsn, org) })
+	return ctx, pool, New(pool), org
+}
+
+// settleLeftovers ends the live work a test leaves behind: workers, the reaper
+// and the reconciler sweep every org, so a later test would pick it up. It connects
+// on its own because some tests close their pool.
+func settleLeftovers(t *testing.T, dsn, org string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Errorf("settle leftover work: %v", err)
+		return
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	for _, statement := range []string{
+		`UPDATE run_nodes SET status = 'cancelled' WHERE org_id = $1 AND status IN ('queued', 'running', 'waiting')`,
+		`UPDATE runs SET parent_notification_after = NULL WHERE org_id = $1 AND parent_notification_after IS NOT NULL`,
+	} {
+		if _, err := conn.Exec(ctx, statement, org); err != nil {
+			t.Errorf("settle leftover work: %v", err)
+		}
+	}
 }
 
 func mustParse(t *testing.T, doc string) *domain.Workflow {
