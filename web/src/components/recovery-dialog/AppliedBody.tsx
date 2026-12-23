@@ -54,7 +54,11 @@ export function AppliedBody({
               {cluster.errors.map((entry) => (
                 <li key={entry.deadLetterId}>
                   <code>{entry.deadLetterId.slice(0, 12)}…</code>
-                  <span className="helper-text">{entry.error}</span>
+                  <span className="helper-text">
+                    {entry.code === 'loop_replay_confirmation_required'
+                      ? t('recoveryDialog.applied.loopRowRequiresIndividualReview')
+                      : entry.error}
+                  </span>
                 </li>
               ))}
             </ul>

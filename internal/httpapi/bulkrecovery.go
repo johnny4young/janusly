@@ -13,6 +13,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -333,7 +334,7 @@ func (s *V1Server) bulkReplayCore(r *http.Request, rc v1Request) opResult {
 		}
 		if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, id,
 			engine.RedriveOptions{RequestedBy: rc.userID, Actor: engine.ApprovalActorID(rc.authContext)}); err != nil {
-			errorsOut = append(errorsOut, map[string]any{"deadLetterId": id, "error": err.Error()})
+			errorsOut = append(errorsOut, bulkRedriveErrorEntry(id, err))
 			continue
 		}
 		s.audit.Write(r.Context(), s.pool, rc.authContext, "dlq.replayed", audit.Options{
@@ -442,7 +443,7 @@ func (s *V1Server) clusterApplyCore(r *http.Request, rc v1Request) opResult {
 			}
 		}
 		if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, id, opts); err != nil {
-			errorsOut = append(errorsOut, map[string]any{"deadLetterId": id, "error": err.Error()})
+			errorsOut = append(errorsOut, bulkRedriveErrorEntry(id, err))
 			continue
 		}
 		s.audit.Write(r.Context(), s.pool, rc.authContext, "recovery.cluster_apply", audit.Options{
@@ -459,6 +460,21 @@ func (s *V1Server) clusterApplyCore(r *http.Request, rc v1Request) opResult {
 	return opOK(map[string]any{
 		"replayed": replayed, "failed": len(errorsOut), "errors": errorsOut, "downtimeEndedMs": 0,
 	})
+}
+
+func bulkRedriveErrorEntry(deadLetterID string, err error) map[string]any {
+	if confirmErr, ok := errors.AsType[*engine.LoopReplayConfirmationError](err); ok {
+		return map[string]any{
+			"deadLetterId": deadLetterID,
+			"code":         "loop_replay_confirmation_required",
+			"error":        confirmErr.Error(),
+			"params": map[string]any{
+				"reason":       confirmErr.Reason,
+				"loopProgress": confirmErr.Progress,
+			},
+		}
+	}
+	return map[string]any{"deadLetterId": deadLetterID, "error": err.Error()}
 }
 
 func (s *V1Server) mountBulkRecoveryRoutes(mux *http.ServeMux) {

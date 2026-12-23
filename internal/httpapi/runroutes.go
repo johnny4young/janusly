@@ -502,13 +502,26 @@ func (s *V1Server) listDeadLetters(w http.ResponseWriter, r *http.Request, rc v1
 
 func (s *V1Server) redrive(w http.ResponseWriter, r *http.Request, rc v1Request) {
 	var body struct {
-		DeadLetterID string `json:"deadLetterId"`
+		DeadLetterID         string `json:"deadLetterId"`
+		ConfirmChangedInputs bool   `json:"confirmChangedInputs"`
+		ConfirmUnknownItems  bool   `json:"confirmUnknownItems"`
 	}
 	if err := decodeBody(r, &body); err != nil || body.DeadLetterID == "" {
 		writeV1Error(w, rc.id, http.StatusBadRequest, "invalid_input", "Invalid request body", nil)
 		return
 	}
-	if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, body.DeadLetterID, engine.RedriveOptions{Actor: engine.ApprovalActorID(rc.authContext)}); err != nil {
+	if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, body.DeadLetterID, engine.RedriveOptions{
+		Actor:                engine.ApprovalActorID(rc.authContext),
+		ConfirmChangedInputs: body.ConfirmChangedInputs,
+		ConfirmUnknownItems:  body.ConfirmUnknownItems,
+	}); err != nil {
+		if confirmErr, ok := errors.AsType[*engine.LoopReplayConfirmationError](err); ok {
+			writeV1Error(w, rc.id, http.StatusConflict, "loop_replay_confirmation_required", confirmErr.Error(), map[string]any{
+				"reason":       confirmErr.Reason,
+				"loopProgress": confirmErr.Progress,
+			})
+			return
+		}
 		switch {
 		case errors.Is(err, engine.ErrDeadLetterNotFound):
 			writeV1Error(w, rc.id, http.StatusNotFound, "dlq_not_found", "Dead letter not found", nil)
@@ -539,6 +552,8 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 		SuggestedWorkflow       json.RawMessage `json:"suggestedWorkflow"`
 		RecoveryPlaybookID      string          `json:"recoveryPlaybookId"`
 		RecoveryValidationRunID string          `json:"recoveryValidationRunId"`
+		ConfirmChangedInputs    bool            `json:"confirmChangedInputs"`
+		ConfirmUnknownItems     bool            `json:"confirmUnknownItems"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
@@ -550,7 +565,13 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 		if body.RunID == "" || body.NodeID == "" {
 			return opError(http.StatusBadRequest, "dlq_fields_required", "runId and nodeId are required", nil)
 		}
-		if err := s.engine.RedriveRunNode(r.Context(), rc.orgID, body.RunID, body.NodeID, engine.ApprovalActorID(rc.authContext)); err != nil {
+		if err := s.engine.RedriveRunNodeWithOptions(r.Context(), rc.orgID, body.RunID, body.NodeID, engine.ApprovalActorID(rc.authContext), engine.RedriveOptions{
+			ConfirmChangedInputs: body.ConfirmChangedInputs,
+			ConfirmUnknownItems:  body.ConfirmUnknownItems,
+		}); err != nil {
+			if confirmRes, ok := loopReplayConfirmOpError(err); ok {
+				return confirmRes
+			}
 			switch {
 			case errors.Is(err, engine.ErrDeadLetterNotFound):
 				return opError(http.StatusForbidden, "dlq_forbidden", "Forbidden", nil)
@@ -623,7 +644,11 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 		engine.RedriveOptions{
 			PlaybookID: body.RecoveryPlaybookID, ValidationRunID: body.RecoveryValidationRunID,
 			FixWorkflowJSON: fixJSON, RequestedBy: rc.userID, Actor: engine.ApprovalActorID(rc.authContext),
+			ConfirmChangedInputs: body.ConfirmChangedInputs, ConfirmUnknownItems: body.ConfirmUnknownItems,
 		}); err != nil {
+		if confirmRes, ok := loopReplayConfirmOpError(err); ok {
+			return confirmRes
+		}
 		switch {
 		case errors.Is(err, engine.ErrDeadLetterNotFound):
 			return opError(http.StatusNotFound, "dlq_not_found", "Dead letter not found", nil)
@@ -638,6 +663,17 @@ func (s *V1Server) replayCore(r *http.Request, rc v1Request) opResult {
 		TargetType: "dlq", TargetID: body.DeadLetterID,
 	})
 	return opOK(map[string]any{"ok": true})
+}
+
+func loopReplayConfirmOpError(err error) (opResult, bool) {
+	confirmErr, ok := errors.AsType[*engine.LoopReplayConfirmationError](err)
+	if !ok {
+		return opResult{}, false
+	}
+	return opError(http.StatusConflict, "loop_replay_confirmation_required", confirmErr.Error(), map[string]any{
+		"reason":       confirmErr.Reason,
+		"loopProgress": confirmErr.Progress,
+	}), true
 }
 
 // redriveConflictMessage preserves actionable conflict reasons (superseded by

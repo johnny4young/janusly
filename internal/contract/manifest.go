@@ -295,16 +295,21 @@ var Routes = []Route{
 	{Method: "GET", Path: "/v1/dlq/clusters", Summary: "Failure clusters over open dead letters",
 		Response: failureClusters},
 	{Method: "POST", Path: "/v1/dlq/redrive", Summary: "Redrive one dead letter",
-		Request:  closedObj(map[string]any{"deadLetterId": str()}, "deadLetterId"),
+		Request: closedObj(map[string]any{
+			"deadLetterId": str(), "confirmChangedInputs": boolT(), "confirmUnknownItems": boolT(),
+		}, "deadLetterId"),
 		Response: closedObj(map[string]any{"redriven": map[string]any{"const": true}}, "redriven")},
 	{Method: "POST", Path: "/v1/dlq/replay", Summary: "Replay one dead letter, or one run node by exact identity",
 		Request: closedObj(map[string]any{
 			"deadLetterId": str(), "runId": str(), "nodeId": str(), "suggestedWorkflow": nullable(workflowDoc),
 			"recoveryPlaybookId": str(), "recoveryValidationRunId": str(),
+			"confirmChangedInputs": boolT(), "confirmUnknownItems": boolT(),
 		}),
 		Response: closedObj(map[string]any{"ok": map[string]any{"const": true}}, "ok")},
 	{Method: "POST", Path: "/v1/runs/redrive", Summary: "Redrive by run and node (revive-in-place)",
-		Request:  closedObj(map[string]any{"runId": str(), "nodeId": str()}, "runId", "nodeId"),
+		Request: closedObj(map[string]any{
+			"runId": str(), "nodeId": str(), "confirmChangedInputs": boolT(), "confirmUnknownItems": boolT(),
+		}, "runId", "nodeId"),
 		Response: closedObj(map[string]any{"ok": map[string]any{"const": true}, "runId": str()}, "ok", "runId")},
 	{Method: "POST", Path: "/v1/dlq/validate-fix", Summary: "Start a write-suppressed validation replay for a proposed fix",
 		Request: closedObj(map[string]any{

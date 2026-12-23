@@ -88,6 +88,12 @@ type RedriveOptions struct {
 	// Actor is the person behind a redrive without impact attribution; either
 	// one is barred from approving the tool calls the redrive re-runs.
 	Actor string
+	// ConfirmChangedInputs authorizes replaying a for_each node when its
+	// inputs or config changed over previously succeeded items.
+	ConfirmChangedInputs bool
+	// ConfirmUnknownItems authorizes retrying for_each items whose prior write
+	// outcome is unknown (crash or timeout in flight).
+	ConfirmUnknownItems bool
 }
 
 // RedriveDeadLetter revives the run behind one dead letter: claim the row,
@@ -136,6 +142,9 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 	if err := refuseRedriveUnderCancelledAncestor(ctx, q, orgID, deadLetter.RunID); err != nil {
 		return err
 	}
+	if err := checkDeadLetterLoopReplay(ctx, q, orgID, deadLetter, opts); err != nil {
+		return err
+	}
 	claimed, err := q.ClaimDeadLetterReplay(ctx, store.ClaimDeadLetterReplayParams{
 		ID: deadLetterID, OrgID: orgID,
 	})
@@ -147,6 +156,8 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 	}
 	attempt, err := q.RedriveFailedRunNode(ctx, store.RedriveFailedRunNodeParams{
 		RunID: deadLetter.RunID, NodeID: deadLetter.NodeID,
+		ConfirmChangedInputs: opts.ConfirmChangedInputs,
+		ConfirmUnknownItems:  opts.ConfirmUnknownItems,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -274,6 +285,12 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 // revival (attempt re-armed to 1) minus the dead-letter claim — the
 // contract's second /dlq/replay branch.
 func (e *Engine) RedriveRunNode(ctx context.Context, orgID, runID, nodeID, actor string) error {
+	return e.RedriveRunNodeWithOptions(ctx, orgID, runID, nodeID, actor, RedriveOptions{})
+}
+
+// RedriveRunNodeWithOptions is the full form of exact-identity node redrive
+// carrying explicit loop replay confirmations when authorized by the operator.
+func (e *Engine) RedriveRunNodeWithOptions(ctx context.Context, orgID, runID, nodeID, actor string, opts RedriveOptions) error {
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -288,7 +305,6 @@ func (e *Engine) RedriveRunNode(ctx context.Context, orgID, runID, nodeID, actor
 		}
 		return fmt.Errorf("read run: %w", err)
 	}
-	_ = run
 	if err := q.AcquireRunCompletionLock(ctx, runID); err != nil {
 		return fmt.Errorf("acquire completion lock: %w", err)
 	}
@@ -298,8 +314,13 @@ func (e *Engine) RedriveRunNode(ctx context.Context, orgID, runID, nodeID, actor
 	if err := refuseRedriveUnderCancelledAncestor(ctx, q, orgID, runID); err != nil {
 		return err
 	}
+	if err := checkLoopReplayConfirmation(ctx, q, orgID, runID, nodeID, rawWorkflowFromRunInput(run.InputJson), opts); err != nil {
+		return err
+	}
 	attempt, err := q.RedriveFailedRunNode(ctx, store.RedriveFailedRunNodeParams{
 		RunID: runID, NodeID: nodeID,
+		ConfirmChangedInputs: opts.ConfirmChangedInputs,
+		ConfirmUnknownItems:  opts.ConfirmUnknownItems,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

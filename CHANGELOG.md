@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  `for_each` loops now persist a checkpoint per external write in
+  `run_loop_items` fenced by `run_nodes.loop_execution_id` (skipped for reads and
+  in validation/dry-run mode, purged by run retention). Redriving a failed `for_each` node skips items that
+  already succeeded with matching redacted inputs and reuses their stored
+  results instead of repeating external writes. Workflows can pass
+  `{{idempotencyKey}}` inside `for_each` tool inputs (for example in
+  `http.request` headers) to emit a stable key per `(run, node, index, inputHash)`.
+  Interrupted or timed-out writes, and those answered with a 5xx, are classified
+  as `unknown` (never silently retried) and stay inside the loop's `failedCount`;
+  replaying over `unknown` items or changed loop inputs requires
+  explicit operator confirmation (`409 loop_replay_confirmation_required` with
+  `loopProgress`), while bulk and unattended redrives fail closed.
+  `GET /v1/dlq/entries/{deadLetterId}` now returns nullable `loopProgress`, and
+  `RecoveryDialog` / run-panel replay controls display loop progress and require
+  confirmation before saving or replaying.
+
 - **Saved workflows may route differently.** Nested boolean groups such as
   `a && (b || c)` now evaluate as written; before, some were rejected and
   others returned the wrong result. Saving rejects string literals with an

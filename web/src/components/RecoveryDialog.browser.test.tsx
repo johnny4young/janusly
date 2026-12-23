@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
+import { ConfirmProvider } from './ConfirmDialog'
 import { RecoveryDialog } from './RecoveryDialog'
 import type { DeadLetter } from './DeadLettersPanel'
 
@@ -186,5 +187,53 @@ describe('<RecoveryDialog /> keyboard focus (Chromium)', () => {
     } finally {
       timeout.mockRestore()
     }
+  })
+
+  it('opens the loop confirmation above the dialog and keeps focus on its safe action', async () => {
+    let replays = 0
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path === '/ai/patch-workflow') return Promise.resolve(suggestion)
+      if (path === '/dlq/validate-fix') return Promise.resolve({ runId: 'val-loop' })
+      if (path.startsWith('/run?')) {
+        return Promise.resolve({
+          run: { id: 'val-loop', status: 'succeeded' }, nodes: [], events: [], eventsCursor: null, eventsHasMore: false,
+        })
+      }
+      if (path === '/dlq/replay') {
+        replays += 1
+        if (replays === 3) return Promise.resolve({ ok: true })
+        return Promise.reject(Object.assign(new Error('confirm'), {
+          statusCode: 409,
+          code: 'loop_replay_confirmation_required',
+          params: {
+            reason: 'inputs_changed',
+            loopProgress: { totalCount: 10, succeededCount: 9, failedCount: 1, unknownCount: 0, notAttemptedCount: 0, tool: 'http.request' },
+          },
+        }))
+      }
+      return Promise.resolve({ ok: true })
+    })
+    render(<ConfirmProvider><RecoveryDialog dlq={dlq} onClose={vi.fn()} /></ConfirmProvider>)
+    fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Validate in sandbox/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Apply validated fix/i }))
+
+    const cancel = await screen.findByTestId('confirm-dialog-cancel')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/up to 9 of 10 items that already succeeded may be sent again/i)
+    await waitFor(() => expect(cancel).toHaveFocus())
+    const box = cancel.getBoundingClientRect()
+    expect(cancel.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))).toBe(true)
+    fireEvent.click(cancel)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/fix was saved, but the replay was not confirmed/i)
+    expect(replays).toBe(1)
+
+    // The fix is already saved: confirming later repeats only the replay.
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm replay' }))
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+    expect(await screen.findByText(/Patch applied/i)).toBeInTheDocument()
+    expect(replays).toBe(3)
+    const paths = vi.mocked(api).mock.calls.map(([path]) => path)
+    expect(paths.filter(path => path === '/workflows/save')).toHaveLength(1)
+    expect(paths.filter(path => path === '/ai/patch-workflow')).toHaveLength(1)
   })
 })

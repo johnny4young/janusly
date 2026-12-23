@@ -1079,6 +1079,26 @@ CREATE TABLE public.run_events (
 
 
 --
+-- Name: run_loop_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.run_loop_items (
+    run_id text NOT NULL,
+    node_id text NOT NULL,
+    item_index integer NOT NULL,
+    org_id text NOT NULL,
+    tool text NOT NULL,
+    input_hash text NOT NULL,
+    status text NOT NULL,
+    execution_id text NOT NULL,
+    result_json jsonb,
+    result_truncated boolean DEFAULT false NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT run_loop_items_status_check CHECK ((status = ANY (ARRAY['in_flight'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text])))
+);
+
+
+--
 -- Name: run_nodes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1102,7 +1122,12 @@ CREATE TABLE public.run_nodes (
     waiting_repair_after timestamp with time zone,
     queue_publication_repair_after timestamp with time zone,
     queue_publication_generation integer DEFAULT 0 NOT NULL,
-    enqueued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+    enqueued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    loop_execution_id text,
+    loop_item_count integer,
+    loop_config_digest text,
+    loop_replay_confirm_inputs boolean DEFAULT false NOT NULL,
+    loop_replay_confirm_unknown boolean DEFAULT false NOT NULL
 );
 
 
@@ -2032,6 +2057,14 @@ ALTER TABLE ONLY public.routing_stats
 
 ALTER TABLE ONLY public.run_events
     ADD CONSTRAINT run_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: run_loop_items run_loop_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.run_loop_items
+    ADD CONSTRAINT run_loop_items_pkey PRIMARY KEY (run_id, node_id, item_index);
 
 
 --
@@ -3506,6 +3539,8 @@ END;
 $$;
 
 CREATE TRIGGER run_nodes_stamp_org BEFORE INSERT ON public.run_nodes FOR EACH ROW EXECUTE FUNCTION public.stamp_run_row_org();
+
+CREATE TRIGGER run_loop_items_stamp_org BEFORE INSERT ON public.run_loop_items FOR EACH ROW EXECUTE FUNCTION public.stamp_run_row_org();
 
 CREATE TRIGGER run_events_stamp_org BEFORE INSERT ON public.run_events FOR EACH ROW EXECUTE FUNCTION public.stamp_run_row_org();
 

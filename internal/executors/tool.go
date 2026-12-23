@@ -30,7 +30,7 @@ func executeRegisteredTool(ctx context.Context, registry *tools.Registry, httpEx
 	// and neither vector seams nor dry-run skips may turn a type mismatch into
 	// an apparently successful invocation.
 	if err := registry.ValidateResolvedInput(name, input); err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}
+		return map[string]any{"ok": false, "dispatched": false, "error": err.Error()}
 	}
 	if refusal := approvalRefusal(registry, name, input, in); refusal != nil {
 		return refusal
@@ -45,19 +45,28 @@ func executeRegisteredTool(ctx context.Context, registry *tools.Registry, httpEx
 		output, err := httpExec(ctx, httpInput)
 		if err != nil {
 			result := map[string]any{"ok": false, "error": err.Error()}
+			dispatched := false
 			if shape, ok := errors.AsType[*ExecErrorShape](err); ok {
 				if shape.Code != "" {
 					result["code"] = shape.Code
 				}
 				if shape.StatusCode > 0 {
 					result["statusCode"] = shape.StatusCode
+					dispatched = true
 				}
 				if shape.Details != nil {
 					result["details"] = shape.Details
 				}
 				if shape.WriteSide {
 					result["writeSide"] = true
+					dispatched = true
 				}
+			}
+			// For mutating HTTP calls, httpExec marks WriteSide on every error
+			// after client.Do; absence of both WriteSide and StatusCode proves
+			// a pre-dispatch rejection (SSRF, URL parse, auth rate limit).
+			if ToolCallWriteSide(registry, name, input) && !dispatched {
+				result["dispatched"] = false
 			}
 			return result
 		}
@@ -100,7 +109,7 @@ func approvalRefusal(registry *tools.Registry, name string, input map[string]any
 		(in.DryRun && ToolCallWriteSide(registry, name, input)) {
 		return nil
 	}
-	return map[string]any{"ok": false, "code": "TOOL_APPROVAL_REQUIRED",
+	return map[string]any{"ok": false, "dispatched": false, "code": "TOOL_APPROVAL_REQUIRED",
 		"error": fmt.Sprintf("Tool %s needs a person's approval and runs only as an approved tool or http step", name)}
 }
 
@@ -112,6 +121,31 @@ func ToolCallWriteSide(registry *tools.Registry, name string, input map[string]a
 		return httpMethodWriteSide(method)
 	}
 	return registry.IsWriteSide(name)
+}
+
+func resultStatusCode(result map[string]any) int {
+	switch value := result["statusCode"].(type) {
+	case int:
+		return value
+	case float64:
+		return int(value)
+	}
+	return 0
+}
+
+// writeNotApplied: only an unsent or rolled-back write, or a provider 4xx,
+// proves there was no effect. A lost receipt, 5xx or unverifiable 2xx may
+// follow an applied one, and so may a 4xx that answers the page a redirect
+// led to instead of the write.
+func writeNotApplied(result map[string]any) bool {
+	if result["dispatched"] == false {
+		return true
+	}
+	if details, ok := result["details"].(map[string]any); ok && details["effectOutcome"] == "unknown" {
+		return false
+	}
+	statusCode := resultStatusCode(result)
+	return statusCode >= 400 && statusCode < 500
 }
 
 // NewToolExecutor builds the tool-node executor over a registry.
@@ -136,17 +170,9 @@ func NewToolExecutor(registry *tools.Registry, httpExecutors ...Func) Func {
 		result := executeRegisteredTool(ctx, registry, httpExec, name, input, in)
 		if result["ok"] == false && requireOK {
 			message, _ := result["error"].(string)
-			statusCode := 0
-			switch value := result["statusCode"].(type) {
-			case int:
-				statusCode = value
-			case float64:
-				statusCode = int(value)
-			}
+			statusCode := resultStatusCode(result)
 			var details any
-			if writeSide && (statusCode < 400 || statusCode >= 500) {
-				// Only a provider 4xx proves the write was rejected. A lost
-				// receipt, 5xx or unverifiable 2xx may follow an applied effect.
+			if writeSide && !writeNotApplied(result) {
 				details = map[string]any{"effectOutcome": "unknown"}
 			}
 			return nil, &ExecErrorShape{
@@ -184,10 +210,10 @@ func executeVectorTool(name string, input map[string]any, deps *MemoryDeps) map[
 	}
 	content, _ := input["content"].(string)
 	if content == "" {
-		return map[string]any{"ok": false, "error": "content is required"}
+		return map[string]any{"ok": false, "dispatched": false, "error": "content is required"}
 	}
 	if deps == nil || deps.Commit == nil {
-		return map[string]any{"ok": false, "error": "memory_disabled"}
+		return map[string]any{"ok": false, "dispatched": false, "error": "memory_disabled"}
 	}
 	if deps.DryRun {
 		return map[string]any{"ok": true, "skipped": true, "reason": "validation_dry_run"}

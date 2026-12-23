@@ -972,6 +972,30 @@ func TestAgentDrivesFailureRedriveCycleOverMCP(t *testing.T) {
 	mu.Lock()
 	healed = true
 	mu.Unlock()
+	// A loop waiting for a confirmation is not a replay in progress.
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, os.Getenv("JANUSLY_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `
+		WITH loop AS (
+			UPDATE run_nodes rn SET loop_item_count = 1 FROM dead_letters d
+			WHERE d.id = $1 AND rn.run_id = d.run_id AND rn.node_id = d.node_id
+			RETURNING rn.run_id, rn.node_id, rn.org_id)
+		INSERT INTO run_loop_items (run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id)
+		SELECT run_id, node_id, 0, org_id, 'http.request', 'h', 'unknown', 'exec' FROM loop`, deadLetterID); err != nil {
+		t.Fatalf("seed loop item: %v", err)
+	}
+	blocked, _ := callTool(t, session, "dlq.redrive", map[string]any{"deadLetterId": deadLetterID})
+	blockedText := blocked.Content[0].(*mcp.TextContent).Text
+	if !blocked.IsError || !strings.Contains(blockedText, "loop_replay_confirmation_required") || !strings.Contains(blockedText, `"unknownCount":1`) {
+		t.Fatalf("loop confirmation answer: %s", blockedText)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM run_loop_items WHERE run_id = $1`, runID); err != nil {
+		t.Fatalf("clear loop item: %v", err)
+	}
 	redriveRes, redriven := callTool(t, session, "dlq.redrive", map[string]any{"deadLetterId": deadLetterID})
 	if redriveRes.IsError || redriven["redriven"] != true {
 		t.Fatalf("redrive: %v %v", redriveRes.IsError, redriven)

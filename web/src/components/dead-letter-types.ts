@@ -1,4 +1,5 @@
 import type { ApiResponses } from '../lib/api-types.generated'
+import type { LoopProgress } from '../lib/loop-replay'
 import type { WorkflowDefinition } from '../types'
 import type { RecoveryDrillOutcome } from './recovery/RecoveryDrillOutcomeCard'
 
@@ -50,6 +51,7 @@ export type DeadLetter = {
   suspectVersion?: SuspectVersionInfo | null
   drill?: RecoveryDrillProvenance | null
   drillOutcome?: RecoveryDrillOutcome | null
+  loopProgress?: LoopProgress | null
 }
 
 export type BulkResolveResult = {

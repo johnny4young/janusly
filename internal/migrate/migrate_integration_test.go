@@ -156,6 +156,22 @@ func TestFreshMigrationIsIdempotentAndComplete(t *testing.T) {
 		t.Fatalf("enable sequence trigger: %v", err)
 	}
 
+	// A database from before for_each checkpoints keeps the same version.
+	for _, step := range []struct{ damage, repair, missing string }{
+		{`ALTER TABLE run_nodes RENAME COLUMN loop_config_digest TO parked`, `ALTER TABLE run_nodes RENAME COLUMN parked TO loop_config_digest`, "run_nodes.loop_config_digest"},
+		{`ALTER TABLE run_loop_items RENAME TO parked`, `ALTER TABLE parked RENAME TO run_loop_items`, "run_loop_items"},
+	} {
+		if _, err := db.ExecContext(ctx, step.damage); err != nil {
+			t.Fatalf("damage schema: %v", err)
+		}
+		if err := AssertMigrated(ctx, dsn); err == nil || !strings.Contains(err.Error(), step.missing) {
+			t.Fatalf("schema without %s must fail the boot gate: %v", step.missing, err)
+		}
+		if _, err := db.ExecContext(ctx, step.repair); err != nil {
+			t.Fatalf("repair schema: %v", err)
+		}
+	}
+
 	if _, err := db.ExecContext(ctx, `DROP TABLE run_wakeups`); err != nil {
 		t.Fatalf("damage schema for readiness test: %v", err)
 	}

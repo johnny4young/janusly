@@ -184,10 +184,9 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		renderOpts.LookupCatalog = newCatalogLookupFunc(ctx, orgcatalog.NewStoreReader(q), claim.OrgID)
 	}
 	if node.Type == "loop" {
-		// The loop's item/index scopes bind per iteration inside the
-		// executor; deferring them here mirrors the contract's
-		// renderLoopConfig split.
-		renderOpts.DeferredRoots = append([]string{"item", "index"}, renderOpts.DeferredRoots...)
+		// The loop's item/index/idempotencyKey scopes bind per iteration inside
+		// the executor; deferring them here keeps strict templates valid.
+		renderOpts.DeferredRoots = append([]string{"item", "index", "idempotencyKey"}, renderOpts.DeferredRoots...)
 	}
 	if node.Type == "multi_agent" {
 		// Sequential crews bind previousAgents PER COMPLETED AGENT inside
@@ -402,6 +401,12 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 			return secret, nil
 		}
 	}
+	var loopItems *executors.LoopItemStore
+	var loopConfigDigest string
+	if node.Type == "loop" && !dryRun {
+		loopItems = d.engine.newLoopItemStore(claim)
+		loopConfigDigest = domain.LoopConfigDigest(node.Config)
+	}
 	output, execErr := execute(ctx, executors.Input{
 		RunID: claim.RunID, NodeID: claim.NodeID,
 		Config: renderedConfig, Context: runContext, HTTPBounds: httpBounds,
@@ -415,6 +420,8 @@ func (d *Dispatcher) Execute(ctx context.Context, claim ClaimedNode, node domain
 		DryRun:                          dryRun,
 		ApprovalRequired:                approvalRequired,
 		ApprovedTool:                    approvedTool,
+		LoopItems:                       loopItems,
+		LoopConfigDigest:                loopConfigDigest,
 		Emit: func(eventType string, payload map[string]any) string {
 			eventAt := d.engine.eventNow()
 			raw := d.engine.persistence.Payload(payload, grammar.PersistOptions{

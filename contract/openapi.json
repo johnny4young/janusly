@@ -1789,6 +1789,50 @@
           "id": {
             "type": "string"
           },
+          "loopProgress": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "failedCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "notAttemptedCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "succeededCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tool": {
+                    "type": "string"
+                  },
+                  "totalCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "unknownCount": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "totalCount",
+                  "succeededCount",
+                  "failedCount",
+                  "unknownCount",
+                  "notAttemptedCount",
+                  "tool"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "nodeId": {
             "type": "string"
           },
@@ -1838,7 +1882,8 @@
           "replayClaimedAt",
           "suspectVersion",
           "drill",
-          "drillOutcome"
+          "drillOutcome",
+          "loopProgress"
         ],
         "type": "object"
       },
@@ -11636,6 +11681,12 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "confirmChangedInputs": {
+                    "type": "boolean"
+                  },
+                  "confirmUnknownItems": {
+                    "type": "boolean"
+                  },
                   "deadLetterId": {
                     "type": "string"
                   }
@@ -11704,6 +11755,12 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "confirmChangedInputs": {
+                    "type": "boolean"
+                  },
+                  "confirmUnknownItems": {
+                    "type": "boolean"
+                  },
                   "deadLetterId": {
                     "type": "string"
                   },
@@ -14343,6 +14400,12 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "confirmChangedInputs": {
+                    "type": "boolean"
+                  },
+                  "confirmUnknownItems": {
+                    "type": "boolean"
+                  },
                   "nodeId": {
                     "type": "string"
                   },

@@ -19,6 +19,7 @@ export function parseDeadLetterDetail(value: unknown, id: string): DeadLetterDet
     nodeJson: value.nodeJson, errorJson: value.errorJson, createdAt: value.createdAt,
     replayedAt: value.replayedAt, replayClaimedAt: value.replayClaimedAt,
     suspectVersion: value.suspectVersion, drill: value.drill, drillOutcome: value.drillOutcome,
+    loopProgress: value.loopProgress,
   }
 }
 

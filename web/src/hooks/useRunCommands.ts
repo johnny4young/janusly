@@ -2,7 +2,10 @@ import { resolveDeadLetterEntry } from '../lib/dead-letter-contract'
 import { useCallback } from 'react'
 import { api, contractApi } from '../api'
 import { formatStatusLabel } from '../constants'
+import { tApiError } from '../i18n/server-events'
+import type { LoopReplayConfirmFlags } from '../lib/loop-replay'
 import { isRunRequestCurrent } from '../run-transition'
+import { useLoopReplayConfirm } from './useLoopReplayConfirm'
 import { useWorkflowStore } from '../store'
 import type { ActiveTab } from '../types'
 import type { ToolApprovalDecision } from '../run-observability'
@@ -54,6 +57,25 @@ export function useRunCommands(
   const canStartRuns = permissions.includes('runs.start')
   const canReadRuns = permissions.includes('runs.read')
   const { validateWorkflow } = workflowCommands
+  const replayWithLoopConfirm = useLoopReplayConfirm()
+
+  const runLoopConfirmableReplay = useCallback(async <T,>(params: {
+    request: (flags: LoopReplayConfirmFlags) => Promise<T>
+    failureMessage: string
+    successToast: { message: string; tone?: 'success' | 'error' | 'info' }
+    onSuccess: (value: T) => void | Promise<void>
+  }) => {
+    try {
+      const outcome = await replayWithLoopConfirm(params.request)
+      if (outcome.declined) return false
+      await params.onSuccess(outcome.value)
+      addToast(params.successToast.message, params.successToast.tone)
+      return true
+    } catch (error) {
+      addToast(tApiError(error) || params.failureMessage, 'error')
+      return false
+    }
+  }, [addToast, replayWithLoopConfirm])
 
   const startRunWith = useCallback(async (
     input: unknown | undefined,
@@ -300,10 +322,10 @@ export function useRunCommands(
 
   const replayNode = useCallback(async (nodeId: string) => {
     if (!runId) return
-    await runPlatformMutation({
-      request: () => api('/dlq/replay', {
+    await runLoopConfirmableReplay({
+      request: (flags) => api('/dlq/replay', {
         method: 'POST',
-        body: JSON.stringify({ runId, nodeId }),
+        body: JSON.stringify({ runId, nodeId, ...flags }),
       }),
       failureMessage: t('toasts.replayFailed'),
       successToast: { message: t('toasts.stepRetried', { nodeId }), tone: 'success' },
@@ -313,14 +335,14 @@ export function useRunCommands(
         await refreshPlatform()
       },
     })
-  }, [bumpPlatformVersion, loadStatus, refreshPlatform, runId, runPlatformMutation, t])
+  }, [bumpPlatformVersion, loadStatus, refreshPlatform, runId, runLoopConfirmableReplay, t])
 
   const redriveNode = useCallback(async (nodeId: string) => {
     if (!runId) return
-    await runPlatformMutation({
-      request: () => api('/runs/redrive', {
+    await runLoopConfirmableReplay({
+      request: (flags) => api('/runs/redrive', {
         method: 'POST',
-        body: JSON.stringify({ runId, nodeId }),
+        body: JSON.stringify({ runId, nodeId, ...flags }),
       }),
       failureMessage: t('toasts.redriveFailed'),
       successToast: { message: t('toasts.redriveStarted', { nodeId }), tone: 'success' },
@@ -331,7 +353,7 @@ export function useRunCommands(
         if (continuation) await openRun(continuation, 'runs')
       },
     })
-  }, [bumpPlatformVersion, openRun, refreshPlatform, runId, runPlatformMutation, t])
+  }, [bumpPlatformVersion, openRun, refreshPlatform, runId, runLoopConfirmableReplay, t])
 
   const cancelActiveRun = useCallback(async () => {
     if (!runId) return
@@ -370,10 +392,10 @@ export function useRunCommands(
   ])
 
   const replayDeadLetter = useCallback(async (deadLetterId: string) => {
-    const result = await runPlatformMutation({
-      request: () => api('/dlq/replay', {
+    return runLoopConfirmableReplay({
+      request: (flags) => api('/dlq/replay', {
         method: 'POST',
-        body: JSON.stringify({ deadLetterId }),
+        body: JSON.stringify({ deadLetterId, ...flags }),
       }),
       failureMessage: t('toasts.deadLetterReplayFailed'),
       successToast: { message: t('toasts.deadLetterReplayed'), tone: 'success' },
@@ -383,8 +405,7 @@ export function useRunCommands(
         await refreshPlatform()
       },
     })
-    return result.ok
-  }, [bumpPlatformVersion, loadStatus, refreshPlatform, runId, runPlatformMutation, t])
+  }, [bumpPlatformVersion, loadStatus, refreshPlatform, runId, runLoopConfirmableReplay, t])
 
   const resolveDeadLetter = useCallback(async (deadLetterId: string, reason: string) => {
     const result = await runPlatformMutation({

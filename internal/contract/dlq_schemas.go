@@ -39,6 +39,15 @@ var drillOutcome = closedObj(map[string]any{
 	}, "status", "windowEndsAt", "recurredAt"),
 }, "status", "startedAt", "completedAt", "elapsedMs", "evidence", "attemptCount", "latestDeadLetterId", "chainCapped", "recurrence")
 
+var loopProgress = closedObj(map[string]any{
+	"totalCount":        map[string]any{"type": "integer", "minimum": 0},
+	"succeededCount":    map[string]any{"type": "integer", "minimum": 0},
+	"failedCount":       map[string]any{"type": "integer", "minimum": 0},
+	"unknownCount":      map[string]any{"type": "integer", "minimum": 0},
+	"notAttemptedCount": map[string]any{"type": "integer", "minimum": 0},
+	"tool":              str(),
+}, "totalCount", "succeededCount", "failedCount", "unknownCount", "notAttemptedCount", "tool")
+
 var deadLetterDetail = closedObj(map[string]any{
 	"id": str(), "orgId": str(), "runId": str(), "nodeId": str(),
 	"attempt": map[string]any{"type": "integer", "minimum": 0}, "status": deadLetterStatus,
@@ -48,4 +57,5 @@ var deadLetterDetail = closedObj(map[string]any{
 	"suspectVersion": map[string]any{"type": "null"},
 	"drill":          map[string]any{"anyOf": []any{drillProvenance, map[string]any{"type": "null"}}},
 	"drillOutcome":   map[string]any{"anyOf": []any{drillOutcome, map[string]any{"type": "null"}}},
-}, "id", "orgId", "runId", "nodeId", "attempt", "status", "workflowJson", "nodeJson", "errorJson", "replayedAt", "createdAt", "replayClaimedAt", "suspectVersion", "drill", "drillOutcome")
+	"loopProgress":   map[string]any{"anyOf": []any{loopProgress, map[string]any{"type": "null"}}},
+}, "id", "orgId", "runId", "nodeId", "attempt", "status", "workflowJson", "nodeJson", "errorJson", "replayedAt", "createdAt", "replayClaimedAt", "suspectVersion", "drill", "drillOutcome", "loopProgress")

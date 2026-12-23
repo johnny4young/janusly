@@ -46,7 +46,9 @@ export function RecoveryDialogFooter({ model }: { model: RecoveryDialogModel }) 
       break
     case 'error':
       action = model.retry
-      label = step.suggestion ? t('recoveryDialog.footer.reviewPatch') : t('common.retry')
+      label = step.unconfirmedReplay
+        ? t('loopReplayConfirm.confirm')
+        : step.suggestion ? t('recoveryDialog.footer.reviewPatch') : t('common.retry')
       break
     case 'applied':
       action = onClose
@@ -66,7 +68,7 @@ export function RecoveryDialogFooter({ model }: { model: RecoveryDialogModel }) 
       )}
       {action && (
         <Button variant="primary" ref={primaryRef} data-testid={noAi ? (canReplayInLab ? 'recovery-replay-in-lab' : 'recovery-review-evidence') : undefined} onClick={action} leadingIcon={Icon && <Icon size={14} aria-hidden="true" />}
-          disabled={(patchDecision && !canApplyPatch) || (step.kind === 'idle' && model.playbookBusy !== null)}
+          disabled={(patchDecision && !canApplyPatch) || (step.kind === 'validated' && !model.loopConfirmSatisfied) || (step.kind === 'idle' && model.playbookBusy !== null)}
           title={step.kind === 'review' && !canApplyPatch ? t('recoveryDialog.footer.applyDisabledReason') : undefined}>
           {label}
         </Button>

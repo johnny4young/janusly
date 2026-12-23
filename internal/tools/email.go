@@ -111,7 +111,7 @@ func validateEmailInput(input map[string]any, options InputValidationOptions) er
 
 func emailTools() []Definition {
 	unavailable := func(_ context.Context, _ map[string]any) (map[string]any, error) {
-		return map[string]any{"ok": false, "provider": "noop", "error": "integration tools require run context"}, nil
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "integration tools require run context"}, nil
 	}
 	return []Definition{{
 		Name:        "email.send",
@@ -162,6 +162,12 @@ func emailEnvelope(ok bool, provider, messageID, errMessage string) map[string]a
 	if errMessage != "" {
 		envelope["error"] = errMessage
 	}
+	return envelope
+}
+
+func emailPreDispatchError(provider, errMessage string) map[string]any {
+	envelope := emailEnvelope(false, provider, "", errMessage)
+	envelope["dispatched"] = false
 	return envelope
 }
 
@@ -405,7 +411,7 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 	start := time.Now()
 	msg, errMessage := parseEmailMessage(input)
 	if errMessage != "" {
-		return emailEnvelope(false, "noop", "", errMessage)
+		return emailPreDispatchError("noop", errMessage)
 	}
 
 	settings := EmailSettings{}
@@ -421,12 +427,12 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 	}
 	if msg.from == "" {
 		if provider == "sendgrid" || provider == "cloudflare" {
-			return emailEnvelope(false, provider, "", "email.from is required for "+provider+" and must use a verified sender domain")
+			return emailPreDispatchError(provider, "email.from is required for "+provider+" and must use a verified sender domain")
 		}
 		msg.from = emailDefaultFrom
 	}
 	if !validEmailMailbox(msg.from) {
-		return emailEnvelope(false, "noop", "", "configured mailer from address is invalid")
+		return emailPreDispatchError("noop", "configured mailer from address is invalid")
 	}
 	latency := func() int { return int(time.Since(start).Milliseconds()) }
 	fail := func(provider, errMessage string) map[string]any {
@@ -435,14 +441,20 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 		}
 		return emailEnvelope(false, provider, "", errMessage)
 	}
+	failPreDispatch := func(provider, errMessage string) map[string]any {
+		if deps != nil && deps.Record != nil {
+			deps.Record("email.send", provider, false, 0, errMessage, latency())
+		}
+		return emailPreDispatchError(provider, errMessage)
+	}
 
 	if deps == nil || deps.Post == nil {
-		return emailEnvelope(false, "noop", "", "integration tools require run context")
+		return emailPreDispatchError("noop", "integration tools require run context")
 	}
 
 	spec, ok := emailProviders[provider]
 	if !ok {
-		return fail("noop", mailerNotConfigured)
+		return failPreDispatch("noop", mailerNotConfigured)
 	}
 	credentialName := msg.credential
 	if credentialName == "" {
@@ -455,22 +467,22 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 	if provider == "cloudflare" {
 		accountID = cloudflareAccountID(settings, useVault)
 		if !orgconfig.ValidCloudflareAccountID(accountID) {
-			return fail(provider, cloudflareAccountIDRequired)
+			return failPreDispatch(provider, cloudflareAccountIDRequired)
 		}
 	}
 	var secret string
 	switch {
 	case useVault:
 		if deps.Gate == nil {
-			return emailEnvelope(false, provider, "", "integration tools require run context")
+			return emailPreDispatchError(provider, "integration tools require run context")
 		}
 	case spec.envKey != "":
 		secret = strings.TrimSpace(os.Getenv(spec.envKey))
 		if secret == "" {
-			return fail("noop", mailerNotConfigured)
+			return failPreDispatch("noop", mailerNotConfigured)
 		}
 		if crlfPattern.MatchString(secret) {
-			return fail(provider, "configured mailer API key is invalid")
+			return failPreDispatch(provider, "configured mailer API key is invalid")
 		}
 	}
 
@@ -482,38 +494,40 @@ func executeEmailSend(ctx context.Context, input map[string]any, deps *Integrati
 	// per-credential one.
 	if deps.RateLimit != nil {
 		if errMessage := deps.RateLimit(ctx, "email.send", rateLimit); errMessage != "" {
-			return fail(provider, errMessage)
+			return failPreDispatch(provider, errMessage)
 		}
 	}
 	if useVault {
 		resolved, gateErr := deps.Gate(ctx, "email.send", spec.credentialKind, credentialName, rateLimit)
 		if gateErr != "" {
-			return fail(provider, gateErr)
+			return failPreDispatch(provider, gateErr)
 		}
 		secret = strings.TrimSpace(resolved)
 		if secret == "" || crlfPattern.MatchString(secret) {
-			return fail(provider, "configured mailer credential value is invalid")
+			return failPreDispatch(provider, "configured mailer credential value is invalid")
 		}
 	}
 
 	request, reqErr := spec.build(msg, secret, accountID)
 	if reqErr != "" {
-		return fail(provider, reqErr)
+		return failPreDispatch(provider, reqErr)
 	}
 	if request.url == "" {
-		return fail("noop", mailerNotConfigured)
+		return failPreDispatch("noop", mailerNotConfigured)
 	}
 
 	serialized, err := json.Marshal(request.payload)
 	if err != nil {
-		return fail(provider, "payload serialization failed")
+		return failPreDispatch(provider, "payload serialization failed")
 	}
 	statusCode, body, errMessage := deps.Post(ctx, request.url, request.headers, serialized)
 	if errMessage != "" {
 		return fail(provider, errMessage)
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return fail(provider, fmt.Sprintf("%s returned HTTP %d: %s", request.label, statusCode, truncateBody(body)))
+		envelope := fail(provider, fmt.Sprintf("%s returned HTTP %d: %s", request.label, statusCode, truncateBody(body)))
+		envelope["statusCode"] = statusCode
+		return envelope
 	}
 	messageID := fmt.Sprintf("%s-%d", provider, time.Now().UnixMilli())
 	if request.parse != nil {

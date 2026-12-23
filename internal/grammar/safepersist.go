@@ -12,6 +12,7 @@
 package grammar
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -82,6 +83,7 @@ func SafePersistPayload(value any, opts PersistOptions) json.RawMessage {
 	if err != nil {
 		return json.RawMessage(`{}`)
 	}
+	raw = replaceJSONNul(raw)
 	cap := opts.MaxBytes
 	if cap == 0 {
 		cap = DefaultPersistMaxBytes
@@ -90,6 +92,25 @@ func SafePersistPayload(value any, opts PersistOptions) json.RawMessage {
 		return raw
 	}
 	return BoundPersistPayload(raw, cap)
+}
+
+// replaceJSONNul swaps the NUL escape, which jsonb refuses, for the replacement
+// character. It walks escape by escape so an escaped backslash before a literal
+// "u0000" is left alone.
+func replaceJSONNul(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte(`\u0000`)) {
+		return raw
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(raw[i:], []byte(`\u0000`)) {
+			copy(raw[i:], `\ufffd`)
+		}
+		i++
+	}
+	return raw
 }
 
 // NormalizeJSON returns a value tree whose containers are visible to the

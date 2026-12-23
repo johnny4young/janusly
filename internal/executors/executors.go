@@ -11,6 +11,7 @@ package executors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -97,6 +98,49 @@ type Input struct {
 	// Only ApprovedTool, already approved at the tool-step gate, may run.
 	ApprovalRequired func(name string) bool
 	ApprovedTool     string
+	// LoopItems persists per-item checkpoints for for_each loops that write,
+	// without coupling executors to pgx. Nil (or DryRun) skips them.
+	LoopItems *LoopItemStore
+	// LoopConfigDigest is the authored tool/items/input digest of a loop node,
+	// recorded alongside checkpoints so redrive detects workflow edits.
+	LoopConfigDigest string
+}
+
+// LoopItemCheckpoint is one persisted for_each write loaded at loop start or
+// written back as items run. Error text stays out: only the failure budget
+// details carry it, redacted.
+type LoopItemCheckpoint struct {
+	Index           int
+	Tool            string
+	InputHash       string
+	Status          string // in_flight | succeeded | failed | unknown
+	Result          any
+	ResultTruncated bool
+}
+
+// LoopExecutionState carries the fenced execution token, one-shot replay
+// confirmations consumed on start, and prior checkpoints.
+type LoopExecutionState struct {
+	ExecutionID          string
+	ConfirmChangedInputs bool
+	ConfirmUnknownItems  bool
+	Items                []LoopItemCheckpoint
+}
+
+// LoopSupersededCode marks an execution that lost its node to a newer claim:
+// its outcome must be dropped, never persisted over the newer one.
+const LoopSupersededCode = "LOOP_EXECUTION_SUPERSEDED"
+
+// ErrLoopSuperseded is StartExecution's answer to a claim that is no longer current.
+var ErrLoopSuperseded = errors.New("Loop execution superseded by a newer attempt") //nolint:staticcheck // contract message is the wire contract
+
+// LoopItemStore wraps org-scoped loop item persistence without coupling
+// executors to database packages.
+type LoopItemStore struct {
+	StartExecution func(ctx context.Context, itemCount int, configDigest string) (LoopExecutionState, error)
+	MarkInFlight   func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
+	SaveOutcome    func(ctx context.Context, executionID string, item LoopItemCheckpoint) (bool, error)
+	SettleReplay   func(ctx context.Context, executionID string, configDigest string) error
 }
 
 // MemoryDeps are thin closures over the memory substrate — the vector

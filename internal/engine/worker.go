@@ -247,6 +247,7 @@ func (e *Engine) claimBatch(ctx context.Context, batch int32) ([]ClaimedNode, er
 	for _, row := range rows {
 		claims = append(claims, ClaimedNode{
 			RowID: row.ID, RunID: row.RunID, NodeID: row.NodeID, Attempt: row.Attempt, OrgID: row.OrgID,
+			generation: row.QueuePublicationGeneration,
 		})
 	}
 	return claims, nil
@@ -336,7 +337,7 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 			cancelTimeout()
 		}()
 	}
-	if errors.Is(cause, errClaimLost) {
+	if errors.Is(cause, errClaimLost) || loopSuperseded(execErr) {
 		logger.Warn("node claim lost while executing; skipping outcome persistence",
 			"runId", claim.RunID, "nodeId", claim.NodeID, "attempt", claim.Attempt)
 		return
@@ -380,6 +381,12 @@ func (e *Engine) executeClaim(ctx context.Context, claim ClaimedNode, execute Ex
 		logger.Error("complete node failed", "runId", claim.RunID, "nodeId", claim.NodeID, "error", completionErr)
 	}
 	e.DeliverParentNotifications(ctx, claim.RunID)
+}
+
+// loopSuperseded: a newer claim owns the node, so this outcome is not its own.
+func loopSuperseded(err error) bool {
+	shape, ok := errors.AsType[*executors.ExecErrorShape](err)
+	return ok && shape.Code == executors.LoopSupersededCode
 }
 
 // runExecutor isolates executor panics so one broken node can't take the

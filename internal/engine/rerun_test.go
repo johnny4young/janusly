@@ -250,12 +250,15 @@ func TestClosureEffectsCoverTheStepAndDownstreamOnly(t *testing.T) {
 
 func TestReplayItemFailureCodeNeverPassesTextThrough(t *testing.T) {
 	cases := map[string]string{
-		ErrRedriveRerunExists.Error():       "rerun_exists",
-		ErrRedriveCancelledAncestor.Error(): "parent_cancelled",
-		ErrRedriveConflict.Error():          "already_claimed",
-		ErrDeadLetterNotFound.Error():       "not_found",
-		"claim replay: conn closed":         "replay_failed",
-		"":                                  "replay_failed",
+		(&LoopReplayConfirmationError{Reason: "both"}).Error():           "loop_confirmation_required",
+		(&LoopReplayConfirmationError{Reason: "unknown_items"}).Error():  "loop_confirmation_required",
+		(&LoopReplayConfirmationError{Reason: "inputs_changed"}).Error(): "loop_confirmation_required",
+		ErrRedriveRerunExists.Error():                                    "rerun_exists",
+		ErrRedriveCancelledAncestor.Error():                              "parent_cancelled",
+		ErrRedriveConflict.Error():                                       "already_claimed",
+		ErrDeadLetterNotFound.Error():                                    "not_found",
+		"claim replay: conn closed":                                      "replay_failed",
+		"":                                                               "replay_failed",
 	}
 	for message, want := range cases {
 		if got := ReplayItemFailureCode(message); got != want {

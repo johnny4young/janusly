@@ -422,6 +422,18 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 			execErr = markHTTPWriteSide(execErr)
 		}
 	}()
+	// A 301-303 answers the write and turns the next hop into a GET, so that
+	// hop's status says nothing about whether the write was applied.
+	statusError := func(res *http.Response) error {
+		shape := &ExecErrorShape{
+			Message: fmt.Sprintf("HTTP failed: %d", res.StatusCode),
+			Name:    "HttpResponseError", Code: "E_HTTP_STATUS", StatusCode: res.StatusCode,
+		}
+		if httpMethodWriteSide(method) && res.Request.Method != method {
+			shape.Details = map[string]any{"effectOutcome": "unknown"}
+		}
+		return shape
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil || strings.Contains(err.Error(), "Client.Timeout") {
@@ -447,10 +459,7 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 			previewCap = *resolvedConfig.StreamPreviewBytes
 		}
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
-			return nil, &ExecErrorShape{
-				Message: fmt.Sprintf("HTTP failed: %d", res.StatusCode),
-				Name:    "HttpResponseError", Code: "E_HTTP_STATUS", StatusCode: res.StatusCode,
-			}
+			return nil, statusError(res)
 		}
 		preview, totalBytes, truncated, err := consumeStreamToPreview(res.Body, previewCap, maxBytes)
 		if err != nil {
@@ -472,10 +481,7 @@ func (e *httpExecutor) execute(ctx context.Context, in Input) (result any, execE
 
 	ok := res.StatusCode >= 200 && res.StatusCode < 300
 	if !ok {
-		return nil, &ExecErrorShape{
-			Message: fmt.Sprintf("HTTP failed: %d", res.StatusCode),
-			Name:    "HttpResponseError", Code: "E_HTTP_STATUS", StatusCode: res.StatusCode,
-		}
+		return nil, statusError(res)
 	}
 
 	output := map[string]any{

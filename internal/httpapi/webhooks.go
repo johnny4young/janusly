@@ -659,8 +659,10 @@ func matchWebhookNode(wf *domain.Workflow, endpointKey string, noMatch opResult)
 // simply reopens it.
 func (s *V1Server) runsRedriveCore(r *http.Request, rc v1Request) opResult {
 	var body struct {
-		RunID  string `json:"runId"`
-		NodeID string `json:"nodeId"`
+		RunID                string `json:"runId"`
+		NodeID               string `json:"nodeId"`
+		ConfirmChangedInputs bool   `json:"confirmChangedInputs"`
+		ConfirmUnknownItems  bool   `json:"confirmUnknownItems"`
 	}
 	if err := decodeBody(r, &body); err != nil || body.RunID == "" || body.NodeID == "" {
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body",
@@ -674,7 +676,14 @@ func (s *V1Server) runsRedriveCore(r *http.Request, rc v1Request) opResult {
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, deadLetterID, engine.RedriveOptions{Actor: engine.ApprovalActorID(rc.authContext)}); err != nil {
+	if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, deadLetterID, engine.RedriveOptions{
+		Actor:                engine.ApprovalActorID(rc.authContext),
+		ConfirmChangedInputs: body.ConfirmChangedInputs,
+		ConfirmUnknownItems:  body.ConfirmUnknownItems,
+	}); err != nil {
+		if confirmRes, ok := loopReplayConfirmOpError(err); ok {
+			return confirmRes
+		}
 		switch {
 		case errors.Is(err, engine.ErrDeadLetterNotFound):
 			return opError(http.StatusNotFound, "dlq_not_found", "Not found", nil)

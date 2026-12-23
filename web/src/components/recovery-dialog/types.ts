@@ -109,6 +109,8 @@ export type RecoveryPlaybookPromotionSource = {
 export type ClusterApplyError = {
   deadLetterId: string
   error: string
+  code?: string
+  params?: Record<string, unknown>
 }
 
 export type ClusterApplyResult = {
@@ -117,6 +119,14 @@ export type ClusterApplyResult = {
   errors: ClusterApplyError[]
   /** Summed (now − failure createdAt) across successfully replayed members. */
   downtimeEndedMs?: number
+}
+
+/** Receipt of a fix already saved, so a later replay does not save it again. */
+export type SavedFix = {
+  workflowId?: string
+  versionId?: string
+  version?: number
+  preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null
 }
 
 export type Step =
@@ -154,4 +164,10 @@ export type Step =
       playbookPromotionSource?: RecoveryPlaybookPromotionSource
       playbookUsePending?: boolean
     }
-  | { kind: 'error'; message: string; suggestion?: PatchSuggestion }
+  | {
+      kind: 'error'
+      message: string
+      suggestion?: PatchSuggestion
+      /** The fix is saved; only its replay is left to confirm. */
+      unconfirmedReplay?: { suggestion: PatchSuggestion; selectedIndex: number; runId: string; saved: SavedFix }
+    }

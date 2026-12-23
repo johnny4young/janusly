@@ -198,6 +198,28 @@ includes failures before the call is sent, such as the local rate limit. An
 `agent` or `multi_agent` node observes tool failures as results and does not
 raise them.
 
+`for_each` loops that write persist a checkpoint per write in `run_loop_items`
+(never in validation/dry-run mode; reads store nothing and always run again)
+fenced by `run_nodes.loop_execution_id`. Each item's rendered input is redacted
+before SHA-256 hashing (`input_hash`) so secret rotation does not invalidate
+completed items, and `{{idempotencyKey}}` resolves per item after
+`catalog(...)` without re-evaluating templates. Writes record `in_flight`
+before dispatch and persist outcomes with a detached context; only a provider
+`4xx`, a rolled-back database write or a `dispatched: false` rejection records
+`failed`. Timeouts, transport errors, crashes, `5xx`, unverifiable 2xx
+responses, and a `4xx` reached by following a redirect record `unknown`. In the
+loop output an unknown item still counts in `failedCount` and `failedIndices`;
+`unknownCount` and `unknownIndices` name that subset, and its entry carries
+`effectOutcome: "unknown"`. On redrive, matching `succeeded` items are skipped
+and their stored results reused; `unknown` items or changed loop inputs
+(`tool`/`items`/`input` digest or `LOOP_INPUTS_CHANGED`) fail closed until
+confirmed via one-shot `confirmChangedInputs` / `confirmUnknownItems` flags,
+which accepting an auto-healing patch also takes before it settles the row.
+Unattended bulk or automation redrives never confirm. Once a confirmed pass has
+covered every item, its config becomes the recorded one and the next redrive
+does not ask again. Checkpoints hold no error text; failure details live in the
+node error, redacted.
+
 When a run flips to `failed`, its still-queued siblings go back to `pending`
 in the same transaction: a failed run can never claim again, and queued rows
 would otherwise sit at the head of the FIFO claim index forever, rejected by

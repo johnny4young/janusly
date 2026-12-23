@@ -218,7 +218,7 @@ func TestSecondPassRunsOnlyAuthoredCatalogCalls(t *testing.T) {
 				return map[string]any{"items": items, "input": map[string]any{"text": text, "data": "{{context.input.nested}}"}}
 			},
 			func(in Input) (any, error) {
-				out, err := renderForEachInputs(in, items)
+				out, _, err := renderForEachInputs(in, items)
 				if err != nil {
 					return nil, err
 				}

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
 import { initI18n } from '../i18n'
+import { ConfirmProvider } from './ConfirmDialog'
 import { AutoHealingPendingCard } from './AutoHealingPendingCard'
 
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), api: vi.fn() }))
@@ -117,6 +118,28 @@ describe('<AutoHealingPendingCard />', () => {
         }),
       }),
     ))
+  })
+
+  it('asks before resending loop items and applies with the answer', async () => {
+    vi.mocked(api).mockResolvedValueOnce({ rows: [{ ...pending, validationEvidenceLevel: 'provider_simulated' }] })
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error('confirm'), {
+      statusCode: 409,
+      code: 'loop_replay_confirmation_required',
+      params: {
+        reason: 'unknown_items',
+        loopProgress: { totalCount: 4, succeededCount: 3, failedCount: 0, unknownCount: 1, notAttemptedCount: 0, tool: 'http.request' },
+      },
+    }))
+    render(<ConfirmProvider><AutoHealingPendingCard /></ConfirmProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+    await waitFor(() => {
+      const bodies = vi.mocked(api).mock.calls
+        .filter(([path]) => path === '/auto-healing/heal-1/decide')
+        .map(([, init]) => JSON.parse((init as { body: string }).body))
+      expect(bodies).toHaveLength(2)
+      expect(bodies[1]).toMatchObject({ accepted: true, confirmUnknownItems: true })
+    })
   })
 
   it('allows a provider-simulated repair without the skipped-write warning', async () => {

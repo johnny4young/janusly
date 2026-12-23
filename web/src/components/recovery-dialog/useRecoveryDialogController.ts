@@ -22,15 +22,23 @@ import type {
   ClusterApplyResult,
   PatchSuggestion,
   PreSaveBeforeSnapshot,
+  SavedFix,
   RecoveryPlaybookSummary,
   Step,
   SuggestionTab,
 } from './types'
 import { isGetRunResponse } from '../../lib/api-guards/operations/GetRun'
+import { isGetDlqEntriesDeadLetterIdResponse } from '../../lib/api-guards/operations/GetDlqEntriesDeadLetterId'
 import { isGetWorkflowsHealthResponse } from '../../lib/api-guards/operations/GetWorkflowsHealth'
 import { isPostAiPatchWorkflowResponse } from '../../lib/api-guards/operations/PostAiPatchWorkflow'
 import { isPostRecoveryPlaybooksIdUseResponse } from '../../lib/api-guards/operations/PostRecoveryPlaybooksIdUse'
+import {
+  isLoopInputsChangedError,
+  loopNodeConfigChanged,
+  type LoopProgress,
+} from '../../lib/loop-replay'
 import { MalformedResponseError } from '../../lib/malformed-response'
+import { useLoopReplayConfirm } from '../../hooks/useLoopReplayConfirm'
 
 const VALIDATION_POLL_INTERVAL_MS = 1500
 // A sandbox run that never reaches a terminal status used to hold the
@@ -121,6 +129,10 @@ export function useRecoveryDialogController({
   const suggestionRequestPendingRef = useRef(false)
   const [matchingPlaybook, setMatchingPlaybook] = useState<RecoveryPlaybookSummary | null>(null)
   const [playbookBusy, setPlaybookBusy] = useState<'use' | 'retire' | null>(null)
+  const replayWithLoopConfirm = useLoopReplayConfirm()
+  const [fetchedLoopProgress, setFetchedLoopProgress] = useState<LoopProgress | null | undefined>(undefined)
+  const [confirmChangedInputs, setConfirmChangedInputs] = useState(false)
+  const [confirmUnknownItems, setConfirmUnknownItems] = useState(false)
   const busy = step.kind === 'loading' || step.kind === 'applying' || step.kind === 'validating' || step.kind === 'cancelling' || playbookBusy !== null
 
   // Only entering a fresh review releases the synchronous request claim.
@@ -176,6 +188,40 @@ export function useRecoveryDialogController({
   const canApplyPatch = (step.kind === 'review' || step.kind === 'validated') && selectedSuggestion
     ? isActionableSuggestion(dlq.workflowJson, step.suggestion, selectedSuggestion)
     : false
+  const isLoopNode = ((dlq.nodeJson as { type?: string } | null)?.type ?? dlq.nodeType) === 'loop'
+  const loopProgress = dlq.loopProgress !== undefined ? dlq.loopProgress : (fetchedLoopProgress ?? null)
+  const loopNeedsInputsConfirm = !isClusterMode && loopProgress !== null && (
+    isLoopInputsChangedError(dlq.errorJson)
+    || (loopProgress.succeededCount > 0 && selectedSuggestion !== null && loopNodeConfigChanged(dlq.workflowJson, selectedSuggestion.workflow, dlq.nodeId))
+  )
+  const loopNeedsUnknownConfirm = !isClusterMode && loopProgress !== null && loopProgress.unknownCount > 0
+  const loopConfirmSatisfied = (!loopNeedsInputsConfirm || confirmChangedInputs) && (!loopNeedsUnknownConfirm || confirmUnknownItems)
+
+  useEffect(() => {
+    setConfirmChangedInputs(false)
+    setConfirmUnknownItems(false)
+  }, [dlq.id, selectedIndex, step.kind])
+
+  useEffect(() => {
+    if (!isLoopNode || dlq.loopProgress !== undefined) {
+      setFetchedLoopProgress(undefined)
+      return
+    }
+    let cancelled = false
+    contractApi(
+      'GET /dlq/entries/{deadLetterId}',
+      `/dlq/entries/${encodeURIComponent(dlq.id)}`,
+      undefined,
+      { guard: isGetDlqEntriesDeadLetterIdResponse },
+    )
+      .then((detail) => {
+        if (!cancelled) setFetchedLoopProgress(detail.loopProgress ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedLoopProgress(null)
+      })
+    return () => { cancelled = true }
+  }, [dlq.id, dlq.loopProgress, isLoopNode])
 
   // Offer only the server-derived exact workflow + signature match. A miss or
   // transient read failure never blocks the normal AI recovery path.
@@ -395,7 +441,7 @@ export function useRecoveryDialogController({
     }
   }
 
-  const applyAfterValidation = async (suggestion: PatchSuggestion, selectedIndex: number, validationRunId: string) => {
+  const applyAfterValidation = async (suggestion: PatchSuggestion, selectedIndex: number, validationRunId: string, saved?: SavedFix) => {
     const selected = suggestion.suggestions[selectedIndex]
     if (!selected) {
       setStep({ kind: 'error', message: t('recoveryDialog.errors.selectedSuggestionUnavailable') })
@@ -415,8 +461,8 @@ export function useRecoveryDialogController({
     // no recovery overlay yet. If this projection is unavailable, the delta
     // card fetches both sides after save instead of risking an expected 404.
     const targetWorkflowId = dlq.recovery?.metadataWorkflowId ?? null
-    let preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null = null
-    if (targetWorkflowId) {
+    let preSaveBeforeSnapshot: PreSaveBeforeSnapshot | null = saved?.preSaveBeforeSnapshot ?? null
+    if (targetWorkflowId && !saved) {
       try {
         const snapshot: {
           score?: number
@@ -441,8 +487,8 @@ export function useRecoveryDialogController({
 
     try {
       // Unguarded: the save is durable, and the replay below must still run on an odd receipt.
-      const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } =
-        await contractApi('POST /workflows/save', '/workflows/save', { ...selected.workflow, source: 'recovery' })
+      const saveResponse: { workflowId?: unknown; versionId?: unknown; version?: unknown } = saved
+        ?? await contractApi('POST /workflows/save', '/workflows/save', { ...selected.workflow, source: 'recovery' })
       const appliedWorkflowId = typeof saveResponse.workflowId === 'string' ? saveResponse.workflowId : undefined
       const sourceWorkflowVersionId = typeof saveResponse.versionId === 'string' ? saveResponse.versionId : undefined
       const appliedVersion = typeof saveResponse.version === 'number' ? saveResponse.version : undefined
@@ -477,14 +523,27 @@ export function useRecoveryDialogController({
       } else {
         // Replay the applied fix, not the original failed snapshot.
         // The replay receipt is `{ ok: true }`; it names no run.
-        await contractApi('POST /dlq/replay', '/dlq/replay', {
+        const replay = await replayWithLoopConfirm((flags) => contractApi('POST /dlq/replay', '/dlq/replay', {
           deadLetterId: dlq.id,
           suggestedWorkflow: selected.workflow,
           ...(suggestion.playbook ? {
             recoveryPlaybookId: suggestion.playbook.id,
             recoveryValidationRunId: validationRunId,
           } : {}),
-        })
+          ...(flags.confirmChangedInputs ? { confirmChangedInputs: true } : {}),
+          ...(flags.confirmUnknownItems ? { confirmUnknownItems: true } : {}),
+        }), { confirmChangedInputs, confirmUnknownItems })
+        if (replay.declined) {
+          setStep({
+            kind: 'error',
+            message: t('recoveryDialog.errors.replayNotConfirmed'),
+            unconfirmedReplay: {
+              suggestion, selectedIndex, runId: validationRunId,
+              saved: { workflowId: appliedWorkflowId, versionId: sourceWorkflowVersionId, version: appliedVersion, preSaveBeforeSnapshot },
+            },
+          })
+          return
+        }
         applyOutcome = {}
         addToast(t('toasts.deadLetterReplayed'), 'success')
       }
@@ -595,6 +654,11 @@ export function useRecoveryDialogController({
   // A failed or ambiguous validation must not silently spend another AI call.
   // Return to the same patch for an explicit review and validation decision.
   const retry = () => {
+    if (step.kind === 'error' && step.unconfirmedReplay) {
+      const { suggestion, selectedIndex, runId, saved } = step.unconfirmedReplay
+      void applyAfterValidation(suggestion, selectedIndex, runId, saved)
+      return
+    }
     if (step.kind === 'error' && step.suggestion) {
       validationRequestPendingRef.current = false
       setStep({ kind: 'review', suggestion: step.suggestion })
@@ -623,6 +687,14 @@ export function useRecoveryDialogController({
     safeSelectedIndex,
     selectedSuggestion,
     canApplyPatch,
+    loopProgress,
+    loopNeedsInputsConfirm,
+    loopNeedsUnknownConfirm,
+    loopConfirmSatisfied,
+    confirmChangedInputs,
+    setConfirmChangedInputs,
+    confirmUnknownItems,
+    setConfirmUnknownItems,
     priorFailureSignature,
     setSelectedSuggestionIndex,
     generateSuggestion,

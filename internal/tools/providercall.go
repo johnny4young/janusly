@@ -42,7 +42,7 @@ func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[st
 	start := time.Now()
 	latency := func() int { return int(time.Since(start).Milliseconds()) }
 	if deps == nil || deps.Gate == nil || deps.Fetch == nil {
-		return envelopeError("integration tools require run context", 0)
+		return envelopePreDispatchError("integration tools require run context", 0)
 	}
 	record := func(ok bool, statusCode int, message string) {
 		if deps.Record != nil {
@@ -57,6 +57,10 @@ func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[st
 		}
 		return result
 	}
+	failPreDispatch := func(message string) map[string]any {
+		record(false, 0, message)
+		return envelopePreDispatchError(message, latency())
+	}
 
 	rateLimit := c.rateLimitDefault
 	if deps.RateLimitPerMin != nil {
@@ -65,7 +69,7 @@ func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[st
 	if c.hasRateLimitOverride {
 		override, ok := boundedWholeNumber(c.rateLimitOverride, 1, 10_000)
 		if !ok {
-			return envelopeError(c.tool+" requires an integer rateLimitPerMin in 1..10000", latency())
+			return envelopePreDispatchError(c.tool+" requires an integer rateLimitPerMin in 1..10000", latency())
 		}
 		// Workflow configuration may reduce provider pressure for one flow, but
 		// it can never raise the tenant ceiling resolved from org configuration.
@@ -73,11 +77,11 @@ func (c providerCall) execute(ctx context.Context, deps *IntegrationDeps) map[st
 	}
 	secret, gateError := deps.Gate(ctx, c.tool, c.credentialKind, c.credential, rateLimit)
 	if gateError != "" {
-		return fail(0, gateError)
+		return failPreDispatch(gateError)
 	}
 	method, target, headers, body, message := c.request(secret)
 	if message != "" {
-		return fail(0, message)
+		return failPreDispatch(message)
 	}
 	statusCode, responseBody, transportError := deps.Fetch(ctx, method, target, headers, body, c.responseMaxBytes)
 	if transportError == "" && (statusCode < 200 || statusCode >= 300) && c.rejected != nil {

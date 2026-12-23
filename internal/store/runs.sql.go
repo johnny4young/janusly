@@ -190,6 +190,69 @@ func (q *Queries) ClaimAutoHealingCandidate(ctx context.Context, arg ClaimAutoHe
 	return result.RowsAffected(), nil
 }
 
+const claimRunLoopExecution = `-- name: ClaimRunLoopExecution :one
+WITH prev AS (
+  SELECT p.id AS prev_id,
+         p.loop_replay_confirm_inputs AS prev_confirm_inputs,
+         p.loop_replay_confirm_unknown AS prev_confirm_unknown
+  FROM run_nodes p
+  WHERE p.org_id = $4
+    AND p.run_id = $5
+    AND p.node_id = $6
+    AND p.status = 'running'
+    AND p.queue_publication_generation = $7
+  FOR UPDATE
+)
+UPDATE run_nodes rn
+SET loop_execution_id = $1,
+    loop_item_count = $2,
+    loop_config_digest = CASE WHEN EXISTS (
+      SELECT 1 FROM run_loop_items rli
+      WHERE rli.org_id = rn.org_id AND rli.run_id = rn.run_id AND rli.node_id = rn.node_id
+        AND rli.status = 'succeeded'
+    ) THEN rn.loop_config_digest ELSE $3 END,
+    loop_replay_confirm_inputs = false,
+    loop_replay_confirm_unknown = false
+FROM prev
+WHERE rn.id = prev.prev_id
+RETURNING prev.prev_confirm_inputs AS confirm_changed_inputs,
+          prev.prev_confirm_unknown AS confirm_unknown_items
+`
+
+type ClaimRunLoopExecutionParams struct {
+	ExecutionID     pgtype.Text
+	ItemCount       pgtype.Int4
+	ConfigDigest    pgtype.Text
+	OrgID           string
+	RunID           string
+	NodeID          string
+	ClaimGeneration int32
+}
+
+type ClaimRunLoopExecutionRow struct {
+	ConfirmChangedInputs bool
+	ConfirmUnknownItems  bool
+}
+
+// Atomically installs a new fencing token for a for_each execution and
+// consumes any one-shot replay confirmations stored on the node. The recorded
+// digest only changes here while no item has succeeded under it. Every queueing
+// bumps the generation, so a claim that is no longer current matches no row.
+func (q *Queries) ClaimRunLoopExecution(ctx context.Context, arg ClaimRunLoopExecutionParams) (ClaimRunLoopExecutionRow, error) {
+	row := q.db.QueryRow(ctx, claimRunLoopExecution,
+		arg.ExecutionID,
+		arg.ItemCount,
+		arg.ConfigDigest,
+		arg.OrgID,
+		arg.RunID,
+		arg.NodeID,
+		arg.ClaimGeneration,
+	)
+	var i ClaimRunLoopExecutionRow
+	err := row.Scan(&i.ConfirmChangedInputs, &i.ConfirmUnknownItems)
+	return i, err
+}
+
 const completeRunNode = `-- name: CompleteRunNode :execrows
 
 
@@ -410,6 +473,7 @@ WITH expired AS (
   FOR UPDATE OF r SKIP LOCKED
 ),
 del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired) RETURNING id),
+del_loop_items AS (DELETE FROM run_loop_items WHERE run_id IN (SELECT id FROM expired)),
 del_wakeups AS (DELETE FROM run_wakeups WHERE run_node_id IN (SELECT id FROM del_nodes)),
 del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
 del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
@@ -1039,6 +1103,69 @@ func (q *Queries) GetRunHeader(ctx context.Context, id string) (GetRunHeaderRow,
 		&i.OrgID,
 		&i.WorkflowVersionID,
 		&i.ReplayMode,
+	)
+	return i, err
+}
+
+const getRunLoopItemSummary = `-- name: GetRunLoopItemSummary :one
+SELECT
+  rn.status AS node_status,
+  COALESCE(rn.error_json->>'code', '')::text AS node_error_code,
+  COALESCE(rn.loop_item_count, 0)::int AS total_count,
+  COUNT(*) FILTER (WHERE rli.status = 'succeeded')::int AS succeeded_count,
+  COUNT(*) FILTER (WHERE rli.status = 'failed')::int AS failed_count,
+  COUNT(*) FILTER (
+    WHERE rli.status = 'unknown'
+       OR (rli.status = 'in_flight' AND rn.status = 'failed')
+  )::int AS unknown_count,
+  COUNT(*) FILTER (WHERE rli.status = 'in_flight' AND rn.status <> 'failed')::int AS in_flight_count,
+  COALESCE(MAX(rli.tool), '')::text AS tool,
+  COALESCE(rn.loop_config_digest, '')::text AS loop_config_digest,
+  (rn.loop_item_count IS NOT NULL)::boolean AS has_loop_state
+FROM run_nodes rn
+LEFT JOIN run_loop_items rli
+  ON rli.org_id = rn.org_id
+ AND rli.run_id = rn.run_id
+ AND rli.node_id = rn.node_id
+WHERE rn.org_id = $1
+  AND rn.run_id = $2
+  AND rn.node_id = $3
+GROUP BY rn.id
+`
+
+type GetRunLoopItemSummaryParams struct {
+	OrgID  string
+	RunID  string
+	NodeID string
+}
+
+type GetRunLoopItemSummaryRow struct {
+	NodeStatus       string
+	NodeErrorCode    string
+	TotalCount       int32
+	SucceededCount   int32
+	FailedCount      int32
+	UnknownCount     int32
+	InFlightCount    int32
+	Tool             string
+	LoopConfigDigest string
+	HasLoopState     bool
+}
+
+func (q *Queries) GetRunLoopItemSummary(ctx context.Context, arg GetRunLoopItemSummaryParams) (GetRunLoopItemSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getRunLoopItemSummary, arg.OrgID, arg.RunID, arg.NodeID)
+	var i GetRunLoopItemSummaryRow
+	err := row.Scan(
+		&i.NodeStatus,
+		&i.NodeErrorCode,
+		&i.TotalCount,
+		&i.SucceededCount,
+		&i.FailedCount,
+		&i.UnknownCount,
+		&i.InFlightCount,
+		&i.Tool,
+		&i.LoopConfigDigest,
+		&i.HasLoopState,
 	)
 	return i, err
 }
@@ -2153,6 +2280,57 @@ func (q *Queries) ListRunEventsForOrg(ctx context.Context, arg ListRunEventsForO
 	return items, nil
 }
 
+const listRunLoopItems = `-- name: ListRunLoopItems :many
+SELECT item_index, tool, input_hash, status, result_json, result_truncated
+FROM run_loop_items
+WHERE org_id = $1
+  AND run_id = $2
+  AND node_id = $3
+ORDER BY item_index ASC
+`
+
+type ListRunLoopItemsParams struct {
+	OrgID  string
+	RunID  string
+	NodeID string
+}
+
+type ListRunLoopItemsRow struct {
+	ItemIndex       int32
+	Tool            string
+	InputHash       string
+	Status          string
+	ResultJson      json.RawMessage
+	ResultTruncated bool
+}
+
+func (q *Queries) ListRunLoopItems(ctx context.Context, arg ListRunLoopItemsParams) ([]ListRunLoopItemsRow, error) {
+	rows, err := q.db.Query(ctx, listRunLoopItems, arg.OrgID, arg.RunID, arg.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunLoopItemsRow
+	for rows.Next() {
+		var i ListRunLoopItemsRow
+		if err := rows.Scan(
+			&i.ItemIndex,
+			&i.Tool,
+			&i.InputHash,
+			&i.Status,
+			&i.ResultJson,
+			&i.ResultTruncated,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunNodeStatuses = `-- name: ListRunNodeStatuses :many
 SELECT node_id, status FROM run_nodes WHERE run_id = $1
 `
@@ -2581,6 +2759,66 @@ func (q *Queries) ListValidatingAutoHealingRuns(ctx context.Context) ([]ListVali
 	return items, nil
 }
 
+const markRunLoopItemInFlight = `-- name: MarkRunLoopItemInFlight :execrows
+WITH guard AS (
+  SELECT 1 FROM run_nodes rn
+  WHERE rn.org_id = $4::text
+    AND rn.run_id = $1::text
+    AND rn.node_id = $2::text
+    AND rn.loop_execution_id = $7::text
+  FOR SHARE
+)
+INSERT INTO run_loop_items (
+  run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id
+)
+SELECT
+  $1::text,
+  $2::text,
+  $3::integer,
+  $4::text,
+  $5::text,
+  $6::text,
+  'in_flight',
+  $7::text
+FROM guard
+ON CONFLICT (run_id, node_id, item_index) DO UPDATE
+SET tool = EXCLUDED.tool,
+    input_hash = EXCLUDED.input_hash,
+    status = 'in_flight',
+    execution_id = EXCLUDED.execution_id,
+    result_json = NULL,
+    result_truncated = false,
+    updated_at = now()
+`
+
+type MarkRunLoopItemInFlightParams struct {
+	RunID       string
+	NodeID      string
+	ItemIndex   int32
+	OrgID       string
+	Tool        string
+	InputHash   string
+	ExecutionID string
+}
+
+// Fenced pre-dispatch checkpoint: affects 0 rows if a newer
+// execution took over the node, stopping a stale worker before dispatch.
+func (q *Queries) MarkRunLoopItemInFlight(ctx context.Context, arg MarkRunLoopItemInFlightParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRunLoopItemInFlight,
+		arg.RunID,
+		arg.NodeID,
+		arg.ItemIndex,
+		arg.OrgID,
+		arg.Tool,
+		arg.InputHash,
+		arg.ExecutionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markRunNodeWaiting = `-- name: MarkRunNodeWaiting :execrows
 UPDATE run_nodes SET status = 'waiting', state_json = $1, heartbeat_at = NULL
 WHERE run_id = $2 AND node_id = $3
@@ -2655,6 +2893,39 @@ func (q *Queries) MarkWaitingNodeSucceeded(ctx context.Context, arg MarkWaitingN
 	return id, err
 }
 
+const promoteInFlightLoopItemsToUnknown = `-- name: PromoteInFlightLoopItemsToUnknown :execrows
+UPDATE run_loop_items
+SET status = 'unknown',
+    execution_id = $1,
+    updated_at = now()
+WHERE org_id = $2
+  AND run_id = $3
+  AND node_id = $4
+  AND status = 'in_flight'
+`
+
+type PromoteInFlightLoopItemsToUnknownParams struct {
+	ExecutionID string
+	OrgID       string
+	RunID       string
+	NodeID      string
+}
+
+// Promotes crashed in-flight writes to unknown and stamps the active fencing
+// token so a stale worker can never overwrite them later.
+func (q *Queries) PromoteInFlightLoopItemsToUnknown(ctx context.Context, arg PromoteInFlightLoopItemsToUnknownParams) (int64, error) {
+	result, err := q.db.Exec(ctx, promoteInFlightLoopItemsToUnknown,
+		arg.ExecutionID,
+		arg.OrgID,
+		arg.RunID,
+		arg.NodeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const redriveFailedRunNode = `-- name: RedriveFailedRunNode :one
 
 
@@ -2665,15 +2936,19 @@ UPDATE run_nodes
 SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(),
     heartbeat_at = NULL,
     queue_publication_repair_after = clock_timestamp(),
-    queue_publication_generation = queue_publication_generation + 1
-WHERE run_id = $1 AND node_id = $2
+    queue_publication_generation = queue_publication_generation + 1,
+    loop_replay_confirm_inputs = $1::boolean,
+    loop_replay_confirm_unknown = $2::boolean
+WHERE run_id = $3 AND node_id = $4
   AND status = 'failed'
 RETURNING COALESCE(attempts, 1)::int AS attempt
 `
 
 type RedriveFailedRunNodeParams struct {
-	RunID  string
-	NodeID string
+	ConfirmChangedInputs bool
+	ConfirmUnknownItems  bool
+	RunID                string
+	NodeID               string
 }
 
 // Stalled running nodes: the one failure mode the atomic claim cannot
@@ -2683,7 +2958,12 @@ type RedriveFailedRunNodeParams struct {
 // can never linger as an eligible "open" member of a second cohort.
 // A Go-created redrive remains recoverable by Node before its Go claim.
 func (q *Queries) RedriveFailedRunNode(ctx context.Context, arg RedriveFailedRunNodeParams) (int32, error) {
-	row := q.db.QueryRow(ctx, redriveFailedRunNode, arg.RunID, arg.NodeID)
+	row := q.db.QueryRow(ctx, redriveFailedRunNode,
+		arg.ConfirmChangedInputs,
+		arg.ConfirmUnknownItems,
+		arg.RunID,
+		arg.NodeID,
+	)
 	var attempt int32
 	err := row.Scan(&attempt)
 	return attempt, err
@@ -2830,6 +3110,50 @@ func (q *Queries) RunNodeSupersededByRerun(ctx context.Context, arg RunNodeSuper
 	return exists, err
 }
 
+const saveRunLoopItemOutcome = `-- name: SaveRunLoopItemOutcome :execrows
+UPDATE run_loop_items
+SET status = $1,
+    result_json = $2,
+    result_truncated = $3,
+    updated_at = now()
+WHERE org_id = $4
+  AND run_id = $5
+  AND node_id = $6
+  AND item_index = $7
+  AND execution_id = $8
+  AND status = 'in_flight'
+`
+
+type SaveRunLoopItemOutcomeParams struct {
+	Status          string
+	ResultJson      json.RawMessage
+	ResultTruncated bool
+	OrgID           string
+	RunID           string
+	NodeID          string
+	ItemIndex       int32
+	ExecutionID     string
+}
+
+// Fenced outcome persistence: requires matching execution_id and
+// status = 'in_flight' so promoted unknown rows cannot be clobbered.
+func (q *Queries) SaveRunLoopItemOutcome(ctx context.Context, arg SaveRunLoopItemOutcomeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveRunLoopItemOutcome,
+		arg.Status,
+		arg.ResultJson,
+		arg.ResultTruncated,
+		arg.OrgID,
+		arg.RunID,
+		arg.NodeID,
+		arg.ItemIndex,
+		arg.ExecutionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const selectExpiredRunEventsBatch = `-- name: SelectExpiredRunEventsBatch :many
 SELECT re.id, re.run_id, re.node_id, re.type, re.payload, re.created_at, re.seq, re.actor
 FROM run_events re
@@ -2958,6 +3282,43 @@ func (q *Queries) SettleAutoHealingProposal(ctx context.Context, arg SettleAutoH
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const settleRunLoopReplay = `-- name: SettleRunLoopReplay :exec
+WITH settled AS (
+  UPDATE run_nodes rn
+  SET loop_config_digest = $1
+  WHERE rn.org_id = $2
+    AND rn.run_id = $3
+    AND rn.node_id = $4
+    AND rn.loop_execution_id = $5
+  RETURNING rn.org_id, rn.run_id, rn.node_id, rn.loop_item_count
+)
+DELETE FROM run_loop_items rli
+USING settled s
+WHERE rli.org_id = s.org_id AND rli.run_id = s.run_id AND rli.node_id = s.node_id
+  AND rli.item_index >= s.loop_item_count
+`
+
+type SettleRunLoopReplayParams struct {
+	ConfigDigest pgtype.Text
+	OrgID        string
+	RunID        string
+	NodeID       string
+	ExecutionID  pgtype.Text
+}
+
+// After a confirmed pass covered every item: records its config and drops the
+// checkpoints of items the loop no longer has, which would ask again forever.
+func (q *Queries) SettleRunLoopReplay(ctx context.Context, arg SettleRunLoopReplayParams) error {
+	_, err := q.db.Exec(ctx, settleRunLoopReplay,
+		arg.ConfigDigest,
+		arg.OrgID,
+		arg.RunID,
+		arg.NodeID,
+		arg.ExecutionID,
+	)
+	return err
 }
 
 const skipRunNode = `-- name: SkipRunNode :execrows

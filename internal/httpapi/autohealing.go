@@ -92,6 +92,8 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 		var body struct {
 			Accepted                  *bool  `json:"accepted"`
 			AcknowledgeValidationRisk bool   `json:"acknowledgeValidationRisk"`
+			ConfirmChangedInputs      bool   `json:"confirmChangedInputs"`
+			ConfirmUnknownItems       bool   `json:"confirmUnknownItems"`
 			Comment                   string `json:"comment"`
 		}
 		if err := decodeBody(r, &body); err != nil || body.Accepted == nil || len(body.Comment) > 2000 {
@@ -145,6 +147,21 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 				"Validation did not prove external writes; explicit acknowledgement is required", nil))
 			return
 		}
+		// Apply = production redrive of the dead letter with the PATCHED
+		// snapshot (the fix-snapshot swap the bulk-recovery path proved).
+		var patch map[string]any
+		_ = json.Unmarshal(row.ProposedPatchJson, &patch)
+		fixed := s.patchedDeadLetterSnapshot(r, rc.orgID, row.DeadLetterID, patch)
+		redriveOptions := redriveFixOptions(fixed, textOrNull(row.ValidationRunID), rc.userID, engine.ApprovalActorID(rc.authContext))
+		redriveOptions.ConfirmChangedInputs = body.ConfirmChangedInputs
+		redriveOptions.ConfirmUnknownItems = body.ConfirmUnknownItems
+		if fixed != nil {
+			// Ask before the decision is spent: an applied row cannot be accepted again.
+			if confirmRes, needed := loopReplayConfirmOpError(s.engine.CheckLoopReplay(r.Context(), rc.orgID, row.DeadLetterID, redriveOptions)); needed {
+				writeUnversioned(w, confirmRes)
+				return
+			}
+		}
 		accepted, err := q.DecideAutoHealingRun(r.Context(), store.DecideAutoHealingRunParams{
 			OrgID: rc.orgID, ID: row.ID, Status: "applied",
 			DecisionActor: pgtype.Text{String: rc.userID, Valid: true},
@@ -155,14 +172,9 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 				"Auto-healing row was already resolved", nil))
 			return
 		}
-		// Apply = production redrive of the dead letter with the PATCHED
-		// snapshot (the fix-snapshot swap the bulk-recovery path proved).
-		var patch map[string]any
-		_ = json.Unmarshal(row.ProposedPatchJson, &patch)
 		applyError := ""
-		if fixed := s.patchedDeadLetterSnapshot(r, rc.orgID, row.DeadLetterID, patch); fixed != nil {
-			if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, row.DeadLetterID,
-				redriveFixOptions(fixed, textOrNull(row.ValidationRunID), rc.userID, engine.ApprovalActorID(rc.authContext))); err != nil {
+		if fixed != nil {
+			if err := s.engine.RedriveDeadLetterWithOptions(r.Context(), rc.orgID, row.DeadLetterID, redriveOptions); err != nil {
 				applyError = err.Error()
 			}
 		} else {

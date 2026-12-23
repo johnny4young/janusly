@@ -166,7 +166,7 @@ func validatePDFInput(input map[string]any, options InputValidationOptions) erro
 
 func pdfTools() []Definition {
 	unavailable := func(_ context.Context, _ map[string]any) (map[string]any, error) {
-		return map[string]any{"ok": false, "provider": "noop", "error": "integration tools require run context"}, nil
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "integration tools require run context"}, nil
 	}
 	return []Definition{{
 		Name:        "pdf.generate",
@@ -236,15 +236,15 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 	template, _ := input["template"].(string)
 	format, _ := input["format"].(string)
 	if template == "" || len(template) > pdfTemplateMax {
-		return map[string]any{"ok": false, "provider": "noop", "error": "pdf.generate requires template (≤200000 chars)"}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "pdf.generate requires template (≤200000 chars)"}
 	}
 	if format != "" && format != "markdown" && format != "html" {
-		return map[string]any{"ok": false, "provider": "noop",
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop",
 			"error": "pdf.generate format \"" + format + "\" is not supported (markdown or html)"}
 	}
 	variables, variablesError := normalizePDFVariables(input["variables"])
 	if variablesError != nil {
-		return map[string]any{"ok": false, "provider": "noop", "error": variablesError.Error()}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": variablesError.Error()}
 	}
 	filename, _ := input["filename"].(string)
 	// The filename is WORKFLOW-AUTHOR input feeding an object key: keep
@@ -273,13 +273,13 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 		}
 		if errMessage := deps.RateLimit(ctx, "pdf.generate", rateLimit); errMessage != "" {
 			record("noop", false, errMessage)
-			return map[string]any{"ok": false, "provider": "noop", "error": errMessage}
+			return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": errMessage}
 		}
 	}
 
 	substituted, withinLimit := substitutePDFVariablesBounded(template, variables, pdfExpandedTemplateMax)
 	if !withinLimit {
-		return map[string]any{"ok": false, "provider": "noop", "error": "pdf.generate expanded template exceeds the size cap"}
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "pdf.generate expanded template exceeds the size cap"}
 	}
 	var document []byte
 	if format == "html" {

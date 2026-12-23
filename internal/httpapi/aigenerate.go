@@ -112,7 +112,7 @@ const (
 	retryNudge          = "\n\nYour previous reply was not a valid workflow. Return ONLY the JSON workflow object — no prose, no markdown fences."
 )
 
-var templateReferencePattern = regexp.MustCompile(`\{\{\s*(?:(?:secret|env|context|input|inputs|previousAgents)\.[A-Za-z0-9_.-]{1,220}|item(?:\.[A-Za-z0-9_.-]{1,220})?|index)\s*\}\}`)
+var templateReferencePattern = regexp.MustCompile(`\{\{\s*(?:(?:secret|env|context|input|inputs|previousAgents)\.[A-Za-z0-9_.-]{1,220}|item(?:\.[A-Za-z0-9_.-]{1,220})?|index|idempotencyKey)\s*\}\}`)
 
 const maxPromptTemplateReferences = 32
 
