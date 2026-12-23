@@ -114,7 +114,20 @@ janusly hook config cursor
 ```
 
 Pass `--gate` to fail closed on gated tools until an operator approves or denies
-the tool call from the Home decision inbox.
+the tool call from the Home decision inbox. For **Claude Code**, `--gate` sets
+`"onFailure": "block"` on `PreToolUse` (requires Claude Code `>= 2.1.295`) and
+exits with code `2` on an internal panic so tool execution is blocked rather
+than allowed silently. Older versions ignore the field, so a hook that cannot
+start or times out lets the call through. Run `janusly hook doctor` to verify
+server connectivity and flag settings files (the current directory's and
+repository root's `.claude/`, and `CLAUDE_CONFIG_DIR` or `~/.claude`) whose
+`--gate` entry is missing `"onFailure": "block"`, or that cannot be parsed
+(managed or plugin-supplied hooks are not inspected). Warnings leave the exit
+code at 0; `janusly hook doctor --strict` exits 1 on any warning, for use in
+scripts and CI. **Codex** defaults to
+fail-open (`onFailure: "continue"`) on hook infrastructure failures and has no
+`ask` decision. Codex CLI `>= 0.173.0` supports `"onFailure": "block"`, but
+`janusly hook config codex --gate` does not set it.
 
 - **Observed sessions to drafts & publish gates**: `sessions.to_draft` (and
   `POST /v1/agent-sessions/{id}/draft`) converts verified Janusly MCP tool calls

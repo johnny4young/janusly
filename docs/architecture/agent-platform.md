@@ -725,6 +725,7 @@ it (or set `JANUSLY_AGENT_TOKEN`), and set `JANUSLY_URL`:
 
 ```bash
 janusly hook doctor                 # token, capability and signature, nothing stored
+janusly hook doctor --strict        # also exits 1 on a warning
 janusly hook config claude-code     # merge into .claude/settings.json
 janusly hook config codex           # merge into .codex/hooks.json
 ```
@@ -778,10 +779,24 @@ Rules:
   when that cannot answer either. Hooks of clients with `gateTools` must use
   it (`janusly hook config <runtime> --gate` prints it, with a `PreToolUse`
   timeout that covers `JANUSLY_HOOK_GATE_SECONDS`); without it a refused
-  event leaves the call to the runtime's own policy.
+  event leaves the call to the runtime's own policy. For Claude Code,
+  `janusly hook config claude-code --gate` emits `"onFailure": "block"` on
+  `PreToolUse` (requires Claude Code `>= 2.1.295`) while leaving reporting-only
+  hooks fail-open; older versions ignore the field. If a `--gate` hook panics
+  internally, `hookbridge.Main` writes a sanitized message to `stderr` (never the
+  panic payload or token) and exits with code `2`, so the runtime blocks the tool
+  call whatever `stdout` holds, even on older Claude Code versions.
+  `janusly hook doctor` also checks `.claude/settings.json` and
+  `settings.local.json` in the current directory and repository root, plus the
+  user's `settings.json` (`CLAUDE_CONFIG_DIR` or `~/.claude`), for `--gate`
+  entries missing `"onFailure": "block"`, and reports files it cannot parse
+  (managed and plugin-supplied hooks are not inspected).
 - **Codex.** Its hooks have no `ask` and no documented plain `allow`, so the
   bridge prints only denials there; an approval or an unanswered gate leaves
-  the call to Codex's own approval policy.
+  the call to Codex's own approval policy. Codex hooks default to fail-open
+  (`onFailure: "continue"`) on hook execution errors or timeouts. Codex CLI
+  `>= 0.173.0` supports `"onFailure": "block"` on synchronous `PreToolUse`
+  hooks, but `janusly hook config codex --gate` does not set it.
 - **Content.** Without `captureContent` the decider sees the tool, server,
   agent and session, not the arguments, and the card says so.
   `captureContent` applies only to `gateTools`: the bridge then sends the

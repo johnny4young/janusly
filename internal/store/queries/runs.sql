@@ -226,12 +226,91 @@ WHERE id = $1
 -- Running nodes are signalled cooperatively via janusly_run_cancel and
 -- heartbeat polling so an in-flight executor settles through CancelRunningRunNode
 -- (or finishes naturally if it already returned before seeing cancellation).
+-- Waiting subworkflow nodes preserve childRunId under subworkflow.childRunId so
+-- run maps keep linking to the cancelled child run.
 -- name: CancelRunNodes :execrows
 UPDATE run_nodes
-SET status = 'cancelled', state_json = sqlc.arg(state_json),
+SET status = 'cancelled',
+    state_json = CASE
+      WHEN COALESCE(state_json #>> '{waiting,childRunId}', state_json #>> '{subworkflow,childRunId}') IS NOT NULL
+        THEN jsonb_build_object(
+          'subworkflow',
+          jsonb_build_object('childRunId', COALESCE(state_json #>> '{waiting,childRunId}', state_json #>> '{subworkflow,childRunId}'))
+        ) || sqlc.arg(state_json)::jsonb
+      ELSE sqlc.arg(state_json)::jsonb
+    END,
     finished_at = sqlc.arg(finished_at), heartbeat_at = NULL
 WHERE run_id = sqlc.arg(run_id)
   AND status IN ('pending', 'queued', 'waiting');
+
+-- name: ListSubworkflowChildren :many
+SELECT id, status FROM runs
+WHERE org_id = sqlc.arg(org_id)
+  AND parent_run_id = sqlc.arg(parent_run_id)::text
+  AND parent_node_id IS NOT NULL
+  AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
+ORDER BY status IN ('succeeded', 'failed', 'cancelled', 'timed_out'), created_at ASC, id ASC;
+
+-- Driven from live subworkflow children, nearest the cancelled ancestor first so
+-- an orphan's cascade, not its child's failure, settles it. Crosses terminal
+-- intermediates (e.g. cancelled -> failed -> running) but never rerun/replay.
+-- name: ListOrphanedSubworkflowChildrenOfCancelledAncestors :many
+WITH RECURSIVE active_children AS (
+  SELECT id, org_id, parent_run_id
+  FROM runs
+  WHERE parent_run_id IS NOT NULL
+    AND parent_node_id IS NOT NULL
+    AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL))
+    AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+),
+ancestors AS (
+  SELECT c.id AS child_id, p.id AS ancestor_id, p.org_id, p.parent_run_id, p.parent_node_id,
+         p.parent_link_kind, p.replay_mode, p.status AS ancestor_status,
+         1 AS depth, ARRAY[c.id, p.id] AS path
+  FROM active_children c
+  JOIN runs p ON p.id = c.parent_run_id AND p.org_id = c.org_id
+  UNION ALL
+  SELECT a.child_id, p.id, p.org_id, p.parent_run_id, p.parent_node_id,
+         p.parent_link_kind, p.replay_mode, p.status,
+         a.depth + 1, a.path || p.id
+  FROM ancestors a
+  JOIN runs p ON p.id = a.parent_run_id AND p.org_id = a.org_id
+  WHERE a.ancestor_status <> 'cancelled'
+    AND a.parent_run_id IS NOT NULL
+    AND a.parent_node_id IS NOT NULL
+    AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL))
+    AND NOT (p.id = ANY(a.path))
+)
+SELECT id, cancelled_ancestor_id FROM (
+  SELECT DISTINCT ON (child_id) child_id AS id, ancestor_id AS cancelled_ancestor_id, depth
+  FROM ancestors
+  WHERE ancestor_status = 'cancelled'
+  ORDER BY child_id, depth ASC
+) orphans
+ORDER BY depth ASC, id ASC
+LIMIT sqlc.arg(row_limit);
+
+-- name: HasCancelledSubworkflowAncestor :one
+WITH RECURSIVE ancestors AS (
+  SELECT r.id, r.org_id, r.parent_run_id, r.parent_node_id,
+         r.parent_link_kind, r.replay_mode, r.status,
+         ARRAY[r.id] AS path
+  FROM runs r
+  WHERE r.id = sqlc.arg(run_id) AND r.org_id = sqlc.arg(org_id)
+  UNION ALL
+  SELECT p.id, p.org_id, p.parent_run_id, p.parent_node_id,
+         p.parent_link_kind, p.replay_mode, p.status,
+         a.path || p.id
+  FROM ancestors a
+  JOIN runs p ON p.id = a.parent_run_id AND p.org_id = a.org_id
+  WHERE a.parent_run_id IS NOT NULL
+    AND a.parent_node_id IS NOT NULL
+    AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL))
+    AND NOT (p.id = ANY(a.path))
+)
+SELECT EXISTS (
+  SELECT 1 FROM ancestors WHERE cardinality(path) > 1 AND status = 'cancelled'
+);
 
 -- name: CancelRunningRunNode :execrows
 UPDATE run_nodes

@@ -54,6 +54,8 @@ func ReplayItemFailureCode(message string) string {
 	switch message {
 	case ErrRedriveRerunExists.Error():
 		return "rerun_exists"
+	case ErrRedriveCancelledAncestor.Error():
+		return "parent_cancelled"
 	case ErrRedriveConflict.Error():
 		return "already_claimed"
 	case ErrDeadLetterNotFound.Error():

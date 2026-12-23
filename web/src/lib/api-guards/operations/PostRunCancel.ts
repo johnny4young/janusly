@@ -2,11 +2,12 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { isShape, isString, literal } from "../../guards"
+import { isInteger, isShape, isString, literal } from "../../guards"
 
 /** POST /run/cancel */
 export function isPostRunCancelResponse(value: unknown): value is Api.ApiResponses["POST /run/cancel"] {
   return isShape(value, {
+    cancelledChildren: isInteger,
     runId: isString,
     status: literal("cancelled"),
   })

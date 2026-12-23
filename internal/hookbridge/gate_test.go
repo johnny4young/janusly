@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -209,16 +211,20 @@ func TestDenialCarriesTheReviewerNoteAsANoteAndApprovalCarriesNone(t *testing.T)
 }
 
 func TestConfigWithGateCoversTheWait(t *testing.T) {
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	getenv := func(name string) string { return map[string]string{"JANUSLY_HOOK_GATE_SECONDS": "300"}[name] }
-	if Main(context.Background(), []string{"config", "claude-code", "--gate"}, nil, &out, io.Discard, getenv) != 0 {
+	if Main(context.Background(), []string{"config", "claude-code", "--gate"}, nil, &out, &errOut, getenv) != 0 {
 		t.Fatal("config failed")
+	}
+	if !strings.Contains(errOut.String(), claudeMinOnFailureVersion) || !strings.Contains(errOut.String(), "older versions ignore it") {
+		t.Fatalf("stderr must note Claude Code >= %s and older behavior, got %q", claudeMinOnFailureVersion, errOut.String())
 	}
 	var parsed struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
-				Command string `json:"command"`
-				Timeout int    `json:"timeout"`
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -226,8 +232,146 @@ func TestConfigWithGateCoversTheWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	pre, post := parsed.Hooks["PreToolUse"][0].Hooks[0], parsed.Hooks["PostToolUse"][0].Hooks[0]
-	if pre.Command != "janusly hook claude-code --gate" || pre.Timeout != 315 || post.Command != "janusly hook claude-code" || post.Timeout != 5 {
-		t.Fatalf("config: %+v %+v", pre, post)
+	if pre.Command != "janusly hook claude-code --gate" || pre.Timeout != 315 || pre.OnFailure != "block" {
+		t.Fatalf("PreToolUse config: %+v", pre)
+	}
+	if post.Command != "janusly hook claude-code" || post.Timeout != 5 || post.OnFailure != "" {
+		t.Fatalf("PostToolUse config must stay fail-open: %+v", post)
+	}
+
+	// Without --gate, Claude Code PreToolUse stays fail-open with no stderr note.
+	out.Reset()
+	errOut.Reset()
+	if Main(context.Background(), []string{"config", "claude-code"}, nil, &out, &errOut, getenv) != 0 {
+		t.Fatal("ungated config failed")
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("ungated config must not print stderr warning, got %q", errOut.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if got := parsed.Hooks["PreToolUse"][0].Hooks[0].OnFailure; got != "" {
+		t.Fatalf("ungated PreToolUse must omit onFailure, got %q", got)
+	}
+}
+
+type panickingReader struct{ secret string }
+
+func (p panickingReader) Read([]byte) (int, error) {
+	panic("boom secret=" + p.secret)
+}
+
+func TestMainPanicRecoveryFailClosedWhenGated(t *testing.T) {
+	secret := "jly_agent_" + strings.Repeat("z", 43)
+	var stdout, stderr bytes.Buffer
+
+	code := Main(context.Background(), []string{"claude-code", "--gate"}, panickingReader{secret: secret}, &stdout, &stderr, env("http://127.0.0.1:3001", secret))
+	if code != 2 {
+		t.Fatalf("gated panic exit code = %d, want 2", code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("gated panic must emit empty stdout, got %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), gatedPanicStderrMessage) {
+		t.Fatalf("gated panic stderr = %q, want %q", stderr.String(), gatedPanicStderrMessage)
+	}
+	if strings.Contains(stderr.String(), secret) || strings.Contains(stderr.String(), "boom") {
+		t.Fatalf("gated panic stderr leaked panic payload: %q", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Main(context.Background(), []string{"claude-code"}, panickingReader{secret: secret}, &stdout, &stderr, env("http://127.0.0.1:3001", secret))
+	if code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("ungated panic must stay silent exit 0, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Panics before the payload is read are recovered the same way.
+	panicEnv := func(string) string { panic(secret) }
+	for command, want := range map[string]int{"claude-code --gate": 2, "claude-code": 0, "doctor --gate": 1, "config claude-code --gate": 1} {
+		stderr.Reset()
+		code = Main(context.Background(), strings.Fields(command), strings.NewReader("{}"), io.Discard, &stderr, panicEnv)
+		if code != want || strings.Contains(stderr.String(), secret) {
+			t.Fatalf("%q: exit code = %d, want %d; stderr = %q", command, code, want, stderr.String())
+		}
+	}
+}
+
+func TestDoctorWarnsOnClaudeGateMissingOnFailure(t *testing.T) {
+	token := "jly_agent_" + strings.Repeat("d", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	workDir := t.TempDir()
+	homeDir := t.TempDir()
+	writeSettings := func(t *testing.T, base, name, content string) string {
+		t.Helper()
+		dir := filepath.Join(base, ".claude")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	localPath := writeSettings(t, workDir, "settings.local.json", `{
+		"hooks": {
+			"PreToolUse": [{
+				"hooks": [{"type":"command","command":"/usr/local/bin/janusly hook claude --gate","timeout":135}]
+			}]
+		}
+	}`)
+	// Shell form with a wrapper and no runtime argument, then exec form.
+	projectPath := writeSettings(t, workDir, "settings.json", `{
+		"hooks": {
+			"PreToolUse": [{
+				"hooks": [
+					{"type":"command","command":"JANUSLY_HOOK_GATE_SECONDS=60 \"/opt/My Tools/janusly\" hook --gate"},
+					{"type":"command","command":"/usr/local/bin/janusly","args":["hook","claude-code","--gate"]}
+				]
+			}]
+		}
+	}`)
+	homePath := writeSettings(t, homeDir, "settings.json", `{
+		"hooks": {
+			"PreToolUse": [{
+				"hooks": [
+					{"type":"command","command":"janusly hook claude-code --gate","timeout":135,"onFailure":"block"},
+					{"type":"command","command":"othertool hook --gate"}
+				]
+			}]
+		}
+	}`)
+
+	var out bytes.Buffer
+	cfg := Config{URL: server.URL, Token: token, WorkDir: workDir, HomeDir: homeDir}
+	if code := Doctor(context.Background(), &out, cfg); code != 0 {
+		t.Fatalf("doctor exit = %d, want 0\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "warn "+localPath) {
+		t.Fatalf("expected warning for %s, got:\n%s", localPath, out.String())
+	}
+	if got := strings.Count(out.String(), "warn "+projectPath+":"); got != 2 {
+		t.Fatalf("project warnings = %d, want 2:\n%s", got, out.String())
+	}
+	if strings.Contains(out.String(), homePath) {
+		t.Fatalf("valid onFailure=block config must not warn:\n%s", out.String())
+	}
+
+	// Warning still prints even when server/token checks fail early.
+	out.Reset()
+	badCfg := Config{URL: "", Token: "", WorkDir: workDir, HomeDir: homeDir}
+	if code := Doctor(context.Background(), &out, badCfg); code != 1 {
+		t.Fatalf("broken env doctor exit = %d, want 1\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "warn "+localPath) {
+		t.Fatalf("expected warning before network check failure, got:\n%s", out.String())
 	}
 }
 
@@ -261,5 +405,92 @@ func TestGatedHookFailsClosedOnLocalAndPayloadErrors(t *testing.T) {
 				t.Fatalf("ungated hook must stay silent on %s, got %q", tc.name, stdout.String())
 			}
 		})
+	}
+}
+
+func TestDoctorInspectsEveryClaudeSettingsFile(t *testing.T) {
+	repo, home, configDir := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(path, content string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	gate := func(hooks string) string { return `{"hooks":{"PreToolUse":[{"hooks":[` + hooks + `]}]}}` }
+	unprotected := `{"type":"command","command":"janusly hook claude-code --gate"}`
+	write(filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main")
+	workDir := filepath.Join(repo, "sub")
+	rootPath := write(filepath.Join(repo, ".claude", "settings.local.json"), gate(unprotected))
+	mistypedPath := write(filepath.Join(configDir, "settings.json"),
+		gate(`{"type":"command","command":"other","args":"x"},`+unprotected))
+	brokenPath := write(filepath.Join(workDir, ".claude", "settings.json"), "{")
+	emptyPath := write(filepath.Join(workDir, ".claude", "settings.local.json"), "")
+	homePath := write(filepath.Join(home, ".claude", "settings.json"), gate(unprotected))
+
+	cfg := ConfigFromEnv(func(name string) string { return map[string]string{"CLAUDE_CONFIG_DIR": configDir}[name] }, nil)
+	cfg.WorkDir, cfg.HomeDir = workDir, home
+	var out bytes.Buffer
+	Doctor(context.Background(), &out, cfg)
+	for _, want := range []string{
+		"warn " + rootPath + ": Claude Code", "warn " + mistypedPath + ": Claude Code",
+		"warn " + mistypedPath + ": not fully inspected", "warn " + brokenPath + ": not fully inspected",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	// Claude Code skips empty files, and CLAUDE_CONFIG_DIR replaces ~/.claude.
+	if strings.Contains(out.String(), emptyPath) || strings.Contains(out.String(), homePath) {
+		t.Errorf("unexpected warning:\n%s", out.String())
+	}
+}
+
+func TestIsGateCommand(t *testing.T) {
+	for command, want := range map[string]bool{
+		"janusly hook claude-code --gate":         true,
+		`'/opt/My Tools/janusly' "hook" '--gate'`: true,
+		`sh -c 'janusly hook claude-code --gate'`: true,
+		"/Users/janusly/bin/other hook --gate":    false,
+		"janusly hook claude-code":                false,
+		"janusly doctor && othertool hook --gate": false,
+	} {
+		if got := isGateCommand(command); got != want {
+			t.Errorf("isGateCommand(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+func TestDoctorStrictFailsOnWarnings(t *testing.T) {
+	token := "jly_agent_" + strings.Repeat("s", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	workDir, homeDir := t.TempDir(), t.TempDir()
+	doctor := func(args ...string) int {
+		cfg := ConfigFromEnv(env(server.URL, token), args)
+		cfg.WorkDir, cfg.HomeDir = workDir, homeDir
+		return Doctor(context.Background(), io.Discard, cfg)
+	}
+	if code := doctor("--strict"); code != 0 {
+		t.Fatalf("strict without warnings: exit = %d, want 0", code)
+	}
+	if err := os.MkdirAll(filepath.Join(workDir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []string{
+		"{",
+		`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"janusly hook claude-code --gate"}]}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(workDir, ".claude", "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if relaxed, strict := doctor(), doctor("--strict"); relaxed != 0 || strict != 1 {
+			t.Errorf("%s: exit = %d and %d with --strict, want 0 and 1", settings, relaxed, strict)
+		}
 	}
 }

@@ -202,7 +202,14 @@ When a run flips to `failed`, its still-queued siblings go back to `pending`
 in the same transaction: a failed run can never claim again, and queued rows
 would otherwise sit at the head of the FIFO claim index forever, rejected by
 the running-run join on every claim. A redrive re-queues them through the
-ordinary readiness pass; cancellation marks its own nodes cancelled.
+ordinary readiness pass; cancellation marks its own nodes cancelled (preserving
+`subworkflow.childRunId` on cancelled waiting steps so run maps retain the link)
+and cascades post-commit to active `subworkflow` descendants (never `rerun` or
+`replay` children), returning `cancelledChildren` on HTTP and MCP cancel
+responses. A redrive of a child step whose subworkflow ancestor was cancelled is
+refused with `ErrRedriveConflict` (`409`). Cancellation aborts queued work and
+signals in-flight steps cooperatively, so an external write already dispatched
+cannot be undone.
 
 ## Rerun from a step
 
