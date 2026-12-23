@@ -3135,6 +3135,7 @@ export interface ApiResponses {
   /** Resume a manually paused or circuit-breaker-paused workflow */
   "POST /workflows/{id}/resume": {
     "backfilled": number
+    "discarded": number
     "failed": number
     "ok": true
     "remaining": number

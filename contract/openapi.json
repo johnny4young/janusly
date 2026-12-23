@@ -16429,6 +16429,10 @@
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "discarded": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
                             "failed": {
                               "minimum": 0,
                               "type": "integer"
@@ -16453,6 +16457,7 @@
                             "status",
                             "backfilled",
                             "failed",
+                            "discarded",
                             "remaining"
                           ],
                           "type": "object"

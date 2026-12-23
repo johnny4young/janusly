@@ -505,14 +505,12 @@ func (s *V1Server) resumeWorkflowCore(r *http.Request, rc v1Request, workflowID 
 	if outcome.Backfilled > 0 || outcome.Failed > 0 {
 		s.audit.Write(r.Context(), s.pool, rc.authContext, "workflow.trigger_backfill", audit.Options{
 			TargetType: "workflow", TargetID: workflowID,
-			Metadata: map[string]any{
-				"backfilled": outcome.Backfilled, "failed": outcome.Failed, "remaining": outcome.Remaining,
-			},
+			Metadata: outcome.AuditMetadata(),
 		})
 	}
 	return opOK(map[string]any{
 		"ok": true, "workflowId": workflowID, "status": "active",
-		"backfilled": outcome.Backfilled, "failed": outcome.Failed, "remaining": outcome.Remaining,
+		"backfilled": outcome.Backfilled, "failed": outcome.Failed, "discarded": outcome.Discarded, "remaining": outcome.Remaining,
 	})
 }
 

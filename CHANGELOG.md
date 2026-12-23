@@ -21,6 +21,17 @@
   upstream subscriptions, and the Upstream Health panel supports
   `failureThreshold` and recommends `/api/v2/summary.json`.
 
+- **Saving upstream subscriptions no longer drops the ones you did not touch.**
+  `GET /workflows/latest` and `GET /workflows/versions` always returned
+  `upstreamHealthSources: null`, so the Builder showed nothing selected. They
+  return the saved list, and unsaved choices apply over it after a refresh.
+
+- The upstream sweep polls up to 20 sources at once, and holds a workflow's
+  buffered events while an `http_probe` it watches is failing below its
+  threshold or has not answered yet. `POST /workflows/{id}/resume` and
+  `workflows.resume` report `discarded`, the failed events that will never be
+  retried.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `for_each` loops now persist a checkpoint per external write in
   `run_loop_items` fenced by `run_nodes.loop_execution_id` (skipped for reads and

@@ -326,14 +326,12 @@ func (d Deps) resumeWorkflow(ctx context.Context, workflowID string) (*mcp.CallT
 	if outcome.Backfilled > 0 || outcome.Failed > 0 {
 		d.Audit.Write(ctx, d.Pool, d.auditContext(), "workflow.trigger_backfill", audit.Options{
 			TargetType: "workflow", TargetID: workflowID,
-			Metadata: map[string]any{
-				"backfilled": outcome.Backfilled, "failed": outcome.Failed, "remaining": outcome.Remaining,
-			},
+			Metadata: outcome.AuditMetadata(),
 		})
 	}
 	return ok(map[string]any{
 		"workflowId": workflowID, "status": "active", "changed": lifted != "",
-		"backfilled": outcome.Backfilled, "failed": outcome.Failed, "remaining": outcome.Remaining,
+		"backfilled": outcome.Backfilled, "failed": outcome.Failed, "discarded": outcome.Discarded, "remaining": outcome.Remaining,
 	})
 }
 

@@ -94,7 +94,7 @@ LIMIT sqlc.arg(page_limit);
 -- row: the version panel restores, compares and diffs from this list. An
 -- exact version pins one row for callers that know which one they need.
 -- name: ListWorkflowVersions :many
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
+SELECT id, org_id, workflow_id, version, dag_json, upstream_health_sources, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
   AND (sqlc.narg(before_version)::int IS NULL OR version < sqlc.narg(before_version)::int)
@@ -169,7 +169,7 @@ ORDER BY version DESC
 LIMIT 1;
 
 -- name: GetLatestWorkflowVersion :one
-SELECT id, org_id, workflow_id, version, dag_json, created_by, created_at, source
+SELECT id, org_id, workflow_id, version, dag_json, upstream_health_sources, created_by, created_at, source
 FROM workflow_versions
 WHERE workflow_id = $1 AND org_id = $2
 ORDER BY version DESC

@@ -599,6 +599,11 @@ func TestUpstreamSweepHoldsEventsUntilTheSourceIsHealthy(t *testing.T) {
 	if res := h.call("POST", "/workflows/"+wfID+"/upstream-sources", map[string]any{"upstreamHealthSources": []string{sourceName}}, ""); res.status != 200 {
 		t.Fatalf("subscribe: %d %+v", res.status, res.body)
 	}
+	// The Builder edits this list, so a missing one would drop every subscription on save.
+	latest := h.call("GET", "/workflows/latest?workflowId="+wfID, nil, "")
+	if got := fmt.Sprint(latest.body["upstreamHealthSources"]); got != fmt.Sprint([]any{sourceName}) {
+		t.Fatalf("latest version subscriptions = %s", got)
+	}
 	held := func(when string) {
 		t.Helper()
 		status, _ := workflowStatus(t, h.org, wfID)
@@ -643,6 +648,163 @@ func TestUpstreamSweepHoldsEventsUntilTheSourceIsHealthy(t *testing.T) {
 	if n := count(`SELECT count(*) FROM audit_logs WHERE org_id = $1 AND action = 'workflow.trigger_backfill'
 		AND target_id = $2 AND metadata->>'discarded' = '1'`, h.org, wfID); n != 1 {
 		t.Fatalf("discarded event audits = %d, want 1", n)
+	}
+}
+
+// One slow source must not hold up the rest, and a shutdown records nothing.
+func TestUpstreamSweepPollsInParallelWithinItsLimit(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	pool := testPool(t)
+	ctx := t.Context()
+	auditWriter := audit.NewWriter(grammar.Persister{})
+	noBackfill := func(context.Context, string, string, string) (engine.BackfillOutcome, error) {
+		return engine.BackfillOutcome{}, nil
+	}
+	sweep := func(ctx context.Context, fetch upstream.Fetcher) error {
+		return upstream.Sweep(ctx, pool, auditWriter, fetch, noBackfill, &upstream.BackfillCursor{OrgID: h.org}, slog.New(slog.DiscardHandler))
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO upstream_health_sources (id, org_id, name, kind, url)
+		SELECT $1 || '-' || n, $1, 'parallel-' || n, 'http_probe', 'https://probe.example.test/' || n
+		FROM generate_series(1, 30) AS n`, h.org); err != nil {
+		t.Fatal(err)
+	}
+	// Left behind, they would be polled by other tests' sweeps.
+	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM upstream_health_sources WHERE org_id = $1`, h.org) }()
+	counts := func() (polled, failures int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE last_status = 'operational'), sum(consecutive_failures)
+			FROM upstream_health_sources WHERE org_id = $1`, h.org).Scan(&polled, &failures); err != nil {
+			t.Fatal(err)
+		}
+		return polled, failures
+	}
+
+	shutdown, cancel := context.WithCancel(ctx)
+	err := sweep(shutdown, func(ctx context.Context, _, _ string) (int, string, error) {
+		cancel()
+		<-ctx.Done()
+		return 0, "", ctx.Err()
+	})
+	if polled, failures := counts(); !errors.Is(err, context.Canceled) || polled != 0 || failures != 0 {
+		t.Fatalf("cancelled sweep: err=%v polled=%d failures=%d", err, polled, failures)
+	}
+
+	due := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1`, h.org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due()
+	var inFlight, peak atomic.Int32
+	if err := sweep(ctx, func(context.Context, string, string) (int, string, error) {
+		now := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for seen := peak.Load(); now > seen && !peak.CompareAndSwap(seen, now); seen = peak.Load() {
+		}
+		time.Sleep(50 * time.Millisecond)
+		return http.StatusOK, "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if polled, _ := counts(); polled != 30 || peak.Load() < 2 || peak.Load() > 20 {
+		t.Fatalf("polled=%d with %d fetches at once, want 30 polled and 2 to 20 at once", polled, peak.Load())
+	}
+
+	due()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a fetch panic must reach the supervised goroutine")
+		}
+	}()
+	_ = sweep(ctx, func(context.Context, string, string) (int, string, error) { panic("fetch bug") })
+}
+
+// A probe that is failing below its threshold, or has no answer yet, holds the
+// buffer without pausing the workflow, until it is healthy or stops counting.
+func TestUpstreamSweepHoldsEventsBelowTheFailureThreshold(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	pool := testPool(t)
+	eng := engine.New(pool)
+	for _, release := range []string{"healthy", "disabled", "deleted", "unsubscribed"} {
+		t.Run(release, func(t *testing.T) {
+			ctx := t.Context()
+			suffix := fmt.Sprintf("%s-%d", release, time.Now().UnixNano())
+			sourceName, wfID := "below-"+suffix, "wf-below-"+suffix
+			call := func(method, path string, body any, want int) map[string]any {
+				t.Helper()
+				res := h.call(method, path, body, "")
+				if res.status != want {
+					t.Fatalf("%s %s: %d %+v", method, path, res.status, res.body)
+				}
+				return res.body
+			}
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status := http.StatusServiceUnavailable
+			sweep := func() {
+				t.Helper()
+				cursor := upstream.BackfillCursor{OrgID: h.org}
+				fetch := func(context.Context, string, string) (int, string, error) { return status, "", nil }
+				if err := upstream.Sweep(ctx, pool, audit.NewWriter(grammar.Persister{}), fetch,
+					eng.BackfillBufferedTriggerEvents, &cursor, slog.New(slog.DiscardHandler)); err != nil {
+					t.Fatalf("sweep: %v", err)
+				}
+			}
+			expect := func(when string, want int) {
+				t.Helper()
+				var buffered int
+				if err := pool.QueryRow(ctx, `SELECT count(*) FROM trigger_events
+					WHERE org_id = $1 AND workflow_id = $2 AND status = 'buffered'`, h.org, wfID).Scan(&buffered); err != nil {
+					t.Fatal(err)
+				}
+				if got, _ := workflowStatus(t, h.org, wfID); got != "active" || buffered != want {
+					t.Fatalf("%s: status=%s buffered=%d, want active and %d", when, got, buffered, want)
+				}
+			}
+
+			source := map[string]any{
+				"name": sourceName, "kind": "http_probe", "url": "https://probe.example.test/" + suffix,
+				"checkIntervalSeconds": 3600, "failureThreshold": 3,
+			}
+			created := call("POST", "/upstream/sources", map[string]any{"source": source}, 201)
+			sourceID := created["source"].(map[string]any)["id"].(string)
+			doc := webhookWorkflow(wfID, "below")
+			doc["upstreamHealthSources"] = []any{sourceName}
+			call("POST", "/v1/workflows/save", doc, 200)
+			call("POST", "/v1/workflows/"+wfID+"/pause", map[string]any{}, 200)
+			call("POST", "/v1/webhooks/"+wfID, map[string]any{"endpointKey": "below", "eventId": "held-" + suffix}, 202)
+			exec(`UPDATE workflows SET status = 'active' WHERE org_id = $1 AND id = $2`, h.org, wfID)
+
+			// Another replica claimed the first poll and has no answer yet.
+			exec(`UPDATE upstream_health_sources SET last_checked_at = now() WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			sweep()
+			expect("first poll in flight", 1)
+			exec(`UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			sweep()
+			expect("one failure of three", 1)
+			// 200 is a started run; a buffered event answers 202.
+			call("POST", "/v1/webhooks/"+wfID, map[string]any{"endpointKey": "below", "eventId": "live-" + suffix}, 200)
+
+			switch release {
+			case "healthy":
+				status = http.StatusOK
+				exec(`UPDATE upstream_health_sources SET last_checked_at = NULL WHERE org_id = $1 AND id = $2`, h.org, sourceID)
+			case "disabled":
+				source["enabled"] = false
+				call("POST", "/upstream/sources/"+sourceID, map[string]any{"source": source}, 200)
+			case "deleted":
+				call("DELETE", "/upstream/sources/"+sourceID, nil, 200)
+			case "unsubscribed":
+				call("POST", "/workflows/"+wfID+"/upstream-sources", map[string]any{"upstreamHealthSources": []string{}}, 200)
+			}
+			sweep()
+			expect("probe "+release, 0)
+		})
 	}
 }
 

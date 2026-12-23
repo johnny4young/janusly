@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -28,6 +29,7 @@ const (
 	feedMaxBytes               = 256 * 1024
 	feedTimeoutMs              = 10_000
 	upstreamSweepLimit         = 200
+	fetchConcurrency           = 20
 	backfillSweepWorkflowLimit = 20
 )
 
@@ -109,7 +111,11 @@ func evaluateFetch(source store.UpstreamHealthSource, statusCode int, body strin
 // The next Sweep drains the events a resumed workflow buffered.
 func PollOneSource(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, source store.UpstreamHealthSource, fetch Fetcher) PollOutcome {
 	statusCode, body, err := fetch(ctx, source.Kind, source.Url)
-	parse, countFailure := evaluateFetch(source, statusCode, body, err)
+	return recordPoll(ctx, pool, writer, source, statusCode, body, err)
+}
+
+func recordPoll(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, source store.UpstreamHealthSource, statusCode int, body string, fetchErr error) PollOutcome {
+	parse, countFailure := evaluateFetch(source, statusCode, body, fetchErr)
 	outcome := PollOutcome{
 		Parse: parse, FailedOpen: !parse.OK && !countFailure,
 		ConsecutiveFailures: source.ConsecutiveFailures, FailureThreshold: source.FailureThreshold,
@@ -198,6 +204,35 @@ func PollOneSource(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer,
 	return outcome
 }
 
+// pollSources fetches in parallel but records one source at a time, so the
+// sweep holds a single pooled connection and its pauses never deadlock.
+func pollSources(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, sources []store.UpstreamHealthSource, fetch Fetcher) {
+	results := make(chan func(), len(sources))
+	slots := make(chan struct{}, fetchConcurrency)
+	for _, source := range sources {
+		go func() {
+			slots <- struct{}{}
+			defer func() {
+				<-slots
+				// Raised again on the supervised goroutine, which recovers it.
+				if cause := recover(); cause != nil {
+					stack := debug.Stack()
+					results <- func() { panic(fmt.Sprintf("upstream fetch: %v\n%s", cause, stack)) }
+				}
+			}()
+			if ctx.Err() != nil {
+				results <- func() {}
+				return
+			}
+			statusCode, body, err := fetch(ctx, source.Kind, source.Url)
+			results <- func() { recordPoll(ctx, pool, writer, source, statusCode, body, err) }
+		}()
+	}
+	for range sources {
+		(<-results)()
+	}
+}
+
 // Sweep polls every enabled + due source, then makes workflow pauses match the
 // recorded health, and only then drains buffered trigger events, so no event
 // starts against a source known to be down.
@@ -215,11 +250,9 @@ func Sweep(
 	if err != nil {
 		return fmt.Errorf("claim sources: %w", err)
 	}
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		PollOneSource(ctx, pool, writer, source, fetch)
+	pollSources(ctx, pool, writer, sources, fetch)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	paused, err := q.PauseUnpausedUpstreamWorkflowsGlobal(ctx)
@@ -282,10 +315,7 @@ func drainBufferedActiveWorkflows(
 		if outcome.Backfilled > 0 || outcome.Discarded > 0 {
 			writer.Write(ctx, pool, systemActor(row.OrgID), "workflow.trigger_backfill", audit.Options{
 				TargetType: "workflow", TargetID: row.WorkflowID,
-				Metadata: map[string]any{
-					"backfilled": outcome.Backfilled, "failed": outcome.Failed,
-					"discarded": outcome.Discarded, "remaining": outcome.Remaining,
-				},
+				Metadata: outcome.AuditMetadata(),
 			})
 		}
 		if outcome.Failed > 0 {
