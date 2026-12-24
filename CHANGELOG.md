@@ -463,8 +463,9 @@
   its exact parameters, and decide the request the dialog showed. If the
   request changed while it was open, nothing is decided: the map refreshes and
   the dialog shows the new request.
-- The JavaScript toolchain requires Node.js 26 LTS (26.13.1 or newer). Node 26
-  no longer bundles corepack, so install it before `corepack enable`.
+- The JavaScript toolchain requires Node.js 26 LTS (26.15.1 or newer, which
+  fixes the critical `JSON.parse()` flaw CVE-2026-143945). Node 26 no longer
+  bundles corepack, so install it before `corepack enable`.
 - Agent access is tighter. The "needs you" feed (`GET /needs-you`,
   `GET /v1/needs-you`) lists approval, form and tool-approval steps only to
   people who also hold `runs.read`, so a custom role with only `runs.start` no
