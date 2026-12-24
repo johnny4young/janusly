@@ -99,3 +99,43 @@ func TestRedirectPolicyIsOneSharedPosture(t *testing.T) {
 		}
 	})
 }
+
+func TestNewPinnedHTTPClientRefusesRedirectsByDefault(t *testing.T) {
+	opts := HTTPOptions{
+		Resolve:      staticResolver("93.184.216.34"),
+		AllowPrivate: denyAll(),
+	}
+	client, err := NewPinnedHTTPClient(context.Background(), "https://origin.example/mcp", opts)
+	if err != nil {
+		t.Fatalf("NewPinnedHTTPClient: %v", err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("NewPinnedHTTPClient must configure CheckRedirect by default")
+	}
+	u, _ := url.Parse("https://origin.example/mcp/")
+	req := &http.Request{URL: u, Header: http.Header{}}
+	if err := client.CheckRedirect(req, []*http.Request{req}); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("want http.ErrUseLastResponse, got %v", err)
+	}
+}
+
+func TestHTTPOptionsPrivateAllowed(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "false")
+	if (HTTPOptions{}).PrivateAllowed() {
+		t.Fatal("expected false when env is false")
+	}
+	if !(HTTPOptions{AllowPrivate: func() bool { return true }}).PrivateAllowed() {
+		t.Fatal("expected injected AllowPrivate(true) to override env")
+	}
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	if !(HTTPOptions{}).PrivateAllowed() {
+		t.Fatal("expected true when env is true")
+	}
+	if (HTTPOptions{AllowPrivate: func() bool { return false }}).PrivateAllowed() {
+		t.Fatal("expected injected AllowPrivate(false) to override env")
+	}
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "1")
+	if (HTTPOptions{}).PrivateAllowed() {
+		t.Fatal("expected strict \"true\" comparison, got true for \"1\"")
+	}
+}

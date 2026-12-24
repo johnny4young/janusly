@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **MCP HTTP/SSE transport hardening:** HTTP and SSE MCP connections now refuse
+  all HTTP redirects (including same-origin `307` hops — configure the final
+  endpoint URL), fail closed if an SSE `endpoint` event targets a different
+  origin (even without `envRefs`), reject URLs with embedded `userinfo`
+  credentials, and require `https://` for non-loopback hosts at registration and
+  at runtime with `envRefs` unless `ALLOW_PRIVATE_HTTP_TARGETS=true` is set.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
