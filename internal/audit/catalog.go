@@ -218,6 +218,7 @@ var rawAuditActions = map[Action]bool{
 // runtimeActions holds runtime-own additions, kept separate so the consistency pin
 // on the contract count stays exact.
 var runtimeActions = map[Action]bool{
+	"mcp.tool.write_side_set":       true,
 	"workflow.upstream_sources.set": true,
 }
 

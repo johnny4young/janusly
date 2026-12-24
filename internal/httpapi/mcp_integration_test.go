@@ -4,11 +4,13 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -112,8 +114,163 @@ func TestMcpAdminRoutes(t *testing.T) {
 	// 4. Change-only audits landed.
 	var audits int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE org_id = $1
-		AND action IN ('mcp.connection.created','mcp.tool.enabled','mcp.tool.rate_limit_set')`,
-		h.org).Scan(&audits); err != nil || audits < 3 {
+		AND action IN ('mcp.connection.created','mcp.tool.enabled','mcp.tool.rate_limit_set','mcp.tool.write_side_set')`,
+		h.org).Scan(&audits); err != nil || audits < 4 {
 		t.Fatalf("audits: %d %v", audits, err)
+	}
+}
+
+func TestMcpToolWriteSideAuditAndConcurrency(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	ctx := t.Context()
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0.0.1"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "records.delete", Description: "deletes a record"},
+		func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+	fixture := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	t.Cleanup(func() {
+		for session := range server.Sessions() {
+			_ = session.Close()
+		}
+	})
+	defer fixture.Close()
+
+	res := h.call("POST", "/mcp/connections", map[string]any{
+		"alias": "crm", "transport": "http", "url": fixture.URL,
+	}, "")
+	if res.status != 201 {
+		t.Fatalf("create connection: %d %+v", res.status, res.body)
+	}
+
+	readWriteSideAudits := func() []map[string]any {
+		rows, err := pool.Query(ctx, `SELECT metadata FROM audit_logs
+			WHERE org_id = $1 AND action = 'mcp.tool.write_side_set' ORDER BY created_at ASC, id ASC`, h.org)
+		if err != nil {
+			t.Fatalf("query audit_logs: %v", err)
+		}
+		defer rows.Close()
+		var out []map[string]any
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				t.Fatalf("scan metadata: %v", err)
+			}
+			var meta map[string]any
+			if err := json.Unmarshal(raw, &meta); err != nil {
+				t.Fatalf("unmarshal metadata: %v", err)
+			}
+			out = append(out, meta)
+		}
+		return out
+	}
+
+	// 1. Isolated true -> false transition emits mcp.tool.write_side_set without touching enabled.
+	res = h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{"writeSide": false}, "")
+	if res.status != 200 || res.body["tool"].(map[string]any)["writeSide"] != false {
+		t.Fatalf("downgrade writeSide: %d %+v", res.status, res.body)
+	}
+	audits := readWriteSideAudits()
+	if len(audits) != 1 || audits[0]["alias"] != "crm" || audits[0]["toolName"] != "records.delete" ||
+		audits[0]["before"] != true || audits[0]["after"] != false {
+		t.Fatalf("unexpected write_side_set audit after downgrade: %+v", audits)
+	}
+
+	// 2. No-op update does not emit a duplicate audit row.
+	res = h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{"writeSide": false}, "")
+	if res.status != 200 {
+		t.Fatalf("no-op writeSide: %d %+v", res.status, res.body)
+	}
+	if got := readWriteSideAudits(); len(got) != 1 {
+		t.Fatalf("no-op must not emit audit row, got %+v", got)
+	}
+
+	// 3. Upgrade false -> true emits audit row with before=false, after=true.
+	res = h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{"writeSide": true}, "")
+	if res.status != 200 || res.body["tool"].(map[string]any)["writeSide"] != true {
+		t.Fatalf("upgrade writeSide: %d %+v", res.status, res.body)
+	}
+	audits = readWriteSideAudits()
+	if len(audits) != 2 || audits[1]["before"] != false || audits[1]["after"] != true {
+		t.Fatalf("unexpected write_side_set audit after upgrade: %+v", audits)
+	}
+
+	// 4. Deterministic concurrency: hold FOR UPDATE on parent connection while
+	// modifying write_side=false, wait until concurrent exposeToAi POST blocks on
+	// pg_blocking_pids, then commit and verify neither update is lost.
+	holdTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin holdTx: %v", err)
+	}
+	defer func() { _ = holdTx.Rollback(ctx) }()
+
+	var holdPID int32
+	if err := holdTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holdPID); err != nil {
+		t.Fatalf("pg_backend_pid: %v", err)
+	}
+	var connID string
+	if err := holdTx.QueryRow(ctx, `SELECT id FROM mcp_connections WHERE org_id = $1 AND alias = $2 FOR UPDATE`,
+		h.org, "crm").Scan(&connID); err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+	if _, err := holdTx.Exec(ctx, `UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = $1 AND name = $2`,
+		connID, "records.delete"); err != nil {
+		t.Fatalf("update write_side in holdTx: %v", err)
+	}
+
+	type callResult struct {
+		res apiResponse
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		done <- callResult{res: h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{
+			"exposeToAi": true,
+		}, "")}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	blocked := false
+	for time.Now().Before(deadline) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+		)`, holdPID).Scan(&blocked); err != nil {
+			t.Fatalf("check pg_blocking_pids: %v", err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("concurrent POST completed without waiting on FOR UPDATE lock: %d %+v", got.res.status, got.res.body)
+		default:
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	if !blocked {
+		t.Fatal("timed out waiting for concurrent POST to block on FOR UPDATE lock")
+	}
+
+	if err := holdTx.Commit(ctx); err != nil {
+		t.Fatalf("commit holdTx: %v", err)
+	}
+	got := <-done
+	if got.res.status != 200 {
+		t.Fatalf("concurrent POST failed: %d %+v", got.res.status, got.res.body)
+	}
+	tool := got.res.body["tool"].(map[string]any)
+	if tool["writeSide"] != false || tool["exposeToAi"] != true {
+		t.Fatalf("lost update after concurrent writeSide change: %+v", tool)
+	}
+
+	var dbWriteSide, dbExpose bool
+	if err := pool.QueryRow(ctx, `SELECT write_side, expose_to_ai FROM mcp_tool_descriptors WHERE connection_id = $1 AND name = $2`,
+		connID, "records.delete").Scan(&dbWriteSide, &dbExpose); err != nil {
+		t.Fatalf("read final descriptor: %v", err)
+	}
+	if dbWriteSide || !dbExpose {
+		t.Fatalf("final DB state lost update: write_side=%v expose_to_ai=%v", dbWriteSide, dbExpose)
 	}
 }

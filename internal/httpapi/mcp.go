@@ -144,30 +144,10 @@ func (s *V1Server) createMcpConnectionCore(r *http.Request, rc v1Request) opResu
 }
 
 func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, toolName string) opResult {
-	ctx := r.Context()
-	q := store.New(s.pool)
-	connection, err := q.GetMcpConnectionByAlias(ctx, store.GetMcpConnectionByAliasParams{
-		OrgID: rc.orgID, Alias: alias,
-	})
-	if err != nil {
-		return opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
-	}
-	before, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
-		ConnectionID: connection.ID, Name: toolName,
-	})
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
-		}
-		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
-	}
-
 	var body map[string]json.RawMessage
 	if err := decodeBody(r, &body); err != nil {
 		return opError(http.StatusBadRequest, "mcp_body_invalid", "invalid JSON body", nil)
 	}
-	merged := before
-	touched := false
 	readBool := func(key string) (bool, bool, opResult) {
 		raw, present := body[key]
 		if !present {
@@ -191,36 +171,68 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	if errRes.status != 0 {
 		return errRes
 	}
-	if hasEnabled {
-		merged.Enabled = enabled
-		touched = true
-	}
-	if hasWriteSide {
-		merged.WriteSide = writeSide
-		touched = true
-	}
-	if hasExpose {
-		merged.ExposeToAi = exposeToAi
-		touched = true
-	}
+	var (
+		hasRateLimit bool
+		rateLimit    pgtype.Int4
+	)
 	// rateLimitPerMin: absent → keep; null → clear; int in [1,10000] → set.
 	if raw, present := body["rateLimitPerMin"]; present {
 		trimmed := strings.TrimSpace(string(raw))
-		if trimmed == "null" {
-			merged.RateLimitPerMin = pgtype.Int4{}
-		} else {
+		if trimmed != "null" {
 			var value float64
 			if err := json.Unmarshal(raw, &value); err != nil || value != float64(int(value)) ||
 				value < 1 || value > 10_000 {
 				return opError(http.StatusBadRequest, "mcp_rate_limit_invalid",
 					"rateLimitPerMin must be null or an integer in [1, 10000]", nil)
 			}
-			merged.RateLimitPerMin = pgtype.Int4{Int32: int32(value), Valid: true}
+			rateLimit = pgtype.Int4{Int32: int32(value), Valid: true}
 		}
-		touched = true
+		hasRateLimit = true
 	}
-	if !touched {
+	if !hasEnabled && !hasWriteSide && !hasExpose && !hasRateLimit {
 		return opError(http.StatusBadRequest, "mcp_no_updatable_fields", "no updatable fields provided", nil)
+	}
+
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := store.New(tx)
+
+	// Lock the parent connection row to serialize concurrent flag updates and deletion.
+	connection, err := q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams{
+		OrgID: rc.orgID, Alias: alias,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
+		}
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	before, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
+		ConnectionID: connection.ID, Name: toolName,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
+		}
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+
+	merged := before
+	if hasEnabled {
+		merged.Enabled = enabled
+	}
+	if hasWriteSide {
+		merged.WriteSide = writeSide
+	}
+	if hasExpose {
+		merged.ExposeToAi = exposeToAi
+	}
+	if hasRateLimit {
+		merged.RateLimitPerMin = rateLimit
 	}
 
 	after, err := q.UpdateMcpToolFlags(ctx, store.UpdateMcpToolFlagsParams{
@@ -232,31 +244,51 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	// Change-only audits, mirroring the contract actions.
+	// Change-only audits committed atomically with the descriptor update.
 	if hasEnabled && before.Enabled != after.Enabled {
 		action := audit.Action("mcp.tool.disabled")
 		if after.Enabled {
 			action = audit.Action("mcp.tool.enabled")
 		}
-		s.audit.Write(ctx, s.pool, rc.authContext, action, audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, action, audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{"alias": alias, "toolName": toolName, "writeSide": after.WriteSide},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+	}
+	if hasWriteSide && before.WriteSide != after.WriteSide {
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.write_side_set", audit.Options{
+			TargetType: "mcp_tool", TargetID: before.ID,
+			Metadata: map[string]any{
+				"alias": alias, "toolName": toolName,
+				"before": before.WriteSide, "after": after.WriteSide,
+			},
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
 	}
 	if before.RateLimitPerMin != after.RateLimitPerMin {
-		s.audit.Write(ctx, s.pool, rc.authContext, "mcp.tool.rate_limit_set", audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.rate_limit_set", audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{
 				"alias": alias, "toolName": toolName,
 				"before": int4OrNull(before.RateLimitPerMin), "after": int4OrNull(after.RateLimitPerMin),
 			},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
 	}
 	if hasExpose && before.ExposeToAi != after.ExposeToAi {
-		s.audit.Write(ctx, s.pool, rc.authContext, "mcp.tool.expose_to_ai_set", audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.expose_to_ai_set", audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{"alias": alias, "toolName": toolName, "exposeToAi": after.ExposeToAi},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	return opOK(map[string]any{"tool": map[string]any{
 		"name": after.Name, "enabled": after.Enabled, "writeSide": after.WriteSide,
