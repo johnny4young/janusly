@@ -275,6 +275,9 @@ func New(cfg Config) Client {
 		option.WithMaxRetries(cfg.MaxRetries),
 		option.WithRequestTimeout(time.Duration(cfg.TimeoutMs) * time.Millisecond),
 		option.WithHTTPClient(boundedProviderHTTPClient(cfg.HTTPClient)),
+		// Keep all LLM telemetry inside Janusly's own span scope and redaction policy.
+		option.WithoutOpenTelemetry(),
+		option.WithOpenTelemetryPropagation(false),
 	}
 	if cfg.BaseURL != "" {
 		options = append(options, option.WithBaseURL(cfg.BaseURL))

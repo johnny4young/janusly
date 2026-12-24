@@ -12,6 +12,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/johnny4young/janusly/internal/ai/failcat"
 	"github.com/johnny4young/janusly/internal/usage"
 )
@@ -581,5 +586,52 @@ func TestTruncatedErrorSuggestsOnlyTheLimitThatApplied(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGenerateTextDisablesAnthropicOpenTelemetryAndPropagation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	prevProvider := otel.GetTracerProvider()
+	prevPropagator := otel.GetTextMapPropagator()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevProvider)
+		otel.SetTextMapPropagator(prevPropagator)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	// Explicit client options must win even if all three SDK OTel env vars are set.
+	t.Setenv("ANTHROPIC_OPEN_TELEMETRY", "true")
+	t.Setenv("ANTHROPIC_OPEN_TELEMETRY_PROPAGATION", "true")
+	t.Setenv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content")
+
+	var gotTraceparent, gotTracestate string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTraceparent = r.Header.Get("Traceparent")
+		gotTracestate = r.Header.Get("Tracestate")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(successBody))
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, parent := provider.Tracer("janusly.test").Start(t.Context(), "parent")
+	result, aiErr := New(Config{APIKey: "test-key", BaseURL: server.URL}).GenerateText(
+		ctx, GenerateTextInput{Prompt: "secret prompt content"},
+	)
+	parent.End()
+	if aiErr != nil || result == nil {
+		t.Fatalf("GenerateText failed: result=%+v err=%+v", result, aiErr)
+	}
+
+	if gotTraceparent != "" || gotTracestate != "" {
+		t.Fatalf("outbound provider request leaked trace propagation headers: traceparent=%q tracestate=%q", gotTraceparent, gotTracestate)
+	}
+	for _, span := range recorder.Ended() {
+		if scope := span.InstrumentationScope().Name; scope == "com.anthropic.sdk.go" {
+			t.Fatalf("unexpected anthropic-sdk-go span recorded: name=%q scope=%q", span.Name(), scope)
+		}
 	}
 }

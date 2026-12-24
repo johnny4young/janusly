@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Anthropic SDK OpenTelemetry disabled by default:** `internal/ai` now
+  configures `anthropic-sdk-go` with `option.WithoutOpenTelemetry()` and
+  `option.WithOpenTelemetryPropagation(false)` (ignoring
+  `ANTHROPIC_OPEN_TELEMETRY*` environment variables), preventing undocumented
+  `com.anthropic.sdk.go` spans, outbound `traceparent` headers, and unredacted
+  prompt/response content export.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
