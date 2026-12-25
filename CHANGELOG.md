@@ -43,6 +43,11 @@
   `workflows.resume` report `discarded`, the failed events that will never be
   retried.
 
+- **An exhausted monthly AI budget stays exhausted until the month ends.** With
+  `retention.usageEventsDays` at 30, the sweep deleted day-1 usage on day 31, so
+  the counted spend dropped and blocked AI calls could resume. It now always
+  keeps usage events of the current month.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `for_each` loops now persist a checkpoint per external write in
   `run_loop_items` fenced by `run_nodes.loop_execution_id` (skipped for reads and
