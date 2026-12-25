@@ -172,6 +172,15 @@ is safe to feed back into the web/API contract. Buffered CSV is limited to
 parser enforces the same quote and shape grammar across chunk boundaries and
 reports a bounded terminal error instead of returning a partial success.
 
+`csv.parse` and `csv.fetch` split on commas unless `delimiter` is `;`, `|`, a
+tab, or the two characters `\t`, which are easier to type. The separator is
+never guessed. Without `delimiter`, a header row that reads as one column and
+contains `;` or a tab is an error that names the option; `delimiter: ","` reads
+such a file as one column. `csv.fetch` also answers `ok: false` when a 2xx file
+has data rows and none has the header's number of columns; blank lines alone do
+not count. A read step continues after `ok: false` unless it uses `require_ok`
+or a later step branches on `result.ok`.
+
 Database tools connect only through an organization-scoped `postgres`
 credential. They accept parameterized, single-statement SQL from a closed
 `SELECT|INSERT|UPDATE|DELETE` grammar, with contiguous placeholders and bounded
