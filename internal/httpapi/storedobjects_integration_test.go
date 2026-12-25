@@ -143,10 +143,13 @@ func TestEmailAttachmentsLeaveWithTheirRunOnly(t *testing.T) {
 		t.Fatalf("every email keeps its own attachment, got %v", contents)
 	}
 
+	// The row leaves after its file, so a pass stopped in between keeps it.
+	left := func(want int) bool {
+		return len(storedFiles(t, seam.root)) == want &&
+			countMatching(t, seam.pool, `SELECT count(*) FROM stored_objects WHERE org_id = $1`, seam.h.org) == want
+	}
 	ageRun(t, seam.pool, first)
-	retentionPass(t, seam.pool, "the first email's file is deleted", func() bool {
-		return len(storedFiles(t, seam.root)) == 2
-	})
+	retentionPass(t, seam.pool, "the first email's file and row are deleted", func() bool { return left(2) })
 	contents = slices.Sorted(maps.Values(storedFiles(t, seam.root)))
 	if !slices.Equal(contents, []string{"AAAA", "CCCC"}) {
 		t.Fatalf("the other emails must keep their files, got %v", contents)
@@ -154,10 +157,7 @@ func TestEmailAttachmentsLeaveWithTheirRunOnly(t *testing.T) {
 
 	ageRun(t, seam.pool, named)
 	ageRun(t, seam.pool, second)
-	retentionPass(t, seam.pool, "no file is left", func() bool { return len(storedFiles(t, seam.root)) == 0 })
-	if rows := countMatching(t, seam.pool, `SELECT count(*) FROM stored_objects WHERE org_id = $1`, seam.h.org); rows != 0 {
-		t.Fatalf("the ledger still holds %d deleted files", rows)
-	}
+	retentionPass(t, seam.pool, "no file or row is left", func() bool { return left(0) })
 }
 
 // A redelivery must never write under a key that an earlier delivery used: a
