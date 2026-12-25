@@ -105,7 +105,10 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 	}
 	call := store.GetAgentGateByCallParams{SessionID: sessionID, ToolUseID: request.ToolUseID}
 	if existing, err := q.GetAgentGateByCall(ctx, call); err == nil {
-		return Gate{Reply: sameCall(existing, request, now)}, tx.Commit(ctx)
+		if err := tx.Commit(ctx); err != nil {
+			return Gate{}, err
+		}
+		return sameCall(ctx, pool, principal, existing, request, now)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Gate{}, err
 	}
@@ -153,7 +156,10 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 		if err != nil {
 			return Gate{}, err
 		}
-		return Gate{Reply: sameCall(existing, request, now)}, tx.Commit(ctx)
+		if err := tx.Commit(ctx); err != nil {
+			return Gate{}, err
+		}
+		return sameCall(ctx, pool, principal, existing, request, now)
 	}
 	if err != nil {
 		return Gate{}, err
@@ -188,13 +194,13 @@ func gateReply(gate store.AgentSessionGate, now time.Time) hookwire.GateReply {
 	return hookwire.GateReply{GateID: gate.ID, Decision: liveDecision(gate.Status, gate.ExpiresAt, gate.DecidedAt, now), Reason: gate.Reason.String}
 }
 
-// sameCall answers a repeated open with the stored gate only when it names
-// the same tool: a decision never carries over to another call.
-func sameCall(gate store.AgentSessionGate, request hookwire.GateRequest, now time.Time) hookwire.GateReply {
+// sameCall answers a repeated open as a poll of the stored gate, only when it
+// names the same tool: a decision never carries over to another call.
+func sameCall(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Principal, gate store.AgentSessionGate, request hookwire.GateRequest, now time.Time) (Gate, error) {
 	if gate.Tool != request.Tool || gate.McpServer.String != request.MCPServer {
-		return hookwire.GateReply{Decision: hookwire.DecisionAsk}
+		return Gate{Reply: hookwire.GateReply{Decision: hookwire.DecisionAsk}}, nil
 	}
-	return gateReply(gate, now)
+	return ReadGate(ctx, pool, principal, gate.ID, now)
 }
 
 // liveDecision never lets a decision outlive its moment: an unanswered gate
@@ -209,8 +215,9 @@ func liveDecision(status string, expiresAt time.Time, decidedAt *time.Time, now 
 	return GateDecision(status)
 }
 
-// ReadGate is the agent's poll: only its own client's gate. It closes an
-// expired gate before answering "ask", so no decision is accepted afterwards.
+// ReadGate is what the agent reads, on a poll or a repeated open: only its own
+// client's gate. It closes an expired gate before answering "ask", so no
+// decision is accepted afterwards.
 func ReadGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Principal, gateID string, now time.Time) (Gate, error) {
 	q := store.New(pool)
 	key := store.GetAgentGateForClientParams{OrgID: principal.OrgID, AgentClientID: principal.ClientID, ID: gateID}
