@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -180,6 +181,129 @@ func TestSheetInputContractRejectsLossyOrUnboundedShapes(t *testing.T) {
 			err := registry.ValidateInput("sheet.append", test.input)
 			if err == nil || !strings.Contains(err.Error(), test.message) {
 				t.Fatalf("expected %q rejection, got %v", test.message, err)
+			}
+		})
+	}
+}
+
+// Whatever array row creates a sheet, sending it again must keep working and
+// lose nothing.
+func TestSheetAppendKeepsAcceptingTheRowThatCreatedTheSheet(t *testing.T) {
+	for name, row := range map[string][]string{
+		"header-like cells":     {"acme", "42"},
+		"repeated cells":        {"acme", "0", "0"},
+		"empty cell":            {"acme", ""},
+		"line break":            {"acme", "a\nb"},
+		"quotes and CRLF":       {`ac"me`, "a\"\r\n\"b", "x,y"},
+		"untrimmed cell":        {" acme"},
+		"longer than a header":  {strings.Repeat("x", sheetMaxHeaderRunes+1), "y"},
+		"all cells blank":       {"", "", ""},
+		"one column, one blank": {""},
+	} {
+		columns := []string{"a", "b", "c"}[:len(row)]
+		for shape, tc := range map[string]struct {
+			input map[string]any
+			want  [][]string
+		}{
+			"without header": {map[string]any{"name": "log", "rows": [][]string{row}}, [][]string{row, row, row}},
+			"with header":    {map[string]any{"name": "log", "rows": [][]string{row}, "header": columns}, [][]string{columns, row, row, row}},
+		} {
+			t.Run(name+"/"+shape, func(t *testing.T) {
+				deps := sheetDeps(t, "org-again")
+
+				for attempt := range 3 {
+					if got := executeSheetAppend(context.Background(), tc.input, deps); got["ok"] != true || got["appended"] != 1 {
+						t.Fatalf("append %d: %+v", attempt+1, got)
+					}
+				}
+
+				raw, err := os.ReadFile(filepath.Join(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), "orgs", "org-again", "sheets", "log.csv"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := parseCsvRows(string(raw)); !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("records = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// storeSheet writes a sheet straight to the local store and returns its path.
+func storeSheet(t *testing.T, org, body string) string {
+	t.Helper()
+	path := filepath.Join(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), "orgs", org, "sheets", "log.csv")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSheetAppendExtendsStoredSheets(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stored string
+		input  map[string]any
+		want   string
+	}{
+		"short row is padded":          {"acme,0,0\n", map[string]any{"rows": []any{[]any{"z"}}}, "acme,0,0\nz,,\n"},
+		"formula stays literal":        {"acme,0,0\n", map[string]any{"rows": []any{[]any{"=1+1", "\t@x", -2}}}, "acme,0,0\n'=1+1,'\t@x,-2\n"},
+		"header sent too late":         {"acme,0,0\n", map[string]any{"rows": []any{[]any{"z", 1, 1}}, "header": []any{"a", "b", "c"}}, "acme,0,0\nz,1,1\n"},
+		"blank row of a single column": {"a\n\n", map[string]any{"rows": []any{[]any{"b"}}}, "a\n\nb\n"},
+		"malformed row after a header": {"a,b\nx\"y,1\n", map[string]any{"rows": []any{[]any{1, 2}}}, "a,b\nx\"y,1\n1,2\n"},
+		"CRLF header, object row":      {"a,b\r\n1,2\r\n", map[string]any{"rows": []any{map[string]any{"b": 4, "a": 3}}}, "a,b\r\n1,2\r\n3,4\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := sheetDeps(t, "org-stored")
+			path := storeSheet(t, "org-stored", tc.stored)
+			tc.input["name"] = "log"
+
+			if got := executeSheetAppend(context.Background(), tc.input, deps); got["ok"] != true {
+				t.Fatalf("append: %+v", got)
+			}
+
+			if raw, _ := os.ReadFile(path); string(raw) != tc.want {
+				t.Fatalf("file = %q, want %q", raw, tc.want)
+			}
+		})
+	}
+}
+
+// A refusal writes nothing, says so, and never repeats what the sheet or the
+// rows hold.
+func TestSheetAppendRefusesRowsItCannotPlace(t *testing.T) {
+	const wide, objects, unreadable = "more cells than the sheet has columns", "send the rows as arrays", "cannot be read as CSV or has more than 200 columns"
+	for name, tc := range map[string]struct {
+		stored string
+		rows   []any
+		want   string
+	}{
+		"wide row":                   {"private,0,0\n", []any{[]any{1, 2, 3, "private"}}, wide},
+		"object row":                 {"private,0,0\n", []any{map[string]any{"1": "private"}}, objects},
+		"object row after an array":  {"private,0,0\n", []any{[]any{1}, map[string]any{"private": 1}}, objects},
+		"unterminated quote":         {"private,\"0\n", []any{[]any{1}}, unreadable},
+		"first record over 200 wide": {"private" + strings.Repeat(",", sheetMaxColumns) + "\n", []any{[]any{1}}, unreadable},
+		"empty file":                 {"", []any{[]any{1}}, unreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := sheetDeps(t, "org-refused")
+			path := storeSheet(t, "org-refused", tc.stored)
+			var recorded string
+			deps.Record = func(_, _ string, _ bool, _ int, message string, _ int) { recorded = message }
+
+			got := executeSheetAppend(context.Background(), map[string]any{"name": "log", "rows": tc.rows}, deps)
+
+			message, _ := got["error"].(string)
+			if got["ok"] != false || got["dispatched"] != false || !strings.Contains(message, tc.want) || recorded != message {
+				t.Fatalf("refusal = %+v, recorded %q", got, recorded)
+			}
+			if strings.Contains(message, "private") {
+				t.Fatalf("the error repeats a cell: %q", message)
+			}
+			if raw, _ := os.ReadFile(path); string(raw) != tc.stored {
+				t.Fatalf("a refused append changed the file: %q", raw)
 			}
 		})
 	}
