@@ -145,9 +145,10 @@
   still refused, and the error now names the parameter and asks for a string or
   a cast. As before, a number is sent as text without an error to a type
   such as `citext`, an enum or a domain column being written, and with
-  `default_query_exec_mode=exec` or `simple_protocol`, so pass long identifiers
-  as strings. Review queries and the steps that read their results before
-  upgrading.
+  `default_query_exec_mode=exec` or `simple_protocol`. Also as before, a number
+  above 2^53 may already be rounded when it reaches the tool, so pass long
+  identifiers as strings for every type, including `bigint` and `numeric`.
+  Review queries and the steps that read their results before upgrading.
 
 - Expressions and templates can read the organization catalog inline with
   `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A

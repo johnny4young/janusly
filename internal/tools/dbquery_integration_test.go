@@ -304,10 +304,10 @@ func TestDbRefusedParameterAdviceWorks(t *testing.T) {
 	h := newDbToolHarness(t)
 	h.exec("create type mood as enum ('7', 'calm')")
 	h.exec("create domain phone as text")
-	h.exec("create table contacts (t text, m mood, p phone, u uuid)")
-	h.exec("insert into contacts values ('7', '7', '7', null)")
+	h.exec("create table contacts (t text, m mood, p phone, u uuid, doc jsonb, tags text[])")
+	h.exec(`insert into contacts values ('7', '7', '7', null, '["a","b"]', '{"a,b"}')`)
 	secret := map[string]any{"k": "SECRET format for uuid (OID 2950): y"}
-	const asGiven = "cannot be sent as given: pass a string"
+	const asGiven = `cannot be sent as given: pass a string, such as JSON text for a json or jsonb value, or {"a","b"} for a PostgreSQL array`
 	for index, mode := range dbQueryModes {
 		read, write := h.tool("db.query.read", mode), h.tool("db.query.write", mode)
 		for _, test := range []struct {
@@ -319,9 +319,9 @@ func TestDbRefusedParameterAdviceWorks(t *testing.T) {
 		}{
 			{"t = $1", secret, "parameter $1 is text in", "t = $1", "7"},
 			{"t = $1", []any{7.0, "SECRET"}, "parameter $1 is text in", "t = $1::numeric::text", 7.0},
-			{"t = any($1)", []any{"7", secret}, "parameter $1 is text[] in", "t = any($1)", "{7,8}"},
+			{"t = any($1)", []any{"7", secret}, "parameter $1 is text[] in", "t = any($1)", `{"7","8"}`},
 			{"m = $1", secret, "parameter $1 " + asGiven, "m = $1", "7"},
-			{"m = any($1)", []any{"7", "SECRET"}, "parameter $1 " + asGiven, "m = any($1)", "{7,calm}"},
+			{"m = any($1)", []any{"7", "SECRET"}, "parameter $1 " + asGiven, "m = any($1)", `{"7","calm"}`},
 			{"u = any($1) or true", []any{secret}, "parameter $1 is uuid[] in", "u = any($1) or true", "{}"},
 		} {
 			want := test.refusal
@@ -335,13 +335,48 @@ func TestDbRefusedParameterAdviceWorks(t *testing.T) {
 			}
 			onlyRow(t, read(map[string]any{"sql": "select t from contacts where " + test.works, "params": []any{test.with}}))
 		}
-		if index < 3 { // the other two cannot send an array
-			for _, test := range []struct {
-				where string
-				param any
-			}{{"t = any($1)", []any{"7", "8"}}, {"t = any($1::numeric[]::text[])", []any{7.0, 8.0}}} {
-				onlyRow(t, read(map[string]any{"sql": "select t from contacts where " + test.where, "params": []any{test.param}}))
+		for _, test := range []struct {
+			where, text string
+			param       any
+		}{
+			{"doc = $1", `["a","b"]`, []any{"a", "b"}},
+			{"$1::json ->> 1 = 'b'", `["a","b"]`, []any{"a", "b"}},
+			{"$1 = '[]'::jsonb", "[]", []any{}},
+			{"doc <> $1", `{"k":1}`, map[string]any{"k": 1.0}},
+			{"tags = $1", `{"a,b"}`, []any{"a,b"}},
+			{"t = any($1)", `{"7","8"}`, []any{"7", "8"}},
+		} {
+			sql := "select t from contacts where " + test.where
+			result := read(map[string]any{"sql": sql, "params": []any{test.param}})
+			if message, _ := result["error"].(string); index >= 3 && !strings.HasSuffix(message, asGiven) {
+				t.Errorf("mode %q: %s: %+v", mode, test.where, result)
+			} else if index < 3 { // these modes take the value itself
+				onlyRow(t, result)
 			}
+			onlyRow(t, read(map[string]any{"sql": sql, "params": []any{test.text}}))
+		}
+		for _, test := range []struct {
+			where       string
+			param       any
+			cast, usage string
+		}{
+			{`doc -> $1 = '"b"'`, 1.0, "$1::int", " as a position or index"},
+			{"substring('abcdef' from $1) = 'bcdef'", 2.0, "$1::int", " as a position or index"},
+			{"$1 > '9'", 10.0, "$1::numeric", " as any other number"},
+			{"greatest($1, '9') = '10'", 10.0, "$1::numeric", " as any other number"},
+			{"t = $1", 7.0, "$1::numeric::text", " as text"},
+			{"'9' < all($1)", []any{10.0, 11.0}, "$1::numeric[]", " as numbers"},
+			{"t = any($1)", []any{7.0, 8.0}, "$1::numeric[]::text[]", " as text"},
+		} {
+			if index >= 3 { // the other two never refuse a number
+				break
+			}
+			sql := "select t from contacts where " + test.where
+			result := read(map[string]any{"sql": sql, "params": []any{test.param}})
+			if message, _ := result["error"].(string); !strings.Contains(message, test.cast+test.usage) {
+				t.Errorf("mode %q: %s: %+v", mode, test.where, result)
+			}
+			onlyRow(t, read(map[string]any{"sql": strings.ReplaceAll(sql, "$1", test.cast), "params": []any{test.param}}))
 		}
 		// pgx does not know these types, so a number keeps being sent as text.
 		onlyRow(t, read(map[string]any{"sql": "select t from contacts where m = $1", "params": []any{7.0}}))
@@ -380,6 +415,9 @@ func TestDbTypedParametersKeepTheirValue(t *testing.T) {
 			{"doc ->> $1::int", 1.0, "b"},
 			{"$1::text", "7' or '1'='1", "7' or '1'='1"},
 			{"$1::text", nil, "<nil>"},
+			// A long id keeps every digit only as a string, whatever the type.
+			{"(100000000000000001 = $1)", "100000000000000001", "true"},
+			{"$1::numeric::text", "100000000000000001", "100000000000000001"},
 			{"$1::numeric::text", 7.5, "7.5"},
 			{"$1::jsonb::text", 7.5, "7.5"},
 		} {

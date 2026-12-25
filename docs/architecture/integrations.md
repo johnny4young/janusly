@@ -193,8 +193,8 @@ Validation mode suppresses every write-capable database operation.
 Result values follow the column type, also inside arrays: `uuid` is hyphenated,
 `date` is `YYYY-MM-DD`, `time` and `interval` use PostgreSQL's default text, and
 timestamps are RFC 3339, with `infinity` and `-infinity` as text. pgx does not
-report the field types of a composite, so a date inside `row(...)` is written as
-a timestamp; select it as its own column. Integers above 2^53 round like any
+report the field types of a composite, so a date inside `row(...)` can be written
+as a timestamp; select it as its own column. Integers above 2^53 round like any
 other workflow number; select them with `::text` to keep every digit. A row is
 keyed by column name, so a result that repeats a name is refused, before any
 write commits, and asks for aliases. For a write, `rowCount` is the number of
@@ -204,21 +204,27 @@ A number is refused, not converted, for a parameter that PostgreSQL reports as
 `text`, `varchar`, `char` or `name`, or as an array of them. It reports `text`
 both for a text column and for a parameter whose type it could not infer, as in
 `$1 < $2` or `doc -> $1`, where a converted number would give a wrong answer.
-Pass a string, or cast the number: `$1::numeric::text` to use it as text,
-`$1::numeric` to use it as a number. In a transaction, an error starts with the
-statement that failed, as in `statements[1]: `.
+Pass a string for text or a long identifier, or cast the number: `$1::int` as a
+position or index, as in `doc -> $1::int`, `$1::numeric` as any other number, and
+`$1::numeric::text` as text. In a transaction, an error in a statement starts
+with its position, as in `statements[1]: `.
 
 Two cases do not have this protection, and a number or a boolean is sent as text
 without an error. One is a type that pgx does not know, such as `citext`, an
 enum, or a domain that the query writes to or casts to. The other is a credential
 with `default_query_exec_mode=exec` or `simple_protocol`, where pgx does not ask
-for parameter types; an object or an array must also be passed as a string
-there. Always pass long identifiers as strings: a number above 2^53 is already
-rounded, so in these cases it can match or store the wrong value.
+for parameter types. In both cases an object or an array must be passed as a
+string: JSON text for a `json` or `jsonb` value, or `{"a","b"}` for a PostgreSQL
+array.
 
-Those two modes also read results as text: an infinite `interval`, most
-intervals under an `intervalstyle` other than `postgres`, and dates and
-timestamps under a non-ISO `datestyle` fail with an error.
+The `exec` and `simple_protocol` modes also read results as text: an infinite
+`interval`, most intervals under an `intervalstyle` other than `postgres`, and
+dates and timestamps under a non-ISO `datestyle` fail with an error.
+
+Always pass long identifiers as strings, whatever the parameter type or cast. A
+number above 2^53 may already be rounded when it reaches the tool, so a `bigint`
+or `numeric` parameter, or `$1::numeric::text`, can match or store the wrong
+value without an error.
 
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the

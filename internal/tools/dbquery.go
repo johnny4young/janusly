@@ -478,9 +478,9 @@ func explainDbParam(err error) error {
 		switch kind := refusedDbParamType(errors.Unwrap(err)); kind {
 		case "":
 		case "text", "varchar", "bpchar", "name":
-			return fmt.Errorf("%[1]s is text in this query and takes only strings: pass a string, or cast a number with $%[2]d::numeric::text to use it as text or $%[2]d::numeric to use it as a number", name, index+1)
+			return fmt.Errorf("%[1]s is text in this query and takes only strings: pass a string for text or a long id, or cast a number: $%[2]d::int as a position or index, $%[2]d::numeric as any other number, $%[2]d::numeric::text as text", name, index+1)
 		case "_text", "_varchar", "_bpchar", "_name":
-			return fmt.Errorf("%[1]s is text[] in this query and takes only strings: pass an array of strings, or cast an array of numbers with $%[2]d::numeric[]::text[]", name, index+1)
+			return fmt.Errorf("%[1]s is text[] in this query and takes only strings: pass an array of strings for text or long ids, or cast an array of numbers: $%[2]d::numeric[] as numbers, $%[2]d::numeric[]::text[] as text", name, index+1)
 		default:
 			if element, isArray := strings.CutPrefix(kind, "_"); isArray {
 				kind = element + "[]"
@@ -488,7 +488,7 @@ func explainDbParam(err error) error {
 			return fmt.Errorf("%s is %s in this query and the value sent does not fit that type", name, kind)
 		}
 	}
-	return fmt.Errorf("%s cannot be sent as given: pass a string, with JSON text for an object or {a,b} for a PostgreSQL array", name)
+	return fmt.Errorf(`%s cannot be sent as given: pass a string, such as JSON text for a json or jsonb value, or {"a","b"} for a PostgreSQL array`, name)
 }
 
 // refusedDbParamType returns pgx's name for the type, or "" when it has none.

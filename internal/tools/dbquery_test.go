@@ -185,7 +185,7 @@ func TestDbJSONSafeFollowsTheColumnType(t *testing.T) {
 }
 
 func TestExplainDbParamNeverRepeatsTheValue(t *testing.T) {
-	const textAdvice = "$2::numeric::text to use it as text or $2::numeric to use it as a number"
+	const textAdvice = "$2::int as a position or index, $2::numeric as any other number, $2::numeric::text as text"
 	object := func(text string) any { return map[string]any{"k": "SECRET " + text} }
 	refused := func(oid uint32, value any) error {
 		_, err := pgtype.NewMap().Encode(oid, pgtype.TextFormatCode, value, nil)
@@ -203,9 +203,9 @@ func TestExplainDbParamNeverRepeatsTheValue(t *testing.T) {
 		{pgtype.VarcharOID, true, "parameter $2 is text in", textAdvice},
 		{pgtype.BPCharOID, object(""), "parameter $2 is text in", textAdvice},
 		{pgtype.NameOID, object(""), "parameter $2 is text in", textAdvice},
-		{pgtype.TextArrayOID, []any{"7", 42.5}, "parameter $2 is text[] in", "$2::numeric[]::text[]"},
+		{pgtype.TextArrayOID, []any{"7", 42.5}, "parameter $2 is text[] in", "$2::numeric[] as numbers, $2::numeric[]::text[] as text"},
 		// A value that spells a type must not be taken for the type.
-		{pgtype.TextArrayOID, []any{"7", object("format for uuid (OID 2950): y")}, "parameter $2 is text[] in", "$2::numeric[]::text[]"},
+		{pgtype.TextArrayOID, []any{"7", object("format for uuid (OID 2950): y")}, "parameter $2 is text[] in", "$2::numeric[] as numbers, $2::numeric[]::text[] as text"},
 		{pgtype.UUIDArrayOID, []any{object("format for text (OID 25): y")}, "parameter $2 is uuid[] in", "does not fit that type"},
 		{pgtype.UUIDOID, object("format for text (OID 25): "), "parameter $2 is uuid in", "does not fit that type"},
 		{0, []any{object("format for text (OID 25): ")}, "parameter $2 cannot be sent as given", "PostgreSQL array"},
