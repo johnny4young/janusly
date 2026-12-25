@@ -1,0 +1,297 @@
+//go:build integration
+
+package tools
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/johnny4young/janusly/internal/grammar"
+)
+
+// dbToolHarness runs the real tools against a scratch schema of the test
+// database. Results are normalized like the engine normalizes a node output.
+type dbToolHarness struct {
+	t    *testing.T
+	dsn  string
+	conn *pgx.Conn
+}
+
+func newDbToolHarness(t *testing.T) *dbToolHarness {
+	t.Helper()
+	dsn := os.Getenv("JANUSLY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("JANUSLY_DATABASE_URL not set")
+	}
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("db_tools_%d", time.Now().UnixNano())
+	h := &dbToolHarness{t: t, conn: conn, dsn: dsn + "&search_path=" + schema}
+	h.exec("create schema " + schema)
+	h.exec("set search_path to " + schema)
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), "drop schema "+schema+" cascade")
+		_ = conn.Close(context.Background())
+	})
+	return h
+}
+
+func (h *dbToolHarness) exec(sql string) {
+	h.t.Helper()
+	if _, err := h.conn.Exec(h.t.Context(), sql); err != nil {
+		h.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (h *dbToolHarness) scalar(sql string) string {
+	h.t.Helper()
+	var value string
+	if err := h.conn.QueryRow(h.t.Context(), sql).Scan(&value); err != nil {
+		h.t.Fatalf("%s: %v", sql, err)
+	}
+	return value
+}
+
+// tool returns a caller for one database tool; dsnOptions extends the DSN.
+func (h *dbToolHarness) tool(name, dsnOptions string) func(map[string]any) map[string]any {
+	h.t.Helper()
+	deps := &IntegrationDeps{
+		DBPools: testDBPools(h.t, 1),
+		Gate: func(context.Context, string, string, string, int) (string, string) {
+			return h.dsn + dsnOptions, ""
+		},
+	}
+	return func(input map[string]any) map[string]any {
+		h.t.Helper()
+		input["credential"] = "customer-postgres"
+		result, ok := grammar.NormalizeJSON(executeDbTool(h.t.Context(), name, input, deps)).(map[string]any)
+		if !ok || len(result) == 0 {
+			h.t.Fatalf("%s %v: result is not a JSON object", name, input)
+		}
+		return result
+	}
+}
+
+// onlyRow fails unless the call returned exactly one row.
+func onlyRow(t *testing.T, result map[string]any) map[string]any {
+	t.Helper()
+	rows, _ := result["rows"].([]any)
+	if result["ok"] != true || len(rows) != 1 {
+		t.Fatalf("expected one row, got %+v", result)
+	}
+	return rows[0].(map[string]any)
+}
+
+// Every pgx query mode a credential can select, with the default first.
+var dbQueryModes = []string{
+	"", "&default_query_exec_mode=cache_describe", "&default_query_exec_mode=describe_exec",
+	"&default_query_exec_mode=exec", "&default_query_exec_mode=simple_protocol",
+}
+
+// PostgreSQL's own text is the oracle, so no expectation is written by hand.
+func TestDbReadValuesMatchPostgresText(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create domain due_date as date")
+	read := h.tool("db.query.read", "")
+	for _, value := range []string{
+		"uuid 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'",
+		"date '2026-12-22'", "date '0001-01-01'", "date '0044-03-15 BC'", "date '0001-12-31 BC'",
+		"date '4713-01-01 BC'", "date '294276-12-31'", "date 'infinity'", "date '-infinity'", "due_date '2026-12-22'",
+		"timestamp 'infinity'", "timestamptz '-infinity'",
+		"time '00:00'", "time '10:30:00.5'", "time '23:59:59.000001'", "time '24:00'",
+		"interval '0'", "interval '1 year 2 mons 3 days 04:05:06.7'", "interval '14 mons'",
+		"interval '1 day'", "interval '-1 day'", "interval '-1 day 2 hours'", "interval '-1 year 3 days'",
+		"interval '1 mon -1 day -00:00:00.5'", "interval '-13 mons 5 days -1 hour'", "interval '100 hours'",
+		"interval '-0.000001 seconds'", "interval 'infinity'", "interval '-infinity'",
+		"interval '2147483647 mons'", "interval '-2147483648 mons'", "interval '-2147483648 days'",
+		"interval '2562047788:00:54.775807'", "interval '-2562047788:00:54.775807' - interval '1 microsecond'",
+	} {
+		row := onlyRow(t, read(map[string]any{"sql": "select " + value + " as value, (" + value + ")::text as expected"}))
+		if row["value"] != row["expected"] {
+			t.Errorf("%s: got %v, PostgreSQL shows %v", value, row["value"], row["expected"])
+		}
+	}
+}
+
+func TestDbReadConvertsArraysAndNulls(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec(`create table shipments (id text primary key, ref uuid, due date, at time, wait interval,
+		refs uuid[], dues date[], ats time[], waits interval[], stamps timestamptz[], doc jsonb)`)
+	h.exec(`insert into shipments values (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '2026-12-22', '10:30', '1 day 02:00',
+		'{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,null}', '{2026-12-22,infinity,null}', '{10:30,null}',
+		'{1 day,null}', '{2026-12-22 10:00-05}', '["2026-12-22", [1, null]]')`)
+	h.exec("insert into shipments (id) values (2), (3)")
+	h.exec(`update shipments set refs = '{}', dues = '{}', ats = '{}', waits = '{}', stamps = '{}' where id = '3'`)
+	want := []any{
+		map[string]any{
+			"id": "1", "ref": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "due": "2026-12-22",
+			"at": "10:30:00", "wait": "1 day 02:00:00",
+			"refs": []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", nil},
+			"dues": []any{"2026-12-22", "infinity", nil}, "ats": []any{"10:30:00", nil},
+			"waits": []any{"1 day", nil}, "stamps": []any{"2026-12-22T15:00:00Z"},
+			"doc": []any{"2026-12-22", []any{float64(1), nil}},
+		},
+		map[string]any{
+			"id": "2", "ref": nil, "due": nil, "at": nil, "wait": nil, "refs": nil, "dues": nil,
+			"ats": nil, "waits": nil, "stamps": nil, "doc": nil,
+		},
+		map[string]any{
+			"id": "3", "ref": nil, "due": nil, "at": nil, "wait": nil, "refs": []any{}, "dues": []any{},
+			"ats": []any{}, "waits": []any{}, "stamps": []any{}, "doc": nil,
+		},
+	}
+	for _, mode := range dbQueryModes {
+		result := h.tool("db.query.read", mode)(map[string]any{"sql": "select * from shipments order by id"})
+		if !reflect.DeepEqual(result["rows"], want) {
+			t.Errorf("mode %q:\n got %+v\nwant %+v", mode, result["rows"], want)
+		}
+	}
+	// The credential's own session settings change only text PostgreSQL renders.
+	german := h.tool("db.query.read", "&options=-c%20datestyle%3DGerman%20-c%20intervalstyle%3Diso_8601")
+	row := onlyRow(t, german(map[string]any{"sql": "select due, wait, due::text as shown from shipments where id = '1'"}))
+	if row["due"] != "2026-12-22" || row["wait"] != "1 day 02:00:00" || row["shown"] != "22.12.2026" {
+		t.Errorf("session styles leaked into typed values: %+v", row)
+	}
+}
+
+func TestDbRepeatedColumnNamesAreRefused(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create table customers (id int, name text)")
+	h.exec("create table orders (id int, customer_id int, name text)")
+	h.exec("insert into customers values (7, 'Ana')")
+	h.exec("insert into orders values (1, 7, 'first')")
+	const join = "select o.id, c.id, o.name, c.name from orders o join customers c on c.id = o.customer_id"
+	for _, mode := range dbQueryModes {
+		read := h.tool("db.query.read", mode)
+		for _, sql := range []string{join, join + " where false"} {
+			result := read(map[string]any{"sql": sql})
+			message, _ := result["error"].(string)
+			if result["ok"] != false || result["dispatched"] != false ||
+				!strings.Contains(message, "alias") || !strings.HasSuffix(message, `"id", "name"`) {
+				t.Errorf("mode %q: %q must ask for aliases: %+v", mode, sql, result)
+			}
+		}
+		row := onlyRow(t, read(map[string]any{
+			"sql": `select o.id, c.id as customer, c.id as "ID" from orders o join customers c on c.id = o.customer_id`,
+		}))
+		if fmt.Sprint(row["id"], row["customer"], row["ID"]) != "1 7 7" {
+			t.Errorf("mode %q: aliased columns must all return: %+v", mode, row)
+		}
+	}
+
+	rename := "update orders set name = 'changed' returning id, id"
+	if result := h.tool("db.query.write", "")(map[string]any{"sql": rename}); result["ok"] != false || result["dispatched"] != false {
+		t.Errorf("write with repeated names: %+v", result)
+	}
+	result := h.tool("db.query.transaction", "")(map[string]any{"statements": []any{
+		map[string]any{"sql": "update customers set name = 'changed'"}, map[string]any{"sql": rename},
+	}})
+	if result["ok"] != false || result["dispatched"] != false {
+		t.Errorf("transaction with repeated names: %+v", result)
+	}
+	if got := h.scalar("select (select name from customers) || ' ' || (select name from orders)"); got != "Ana first" {
+		t.Errorf("a refused write must change nothing: %s", got)
+	}
+}
+
+func TestDbRowCountIsTheAffectedCount(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create table items (id int, n int not null)")
+	h.exec("insert into items select g, 0 from generate_series(1, 25) g")
+	check := func(label string, raw any, rows, count int, truncated bool) {
+		t.Helper()
+		result, _ := raw.(map[string]any)
+		collected, _ := result["rows"].([]any)
+		if len(collected) != rows || fmt.Sprint(result["rowCount"]) != fmt.Sprint(count) || result["truncated"] != truncated {
+			t.Errorf("%s: rows=%d rowCount=%v truncated=%v, want %d %d %v",
+				label, len(collected), result["rowCount"], result["truncated"], rows, count, truncated)
+		}
+	}
+	statements := []struct {
+		label, sql  string
+		rows, count int
+		truncated   bool
+	}{
+		{"truncated returning", "update items set n = n + 1 returning id", 10, 25, true},
+		{"complete returning", "update items set n = n + 1 where id <= 3 returning id", 3, 3, false},
+		{"no returning", "update items set n = n + 1", 0, 25, false},
+		{"nothing matched", "update items set n = n + 1 where false returning id", 0, 0, false},
+		{"multi-row insert", "insert into items select g, 0 from generate_series(1, 12) g returning id", 10, 12, true},
+		{"delete", "delete from items where n = 0 returning id", 10, 12, true},
+		{"truncated select", "select id from items", 10, 10, true},
+		{"complete select", "select id from items where id <= 3", 3, 3, false},
+	}
+	for _, mode := range dbQueryModes {
+		write := h.tool("db.query.write", mode)
+		batch := []any{}
+		for _, statement := range statements {
+			batch = append(batch, map[string]any{"sql": statement.sql})
+			if !strings.HasPrefix(statement.sql, "select") {
+				check("write "+mode+" "+statement.label, write(map[string]any{"sql": statement.sql, "maxRows": 10}),
+					statement.rows, statement.count, statement.truncated)
+			}
+		}
+		result := h.tool("db.query.transaction", mode)(map[string]any{"statements": batch, "maxRowsPerStatement": 10})
+		results, _ := result["results"].([]any)
+		if len(results) != len(statements) {
+			t.Fatalf("transaction %q: %+v", mode, result)
+		}
+		for index, statement := range statements {
+			check("transaction "+mode+" "+statement.label, results[index], statement.rows, statement.count, statement.truncated)
+		}
+	}
+}
+
+func TestDbNumberParameterMatchesTextColumn(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create domain phone as text")
+	h.exec("create type size as enum ('7', '8')")
+	h.exec("create table contacts (t text, v varchar(20), c char(12), p phone, s size, n int, tags text[])")
+	h.exec("insert into contacts values ('573001234567', '573001234567', '573001234567', '573001234567', '7', 7, '{7,8}')")
+	const phone = float64(573001234567)
+	for _, mode := range dbQueryModes {
+		read := h.tool("db.query.read", mode)
+		for column, param := range map[string]any{"t": phone, "v": phone, "c": phone, "p": phone, "s": 7.0, "n": 7.0} {
+			result := read(map[string]any{"sql": "select n from contacts where " + column + " = $1", "params": []any{param}})
+			if rows, _ := result["rows"].([]any); len(rows) != 1 {
+				t.Errorf("mode %q: column %s: %+v", mode, column, result)
+			}
+		}
+		for _, test := range []struct {
+			expression string
+			param      any
+			want       string
+		}{
+			{"$1::text", 7.5, "7.5"},
+			{"$1::text", "7' or '1'='1", "7' or '1'='1"},
+			{"$1::text", nil, "<nil>"},
+			{"$1::numeric::text", 7.5, "7.5"},
+			{"$1::int::text", 7.0, "7"},
+			{"$1::jsonb::text", 7.5, "7.5"},
+		} {
+			row := onlyRow(t, read(map[string]any{"sql": "select " + test.expression + " as value", "params": []any{test.param}}))
+			if fmt.Sprint(row["value"]) != test.want {
+				t.Errorf("mode %q: %s with %v: got %v", mode, test.expression, test.param, row["value"])
+			}
+		}
+		result := read(map[string]any{"sql": "select g from generate_series(1, 5) g limit $1", "params": []any{2.0}})
+		if rows, _ := result["rows"].([]any); len(rows) != 2 {
+			t.Errorf("mode %q: limit $1: %+v", mode, result)
+		}
+	}
+	row := onlyRow(t, h.tool("db.query.read", "")(map[string]any{
+		"sql": "select $1::text[] as value", "params": []any{[]any{7.0, nil, "a"}},
+	}))
+	if !reflect.DeepEqual(row["value"], []any{"7", nil, "a"}) {
+		t.Errorf("text array: %+v", row)
+	}
+}

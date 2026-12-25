@@ -21,17 +21,20 @@ package tools
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/signature"
 )
@@ -328,17 +331,97 @@ func validateDbTransactionInput(input map[string]any, options InputValidationOpt
 
 /* ------------------------------ shaping -------------------------------- */
 
-func dbJSONSafe(value any) any {
+// dbJSONSafe needs the column type because pgx decodes date and timestamp to
+// the same Go type. Array elements carry the OID of their array.
+func dbJSONSafe(value any, oid uint32) any {
 	switch typed := value.(type) {
 	case time.Time:
+		if oid == pgtype.DateOID || oid == pgtype.DateArrayOID {
+			return dbDateText(typed)
+		}
 		return typed.UTC().Format(time.RFC3339Nano)
 	case []byte:
 		return base64.StdEncoding.EncodeToString(typed)
-	case [16]byte: // uuid
-		return hex.EncodeToString(typed[:])
+	case [16]byte:
+		return uuid.UUID(typed).String()
+	case pgtype.Time:
+		return dbClockText(uint64(typed.Microseconds))
+	case pgtype.Interval:
+		return dbIntervalText(typed)
+	case pgtype.InfinityModifier:
+		return typed.String()
+	case []any:
+		for index, item := range typed {
+			typed[index] = dbJSONSafe(item, oid)
+		}
+		return typed
 	default:
 		return value
 	}
+}
+
+func dbDateText(date time.Time) string {
+	if year := date.Year(); year <= 0 { // Go counts 1 BC as year 0
+		return fmt.Sprintf("%04d-%s BC", 1-year, date.Format("01-02"))
+	}
+	return date.Format(time.DateOnly)
+}
+
+func dbClockText(micros uint64) string {
+	const second, minute, hour = 1_000_000, 60_000_000, 3_600_000_000
+	text := fmt.Sprintf("%02d:%02d:%02d", micros/hour, micros%hour/minute, micros%minute/second)
+	if fraction := micros % second; fraction != 0 {
+		text += strings.TrimRight(fmt.Sprintf(".%06d", fraction), "0")
+	}
+	return text
+}
+
+// dbIntervalText follows PostgreSQL's default interval style: a positive part
+// takes a plus sign after a negative one, and only exactly 1 is singular.
+func dbIntervalText(value pgtype.Interval) string {
+	switch value {
+	case pgtype.Interval{Microseconds: math.MaxInt64, Days: math.MaxInt32, Months: math.MaxInt32, Valid: true}:
+		return "infinity"
+	case pgtype.Interval{Microseconds: math.MinInt64, Days: math.MinInt32, Months: math.MinInt32, Valid: true}:
+		return "-infinity"
+	}
+	parts := make([]string, 0, 4)
+	plus := ""
+	for _, part := range []struct {
+		amount int32
+		unit   string
+	}{{value.Months / 12, "year"}, {value.Months % 12, "mon"}, {value.Days, "day"}} {
+		switch {
+		case part.amount == 0:
+			continue
+		case part.amount < 0:
+			parts, plus = append(parts, fmt.Sprintf("%d %ss", part.amount, part.unit)), "+"
+		case part.amount == 1:
+			parts, plus = append(parts, plus+"1 "+part.unit), ""
+		default:
+			parts, plus = append(parts, fmt.Sprintf("%s%d %ss", plus, part.amount, part.unit)), ""
+		}
+	}
+	if value.Microseconds < 0 {
+		// Negate as unsigned: the minimum int64 has no positive counterpart.
+		parts = append(parts, "-"+dbClockText(-uint64(value.Microseconds)))
+	} else if value.Microseconds > 0 || len(parts) == 0 {
+		parts = append(parts, plus+dbClockText(uint64(value.Microseconds)))
+	}
+	return strings.Join(parts, " ")
+}
+
+// repeatedDbColumns lists each name that a row object could not hold twice.
+func repeatedDbColumns(fields []pgconn.FieldDescription) []string {
+	seen := make(map[string]int, len(fields))
+	var repeated []string
+	for _, field := range fields {
+		seen[field.Name]++
+		if seen[field.Name] == 2 {
+			repeated = append(repeated, strconv.Quote(field.Name))
+		}
+	}
+	return repeated
 }
 
 func collectDbRows(rows pgx.Rows, maxRows int) ([]any, bool, error) {
@@ -348,6 +431,11 @@ func collectDbRows(rows pgx.Rows, maxRows int) ([]any, bool, error) {
 	// the fault surfaced later, on someone else's query).
 	defer rows.Close()
 	fieldDescriptions := rows.FieldDescriptions()
+	if repeated := repeatedDbColumns(fieldDescriptions); len(repeated) > 0 {
+		// The advice goes first because safeDbError cuts long messages.
+		return nil, false, fmt.Errorf("give each result column its own alias, for example o.id as order_id; repeated names: %s",
+			strings.Join(repeated, ", "))
+	}
 	collected := make([]any, 0, maxRows)
 	truncated := false
 	for rows.Next() {
@@ -361,7 +449,7 @@ func collectDbRows(rows pgx.Rows, maxRows int) ([]any, bool, error) {
 		}
 		record := map[string]any{}
 		for index, field := range fieldDescriptions {
-			record[string(field.Name)] = dbJSONSafe(values[index])
+			record[string(field.Name)] = dbJSONSafe(values[index], field.DataTypeOID)
 		}
 		collected = append(collected, record)
 	}
@@ -643,11 +731,7 @@ func runDbTool(ctx context.Context, tx pgx.Tx, name string, input map[string]any
 		if err != nil {
 			return nil, err
 		}
-		rowCount := len(collected)
-		commandTag := rows.CommandTag()
-		if commandTag.RowsAffected() > 0 && rowCount == 0 {
-			rowCount = int(commandTag.RowsAffected())
-		}
+		rowCount := int(rows.CommandTag().RowsAffected())
 		return map[string]any{"rows": collected, "rowCount": rowCount, "truncated": truncated}, nil
 
 	default: // db.query.transaction
@@ -666,7 +750,8 @@ func runDbTool(ctx context.Context, tx pgx.Tx, name string, input map[string]any
 				return nil, err
 			}
 			rowCount := len(collected)
-			if tag := rows.CommandTag(); tag.RowsAffected() > 0 && rowCount == 0 {
+			// A SELECT tag also counts the extra row read to detect truncation.
+			if tag := rows.CommandTag(); !tag.Select() {
 				rowCount = int(tag.RowsAffected())
 			}
 			results = append(results, map[string]any{"rows": collected, "rowCount": rowCount, "truncated": truncated})

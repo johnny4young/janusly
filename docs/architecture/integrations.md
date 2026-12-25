@@ -190,6 +190,17 @@ connection acquisition. Shutdown stops admission and drains all leases after
 the supervised workers stop, before runtime database pools close.
 Validation mode suppresses every write-capable database operation.
 
+Result values follow the column type, also inside arrays: `uuid` is hyphenated,
+`date` is `YYYY-MM-DD`, `time` and `interval` use PostgreSQL's default text, and
+timestamps are RFC 3339, with `infinity` and `-infinity` as text. pgx does not
+report the field types of a composite, so a date inside `row(...)` is written as
+a timestamp; select it as its own column. Integers above 2^53 round like any
+other workflow number; select them with `::text` to keep every digit. A row is
+keyed by column name, so a result that repeats a name is refused, before any
+write commits, and asks for aliases. For a write, `rowCount` is the number of
+rows changed, while `rows` and `truncated` describe the rows returned. A number
+bound to a `text`, `varchar` or `char` parameter is sent as its JSON text.
+
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the
 multi-replica correctness boundary for its read-modify-write CSV format. Header

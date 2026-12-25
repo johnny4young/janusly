@@ -3,8 +3,13 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // The closed statement grammar: every rejection class, both verb classes,
@@ -136,5 +141,62 @@ func TestSafeDbError(t *testing.T) {
 	}
 	if safeDbError(nil) != "database query failed" {
 		t.Fatal("nil error needs the generic message")
+	}
+}
+
+func TestDbJSONSafeFollowsTheColumnType(t *testing.T) {
+	midnight := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	bogota := time.FixedZone("", -5*60*60)
+	id := [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}
+	interval := func(months, days int32, micros int64) pgtype.Interval {
+		return pgtype.Interval{Months: months, Days: days, Microseconds: micros, Valid: true}
+	}
+	for _, test := range []struct {
+		name  string
+		value any
+		oid   uint32
+		want  any
+	}{
+		{"date", midnight, pgtype.DateOID, "2026-12-22"},
+		{"date array", []any{midnight, nil}, pgtype.DateArrayOID, []any{"2026-12-22", nil}},
+		{"date BC", time.Date(0, 12, 31, 0, 0, 0, 0, time.UTC), pgtype.DateOID, "0001-12-31 BC"},
+		{"infinite date", pgtype.NegativeInfinity, pgtype.DateOID, "-infinity"},
+		{"timestamp", midnight, pgtype.TimestampOID, "2026-12-22T00:00:00Z"},
+		{"timestamptz array", []any{midnight.In(bogota)}, pgtype.TimestamptzArrayOID, []any{"2026-12-22T00:00:00Z"}},
+		{"uuid", id, pgtype.UUIDOID, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"},
+		{"bytea array", []any{[]byte{1, 2}}, pgtype.ByteaArrayOID, []any{"AQI="}},
+		{"json array", []any{"2026-12-22", []any{1.0, nil}}, pgtype.JSONBOID, []any{"2026-12-22", []any{1.0, nil}}},
+		{"time", pgtype.Time{Microseconds: 37_800_500_000, Valid: true}, pgtype.TimeOID, "10:30:00.5"},
+		{"end of day", pgtype.Time{Microseconds: 86_400_000_000, Valid: true}, pgtype.TimeOID, "24:00:00"},
+		{"zero interval", interval(0, 0, 0), pgtype.IntervalOID, "00:00:00"},
+		{"interval", interval(14, 1, 14_706_700_000), pgtype.IntervalOID, "1 year 2 mons 1 day 04:05:06.7"},
+		{"mixed signs", interval(-13, 5, -500_000), pgtype.IntervalOID, "-1 years -1 mons +5 days -00:00:00.5"},
+		{"plus on the clock", interval(0, -1, 7_200_000_000), pgtype.IntervalOID, "-1 days +02:00:00"},
+		{"smallest clock", interval(0, 0, math.MinInt64), pgtype.IntervalOID, "-2562047788:00:54.775808"},
+		{"infinite interval", interval(math.MaxInt32, math.MaxInt32, math.MaxInt64), pgtype.IntervalOID, "infinity"},
+		{"negative infinite interval", interval(math.MinInt32, math.MinInt32, math.MinInt64), pgtype.IntervalOID, "-infinity"},
+	} {
+		if got := dbJSONSafe(test.value, test.oid); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %#v, want %#v", test.name, got, test.want)
+		}
+	}
+}
+
+func TestDbTextParametersAcceptNumbers(t *testing.T) {
+	types := pgtype.NewMap()
+	registerDbTextTypes(types)
+	for _, oid := range []uint32{pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID} {
+		for want, value := range map[string]any{
+			"573001234567": float64(573001234567), "7.5": 7.5, "-7": -7, "42": uint32(42),
+			"9007199254740993": json.Number("9007199254740993"), "it's": "it's",
+		} {
+			got, err := types.Encode(oid, pgtype.TextFormatCode, value, nil)
+			if err != nil || string(got) != want {
+				t.Errorf("oid %d: %#v encoded as %q, %v", oid, value, got, err)
+			}
+		}
+		if _, err := types.Encode(oid, pgtype.TextFormatCode, math.NaN(), nil); err == nil {
+			t.Errorf("oid %d: NaN has no JSON number form and must fail", oid)
+		}
 	}
 }
