@@ -187,7 +187,9 @@ When reviewing and merging Dependabot PRs:
 - Re-run `make generate` if a generator or contract dependency changes and
   confirm no drift.
 - `node` images and `@types/node` major updates are ignored in Dependabot; Node
-  lines move together with `.nvmrc` and `engines.node` (enforced by `make test-ci`).
+  lines move together with `.nvmrc`, `engines.node` and the floor in `README.md`
+  (enforced by `make test-ci`). Take the floor from the Node.js security posts
+  too: `index.json` can list a security fix as `security: false`.
 - `golang` semver updates in the root `Dockerfile` are ignored in Dependabot so
   `Dockerfile` never drifts from `go.mod`; when `govulncheck` (`make vuln` in
   `Backend checks`) or a new Go release requires a Go bump, update `go.mod`,

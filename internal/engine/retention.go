@@ -201,6 +201,11 @@ func (e *Engine) RunRetentionSweep(ctx context.Context, every time.Duration, ret
 		if err := e.runDataRetention(ctx, logger); err != nil {
 			passErr = errors.Join(passErr, err)
 		}
+		// The files of purged runs and events, including those whose rows an
+		// earlier pass removed.
+		if err := e.runStoredObjectRetention(ctx, logger); err != nil {
+			passErr = errors.Join(passErr, err)
+		}
 		// Weekly digests ride the same cadence; the state-row claim keeps
 		// them weekly and single-sender regardless of replica count.
 		e.processWeeklyDigests(ctx, logger)

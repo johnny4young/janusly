@@ -1,0 +1,107 @@
+{
+  "empty": {
+    "directories": {"directories": []},
+    "groups": {"groups": [], "capped": false},
+    "mappings": {"mappings": []},
+    "schedule": {
+      "timezone": "UTC",
+      "windowDays": 90,
+      "rowCap": 5000,
+      "capped": false,
+      "totalFires": 0,
+      "cells": [],
+      "workflowStatus": null,
+      "schedules": []
+    }
+  },
+  "populated": {
+    "directories": {
+      "directories": [
+        {
+          "id": "ORG-dir",
+          "orgId": "ORG",
+          "providerDirectoryId": "ORG-directory",
+          "directoryType": "okta_scim",
+          "defaultRole": "editor",
+          "status": "active",
+          "lastSyncedAt": null,
+          "createdAt": "2026-08-03T09:00:00Z"
+        }
+      ]
+    },
+    "groups": {
+      "groups": [
+        {
+          "id": "ORG-g1",
+          "providerGroupId": "ORG-dg1",
+          "name": "Engineering",
+          "lastSyncedAt": "2026-08-03T09:00:00Z"
+        },
+        {
+          "id": "ORG-g2",
+          "providerGroupId": "ORG-dg2",
+          "name": "Sales",
+          "lastSyncedAt": "2026-08-03T09:00:00Z"
+        }
+      ],
+      "capped": false
+    },
+    "mappings": {
+      "mappings": [
+        {
+          "id": "ORG-m1",
+          "scimDirectoryId": "ORG-dir",
+          "providerGroupId": "ORG-dg1",
+          "groupName": "Engineering",
+          "role": "editor",
+          "createdBy": "api-tester",
+          "updatedBy": null,
+          "createdAt": "2026-08-03T09:00:00Z",
+          "updatedAt": "2026-08-03T09:00:00Z"
+        }
+      ]
+    },
+    "schedule": {
+      "timezone": "UTC",
+      "windowDays": 90,
+      "rowCap": 5000,
+      "capped": false,
+      "totalFires": 15,
+      "cells": [
+        {"dayOfWeek": 1, "hour": 9, "total": 4, "succeeded": 4, "failed": 0, "inProgress": 0, "anomaly": false},
+        {"dayOfWeek": 2, "hour": 8, "total": 3, "succeeded": 2, "failed": 1, "inProgress": 0, "anomaly": false},
+        {"dayOfWeek": 3, "hour": 2, "total": 3, "succeeded": 0, "failed": 3, "inProgress": 0, "anomaly": true},
+        {"dayOfWeek": 4, "hour": 14, "total": 2, "succeeded": 0, "failed": 0, "inProgress": 1, "anomaly": false},
+        {"dayOfWeek": 5, "hour": 20, "total": 2, "succeeded": 1, "failed": 0, "inProgress": 1, "anomaly": false},
+        {"dayOfWeek": 6, "hour": 6, "total": 1, "succeeded": 0, "failed": 0, "inProgress": 1, "anomaly": false}
+      ],
+      "workflowStatus": "active",
+      "schedules": [
+        {
+          "nodeId": "cron-daily",
+          "cron": "0 9 * * *",
+          "enabled": true,
+          "nextFires": [
+            "2026-08-04T09:00:00Z",
+            "2026-08-05T09:00:00Z",
+            "2026-08-06T09:00:00Z",
+            "2026-08-07T09:00:00Z",
+            "2026-08-08T09:00:00Z"
+          ]
+        },
+        {
+          "nodeId": "cron-paused",
+          "cron": "0 12 * * 1",
+          "enabled": false,
+          "nextFires": [
+            "2026-08-10T12:00:00Z",
+            "2026-08-17T12:00:00Z",
+            "2026-08-24T12:00:00Z",
+            "2026-08-31T12:00:00Z",
+            "2026-09-07T12:00:00Z"
+          ]
+        }
+      ]
+    }
+  }
+}

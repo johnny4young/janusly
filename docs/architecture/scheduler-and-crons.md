@@ -20,6 +20,17 @@ subworkflow reconciliation, memory consent purge, upstream health, and
 supervised auto-healing. Every loop is bounded, restartable, and drains during
 shutdown.
 
+The run purge locks a batch of expired runs, checks again that no other run
+started from them, and deletes them in one transaction. A start locks its source
+run or event in share mode, so it never waits for another start, only for a purge
+that already holds the row.
+
+After the row purge, the retention loop deletes the files of purged runs and
+events. It leases up to 100 due rows for 30 minutes in a short transaction,
+deletes their files with no transaction open, and then removes the rows, so
+several instances never share a file and a crash only delays it. A pass stops
+after five minutes, or after eight failed deletes without a success in a batch.
+
 ## Concurrency posture
 
 Each scheduled tick is identified by its logical due time. The first claim

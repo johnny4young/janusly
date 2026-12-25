@@ -26,8 +26,11 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -167,6 +170,9 @@ func (c *Client) Execute(ctx context.Context, call Call) (envelope executors.Mcp
 		return fail(fmt.Sprintf("mcp tool not found: %s", call.ToolName))
 	}
 	envelope.WriteSide = descriptor.WriteSide
+	if !descriptor.Enabled && descriptor.ReviewRequired {
+		return fail("mcp tool definition changed since it was approved; an admin must review it")
+	}
 	if !descriptor.Enabled {
 		return fail("mcp tool not enabled for this org")
 	}
@@ -304,13 +310,10 @@ func (c *Client) dialSession(
 		transport = &mcp.CommandTransport{Command: sandbox.cmd}
 	case "sse", "http":
 		rawURL := connection.Url.String
-		// SSRF validation BEFORE construction; the pinned client keeps the
-		// validated IP for every SDK fetch/redirect.
-		httpClient, err := executors.NewPinnedHTTPClient(ctx, rawURL, c.httpOpts)
+		httpClient, err := c.newTransportHTTPClient(ctx, rawURL, resolvedEnv)
 		if err != nil {
 			return nil, nil, err
 		}
-		httpClient.Transport = &headerInjector{next: httpClient.Transport, headers: resolvedEnv}
 		if connection.Transport == "sse" {
 			transport = &mcp.SSEClientTransport{Endpoint: rawURL, HTTPClient: httpClient}
 		} else {
@@ -361,23 +364,69 @@ func lookupEnvRef(name string) (string, string) {
 	return value, ""
 }
 
-// headerInjector adds the resolved env-ref values as request headers on
-// every outbound SDK request (key = header name), mirroring the
-// contract's URL-transport credential flow.
+// ValidateTransportURL checks MCP HTTP/SSE endpoints: only http(s) with a host
+// and no embedded userinfo; plaintext http requires a loopback IP literal or allowPrivate.
+func ValidateTransportURL(rawURL string, allowPrivate bool) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return errors.New("url must be a valid http(s) URL")
+	}
+	if parsed.User != nil {
+		return errors.New("url must not embed credentials")
+	}
+	if parsed.Scheme == "http" && !allowPrivate {
+		ip, err := netip.ParseAddr(parsed.Hostname())
+		if err != nil || !ip.IsLoopback() {
+			return errors.New("url must use https unless it is a loopback IP address")
+		}
+	}
+	return nil
+}
+
+// newTransportHTTPClient builds the pinned, redirect-refusing, origin-locked
+// HTTP client for the SSE and Streamable HTTP transports. The URL is checked
+// again here because a stored connection may predate the registration rules.
+func (c *Client) newTransportHTTPClient(
+	ctx context.Context, rawURL string, resolvedEnv map[string]string,
+) (*http.Client, error) {
+	if len(resolvedEnv) > 0 {
+		if err := ValidateTransportURL(rawURL, c.httpOpts.PrivateAllowed()); err != nil {
+			return nil, err
+		}
+	}
+	origin, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid mcp url: %w", err)
+	}
+	httpClient, err := executors.NewPinnedHTTPClient(ctx, rawURL, c.httpOpts)
+	if err != nil {
+		return nil, err
+	}
+	httpClient.Transport = &headerInjector{next: httpClient.Transport, origin: origin, headers: resolvedEnv}
+	return httpClient, nil
+}
+
+// headerInjector refuses any SDK request that leaves the configured origin (an
+// SSE server picks its own message endpoint) and adds the resolved env-ref
+// values as headers (key = header name) to the rest.
 type headerInjector struct {
 	next    http.RoundTripper
+	origin  *url.URL
 	headers map[string]string
 }
 
 func (h *headerInjector) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !executors.SameOrigin(h.origin, req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("mcp request target changed origin")
+	}
+	out := req.Clone(req.Context())
 	for key, value := range h.headers {
-		req.Header.Set(key, value)
+		out.Header.Set(key, value)
 	}
-	next := h.next
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	return next.RoundTrip(req)
+	return h.next.RoundTrip(out)
 }
 
 // stdioSandbox owns the child process defenses: command allowlist, env

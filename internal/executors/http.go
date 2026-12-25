@@ -195,6 +195,14 @@ func NewHTTPExecutor(opts HTTPOptions) Func {
 	return executor.execute
 }
 
+// PrivateAllowed reports whether private and loopback HTTP targets are permitted.
+func (o HTTPOptions) PrivateAllowed() bool {
+	if o.AllowPrivate != nil {
+		return o.AllowPrivate()
+	}
+	return os.Getenv("ALLOW_PRIVATE_HTTP_TARGETS") == "true"
+}
+
 // normalizeHTTPOptions fills the production defaults for the SSRF seams.
 func normalizeHTTPOptions(opts HTTPOptions) HTTPOptions {
 	if opts.Resolve == nil {
@@ -211,7 +219,7 @@ func normalizeHTTPOptions(opts HTTPOptions) HTTPOptions {
 		}
 	}
 	if opts.AllowPrivate == nil {
-		opts.AllowPrivate = func() bool { return os.Getenv("ALLOW_PRIVATE_HTTP_TARGETS") == "true" }
+		opts.AllowPrivate = func() bool { return (HTTPOptions{}).PrivateAllowed() }
 	}
 	return opts
 }
@@ -546,10 +554,10 @@ func isJSONMediaType(value string) bool {
 		(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
 }
 
-// sameOrigin implements the fetch spec's origin comparison — scheme, host,
+// SameOrigin implements the fetch spec's origin comparison — scheme, host,
 // and effective port (default 80/443 normalized).
-func sameOrigin(a, b *url.URL) bool {
-	return a.Scheme == b.Scheme && a.Hostname() == b.Hostname() && effectivePort(a) == effectivePort(b)
+func SameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
 }
 
 func effectivePort(u *url.URL) string {
@@ -598,17 +606,19 @@ func consumeStreamToPreview(body io.Reader, previewCap, maxBytes int) (string, i
 
 // NewPinnedHTTPClient validates rawURL under the same SSRF policy as the
 // http node and returns an *http.Client whose transport dials ONLY the
-// pinned, validated address (DNS-rebinding defense). Callers hand this
-// client to SDKs (the MCP URL transports) so every fetch/redirect the SDK
-// makes keeps the validated pin. AllowPrivate mode returns a plain client
-// (the operator opted out of the posture).
+// pinned, validated address (DNS-rebinding defense) and refuses redirects by
+// default (http.ErrUseLastResponse). AllowPrivate mode skips IP pinning
+// while keeping redirects disabled.
 func NewPinnedHTTPClient(ctx context.Context, rawURL string, opts HTTPOptions) (*http.Client, error) {
 	executor := &httpExecutor{opts: normalizeHTTPOptions(opts)}
 	pins := &pinnedDialer{byHost: map[string][]net.IP{}}
 	if _, err := executor.validate(ctx, rawURL, pins); err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: executor.newTransport(pins)}, nil
+	return &http.Client{
+		Transport:     executor.newTransport(pins),
+		CheckRedirect: executor.redirectPolicy(pins, 0, true),
+	}, nil
 }
 
 // redirectPolicy is the ONE CheckRedirect every outbound client shares — the
@@ -640,7 +650,7 @@ func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disa
 		}
 		// Go re-copies the first request's headers onto every hop, so compare
 		// with the starting origin: a later same-origin hop would restore them.
-		if !sameOrigin(via[0].URL, req.URL) {
+		if !SameOrigin(via[0].URL, req.URL) {
 			for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie"} {
 				req.Header.Del(name)
 			}

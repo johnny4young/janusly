@@ -108,7 +108,8 @@ describe('run map canvas (browser mode)', () => {
       expect(style.getPropertyValue(`border-${side.toLowerCase()}-style`)).toBe('dashed')
       expect(style.getPropertyValue(`border-${side.toLowerCase()}-width`)).toBe(style.borderTopWidth)
     }
-    expect(within(stuck).getByText('Attempt 2')).toBeVisible()
+    // React Flow keeps a node hidden until it has measured it.
+    await waitFor(() => expect(within(stuck).getByText('Attempt 2')).toBeVisible())
     expect(within(stuck).getByTestId('workflow-node-elapsed')).toHaveTextContent(/^21m/)
     const needsYou = screen.getByTestId('workflow-node-needs-you').closest('.workflow-node') as HTMLElement
     expect(getComputedStyle(needsYou).outlineStyle).toBe('solid')

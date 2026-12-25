@@ -271,7 +271,7 @@ func (e *Engine) RedriveDeadLetterWithOptions(ctx context.Context, orgID, deadLe
 	if sandbox {
 		return nil
 	}
-	// Alert producer (post-commit): the ownership incident just opened.
+	// Alert producer (post-commit): sent on replay, not when the recovery item opens.
 	e.DispatchAlert(ctx, orgID, "recovery_item.created", map[string]any{
 		"deadLetterId": deadLetterID, "workflowId": workflowID,
 		"severity": "p3", "errorSignature": signature,

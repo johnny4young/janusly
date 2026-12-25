@@ -172,13 +172,55 @@ is safe to feed back into the web/API contract. Buffered CSV is limited to
 parser enforces the same quote and shape grammar across chunk boundaries and
 reports a bounded terminal error instead of returning a partial success.
 
+`csv.parse` and `csv.fetch` split on commas unless `delimiter` is `;`, `|`, a
+tab, or the two characters `\t`, which are easier to type. The separator is
+never guessed. Without `delimiter`, a header row that reads as one column and
+contains `;` or a tab is an error that names the option; `delimiter: ","` reads
+such a file as one column. `csv.fetch` also answers `ok: false` when a 2xx file
+has data rows and none has the header's number of columns; blank lines alone do
+not count. A read step continues after `ok: false` unless it uses `require_ok`
+or a later step branches on `result.ok`.
+
 Database tools connect only through an organization-scoped `postgres`
 credential. They accept parameterized, single-statement SQL from a closed
 `SELECT|INSERT|UPDATE|DELETE` grammar, with contiguous placeholders and bounded
 parameters, rows, statement count, and timeout. `db.schema.describe` and
 `db.query.read` additionally execute inside a PostgreSQL read-only transaction;
 the database, not the lexical classifier, is the final write-prevention
-authority. External pools are bounded per organization and process, use one
+authority. An `INSERT` may use `ON CONFLICT … DO UPDATE` or `DO NOTHING`.
+`WITH` is accepted only by `db.query.read`. There, `insert`, `update`, `delete`
+and `merge` are refused like the command words below, so `for update` is too.
+
+Database SQL is refused when it contains a comment, a `;` (even in quotes), or a
+word from a closed list of commands such as `DROP`, `CALL` or `RELEASE`. Apart
+from `;`, quoted text may hold these only in simple statements, and a value may
+hold a command word at most on its own. So `'please call back'` is refused, and
+`note = 'release'` can pass in one statement and be refused in another that also
+passes arguments to a function, casts or joins strings. To avoid depending on
+this:
+
+- Pass text as a parameter. These checks never read the value of `$1`.
+- Quote a name that has a `$` or a character outside ASCII: `"sys$log"`,
+  `"año"`. An upsert is refused when an unquoted `$` does not start a parameter,
+  or when the statement has a backslash.
+- Avoid names that are command words. They pass only in simple statements, and
+  most of them only in quotes (`"show"`).
+
+Pass templates as parameters too, never inside quotes in the SQL. When the step
+runs, the checks see the statement after templates are filled in, so a value
+with a quote can add rows or its own `ON CONFLICT … DO UPDATE` to an `INSERT`
+and overwrite an existing row. Saving a workflow checks the text before that. An
+unquoted template makes a statement not simple, so saving can refuse one that
+would pass with the value in place.
+
+These checks are not a boundary for code in the customer's database. A function,
+operator, implicit cast or trigger that runs text can still build a command from
+values that pass them. An operator can do so on any values, also through `in`,
+`nullif`, `case` or a join. A session that such code opens itself, for example
+with `dblink`, is outside the read-only transaction as well. The database role
+of the credential is the real limit, so grant it only what the workflow needs.
+
+External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.
 Caller leases span connection acquisition through transaction cleanup. Rotation
 retires the old pool immediately from new admission; current callers finish on
@@ -190,13 +232,115 @@ connection acquisition. Shutdown stops admission and drains all leases after
 the supervised workers stop, before runtime database pools close.
 Validation mode suppresses every write-capable database operation.
 
+Result values follow the column type, also inside arrays: `uuid` is hyphenated,
+`date` is `YYYY-MM-DD`, `time` and `interval` use PostgreSQL's default text, and
+timestamps are RFC 3339, with `infinity` and `-infinity` as text. pgx does not
+report the field types of a composite, so a date inside `row(...)` can be written
+as a timestamp; select it as its own column. Integers above 2^53 round like any
+other workflow number; select them with `::text` to keep every digit. A row is
+keyed by column name, so a result that repeats a name is refused, before any
+write commits, and asks for aliases. For a write, `rowCount` is the number of
+rows changed, while `rows` and `truncated` describe the rows returned.
+
+A number is refused, not converted, for a parameter that PostgreSQL reports as
+`text`, `varchar`, `char` or `name`, or as an array of them. It reports `text`
+both for a text column and for a parameter whose type it could not infer, as in
+`$1 < $2` or `doc -> $1`, where a converted number would give a wrong answer.
+Pass a string for text or a long identifier, or cast the number: `$1::int` as a
+position or index, as in `doc -> $1::int`, `$1::numeric` as any other number, and
+`$1::numeric::text` as text. In a transaction, an error in a statement starts
+with its position, as in `statements[1]: `.
+
+Two cases do not have this protection, and a number or a boolean is sent as text
+without an error. One is a type that pgx does not know, such as `citext`, an
+enum, or a domain that the query writes to or casts to. The other is a credential
+with `default_query_exec_mode=exec` or `simple_protocol`, where pgx does not ask
+for parameter types. In both cases an object or an array must be passed as a
+string: JSON text for a `json` or `jsonb` value, or `{"a","b"}` for a PostgreSQL
+array.
+
+The `exec` and `simple_protocol` modes also read results as text: an infinite
+`interval`, most intervals under an `intervalstyle` other than `postgres`, and
+dates and timestamps under a non-ISO `datestyle` fail with an error.
+
+Always pass long identifiers as strings, whatever the parameter type or cast. A
+number above 2^53 may already be rounded when it reaches the tool, so a `bigint`
+or `numeric` parameter, or `$1::numeric::text`, can match or store the wrong
+value without an error.
+
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the
-multi-replica correctness boundary for its read-modify-write CSV format. Header
-shape is fail-closed and string cells that could execute as spreadsheet
-formulas are emitted as literal text. The local object-store provider streams
+multi-replica correctness boundary for its read-modify-write CSV format. Explicit
+and derived headers are fail-closed. A sheet created from array rows without
+`header` has no column names, and a `header` sent later does not add them: array
+rows are placed by position, and object rows are refused unless the first row
+happens to be a valid header with matching names. String cells that could run as
+spreadsheet formulas become literal text. The local object-store provider streams
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
+
+### Stored files and retention
+
+The object store is chosen for the whole process, never per organization. Each
+prefix has its own lifetime:
+
+| Prefix | Content | Deleted |
+| --- | --- | --- |
+| `orgs/<org>/email/` | Attachments of inbound email | With the trigger event, under `retention.runsDays` |
+| `orgs/<org>/pdf/` | `pdf.generate` output | Once its run, the parent runs and their other children are all gone, under `retention.runsDays` |
+| `orgs/<org>/archive/run-events/` | Exported run events | Never by Janusly |
+| `orgs/<org>/sheets/` | `sheet.append` files | Never by Janusly; they belong to the organization |
+
+Janusly records each email and PDF file in `stored_objects` before it uploads
+the file. Retention deletes the database rows first and then their files, in the
+same hourly pass. A file that cannot be deleted keeps its record: the pass is
+reported as failed and the file is tried again on a later pass. An attachment
+also stays while a validation replay of its event is retained.
+
+A rerun, a replay lab run and a fix validation also keep their source run and its
+files, even when they start while retention is running. If the purge came first,
+the start is refused as not found.
+
+A copied key does not keep a file: input presets, eval examples, archived events
+and pinned draft-test outputs can name a file that retention already deleted.
+
+A bucket lifecycle rule on `email/` and `pdf/` is an optional second line. Make
+it longer than the longest `retention.runsDays` in use (at most 730 days). On a
+versioned bucket a delete only hides the file, so also expire noncurrent
+versions. Never apply such a rule to `archive/`.
+
+**Changing the store.** Files are deleted only from the store that holds them.
+After the provider, bucket, endpoint or directory changes, files of purged runs
+stay in the old store and the pass logs one warning with their number. If you
+move the files, update `provider` and `location` in `stored_objects` together.
+The warning names the active location: `<absolute directory>#<identity>` for
+`local`, `<endpoint host and port>/<bucket>` for a custom S3 endpoint, and
+`amazonaws.com/<bucket>` for AWS.
+
+**Local folder.** The first email attachment or PDF creates the folder and its
+identity, the `.janusly-store-id` file. A missing file counts as deleted only in
+the folder with the identity it was recorded under. While the folder or its
+identity is missing, for example because a volume is not mounted, a pass with
+files to delete there is reported as failed. If a later upload has created the
+folder again, it is another store: the pass logs the warning above and keeps the
+records until the volume is back. Two instances with the same path on separate
+disks are two stores as well.
+
+An empty or damaged identity file is never replaced. Restore the identity from
+the text after `#` in `stored_objects.location` for that folder. If no record
+names the folder, delete the identity file and the next upload creates one.
+
+**Unusable store.** While the identity file is empty or damaged, the folder or
+that file cannot be created or read, or the S3 endpoint is invalid (for example
+`minio:9000`, without `http://`), no file can be recorded. An email with an
+attachment is refused with a 500 so that the relay sends it again, a PDF step
+reports that its file was not stored, and the log names the cause.
+
+**Files older than the database.** A new database has no record of the files
+that an earlier one stored. Delete the objects under `orgs/*/email/` and
+`orgs/*/pdf/` whose modification time is before the new database was created, in
+the bucket or in the local directory. Leave `archive/`, `sheets/` and
+`.janusly-store-id`.
 
 ## Extensible signed inbound webhooks
 
@@ -321,8 +465,42 @@ draft and suggested-fix replays) reject `nudgeEveryMs` below 60000; stored
 versions with a shorter interval still start, trigger, and replay, and remind
 every 60000 ms. A
 policy's `stalledMinutes` still applies: a nudge pages only once the approval has
-waited that long. Failed Slack deliveries record a fixed code such as
-`delivery_failed` or `delivery_http_404`, never the webhook URL.
+waited that long.
+
+Alert policies accept only what can alert:
+
+- **Triggers** (`engine.AlertTriggers`): the ones production code dispatches,
+  namely the four above plus `dlq.entry_created`, `recovery_item.created`, and
+  `workflow.circuit_breaker_tripped`. A test compares the catalog with every
+  `DispatchAlert` call. Two limits: `recovery_item.created` fires when a dead
+  letter is replayed, not when its recovery item opens, and always with severity
+  `p3`, so a `severities` filter without `p3` never matches; `agent_gate.opened`
+  carries no workflow, so a `workflowIds` filter on it never matches.
+- **Destinations:** `slack` with `params.credential` and `webhook` with
+  `params.url`, an absolute HTTP(S) URL with a host and a port from 1 to 65535 if
+  it names one, and without user info or a fragment. Alerts do not resolve
+  templates: `{{...}}` is sent as literal text in the path or query and refused in
+  the host or port. Anything else is a 422 `alert_policy_invalid`. Delivery uses
+  the same check, so a saved URL that fails it never reads `delivery_unreachable`.
+  Addresses are checked only on delivery: a private one is accepted here and
+  blocked there unless private targets are allowed.
+- **Saved policies** with a retired trigger, or with no channel that can
+  deliver, stay listed with `supported: false`. The console can disable and
+  delete them, and the API can also rename them; neither can turn them back on
+  while unsupported. Saving a policy in the console sends all its channels, so
+  one that cannot deliver has to be removed or completed first.
+- **`errorSignaturePattern`** is a glob (`*`, `?`) matched anywhere in the error
+  signature; patterns over the matcher's limit are compared as plain text.
+- **Cooldown:** an alert holds its dedupe key for the policy's cooldown. The hold
+  is one minute, and the next event tries again, only when a channel was refused
+  (`delivery_unreachable`: the lookup, dial or TLS handshake failed;
+  `delivery_http_<status>`) and no channel may have received the alert. A
+  delivered channel, a timeout, `delivery_http_504`, an unreadable answer, a
+  channel that cannot send, or a dispatch cut short by a crash keeps the whole
+  cooldown. There is no automatic retry. Channels are called in parallel, each
+  for at most 10 seconds; an `agent_gate.opened` alert ends after 8.
+- Failed deliveries record a fixed code such as `delivery_failed` or
+  `delivery_http_404`, never the webhook URL.
 
 ## Organization context catalog
 

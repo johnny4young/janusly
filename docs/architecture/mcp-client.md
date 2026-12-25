@@ -3,9 +3,23 @@
 `internal/mcpclient` lets workflow tasks consume external MCP tools over stdio,
 Streamable HTTP, or SSE.
 
-Network transports use the shared outbound HTTP policy on every request and
-redirect. Stdio uses an operator command allowlist, bounded environment,
-lifetime, stderr, working directory, and platform resource limits.
+Network transports use the shared outbound HTTP policy with strict origin
+pinning and no redirect following. Specifically:
+
+- HTTP and SSE MCP transports never follow HTTP redirects (including same-origin
+  `307` hops such as `/mcp` → `/mcp/`); configure the final endpoint URL.
+- SSE servers that announce an `endpoint` event pointing to a different origin
+  (scheme, hostname, or port) fail closed even when no `envRefs` are attached.
+- Remote `http://` URLs are rejected at registration (`POST /mcp/connections`)
+  and at runtime when `envRefs` are configured unless
+  `ALLOW_PRIVATE_HTTP_TARGETS=true` is set. Loopback IP literals (`127.0.0.1`,
+  `::1`) pass this check, but the outbound policy still blocks connecting to
+  them without that setting.
+- URLs with embedded `userinfo` credentials are rejected at registration and at
+  runtime with `envRefs`; pass credentials through `envRefs` headers instead.
+
+Stdio uses an operator command allowlist, bounded environment, lifetime, stderr,
+working directory, and platform resource limits.
 
 Discovery results are validated and bounded before storage. Tool input and
 output pass schema checks. A write-capable tool requires process consent,
@@ -21,6 +35,24 @@ inventory marks the connection unhealthy. Tenant-scoped database failures are
 errors, not empty-success readiness projections. Error payloads may identify
 the operator-owned reference key but never the deployment environment-variable
 name or its value.
+
+## Approved definitions
+
+An admin approves a tool's definition, not its name. Discovery stores a SHA-256
+of the title, description, input and output schemas and annotations. When a
+later discovery finds another one for a tool that was enabled, exposed to AI or
+marked read-only, the tool goes back to disabled, write-side and hidden from
+AI, with `reviewRequired: true`, and `mcp.tool.definition_changed` records which
+parts changed, both hashes and the previous flags, never the server's text.
+Workflow steps that call it fail until an admin enables it again. A tool nobody
+approved is refreshed in place.
+
+`POST /mcp/connections/{alias}/tools/{toolName}` accepts the `definitionSha256`
+that `GET …/tools` returned, and answers `409 mcp_tool_definition_changed` when
+it is no longer the stored one, so an approval can't land on a definition the
+admin didn't see. Definitions are compared when a connection is created or
+rediscovered, not before each call, and a tool the server stops listing keeps
+its stored definition and flags.
 
 ## AI authoring exposure
 

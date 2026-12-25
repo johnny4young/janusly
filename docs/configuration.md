@@ -134,6 +134,10 @@ When `JANUSLY_ENV=production`:
 
 - the binary must contain valid commit and tree provenance;
 - `JANUSLY_RESUME_TOKEN_SECRET` must be set (and `JANUSLY_ALLOW_DEV_SIGNING_SECRET` is refused; use `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` for zero-downtime rotation);
+- `SUPABASE_URL` must be set or startup is refused; WorkOS alone does not satisfy
+  this, and the only override is the `ALLOW_DEV_AUTH_HEADERS=true` case below;
+- `SUPABASE_SERVICE_ROLE_KEY` is also required but not checked at startup:
+  without it every Supabase session is rejected;
 - development SSO bypass is refused;
 - local-stack and integration-simulator gates are refused;
 - development auth headers require explicit `ALLOW_DEV_AUTH_HEADERS=true` when
@@ -150,8 +154,8 @@ the database.
 
 | Variable | Purpose |
 | --- | --- |
-| `SUPABASE_URL` | External Supabase project URL. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase verification key. |
+| `SUPABASE_URL` | External Supabase project URL. Required in production. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase verification key. Required in production. |
 | `VITE_SUPABASE_URL` | Frontend build-time Supabase project URL. |
 | `VITE_SUPABASE_ANON_KEY` | Frontend build-time public Supabase key. |
 | `WORKOS_CLIENT_ID` | WorkOS project client identifier. |
@@ -270,8 +274,20 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
 - Org-scoped vault credentials (`email.credential` or per-step `credential` of kind `resend_api_key`, `sendgrid_api_key`, or `cloudflare_email_token`), with optional env fallbacks `RESEND_API_KEY`, `SENDGRID_API_KEY`, or `JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN` (+ `email.cloudflareAccountId` / `JANUSLY_CLOUDFLARE_ACCOUNT_ID` for Cloudflare Email Service; a vault `cloudflare_email_token` needs the org's own `email.cloudflareAccountId`, because the operator's env account id only pairs with the env token). SendGrid and Cloudflare need an explicit `email.from` on a verified domain; only Resend and the simulator fall back to `onboarding@resend.dev`
 - Member invitations email a link through this mailer when `JANUSLY_WEB_BASE_URL` is an absolute `http(s)` URL; the email names the organization, and a delivery failure never fails the invitation
 - `JANUSLY_OBJECT_STORE_PROVIDER`
-- `JANUSLY_OBJECT_STORE_BUCKET`, region, endpoint, and public base URL
-- standard AWS credential variables for S3-compatible storage
+- `JANUSLY_OBJECT_STORE_BUCKET`, region, endpoint, and public base URL. A
+  custom endpoint needs its scheme, as in `http://minio:9000`; while it is
+  invalid, emails with attachments are refused with a 500
+- `JANUSLY_OBJECT_STORE_LOCAL_DIR`; created on first use, with a
+  `.janusly-store-id` file that identifies it. Keep that file: without it,
+  retention cannot tell this folder from an unmounted volume or another disk, and
+  stops deleting the files recorded there. While it is empty or damaged, or the
+  folder or the file cannot be created or read, emails with attachments are
+  refused with a 500. Several instances must share one folder, not the same path
+  on separate disks
+- standard AWS credential variables for S3-compatible storage; they need
+  `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject`. Without the last one,
+  retention cannot delete the files of expired runs and reports a failed pass.
+  See [stored files](architecture/integrations.md#stored-files-and-retention)
 
 Tenant credentials are created through the credential API. Environment-backed
 credential references are restricted by the reserved namespace and optional

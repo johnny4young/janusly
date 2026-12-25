@@ -1,0 +1,76 @@
+{
+  "policies": [
+    {
+      "id": "policy-live",
+      "name": "Payment failures",
+      "trigger": "dlq.entry_created",
+      "parameters": { "errorSignaturePattern": "Missing secret: *" },
+      "channels": [{ "type": "slack", "params": { "credential": "ops-slack-hook" } }],
+      "cooldownSeconds": 900,
+      "enabled": true,
+      "supported": true,
+      "createdBy": "admin-1",
+      "createdAt": "2026-07-01T08:00:00Z",
+      "updatedAt": "2026-07-01T08:00:00Z"
+    },
+    {
+      "id": "policy-dead",
+      "name": "Expiring credentials",
+      "trigger": "credential.expiring",
+      "parameters": { "warnDays": 14 },
+      "channels": [{ "type": "slack", "params": { "credential": "ops-slack-hook" } }],
+      "cooldownSeconds": 900,
+      "enabled": true,
+      "supported": false,
+      "createdBy": null,
+      "createdAt": "2026-07-01T08:00:00Z",
+      "updatedAt": "2026-07-01T08:00:00Z"
+    }
+  ],
+  "dispatches": [
+    {
+      "id": "dispatch-delivered",
+      "policyId": "policy-live",
+      "policyName": "Payment failures",
+      "trigger": "dlq.entry_created",
+      "dedupeKey": "dlq:wf-1:charge",
+      "dispatchedAt": "2026-07-01T10:00:00Z",
+      "outcome": "delivered",
+      "channelResults": [{ "type": "slack", "status": "delivered" }],
+      "triggerPayload": { "workflowId": "wf-1" }
+    },
+    {
+      "id": "dispatch-failed",
+      "policyId": "policy-live",
+      "policyName": "Payment failures",
+      "trigger": "dlq.entry_created",
+      "dedupeKey": "dlq:wf-1:charge",
+      "dispatchedAt": "2026-07-01T09:00:00Z",
+      "outcome": "failed",
+      "channelResults": [{ "type": "slack", "status": "failed", "error": "credential_not_found" }],
+      "triggerPayload": { "workflowId": "wf-1" }
+    },
+    {
+      "id": "dispatch-orphan",
+      "policyId": "policy-gone",
+      "policyName": null,
+      "trigger": null,
+      "dedupeKey": "breaker:wf-1",
+      "dispatchedAt": "2026-07-01T08:00:00Z",
+      "outcome": "failed",
+      "channelResults": [],
+      "triggerPayload": { "workflowId": "wf-1" }
+    },
+    {
+      "id": "dispatch-raw-error",
+      "policyId": "policy-live",
+      "policyName": "Payment failures",
+      "trigger": "dlq.entry_created",
+      "dedupeKey": "dlq:wf-1:refund",
+      "dispatchedAt": "2026-07-01T07:00:00Z",
+      "outcome": "failed",
+      "channelResults": [{ "type": "webhook", "status": "failed", "error": "delivery_failed" }],
+      "triggerPayload": { "workflowId": "wf-1" }
+    }
+  ]
+}

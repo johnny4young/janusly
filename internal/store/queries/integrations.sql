@@ -128,6 +128,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 -- name: GetMcpToolDescriptor :one
 SELECT * FROM mcp_tool_descriptors WHERE connection_id = $1 AND name = $2;
 
+-- Discovery locks the stored rows it is about to refresh, so what it audits
+-- as the previous definition is what the upsert replaced.
+-- name: ListMcpToolDescriptorsByNamesForUpdate :many
+SELECT * FROM mcp_tool_descriptors
+WHERE connection_id = $1 AND name = ANY(sqlc.arg(names)::text[])
+ORDER BY name
+FOR UPDATE;
+
+-- An admin approves a definition, not a name: when a stored definition
+-- changes, the tool goes back to disabled, write-side and hidden from AI, and
+-- one that had been approved waits for review.
 -- name: UpsertMcpToolDescriptor :exec
 WITH locked_connection AS (
   SELECT mcp_connections.id
@@ -135,13 +146,23 @@ WITH locked_connection AS (
   WHERE mcp_connections.id = sqlc.arg(connection_id)
   FOR KEY SHARE
 )
-INSERT INTO mcp_tool_descriptors (id, connection_id, name, description, input_schema, write_side, enabled, rate_limit_per_min)
+INSERT INTO mcp_tool_descriptors (id, connection_id, name, description, input_schema, definition_sha256, write_side, enabled, rate_limit_per_min)
 SELECT sqlc.arg(id), locked_connection.id, sqlc.arg(name), sqlc.arg(description),
-       sqlc.arg(input_schema), sqlc.arg(write_side), sqlc.arg(enabled), sqlc.arg(rate_limit_per_min)
+       sqlc.arg(input_schema), sqlc.arg(definition_sha256), sqlc.arg(write_side), sqlc.arg(enabled), sqlc.arg(rate_limit_per_min)
 FROM locked_connection
 ON CONFLICT (connection_id, name) DO UPDATE SET
   description = EXCLUDED.description,
   input_schema = EXCLUDED.input_schema,
+  definition_sha256 = EXCLUDED.definition_sha256,
+  review_required = mcp_tool_descriptors.review_required
+    OR (mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256
+      AND (mcp_tool_descriptors.enabled OR mcp_tool_descriptors.expose_to_ai OR NOT mcp_tool_descriptors.write_side)),
+  enabled = mcp_tool_descriptors.enabled
+    AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256,
+  write_side = mcp_tool_descriptors.write_side
+    OR mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256,
+  expose_to_ai = mcp_tool_descriptors.expose_to_ai
+    AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256,
   updated_at = now();
 
 -- name: ListMcpToolDescriptorsByConnection :many
@@ -154,7 +175,8 @@ SELECT d.connection_id,
        count(*)::int AS total,
        count(*) FILTER (WHERE d.enabled)::int AS enabled,
        count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
-       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side,
+       count(*) FILTER (WHERE d.review_required)::int AS review_required
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY(sqlc.arg(connection_ids)::text[])
 GROUP BY d.connection_id;
@@ -183,10 +205,14 @@ WHERE c.org_id = $1 AND c.enabled = true AND c.expose_to_ai = true
   AND d.enabled = true AND d.expose_to_ai = true
 ORDER BY c.alias, d.name;
 
+-- The flags apply to the definition the caller read: no row means discovery
+-- replaced it meanwhile. Enabling the tool is what settles its review.
 -- name: UpdateMcpToolFlags :one
 UPDATE mcp_tool_descriptors
-SET enabled = $3, write_side = $4, rate_limit_per_min = $5, expose_to_ai = $6, updated_at = now()
+SET enabled = $3, write_side = $4, rate_limit_per_min = $5, expose_to_ai = $6,
+    review_required = review_required AND NOT $3, updated_at = now()
 WHERE connection_id = $1 AND name = $2
+  AND definition_sha256 IS NOT DISTINCT FROM sqlc.narg(definition_sha256)::text
 RETURNING *;
 
 -- name: CountBufferedTriggerEvents :one

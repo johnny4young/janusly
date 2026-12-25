@@ -789,9 +789,9 @@ Rules:
   `agent_gate.opened` (`dedupeKey` `agent_gate:<id>` and
   `agent_gate:<id>:escalated`) in the same request, after the bridge has its
   reply and for at most 8 seconds, so a slow channel never delays the agent and
-  a shutdown waits for the delivery. Channels are called in parallel, 5 seconds
-  each, so a slow one loses only its own notice. Each notice is sent at most
-  once, a crash loses it, and `/needs-you` still lists the gate.
+  a shutdown waits for the delivery. Channels are called in parallel, so a slow
+  one loses only its own notice. Each notice is sent at most once, a crash loses
+  it, and `/needs-you` still lists the gate.
 - **No answer is `ask`.** A gate closes 3 seconds before its bridge gives up
   (at most 10 minutes), and that is the `expiresAt` people see. The poll or
   repeated open that finds the gate expired closes it before answering, and

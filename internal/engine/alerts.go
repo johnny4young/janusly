@@ -3,10 +3,10 @@
 // their per-trigger parameters against the event payload, a cooldown
 // dedupe (policy + dedupe key) suppresses repeat noise, and delivery
 // runs through the SAME SSRF-guarded HTTP chokepoint the `http` node
-// uses (webhook channels deliver for real; slack/email/github record an
-// honest delivery_failed until the integrations wave). Producers NEVER
-// break their primary flow: DispatchAlert swallows every error and is
-// called strictly AFTER the producing transaction commits.
+// uses (webhook and Slack channels; any other saved channel type records
+// dispatcher_unavailable). Producers NEVER break their primary flow:
+// DispatchAlert swallows every error and is called strictly AFTER the
+// producing transaction commits.
 package engine
 
 import (
@@ -16,33 +16,32 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/httpcontract"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
-// AlertTriggers is the closed trigger catalog (reference ALERT_TRIGGERS).
+// AlertTriggers is the closed trigger catalog: exactly the triggers some
+// producer dispatches.
 var AlertTriggers = map[string]bool{
 	"dlq.entry_created":                true,
-	"failure_cluster.threshold":        true,
-	"budget.blocked":                   true,
-	"limiter.degraded":                 true,
-	"workflow.slo_breach":              true,
 	"approval.stalled":                 true,
 	"tool_approval.requested":          true,
 	"agent_gate.opened":                true,
 	"publish_request.created":          true,
 	"recovery_item.created":            true,
-	"recovery_item.sla_breached":       true,
-	"workflow.schedule_anomaly":        true,
-	"credential.expiring":              true,
 	"workflow.circuit_breaker_tripped": true,
 }
 
@@ -53,15 +52,56 @@ const (
 	maxAlertDeliveries = 32
 )
 
+// alertDeliveryTimeout bounds one channel, DNS lookup included: the five a
+// policy can have finish within a minute, the shortest cooldown.
+var alertDeliveryTimeout = 10 * time.Second
+
+// AlertURLUsable reports whether delivery can ever send to the URL as written.
+// The http node allows an empty host: with private targets on, "http://:8080"
+// reaches this machine.
+func AlertURLUsable(rawURL string) bool {
+	if _, err := httpcontract.ResolveNodeConfig(map[string]any{"url": rawURL}, false); err != nil {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || strings.TrimSuffix(parsed.Hostname(), ".") == "" {
+		return false
+	}
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	return parsed.Port() == "" || (err == nil && port > 0)
+}
+
 // alertHTTPDeliver posts one JSON payload through the http-node
 // chokepoint (SSRF validation + pinned dial + bounded body inherited).
 var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, alertDeliveryTimeout)
+	defer cancel()
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	execute := executors.NewHTTPExecutor(executors.HTTPOptions{})
 	_, err := execute(ctx, executors.Input{Config: map[string]any{
 		"url": url, "method": "POST", "body": payload, "timeoutMs": 5000,
 	}})
-	return err
+	if err != nil {
+		// An unusable or blocked URL fails every time, so its key holds.
+		refused := !AlertURLUsable(url) || executors.IsTargetBlocked(err)
+		return alertDeliveryError{cause: err, unreached: !connected.Load() && !refused}
+	}
+	return nil
 }
+
+// alertDeliveryError reads as a fixed code: the transport error embeds the
+// URL, which often holds a token. unreached means the lookup, dial or TLS
+// handshake failed.
+type alertDeliveryError struct {
+	cause     error
+	unreached bool
+}
+
+func (e alertDeliveryError) Error() string { return slackDeliveryError(e) }
+func (e alertDeliveryError) Unwrap() error { return e.cause }
 
 func alertStringList(params map[string]any, key string) []string {
 	raw, _ := params[key].([]any)
@@ -81,6 +121,17 @@ func alertListAllows(list []string, value string) bool {
 	return slices.Contains(list, value)
 }
 
+// alertPatternMatches treats the pattern as a glob found anywhere in the
+// signature. Past the matcher's length limit it is plain text, because saved
+// patterns were never bounded.
+func alertPatternMatches(signature, pattern string) bool {
+	matched, err := grammar.MatchesGlob(signature, "*"+pattern+"*")
+	if err != nil {
+		return strings.Contains(signature, pattern)
+	}
+	return matched
+}
+
 // alertPolicyMatches evaluates the runtime-supported per-trigger parameter
 // filters against the payload; an unknown parameter never blocks (the
 // policy write validated shape, matching stays permissive-by-default).
@@ -93,7 +144,7 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 	case "dlq.entry_created":
 		if pattern, ok := params["errorSignaturePattern"].(string); ok && pattern != "" {
 			sig, _ := payload["errorSignature"].(string)
-			if !strings.Contains(sig, pattern) {
+			if !alertPatternMatches(sig, pattern) {
 				return false
 			}
 		}
@@ -106,7 +157,7 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 				return false
 			}
 		}
-	case "recovery_item.created", "recovery_item.sla_breached":
+	case "recovery_item.created":
 		severity, _ := payload["severity"].(string)
 		if !alertListAllows(alertStringList(params, "severities"), severity) {
 			return false
@@ -298,13 +349,18 @@ func (e *Engine) claimAlertDispatch(
 }
 
 // slackDeliveryError names a failed Slack delivery without echoing the
-// transport error, which embeds the secret webhook URL.
+// transport error, which embeds the secret webhook URL. ClaimAlertDispatch
+// reads these codes to tell a refusal from an unknown result.
 func slackDeliveryError(err error) string {
+	if delivery, ok := errors.AsType[alertDeliveryError](err); ok && delivery.unreached {
+		return "delivery_unreachable"
+	}
 	if shaped, ok := errors.AsType[*executors.ExecErrorShape](err); ok {
 		if shaped.Code == "ETIMEDOUT" {
 			return "delivery_timeout"
 		}
-		if shaped.StatusCode > 0 {
+		// Details mark a status that answered a redirect, not the alert.
+		if shaped.StatusCode > 0 && shaped.Details == nil {
 			return fmt.Sprintf("delivery_http_%d", shaped.StatusCode)
 		}
 	}

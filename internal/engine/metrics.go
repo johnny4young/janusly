@@ -76,6 +76,7 @@ func init() {
 	for _, table := range dataRetentionTables {
 		metricRetentionFailures.WithLabelValues(table.name).Add(0)
 	}
+	metricRetentionFailures.WithLabelValues(storedObjectsTable).Add(0)
 }
 
 // QueueDepthCollector exposes janusly_queue_depth{state} from one bounded

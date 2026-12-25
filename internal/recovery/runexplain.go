@@ -9,6 +9,7 @@
 package recovery
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -41,6 +42,10 @@ type RunExplainNode struct {
 	FinishedAt *time.Time
 	NodeType   string
 	ErrorJSON  []byte
+	// SafeErrorJSON and SafeSignature, when set, replace the error text the
+	// report shows. ErrorJSON still decides its category and owner.
+	SafeErrorJSON []byte
+	SafeSignature string
 }
 
 // RunExplainEvent is one run_events-row snapshot.
@@ -108,7 +113,7 @@ func BuildRunExplainReport(run RunExplainRun, nodes []RunExplainNode, events []R
 			NodeID: failed.NodeID, NodeType: failed.NodeType,
 		})
 		rootCause = map[string]any{
-			"signature":      safeText(result.Signature, 240),
+			"signature":      safeText(cmp.Or(failed.SafeSignature, result.Signature), 240),
 			"category":       result.Category,
 			"suggestedOwner": result.SuggestedOwner,
 		}
@@ -118,7 +123,11 @@ func BuildRunExplainReport(run RunExplainRun, nodes []RunExplainNode, events []R
 	if failed != nil {
 		message := "(no error message recorded)"
 		var payload map[string]any
-		if json.Unmarshal(failed.ErrorJSON, &payload) == nil {
+		errorJSON := failed.ErrorJSON
+		if len(failed.SafeErrorJSON) > 0 {
+			errorJSON = failed.SafeErrorJSON
+		}
+		if json.Unmarshal(errorJSON, &payload) == nil {
 			for _, key := range []string{"message", "error", "code"} {
 				if s, ok := payload[key].(string); ok && s != "" {
 					message = s

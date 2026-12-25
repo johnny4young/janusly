@@ -1,9 +1,8 @@
 /**
  * Alert policies admin CRUD inside `OperationsPage`. v1 surfaces the
  * core flows: list, create, toggle enabled, delete. The form swaps its
- * parameters sub-form based on the selected trigger and filters the
- * channel credential dropdown by destination kind so an operator can't
- * pick a `github_token` credential for a Slack channel.
+ * parameters sub-form based on the selected trigger. Triggers and
+ * destinations the server no longer accepts show only on saved policies.
  *
  * The server's `permission: "alerts.write"` is the load-bearing gate.
  * Non-admin operators see the form but writes return 403; the toast
@@ -16,9 +15,8 @@ import { AlertCircle, Bell, BellOff, Pencil, Plus, Trash2, ToggleLeft, ToggleRig
 import { EmptyState } from './EmptyState'
 import {
   ALERT_COOLDOWN_SECONDS_DEFAULT,
+  ALERT_DESTINATIONS,
   ALERT_TRIGGERS,
-  type AlertDestination,
-  type AlertTrigger,
 } from '@/lib/alert-policy-values'
 import { api } from '../api'
 import { useWorkflowStore } from '../store'
@@ -33,8 +31,8 @@ import './AlertPoliciesPanel.css'
 const ALERT_POLICY_MUTATION_TAGS = ['alert-policies'] as const
 
 type Channel = {
-  type?: AlertDestination
-  destination?: AlertDestination
+  type?: string
+  destination?: string
   credentialName?: string
   params?: Record<string, unknown>
 }
@@ -42,11 +40,12 @@ type Channel = {
 type AlertPolicy = {
   id: string
   name: string
-  trigger: AlertTrigger
+  trigger: string
   parameters: Record<string, unknown>
   channels: Channel[]
   cooldownSeconds: number
   enabled: boolean
+  supported?: boolean
 }
 
 type Credential = Pick<CredentialRecord, 'id' | 'name' | 'kind'>
@@ -64,7 +63,7 @@ type SlackInteractionConnection = {
  * stays attached to its row so removal reconciles correctly. Stripped before save.
  */
 type FormChannel = {
-  destination: AlertDestination
+  destination: string
   credentialName: string
   params: Record<string, unknown>
   _key: string
@@ -93,24 +92,14 @@ function serializeChannel({ destination, credentialName, params }: FormChannel):
   return { type: destination, destination, ...(name ? { credentialName: name } : {}), params: nextParams }
 }
 
-const KIND_FOR_DESTINATION: Record<AlertDestination, string> = {
-  slack: 'slack_webhook',
-  webhook: 'webhook_secret',
-  email: '',
-  github: 'github_token',
-}
+const isListed = (list: readonly string[], value: string): boolean => list.includes(value)
 
 const EMPTY_FORM: {
   name: string
-  trigger: AlertTrigger
+  trigger: string
   errorSignaturePattern: string
   workflowIds: string
-  minFrequency: number
   stalledMinutes: number
-  warnDays: number
-  credentialKinds: string
-  credentialNames: string
-  scope: 'org' | 'workflow' | ''
   channels: FormChannel[]
   cooldownSeconds: number
   enabled: boolean
@@ -119,12 +108,7 @@ const EMPTY_FORM: {
   trigger: 'dlq.entry_created',
   errorSignaturePattern: '',
   workflowIds: '',
-  minFrequency: 3,
   stalledMinutes: 60,
-  warnDays: 14,
-  credentialKinds: '',
-  credentialNames: '',
-  scope: '',
   channels: [{ destination: 'slack', credentialName: '', params: {}, _key: newChannelKey() }],
   cooldownSeconds: ALERT_COOLDOWN_SECONDS_DEFAULT,
   enabled: true,
@@ -143,13 +127,7 @@ function policyToForm(policy: AlertPolicy): typeof EMPTY_FORM {
     errorSignaturePattern:
       typeof params.errorSignaturePattern === 'string' ? params.errorSignaturePattern : '',
     workflowIds: Array.isArray(params.workflowIds) ? params.workflowIds.join(', ') : '',
-    minFrequency: typeof params.minFrequency === 'number' ? params.minFrequency : 3,
     stalledMinutes: typeof params.stalledMinutes === 'number' ? params.stalledMinutes : 60,
-    warnDays: typeof params.warnDays === 'number' ? params.warnDays : 14,
-    credentialKinds: Array.isArray(params.credentialKinds) ? params.credentialKinds.join(', ') : '',
-    credentialNames: Array.isArray(params.credentialNames) ? params.credentialNames.join(', ') : '',
-    scope:
-      params.scope === 'org' || params.scope === 'workflow' ? params.scope : '',
     channels:
       policy.channels.length > 0
         ? policy.channels.map(normalizeChannel)
@@ -159,7 +137,8 @@ function policyToForm(policy: AlertPolicy): typeof EMPTY_FORM {
   }
 }
 
-function buildParameters(form: typeof EMPTY_FORM): Record<string, unknown> {
+// Undefined leaves the saved filters alone: this form has no field for them.
+function buildParameters(form: typeof EMPTY_FORM): Record<string, unknown> | undefined {
   const workflowIds = form.workflowIds
     .split(',')
     .map((s) => s.trim())
@@ -170,19 +149,6 @@ function buildParameters(form: typeof EMPTY_FORM): Record<string, unknown> {
         ...(form.errorSignaturePattern ? { errorSignaturePattern: form.errorSignaturePattern } : {}),
         ...(workflowIds.length ? { workflowIds } : {}),
       }
-    case 'failure_cluster.threshold':
-      return { minFrequency: form.minFrequency }
-    case 'budget.blocked':
-      return {
-        ...(form.scope ? { scope: form.scope } : {}),
-        ...(workflowIds.length ? { workflowIds } : {}),
-      }
-    case 'limiter.degraded':
-      return {}
-    case 'workflow.slo_breach':
-      return {
-        ...(workflowIds.length ? { workflowIds } : {}),
-      }
     case 'approval.stalled':
       return {
         stalledMinutes: form.stalledMinutes,
@@ -190,23 +156,13 @@ function buildParameters(form: typeof EMPTY_FORM): Record<string, unknown> {
       }
     case 'tool_approval.requested':
     case 'publish_request.created':
-    case 'workflow.schedule_anomaly':
       return {
         ...(workflowIds.length ? { workflowIds } : {}),
       }
     case 'agent_gate.opened':
       return {}
-    case 'credential.expiring': {
-      const credentialKinds = form.credentialKinds.split(',').map((s) => s.trim()).filter(Boolean)
-      const credentialNames = form.credentialNames.split(',').map((s) => s.trim()).filter(Boolean)
-      return {
-        warnDays: form.warnDays,
-        ...(credentialKinds.length ? { credentialKinds } : {}),
-        ...(credentialNames.length ? { credentialNames } : {}),
-      }
-    }
     default:
-      return {}
+      return undefined
   }
 }
 
@@ -218,7 +174,6 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
   const platformVersion = useInvalidationNonce(ALERT_POLICY_TAGS)
   const bumpPlatformVersion = useWorkflowStore((s) => s.bumpPlatformVersion)
   const addToast = useWorkflowStore((s) => s.addToast)
-  const orgId = useWorkflowStore((s) => s.orgId)
 
   const [policies, setPolicies] = useState<AlertPolicy[]>([])
   const [credentials, setCredentials] = useState<Credential[]>([])
@@ -275,30 +230,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
     }
   }, [platformVersion])
 
-  const availableCredentialsByDestination = useMemo(() => {
-    const map: Record<AlertDestination, Credential[]> = { slack: [], webhook: [], email: [], github: [] }
-    for (const cred of credentials) {
-      for (const dest of ['slack', 'webhook', 'email', 'github'] as AlertDestination[]) {
-        const wantedKind = KIND_FOR_DESTINATION[dest]
-        if (!wantedKind || cred.kind === wantedKind) map[dest].push(cred)
-      }
-    }
-    return map
-  }, [credentials])
-
-  const visibleAlertTriggers = useMemo(
-    () => orgId === 'system'
-      ? ALERT_TRIGGERS
-      : ALERT_TRIGGERS.filter((trigger) => trigger !== 'limiter.degraded'),
-    [orgId],
-  )
-
-  useEffect(() => {
-    if (orgId === 'system' || form.trigger !== 'limiter.degraded') return
-    setForm((current) => current.trigger === 'limiter.degraded'
-      ? { ...current, trigger: 'dlq.entry_created' }
-      : current)
-  }, [form.trigger, orgId])
+  const slackCredentials = useMemo(() => credentials.filter((cred) => cred.kind === 'slack_webhook'), [credentials])
 
   async function submitPolicy(): Promise<void> {
     setSubmitting(true)
@@ -307,11 +239,8 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
         name: form.name.trim(),
         trigger: form.trigger,
         parameters: buildParameters(form),
-        channels: form.channels
-          .filter((c) =>
-            c.credentialName.trim().length > 0
-            || (c.destination === 'webhook' && typeof c.params.url === 'string' && c.params.url.trim().length > 0))
-          .map(serializeChannel),
+        // Every row is sent: the server refuses an incomplete one, never a silent drop.
+        channels: form.channels.map(serializeChannel),
         cooldownSeconds: form.cooldownSeconds,
         enabled: form.enabled,
       }
@@ -363,12 +292,8 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
   // Range validation for the per-trigger numeric fields. Each flag only fires
   // for the field its trigger actually shows, so an out-of-range value left over
   // from another trigger can't block the submit. cooldown is always shown.
-  const minFrequencyInvalid =
-    form.trigger === 'failure_cluster.threshold' && (form.minFrequency < 2 || form.minFrequency > 1000)
   const stalledMinutesInvalid =
     form.trigger === 'approval.stalled' && (form.stalledMinutes < 5 || form.stalledMinutes > 43200)
-  const warnDaysInvalid =
-    form.trigger === 'credential.expiring' && (form.warnDays < 1 || form.warnDays > 365)
   const cooldownInvalid = form.cooldownSeconds < 60 || form.cooldownSeconds > 86400
 
   return (
@@ -405,9 +330,10 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
             {t('alerts.form.trigger')}
             <select
               value={form.trigger}
-              onChange={(e) => setForm({ ...form, trigger: e.target.value as AlertTrigger })}
+              onChange={(e) => setForm({ ...form, trigger: e.target.value })}
+              disabled={editingId !== null}
             >
-              {visibleAlertTriggers.map((trigger) => (
+              {ALERT_TRIGGERS.map((trigger) => (
                 <option key={trigger} value={trigger}>
                   {t(`alerts.triggers.${trigger}`)}
                 </option>
@@ -438,25 +364,6 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               </label>
             </>
           )}
-          {form.trigger === 'failure_cluster.threshold' && (
-            <label>
-              {t('alerts.form.minFrequency')}
-              <input
-                type="number"
-                value={form.minFrequency}
-                min={2}
-                max={1000}
-                onChange={(e) => setForm({ ...form, minFrequency: Number(e.target.value) || 2 })}
-                aria-invalid={minFrequencyInvalid}
-                aria-describedby={minFrequencyInvalid ? 'alert-min-frequency-error' : undefined}
-              />
-              {minFrequencyInvalid && (
-                <span id="alert-min-frequency-error" className="helper-text helper-text--error" role="alert">
-                  <AlertCircle size={13} aria-hidden="true" /> {t('alerts.error.minFrequency')}
-                </span>
-              )}
-            </label>
-          )}
           {form.trigger === 'approval.stalled' && (
             <label>
               {t('alerts.form.stalledMinutes')}
@@ -476,21 +383,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               )}
             </label>
           )}
-          {form.trigger === 'budget.blocked' && (
-            <label>
-              {t('alerts.form.scope')}
-              <select
-                value={form.scope}
-                onChange={(e) => setForm({ ...form, scope: e.target.value as 'org' | 'workflow' | '' })}
-              >
-                <option value="">{t('alerts.form.scopeAny')}</option>
-                <option value="org">{t('alerts.form.scopeOrg')}</option>
-                <option value="workflow">{t('alerts.form.scopeWorkflow')}</option>
-              </select>
-            </label>
-          )}
-          {(form.trigger === 'workflow.schedule_anomaly'
-            || form.trigger === 'tool_approval.requested'
+          {(form.trigger === 'tool_approval.requested'
             || form.trigger === 'publish_request.created') && (
             <label>
               {t('alerts.form.workflowIds')}
@@ -502,54 +395,11 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               />
             </label>
           )}
-          {form.trigger === 'credential.expiring' && (
-            <>
-              <label>
-                {t('alerts.form.warnDays')}
-                <input
-                  type="number"
-                  value={form.warnDays}
-                  min={1}
-                  max={365}
-                  onChange={(e) => setForm({ ...form, warnDays: Number(e.target.value) || 14 })}
-                  aria-invalid={warnDaysInvalid}
-                  aria-describedby={warnDaysInvalid ? 'alert-warn-days-error' : undefined}
-                />
-                {warnDaysInvalid && (
-                  <span id="alert-warn-days-error" className="helper-text helper-text--error" role="alert">
-                    <AlertCircle size={13} aria-hidden="true" /> {t('alerts.error.warnDays')}
-                  </span>
-                )}
-              </label>
-              <label>
-                {t('alerts.form.credentialKinds')}
-                <input
-                  type="text"
-                  value={form.credentialKinds}
-                  onChange={(e) => setForm({ ...form, credentialKinds: e.target.value })}
-                  placeholder={t('alerts.form.placeholder.credentialKinds')}
-                />
-              </label>
-              <label>
-                {t('alerts.form.credentialNames')}
-                <input
-                  type="text"
-                  value={form.credentialNames}
-                  onChange={(e) => setForm({ ...form, credentialNames: e.target.value })}
-                  placeholder={t('alerts.form.placeholder.credentialNames')}
-                />
-              </label>
-            </>
-          )}
 
           <fieldset className="we-alert-policies__channels">
             <legend>{t('alerts.form.channels')}</legend>
             {form.channels.map((channel, idx) => {
               const dest = channel.destination
-              const wantedKind = KIND_FOR_DESTINATION[dest]
-              const available = wantedKind
-                ? availableCredentialsByDestination[dest]
-                : credentials
               const params = channel.params
               return (
                 <div key={channel._key} className="we-alert-policies__channel">
@@ -559,7 +409,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                     onChange={(e) => {
                       const newChannels = [...form.channels]
                       newChannels[idx] = {
-                        destination: e.target.value as AlertDestination,
+                        destination: e.target.value,
                         credentialName: '',
                         params: {},
                         _key: channel._key,
@@ -567,37 +417,36 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                       setForm({ ...form, channels: newChannels })
                     }}
                   >
-                    {(['slack', 'webhook', 'email', 'github'] as const).map((d) => (
+                    {!isListed(ALERT_DESTINATIONS, dest) && (
+                      <option value={dest} disabled>{t(`alerts.destinations.${dest}`)}</option>
+                    )}
+                    {ALERT_DESTINATIONS.map((d) => (
                       <option key={d} value={d}>
                         {t(`alerts.destinations.${d}`)}
                       </option>
                     ))}
                   </select>
-                  <select
-                    aria-label={
-                      dest === 'slack'
-                        ? t('alerts.form.slackWebhookCredential')
-                        : t('alerts.form.channelCredential')
-                    }
-                    value={channel.credentialName}
-                    onChange={(e) => {
-                      const newChannels = [...form.channels]
-                      newChannels[idx] = { ...channel, credentialName: e.target.value }
-                      setForm({ ...form, channels: newChannels })
-                    }}
-                  >
-                    <option value="">
-                      {dest === 'slack' ? t('alerts.form.pickSlackWebhook') : t('alerts.form.pickCredential')}
-                    </option>
-                    {channel.credentialName && !available.some((cred) => cred.name === channel.credentialName) && (
-                      <option value={channel.credentialName}>{channel.credentialName}</option>
-                    )}
-                    {available.map((cred) => (
-                      <option key={cred.id} value={cred.name}>
-                        {cred.name}
-                      </option>
-                    ))}
-                  </select>
+                  {dest === 'slack' && (
+                    <select
+                      aria-label={t('alerts.form.slackWebhookCredential')}
+                      value={channel.credentialName}
+                      onChange={(e) => {
+                        const newChannels = [...form.channels]
+                        newChannels[idx] = { ...channel, credentialName: e.target.value }
+                        setForm({ ...form, channels: newChannels })
+                      }}
+                    >
+                      <option value="">{t('alerts.form.pickSlackWebhook')}</option>
+                      {channel.credentialName && !slackCredentials.some((cred) => cred.name === channel.credentialName) && (
+                        <option value={channel.credentialName}>{channel.credentialName}</option>
+                      )}
+                      {slackCredentials.map((cred) => (
+                        <option key={cred.id} value={cred.name}>
+                          {cred.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {dest === 'webhook' && (
                     <input
                       type="url"
@@ -615,7 +464,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                     />
                   )}
                   {dest === 'slack'
-                    && (form.trigger === 'recovery_item.created' || form.trigger === 'recovery_item.sla_breached')
+                    && form.trigger === 'recovery_item.created'
                     && (
                       <select
                         aria-label={t('alerts.form.slackInteraction')}
@@ -640,54 +489,6 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                         ))}
                       </select>
                     )}
-                  {dest === 'email' && (
-                    <input
-                      type="email"
-                      placeholder={t('alerts.form.placeholder.emailTo')}
-                      aria-label={t('alerts.form.emailTo')}
-                      value={(params as { to?: string }).to ?? ''}
-                      onChange={(e) => {
-                        const newChannels = [...form.channels]
-                        newChannels[idx] = {
-                          ...channel,
-                          params: { ...params, to: e.target.value },
-                        }
-                        setForm({ ...form, channels: newChannels })
-                      }}
-                    />
-                  )}
-                  {dest === 'github' && (
-                    <>
-                      <input
-                        type="text"
-                        placeholder={t('alerts.form.placeholder.githubOwner')}
-                        aria-label={t('alerts.form.githubOwner')}
-                        value={(params as { owner?: string }).owner ?? ''}
-                        onChange={(e) => {
-                          const newChannels = [...form.channels]
-                          newChannels[idx] = {
-                            ...channel,
-                            params: { ...params, owner: e.target.value },
-                          }
-                          setForm({ ...form, channels: newChannels })
-                        }}
-                      />
-                      <input
-                        type="text"
-                        placeholder={t('alerts.form.placeholder.githubRepo')}
-                        aria-label={t('alerts.form.githubRepo')}
-                        value={(params as { repo?: string }).repo ?? ''}
-                        onChange={(e) => {
-                          const newChannels = [...form.channels]
-                          newChannels[idx] = {
-                            ...channel,
-                            params: { ...params, repo: e.target.value },
-                          }
-                          setForm({ ...form, channels: newChannels })
-                        }}
-                      />
-                    </>
-                  )}
                   <Button variant="ghost" size="sm"
                     type="button"
 
@@ -751,7 +552,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
               type="button"
 
               onClick={submitPolicy}
-              disabled={!canWrite || submitting || form.name.trim().length === 0 || minFrequencyInvalid || stalledMinutesInvalid || warnDaysInvalid || cooldownInvalid}
+              disabled={!canWrite || submitting || form.name.trim().length === 0 || stalledMinutesInvalid || cooldownInvalid}
             >
               {submitting
                 ? t('alerts.form.submitting')
@@ -789,6 +590,9 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                 <span className="we-pill" data-tone="neutral">
                   {t(`alerts.triggers.${policy.trigger}`)}
                 </span>
+                {policy.supported === false && (
+                  <span className="we-pill" data-tone="warning">{t('alerts.panel.unsupported')}</span>
+                )}
                 <span className="we-list-row__hint">
                   {t('alerts.row.cooldown', { seconds: policy.cooldownSeconds })} ·{' '}
                   {t('alerts.row.channels', { count: policy.channels.length })}
@@ -799,7 +603,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                   type="button"
 
                   onClick={() => startEdit(policy)}
-                  disabled={!canWrite}
+                  disabled={!canWrite || !isListed(ALERT_TRIGGERS, policy.trigger)}
                   aria-label={t('common.edit')}
                   data-testid="alert-policy-edit"
                 >
@@ -809,7 +613,7 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
                   type="button"
 
                   onClick={() => toggleEnabled(policy)}
-                  disabled={!canWrite}
+                  disabled={!canWrite || (policy.supported === false && !policy.enabled)}
                   aria-label={
                     policy.enabled ? t('alerts.action.disable') : t('alerts.action.enable')
                   }

@@ -30,6 +30,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
+
+	"github.com/johnny4young/janusly/internal/objectstore"
 )
 
 // IntegrationDeps are the engine-built runtime seams.
@@ -64,6 +66,8 @@ type IntegrationDeps struct {
 	Email func() EmailSettings
 	// PdfKey assembles the tenant-scoped object key for pdf.generate.
 	PdfKey PdfKeyBuilder
+	// StoreRunObject stores a file that is deleted with the run.
+	StoreRunObject func(ctx context.Context, key string, body []byte, contentType string) objectstore.PutResult
 	// OrgID exposes the tenant for pool keying (db.* tools); nil-safe.
 	OrgID func() string
 	// Lock serializes a tenant resource across every process sharing the

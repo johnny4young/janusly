@@ -18,6 +18,14 @@ func TestAuditCatalogPinned(t *testing.T) {
 		}
 	}
 	for _, action := range []Action{
+		"mcp.tool.write_side_set",
+		"workflow.upstream_sources.set",
+	} {
+		if !IsKnown(action) {
+			t.Errorf("expected runtime action missing: %q", action)
+		}
+	}
+	for _, action := range []Action{
 		"made.up.action",
 		"workflow.pause",
 		"workflow.resume",

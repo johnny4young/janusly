@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/johnny4young/janusly/internal/objectstore"
 )
 
 // The renderer emits a structurally valid multi-page PDF: header, xref,
@@ -54,6 +56,13 @@ func TestPdfGenerateEnvelope(t *testing.T) {
 		Post:      func(context.Context, string, map[string]string, []byte) (int, string, string) { return 0, "", "" },
 		RateLimit: func(context.Context, string, int) string { return "" },
 		PdfKey:    func(filename string) string { return "orgs/org-t/pdf/fixed/" + filename },
+	}
+	// Without the run's store, nothing may be uploaded unrecorded.
+	if result := ExecuteIntegrationTool(ctx, "pdf.generate", map[string]any{"template": "# Hi"}, deps); result["ok"] != false {
+		t.Fatalf("missing store: %+v", result)
+	}
+	deps.StoreRunObject = func(ctx context.Context, key string, body []byte, contentType string) objectstore.PutResult {
+		return objectstore.Put(ctx, "", key, body, contentType)
 	}
 	// Unconfigured store → noop envelope.
 	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "")

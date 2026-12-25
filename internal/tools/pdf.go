@@ -22,8 +22,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/johnny4young/janusly/internal/objectstore"
 )
 
 const (
@@ -287,11 +285,10 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 	} else {
 		document = RenderMarkdownPDF(substituted)
 	}
-	key := "pdf/" + filename
-	if deps != nil && deps.PdfKey != nil {
-		key = deps.PdfKey(filename)
+	if deps == nil || deps.PdfKey == nil || deps.StoreRunObject == nil {
+		return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": "pdf.generate requires run context"}
 	}
-	result := objectstore.Put(ctx, "", key, document, "application/pdf")
+	result := deps.StoreRunObject(ctx, deps.PdfKey(filename), document, "application/pdf")
 	if !result.Ok {
 		record(result.Provider, false, result.Error)
 		return map[string]any{"ok": false, "provider": result.Provider, "error": result.Error}

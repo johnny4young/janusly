@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"strconv"
@@ -20,10 +21,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/objectstore"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
+	"github.com/johnny4young/janusly/internal/storedobject"
 	"github.com/johnny4young/janusly/internal/tools"
 )
 
@@ -206,6 +209,13 @@ func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.Integr
 		},
 		PdfKey: func(filename string) string {
 			return "orgs/" + orgID + "/pdf/" + e.newID() + "/" + filename
+		},
+		StoreRunObject: func(ctx context.Context, key string, body []byte, contentType string) objectstore.PutResult {
+			result, err := storedobject.Put(ctx, store.New(e.pool), storedobject.Owner{OrgID: orgID, RunID: runID}, key, body, contentType)
+			if err != nil {
+				slog.WarnContext(ctx, "run file not stored", "runId", runID, "error", err)
+			}
+			return result
 		},
 		OrgID: func() string { return orgID },
 		Lock: func(ctx context.Context, resource string) (func(), string) {

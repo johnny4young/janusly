@@ -163,6 +163,8 @@ export type Step =
       preSaveBeforeSnapshot?: PreSaveBeforeSnapshot | null
       playbookPromotionSource?: RecoveryPlaybookPromotionSource
       playbookUsePending?: boolean
+      /** Set when a fix chosen for experiments was not saved. */
+      retryExample?: () => void
     }
   | {
       kind: 'error'

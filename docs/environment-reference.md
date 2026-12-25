@@ -89,11 +89,11 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_SSO_CALLBACK_URL` | Process | URL string; empty; required by WorkOS SSO flows; must match provider registration | `httpapi/sso.go` |
 | `JANUSLY_WEB_BASE_URL` | Process | URL string; empty; browser-session secure-cookie fallback and SSO return origin; with remote MCP enabled it is also the OAuth issuer, and without it remote MCP takes static agent tokens only | `httpapi/sso.go; browsersession/browsersession.go` |
 | `JANUSLY_PUBLIC_APP_URL` | Process | URL string; empty; optional report-link prefix; no provider discovery or implicit deployment | `httpapi/reports.go` |
-| `JANUSLY_OBJECT_STORE_BUCKET` | Process | string; empty; required to select S3 storage | `objectstore/objectstore.go; objectstore/sigv4.go` |
+| `JANUSLY_OBJECT_STORE_BUCKET` | Process | string; empty; required to select S3 storage; the credentials need `s3:DeleteObject` for retention | `objectstore/objectstore.go; objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_REGION` | Process | string; `us-east-1`; SigV4 region | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_ENDPOINT` | Process | URL string; empty → AWS endpoint; explicit endpoint uses path-style addressing | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_PUBLIC_BASE_URL` | Process | URL string; empty → presigned GET; optional public/CDN prefix | `objectstore/sigv4.go` |
-| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped | `objectstore/objectstore.go` |
+| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped; keep the `.janusly-store-id` file in it | `objectstore/objectstore.go` |
 | `JANUSLY_OBJECT_STORE_PRESIGN_TTL_SECONDS` | Process | integer seconds; `3600`; 1–604800; invalid → default | `objectstore/sigv4.go` |
 | `JANUSLY_LOCAL_STACK` | Process | exact `true`; default false; must be paired with integration simulator gate; rejected in production | `config/config.go; tools/integration.go` |
 | `JANUSLY_LOCAL_INTEGRATION_SIMULATOR` | Process | exact `true`; default false; must be paired with LOCAL_STACK; rejected in production | `config/config.go; tools/integration.go` |
@@ -114,16 +114,16 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS_FILE` | Secret | path to newline/comma-separated previous 32-byte master keys; empty; only used without `JANUSLY_CREDENTIAL_PREVIOUS_MASTER_KEYS` | `internal/secretstore/secretstore.go` |
 | `JANUSLY_CREDENTIAL_ENV_ALLOWLIST` | Secret | comma-separated exact names/PREFIX_*; empty → reserved-namespace restriction only; reserved always wins | `internal/secretstore/envpolicy.go` |
 | `JANUSLY_API_SERVICE_TOKEN` | Secret | opaque token; empty disables this service-token credential; never a browser build value | `internal/auth/auth.go` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Secret | server key; empty; used with SUPABASE_URL; never expose to browser | `internal/auth/auth.go` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Secret | server key; empty; required with `SUPABASE_URL`; not checked at startup, empty rejects every Supabase session; never expose to browser | `internal/auth/auth.go` |
 | `WORKOS_API_KEY` | Secret | server API key; empty; WorkOS client requires its companion client ID | `internal/workos/client.go` |
 | `WORKOS_WEBHOOK_SECRET` | Secret | signature secret; empty causes signed-directory events to fail verification | `internal/httpapi/scim/webhook.go` |
-| `ANTHROPIC_API_KEY` | Secret | provider key; empty → deterministic AI fallback; local simulator never receives this value | `internal/aiconfig/aiconfig.go` |
+| `ANTHROPIC_API_KEY` | Secret | provider key; empty → deterministic AI fallback; local simulator never receives this value; the SDK's own `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, profile and federation settings are ignored | `internal/aiconfig/aiconfig.go` |
 | `RESEND_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested Resend provider unavailable/noop | `internal/tools/email.go` |
 | `SENDGRID_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested SendGrid provider unavailable/noop | `internal/tools/email.go` |
 | `JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN` | Secret | Cloudflare Email Sending API token env fallback when `email.credential` / step `credential` is unset; prefer org-scoped vault credential (`cloudflare_email_token`) | `internal/tools/email.go` |
 | `AWS_ACCESS_KEY_ID` | Secret | S3 signing identifier; empty fails S3 credential check; treat as credential metadata | `internal/objectstore/sigv4.go` |
 | `AWS_SECRET_ACCESS_KEY` | Secret | S3 signing key; empty fails S3 credential check | `internal/objectstore/sigv4.go` |
-| `SUPABASE_URL` | Platform | URL string; empty; server identity-provider endpoint | `internal/auth/auth.go` |
+| `SUPABASE_URL` | Platform | URL string; empty; server identity-provider endpoint; required in production unless `ALLOW_DEV_AUTH_HEADERS=true` | `internal/auth/auth.go` |
 | `WORKOS_CLIENT_ID` | Platform | string; empty; companion to WORKOS_API_KEY | `internal/workos/client.go` |
 | `OTEL_EXPORTER` | Platform | enum; empty/none → no export; console or otlp; unknown rejects API initialization before database access, without echoing input; application selector, not SDK standard | `internal/observability/tracing.go` |
 | `OTEL_SERVICE_INSTANCE_ID` | Platform | string; empty → HOSTNAME or generated identity; stable instance label | `internal/observability/tracing.go; cmd/api/main.go` |
@@ -149,7 +149,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_BUILD_COMMIT` | Build | 40-hex Git commit injected at build; production provenance gate | `Dockerfile`, `Makefile`, `internal/buildinfo/`; rebuild, not restart |
 | `JANUSLY_BUILD_TREE` | Build | 40-hex Git tree injected at build; production provenance gate | `Dockerfile`, `Makefile`, `internal/buildinfo/`; rebuild, not restart |
 | `VITE_SUPABASE_URL` | Build | public URL; empty → no browser Supabase client | `web/src/auth.ts; Dockerfile`; rebuild, not restart |
-| `VITE_SUPABASE_ANON_KEY` | Build | public publishable/anon key; never use a server role key | `web/src/auth.ts; Dockerfile`; rebuild, not restart |
+| `VITE_SUPABASE_ANON_KEY` | Build | public publishable/anon key; never use a server role key; a direct `docker build` passes it as `JANUSLY_WEB_SUPABASE_PUBLISHABLE` | `web/src/auth.ts; Dockerfile`; rebuild, not restart |
 | `VITE_DOCS_URL` | Build | optional credential-free HTTP(S) docs URL; invalid/empty hides the link | `web/src/docs-link.ts`; rebuild, not restart |
 | `PUBLIC_CF_ANALYTICS_TOKEN` | Build | optional public Cloudflare Web Analytics token, website only | `website/src/layouts/Base.astro`; rebuild, not restart |
 | `JANUSLY_STALLED_NODE_THRESHOLD_MINUTES` | Unsupported | unsupported; boot rejects it; use REAPER_THRESHOLD_MS | Not an operator-tunable capability |
@@ -249,6 +249,10 @@ Important consumer distinctions:
   `JANUSLY_DB_TOOL_RATE_LIMIT_PER_MIN`, not a generated `JANUSLY_DB_RATE_LIMIT_PER_MIN`.
 - Retention works per organization. Deleted workflow fallback helpers do not
   replace the bounded catalog resolution; open DLQ rows never expire merely by age.
+- `retention.usageEventsDays` (`JANUSLY_RETENTION_USAGE_EVENTS_DAYS`) never
+  purges `usage_events` rows of the current calendar month, because the monthly
+  AI budget counts them. With a 30-day window, usage from the first day of a
+  31-day month stays until that month ends.
 - `retention.recoveryFeedbackDays` (`JANUSLY_RETENTION_RECOVERY_FEEDBACK_DAYS`)
   purges expired raw `recovery_feedback` rows by `created_at` while honoring
   per-row `hold_until` legal holds; historical `recovery_feedback_health`
@@ -267,7 +271,7 @@ Important consumer distinctions:
 | `JANUSLY_CRED_*` and operator-approved secret references | Secret | Dynamic credential names, not a finite list of product knobs. Reserved namespaces always win; allowlist supports exact names and PREFIX_* globs. MCP child receives only PATH plus explicitly resolved references. | `internal/secretstore/envpolicy.go`, `internal/mcpclient/mcpclient.go` |
 | `JANUSLY_<FAMILY>_RATE_LIMIT_PER_MIN` | Process | Dynamic fallback after missing catalog key. Current extra families are SHEET (60) and PAGERDUTY (120), positive integers. Catalogued families use their explicit table entries, not guessed aliases. | `internal/engine/integrationdeps.go`, tool call sites |
 | `HOME`, `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `OPENAI_API_KEY` | Platform | Reserved credential-reference names, not supported Janusly database/provider aliases. Their presence in a blocklist is not evidence that the application reads them as configuration. | `internal/secretstore/envpolicy.go` |
-| `PG*`, `POSTGRES_*`, `OTEL_*`, hosting-provider variables | Platform | PostgreSQL/collector/library/hosting configuration, not tenant settings. This does not promise all SDK variables are implemented by Janusly adapters. In particular the direct S3 signer uses the two listed AWS keys, not an implicit AWS credential chain. | PostgreSQL18, OTLP HTTP SDK, deployment tooling |
+| `PG*`, `POSTGRES_*`, `OTEL_*`, hosting-provider variables | Platform | PostgreSQL/collector/library/hosting configuration, not tenant settings. This does not promise all SDK variables are implemented by Janusly adapters. In particular the direct S3 signer uses the two listed AWS keys, not an implicit AWS credential chain. `anthropic-sdk-go` OpenTelemetry spans and propagation (`ANTHROPIC_OPEN_TELEMETRY*`) are disabled in code. | PostgreSQL18, OTLP HTTP SDK, deployment tooling |
 
 The literal drift test is deliberately only a coverage alarm. It scans production
 Go literals and checks that names are classified here; it does not infer active

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { initI18n } from '../i18n'
 import type { JsonObject, ToolSchema } from '../types'
@@ -101,6 +101,33 @@ describe('<ToolInputFields />', () => {
     fireEvent.blur(region)
     expect(screen.getByRole('alert')).toHaveTextContent('available option')
     expect(JSON.parse(screen.getByTestId('state').textContent ?? '{}')).not.toHaveProperty('region')
+  })
+
+  it.each([
+    ['a tab', { name: 'delimiter', kind: 'string', required: false }, '\t'],
+    ['a line break in a single-line control', { name: 'value', kind: 'string', required: true }, 'a,b\n1,2'],
+    ['a line break in a multiline control', { name: 'text', kind: 'string', required: true }, 'a\r\nb'],
+    ['a JSON document', { name: 'payload', kind: 'json', required: true }, { ready: true }],
+    ['no value', { name: 'attempts', kind: 'integer', required: false }, undefined],
+  ] as const)('leaves %s as saved until the field is edited', (_, field, saved) => {
+    const onChange = vi.fn()
+    const input = saved === undefined ? {} : { [field.name]: saved }
+    render(<ToolInputFields scope="demo" tool={{ ...tool, inputFields: [field] }} input={input} onChange={onChange} />)
+    const control = screen.getByLabelText(new RegExp(`^${field.name}`, 'i'))
+
+    fireEvent.focus(control)
+    fireEvent.blur(control)
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(control, { target: { value: '7' } })
+    fireEvent.blur(control)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ [field.name]: field.kind === 'string' ? '7' : 7 })
+  })
+
+  it('still reports an untouched required field that is empty', () => {
+    render(<ToolInputFields scope="demo" tool={tool} input={{}} onChange={() => undefined} />)
+    fireEvent.blur(screen.getByLabelText(/^Title/))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
   })
 
   it('fails closed to Advanced JSON for a malformed persisted root', () => {

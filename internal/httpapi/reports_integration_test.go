@@ -21,6 +21,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/engine"
+	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -560,5 +561,101 @@ func TestRecoveryEvidenceLookupFailureIsNeverAPartialPackage(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body.String())
 			}
 		})
+	}
+}
+
+// The canary sits in every place that repeats the error, whole or shortened: the
+// evidence package, and the run report that is downloaded or sent to the provider.
+func TestRecoveryEvidenceHidesNamedCredentialsEverywhere(t *testing.T) {
+	bed := newEvalBed(t)
+	for name, secret := range map[string]string{
+		"named":  "password=hunter2SuperSecretValue",
+		"json":   `{"name":"Authorization","value":"ApiKey hunter2SuperSecretValue"}`,
+		"url":    "https://svc:hunter2SuperSecretValue@db.example.com/path",
+		"google": "ya29.hunter2SuperSecretValuehunter2",
+	} {
+		// The signature is cut at 80 characters and the run report at 240.
+		for _, pad := range []int{2, 11, 38} {
+			id := bed.deadLetter(fmt.Sprint(name, pad), bed.h.org, strings.Repeat("alpha ", pad)+secret)
+			var raw string
+			if err := bed.pool.QueryRow(t.Context(), `INSERT INTO run_nodes (id, org_id, run_id, node_id, status, state_json, error_json)
+				SELECT 'node-' || id, org_id, run_id, node_id, 'failed', '{"nodeType":"http"}', error_json FROM dead_letters WHERE id = $1
+				RETURNING error_json->>'message'`, id).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			cut := signature.Normalize(raw, signature.Context{}).Signature
+			bed.exec(`INSERT INTO recovery_items (id, org_id, dead_letter_id, severity, status, sla_target_at, error_signature)
+				VALUES ($1, $2, $3, 'high', 'open', now(), $4)`, "item-"+id, bed.h.org, id, cut)
+			bed.exec(`INSERT INTO audit_logs (id, org_id, action, target_type, target_id, metadata)
+				VALUES ($1, $2, 'recovery.item.created', 'recovery-item', $3, jsonb_build_object('errorSignature', $4::text)),
+				       ($5, $2, 'recovery.cluster_apply', 'dlq', $6, jsonb_build_object('clusterSignature', $4::text, 'failureSignature', $4::text))`,
+				"audit-"+id, bed.h.org, "item-"+id, cut, "apply-"+id, id)
+			bed.requests = nil
+			if res := bed.h.call("POST", "/ai/explain-run", map[string]any{"runId": "run-" + id}, ""); res.status != http.StatusOK || len(bed.requests) != 1 {
+				t.Fatalf("explain: %d %+v prompts=%d", res.status, res.body, len(bed.requests))
+			}
+			texts := map[string]string{"prompt": bed.requests[0]}
+			for name, target := range map[string]string{
+				"json":            "POST /recovery/items/item-" + id + "/evidence?format=json",
+				"markdown":        "POST /recovery/items/item-" + id + "/evidence?format=markdown",
+				"report json":     "GET /reports/run-explain?format=json&runId=run-" + id,
+				"report markdown": "GET /reports/run-explain?format=markdown&runId=run-" + id,
+			} {
+				method, path, _ := strings.Cut(target, " ")
+				req, _ := http.NewRequest(method, bed.h.server.URL+path, nil)
+				req.Header.Set("x-org-id", bed.h.org)
+				req.Header.Set("x-user-id", "api-tester")
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				texts[name] = string(body)
+				if res.StatusCode != http.StatusOK {
+					t.Fatalf("%s %s: %d %s", id, name, res.StatusCode, body)
+				}
+			}
+			for name, text := range texts {
+				if !strings.Contains(text, "alpha") {
+					t.Errorf("%s %s lost the readable text: %s", id, name, text)
+				}
+				for _, part := range []string{"hunter", "svc:", "ya29"} {
+					if strings.Contains(text, part) {
+						t.Errorf("%s %s holds %q: %s", id, name, part, text)
+					}
+				}
+			}
+			for _, field := range []string{`"errorSignature"`, `"clusterSignature"`, `"failureSignature"`, `"rootCause":{`} {
+				if !strings.Contains(texts["json"], field) {
+					t.Errorf("%s lost %s: %s", id, field, texts["json"])
+				}
+			}
+		}
+	}
+}
+
+func TestRecoveryEvidenceKeepsTheCauseOnATokenURL(t *testing.T) {
+	bed := newEvalBed(t)
+	const message = `Post "https://auth.example.com/oauth/token": dial tcp: lookup auth.example.com: no such host`
+	id := bed.deadLetter("dns", bed.h.org, message)
+	bed.exec(`INSERT INTO run_nodes (id, org_id, run_id, node_id, status, state_json, error_json)
+		SELECT 'node-' || id, org_id, run_id, node_id, 'failed', '{"nodeType":"http"}', error_json FROM dead_letters WHERE id = $1`, id)
+	bed.exec(`INSERT INTO recovery_items (id, org_id, dead_letter_id, severity, status, sla_target_at)
+		VALUES ($1, $2, $3, 'high', 'open', now())`, "item-"+id, bed.h.org, id)
+	body := bed.h.call("POST", "/recovery/items/item-"+id+"/evidence", nil, "").body
+	run := body["originalRun"].(map[string]any)
+	for _, block := range []any{body["deadLetter"], run["failedNode"]} {
+		if got := block.(map[string]any)["errorSummary"]; got != message {
+			t.Errorf("errorSummary = %v", got)
+		}
+	}
+	for _, block := range []any{body["deadLetter"], run["rootCause"]} {
+		if got := block.(map[string]any)["signature"]; got != "DNS lookup failed on http node" {
+			t.Errorf("signature = %v", got)
+		}
+	}
+	if category := run["rootCause"].(map[string]any)["category"]; category != "network_timeout" {
+		t.Errorf("category = %v", category)
 	}
 }

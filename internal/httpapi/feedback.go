@@ -7,10 +7,13 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -32,17 +35,19 @@ const (
 	recoveryMemoryCommentMaxRunes   = 60
 	recoveryMemorySignatureMaxRunes = 120
 	patchMemoryRationaleMaxRunes    = 1200
+	feedbackRecordTimeout           = 5 * time.Second
+	// The audit row gets its own time, so a slow store does not spend it. Both fit
+	// in the shutdown grace.
+	feedbackAuditTimeout = 2 * time.Second
 )
 
 var errFeedbackMemoryCommitFailed = errors.New("feedback memory commit failed")
 
+// feedbackApproachLabels is also the closed answer list an experiment run offers.
+var feedbackApproachLabels = []string{"add_retry", "raise_timeout", "swap_secret_ref", "add_approval", "fix_url", "other"}
+
 func isFeedbackApproachLabel(value string) bool {
-	switch value {
-	case "add_retry", "raise_timeout", "swap_secret_ref", "add_approval", "fix_url", "other":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(feedbackApproachLabels, value)
 }
 
 func isFeedbackSuggestionMode(value string) bool {
@@ -136,18 +141,18 @@ func truncateMemoryText(value string, maxRunes int) string {
 }
 
 func composeRecoveryMemoryContent(approachLabel, comment, failureSignature string) string {
-	safeSignature := truncateMemoryText(signature.ScrubSecretShapes(failureSignature), recoveryMemorySignatureMaxRunes)
+	safeSignature := truncateMemoryText(scrubEvidenceText(failureSignature), recoveryMemorySignatureMaxRunes)
 	comment = strings.TrimSpace(comment)
 	commentSegment := "(none)"
 	if comment != "" {
-		commentSegment = truncateMemoryText(signature.ScrubSecretShapes(comment), recoveryMemoryCommentMaxRunes)
+		commentSegment = truncateMemoryText(scrubEvidenceText(comment), recoveryMemoryCommentMaxRunes)
 	}
 	return "approachLabel=" + approachLabel + " — operator accepted. Failure signature: " +
 		safeSignature + ". Comment: " + commentSegment
 }
 
 func composePatchMemoryContent(approachLabel, rationale string) string {
-	safe := truncateMemoryText(signature.ScrubSecretShapes(strings.TrimSpace(rationale)), patchMemoryRationaleMaxRunes)
+	safe := truncateMemoryText(scrubEvidenceText(strings.TrimSpace(rationale)), patchMemoryRationaleMaxRunes)
 	return "approachLabel=" + approachLabel + ". Rationale: " + safe
 }
 
@@ -162,29 +167,79 @@ func feedbackNodeContext(raw json.RawMessage) (nodeType, toolName string) {
 	return node.Type, node.Config.Tool
 }
 
+func feedbackFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage) string {
+	return signature.NormalizeJSON(errorJSON, failureContext(nodeID, nodeJSON)).Signature
+}
+
+func failureContext(nodeID string, nodeJSON json.RawMessage) signature.Context {
+	nodeType, toolName := feedbackNodeContext(nodeJSON)
+	return signature.Context{NodeID: nodeID, NodeType: nodeType, ToolName: toolName}
+}
+
+// safeFailureSignature takes a fixed label from the original error. A signature
+// that quotes the error is built from scrubbed text instead, before it is cut:
+// no pattern recognizes half a credential.
+func safeFailureSignature(errorJSON json.RawMessage, node signature.Context) string {
+	result := signature.NormalizeJSON(errorJSON, node)
+	switch result.Category {
+	case "http_error", "network_timeout", "ai_provider", "parse_error":
+	default:
+		result = signature.NormalizeJSON(scrubFailureText(errorJSON), node)
+	}
+	return scrubEvidenceText(strings.TrimRight(result.Signature, "…"))
+}
+
+// scrubFailureText scrubs the fields of an error that a signature or a report quotes.
+func scrubFailureText(errorJSON json.RawMessage) json.RawMessage {
+	var failure any
+	_ = json.Unmarshal(errorJSON, &failure)
+	switch typed := failure.(type) {
+	case string:
+		failure = scrubEvidenceText(typed)
+	case map[string]any:
+		for _, key := range []string{"message", "error", "code"} {
+			if text, ok := typed[key].(string); ok {
+				typed[key] = scrubEvidenceText(text)
+			}
+		}
+	}
+	scrubbed, _ := json.Marshal(failure)
+	return scrubbed
+}
+
+// feedbackDecisionID gives a user's repeated decision the same id, so a retry
+// after a lost response does not count twice.
+func feedbackDecisionID(rc v1Request, body recoveryFeedbackBody) string {
+	decision, _ := json.Marshal([]any{
+		rc.orgID, rc.userID, body.DeadLetterID, body.SuggestionMode, body.ApproachLabel,
+		body.Accepted.Value, body.EvalConsent.Value, body.RawConfidence,
+		scrubEvidenceText(body.Comment.Value), scrubEvidenceText(body.Rationale.Value),
+	})
+	sum := sha256.Sum256(decision)
+	return "feedback:" + hex.EncodeToString(sum[:])
+}
+
 func (s *V1Server) scheduleFeedbackMemory(
-	ctx context.Context,
 	rc v1Request,
 	dlq store.GetDeadLetterRow,
 	body recoveryFeedbackBody,
-	workflowID, safeComment string,
+	workflowID string,
 ) {
-	if !body.Accepted.Value || !memory.Enabled(ctx, s.pool, rc.orgID) {
+	if !body.Accepted.Value || s.feedbackMemory == nil {
 		return
 	}
-	nodeType, toolName := feedbackNodeContext(dlq.NodeJson)
-	failureSignature := signature.NormalizeJSON(dlq.ErrorJson, signature.Context{
-		NodeID: dlq.NodeID, NodeType: nodeType, ToolName: toolName,
-	}).Signature
-	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, safeComment, failureSignature)
+	failureSignature := safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
+	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, body.Comment.Value, failureSignature)
 	patchContent := ""
 	if body.Rationale.Present && body.Rationale.Value != "" {
 		patchContent = composePatchMemoryContent(body.ApproachLabel, body.Rationale.Value)
 	}
-	if s.feedbackMemory == nil {
-		return
-	}
 	s.feedbackMemory.enqueue(func(background context.Context) error {
+		// Checked here so the answer does not wait. The pool logs a check that reaches
+		// the task deadline; any other failed settings read means off, without a log.
+		if !memory.Enabled(background, s.pool, rc.orgID) {
+			return nil
+		}
 		failed := false
 		if result := memory.Commit(background, s.pool, memory.CommitInput{
 			OrgID: rc.orgID, WorkflowID: workflowID, RunID: dlq.RunID,
@@ -255,27 +310,42 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 	if body.Comment.Present && body.Comment.Value != "" {
 		safeComment = signature.ScrubSecretShapes(body.Comment.Value)
 	}
-	if err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
-		ID: s.newID(), HealthID: s.newID(), OrgID: rc.orgID,
+	evalConsent := body.EvalConsent.Present && body.EvalConsent.Value
+	failureSignature := ""
+	if evalConsent && body.Accepted.Value {
+		failureSignature = safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
+	}
+	// A retry finds the stored row and skips the memory, so a client that leaves
+	// must not stop what follows. Shutdown waits for this request within its grace.
+	ctx = context.WithoutCancel(ctx)
+	recordCtx, cancel := context.WithTimeout(ctx, feedbackRecordTimeout)
+	defer cancel()
+	recorded, err := q.RecordRecoveryFeedback(recordCtx, store.RecordRecoveryFeedbackParams{
+		ID: feedbackDecisionID(rc, body), HealthID: s.newID(), OrgID: rc.orgID,
 		UserID:       pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 		DeadLetterID: body.DeadLetterID, WorkflowID: workflowID,
 		SuggestionMode: body.SuggestionMode, ApproachLabel: body.ApproachLabel,
 		Accepted: body.Accepted.Value, RawConfidence: rawConfidence,
-		Comment:     pgtype.Text{String: safeComment, Valid: safeComment != ""},
-		EvalConsent: body.EvalConsent.Present && body.EvalConsent.Value,
-	}); err != nil {
+		Comment:          pgtype.Text{String: safeComment, Valid: safeComment != ""},
+		EvalConsent:      evalConsent,
+		FailureSignature: pgtype.Text{String: failureSignature, Valid: failureSignature != ""},
+	})
+	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	evalConsent := body.EvalConsent.Present && body.EvalConsent.Value
-	s.audit.Write(ctx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
+	auditCtx, cancel := context.WithTimeout(ctx, feedbackAuditTimeout)
+	defer cancel()
+	s.audit.Write(auditCtx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
 		TargetType: "dead_letter", TargetID: body.DeadLetterID,
 		Metadata: map[string]any{
 			"approachLabel": body.ApproachLabel, "suggestionMode": body.SuggestionMode,
 			"accepted": body.Accepted.Value, "evalConsent": evalConsent,
 		},
 	})
-	s.scheduleFeedbackMemory(ctx, rc, dlq, body, workflowID, safeComment)
+	if recorded {
+		s.scheduleFeedbackMemory(rc, dlq, body, workflowID)
+	}
 	return opOK(map[string]any{"ok": true})
 }
 

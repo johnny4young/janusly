@@ -24,7 +24,9 @@ Important series include:
   `janusly_retention_orgs_skipped`: data retention table failures and the
   organizations with a failed or skipped table in the last pass. An
   organization that archives run events without an object store shows up here
-  and in one Warn per pass, but does not fail the retention sweep
+  and in one Warn per pass, but does not fail the retention sweep.
+  `table="stored_objects"` counts passes that could not delete the files of
+  expired runs, for example without the `s3:DeleteObject` permission
 - `janusly_http_requests_total{pattern,status}` and
   `janusly_http_request_seconds{pattern}`: the RED series of the public
   listener, labeled by the registered route pattern (requests outside the
@@ -79,6 +81,11 @@ requests (over one second), each with its request id.
 
 Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for an explicit trace endpoint and
 `OTEL_SERVICE_INSTANCE_ID` for stable instance labeling.
+
+Built-in OpenTelemetry instrumentation and trace-context propagation in
+`anthropic-sdk-go` are disabled in code (ignoring `ANTHROPIC_OPEN_TELEMETRY*`
+environment variables) so LLM telemetry stays under Janusly's own span scope
+and redaction boundaries.
 
 ## Local stack
 
