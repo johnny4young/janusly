@@ -412,6 +412,47 @@ func TestConsoleFeedbackReachesTheExperimentPrompt(t *testing.T) {
 	}
 }
 
+func TestRepeatedFeedbackDecisionIsStoredOnce(t *testing.T) {
+	bed := newEvalBed(t)
+	id := bed.deadLetter("retried", bed.h.org, "HTTP 401")
+	stored := func() (rows int) {
+		if err := bed.pool.QueryRow(t.Context(),
+			`SELECT count(*) FROM recovery_feedback WHERE dead_letter_id = $1`, id).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	bed.accept(id, map[string]any{"evalConsent": true})
+	bed.acceptedAt(id, 60)
+	bed.accept(id, map[string]any{"evalConsent": true})
+	var renewed bool
+	if err := bed.pool.QueryRow(t.Context(), `SELECT created_at > now() - interval '1 minute' FROM recovery_feedback
+		WHERE dead_letter_id = $1`, id).Scan(&renewed); err != nil || !renewed || stored() != 1 {
+		t.Fatalf("a retried decision must stay one row: rows=%d renewed=%v err=%v", stored(), renewed, err)
+	}
+	for index, changed := range []map[string]any{
+		{"evalConsent": true, "accepted": false}, {"evalConsent": true, "comment": "Rotated the key"},
+		{"evalConsent": true, "approachLabel": "fix_url"}, {"evalConsent": true, "rationale": "Another patch"}, nil,
+	} {
+		bed.accept(id, changed)
+		if rows := stored(); rows != index+2 {
+			t.Errorf("%v is another decision: rows=%d", changed, rows)
+		}
+	}
+}
+
+func TestFailuresWithoutAMessageStayApartByComment(t *testing.T) {
+	bed := newEvalBed(t)
+	for name, comment := range map[string]string{"disk": "disk full", "tenant": "wrong tenant", "none": "", "nothing": ""} {
+		id := bed.deadLetter(name, bed.h.org, "")
+		bed.exec(`UPDATE dead_letters SET error_json = '{"code":"E_X"}' WHERE id = $1`, id)
+		bed.accept(id, map[string]any{"evalConsent": true, "comment": comment})
+	}
+	if _, count := bed.dataset("no message"); count != 3 {
+		t.Fatalf("two comments and one failure without any cause: %d", count)
+	}
+}
+
 func TestExperimentRunsOnTheNewestExamples(t *testing.T) {
 	bed := newEvalBed(t)
 	for index := range 30 {

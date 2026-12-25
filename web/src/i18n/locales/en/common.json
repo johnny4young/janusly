@@ -2740,6 +2740,7 @@
   "recoveryDialog.footer.apply": "Apply validated fix",
   "recoveryDialog.evalConsent": "Save this failure signature and fix type for experiments, which send them to the AI provider",
   "recoveryDialog.evalNotSaved": "This fix was not saved for experiments.",
+  "recoveryDialog.evalRetry": "Save for experiments",
   "recoveryDialog.footer.applyCluster": "Apply to {{count}} entries",
   "recoveryDialog.footer.applyDisabledReason": "This suggestion has no concrete change to apply — review the proposed diff, or pick another suggestion.",
   "recoveryDialog.footer.iterate": "Iterate",

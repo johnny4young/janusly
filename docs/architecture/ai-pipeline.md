@@ -258,9 +258,10 @@ use only the room the 4000-character prompt has left; past it, 400
   rate admission; an explicit simulator may use fixture model ids, and a
   provider-free run remains deterministic. Each plan accounts for generation and
   optional judge requests under the 20-call ceiling, with SDK retries off, and
-  takes the newest distinct examples that fit. Promotion also requires a paired
-  sign test; `insufficient_sample` marks a comparison too small to tell. Summary
-  cost and latency include the judge calls that influenced scoring.
+  takes the newest distinct examples that fit. Scores cover only the examples
+  both arms answered. Promotion also requires a paired sign test;
+  `insufficient_sample` marks a comparison too small to tell. Summary cost and
+  latency include the judge calls that influenced scoring.
   Invalid/out-of-range or failed judge replies are visible as scoring fallbacks
   and force an inconclusive recommendation; a candidate with more failed arm
   outputs than the control is never recommended; calls stopped before egress do

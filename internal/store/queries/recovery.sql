@@ -517,8 +517,9 @@ FOR UPDATE;
 
 -- Source decision + compact freshness projection are one durable fact. A
 -- concurrent older request may commit last, so both clocks advance with
--- GREATEST rather than commit order.
--- name: RecordRecoveryFeedback :exec
+-- GREATEST rather than commit order. A repeated decision renews its row, and
+-- the result says whether it was new.
+-- name: RecordRecoveryFeedback :one
 WITH recorded AS (
   INSERT INTO recovery_feedback (id, org_id, user_id, dead_letter_id, workflow_id,
     suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent,
@@ -527,7 +528,9 @@ WITH recorded AS (
     sqlc.arg(workflow_id), sqlc.arg(suggestion_mode), sqlc.arg(approach_label),
     sqlc.arg(accepted), sqlc.narg(raw_confidence), sqlc.narg(comment), sqlc.arg(eval_consent),
     sqlc.narg(failure_signature))
-  RETURNING org_id, workflow_id, approach_label, accepted, created_at
+  ON CONFLICT (id) DO UPDATE SET
+    created_at = EXCLUDED.created_at, failure_signature = EXCLUDED.failure_signature
+  RETURNING org_id, workflow_id, approach_label, accepted, created_at, (xmax = 0) AS inserted
 )
 INSERT INTO recovery_feedback_health (id, org_id, workflow_id, approach_label,
   feedback_last_seen, accepted_fix_last_seen)
@@ -549,7 +552,8 @@ ON CONFLICT (org_id, workflow_id, approach_label) DO UPDATE SET
       ),
       EXCLUDED.accepted_fix_last_seen
     )
-  END;
+  END
+RETURNING (SELECT inserted FROM recorded)::boolean AS inserted;
 
 -- name: ListCalibrationSamples :many
 SELECT raw_confidence, accepted FROM recovery_feedback

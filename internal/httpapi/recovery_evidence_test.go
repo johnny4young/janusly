@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -338,11 +339,18 @@ func TestScrubEvidenceTextHidesNamedAndURLCredentials(t *testing.T) {
 		"GET https://api.example.com/v1?access_key=hunter2",
 		"GET https://api.example.com/v1?pwd=hunter2&page=2",
 		"GET https://api.example.com/v1?jwt=hunter2",
+		"GET https://api.example.com/v1?access_token=Bearer hunter2hunter2hunter2",
 		"GET https://proxy.example.com/?to=https%3A%2F%2Fapi%3Ftoken%3Dhunter2",
 		"GET https://proxy.example.com/?to=https%3A%2F%2Fapi%3Fsig%3Dhunter2",
 		"sent Authorization: Basic hunter2== upstream",
 		"sent authorization: hunter2",
 		"sent X-Api-Key: hunter2",
+		"rejected bearer service_account_token: hunter2",
+		"grant_type=authorization_code&code=hunter2",
+		"code=hunter2&grant_type=authorization_code",
+		"code=hunter2&grant_type=a&code=404&sig=hunter2",
+		`{"body":"code=hunter2&grant_type=authorization_code"}`,
+		"code%3Dhunter2%26grant_type%3Dauthorization_code",
 		"sent Cookie: theme=dark; sid=hunter2; csrf=hunter2",
 		"login rejected: password=hunter2",
 		"login rejected: Password = hunter2;Server=db",
@@ -366,29 +374,117 @@ func TestScrubEvidenceTextHidesNamedAndURLCredentials(t *testing.T) {
 	}
 }
 
+// Every name, separator and value form must hide the whole value, also when a
+// signature shortens the text at any place near it.
+func TestScrubEvidenceTextHidesEveryNamedValue(t *testing.T) {
+	const secret = "hunter2"
+	names := []string{
+		"password", "DB_PASSWORD", "passwd", "pwd", "passphrase", "client_secret", "secret key", "SECRET_KEY_BASE",
+		"token", "refreshToken", "tokenvalue", "token_1", "jwt", "credentials", "x-api-key", "API key", "apiKeys", "AccountKey",
+		"access_key", "signing-key", "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie",
+	}
+	joins := []string{
+		"%s=", "%s = ", "%s: ", "%s:\n  ", "%s:\n", "%s => ", "%s := ", "%s == ", "%s -> ", "%s%%3D", "%s%%253A", "map[%s:",
+		`{"%s":`, `{"%s" : `, `"%s"=>`, `{\"%s\":`, `{\\\"%s\\\": `, `{'%s': `, `['%s'] = `, "`%s`: ", "**%s**: ", "%s[0]=",
+		"<%s>", "&quot;%s&quot;:", "%%22%s%%22%%3A", `\u0022%s\u0022:`, "&%s: ", "user=svc&%s=", "sure?%s: ", "(%s)=(",
+	}
+	values := []string{
+		"%s", "%s for svc", "a b %s", "a, %s", "a; %s", "a\n%s", "p&%s", "a&b %s", "invalid %s", "required. %s", "null, %s", "true %s", "404 %s",
+		"[redacted] %s", `"%s"`, `"a %s"`, `"a\"%s"`, `"a\\\"%s"`, `"a\\"%s"`, `"a" "%s"`, `"a", "%s"`, `"a"%s`, `"required" %s`, `"%s`, `"a\n%s"`,
+		`\"%s\"`, `\"a\\\"%s\"`, `\"a" %s`, `'%s'`, `'a "%s"'`, `'a'' %s'`, `b'%s'`, "`%s`", "“%s”", `["%s"]`, `["a","%s"]`, `{"value":"%s"}`, "[a %s]", "(%s)",
+		"Basic %s", "Basic\n %s", "Bearer %s", "ApiKey %s", "SSWS %s", "GenieKey %s", "Splunk %s", "Bot %s", "Token token=%s",
+		`Digest username="a", response="%s"`, "AWS4-HMAC-SHA256 Credential=a/b, Signature=%s", `s="%s"`, "a=b; sid=%s", "|\n%s", "- %s",
+	}
+	for index, name := range names {
+		for _, join := range joins {
+			for offset, form := range values {
+				// The value forms do not depend on the name, so one name covers them all.
+				if index > 0 && offset%len(names) != index {
+					continue
+				}
+				text := "call failed " + fmt.Sprintf(join, name) + fmt.Sprintf(form, secret)
+				got := scrubEvidenceText(text)
+				if strings.Contains(got, secret) || !strings.Contains(got, "[redacted]") {
+					t.Errorf("%q must be redacted: %q", text, got)
+				}
+				if again := scrubEvidenceText(got); again != got {
+					t.Errorf("not stable: %q then %q", got, again)
+				}
+			}
+		}
+	}
+	// Short names count only as a parameter of a URL or a form.
+	for _, name := range []string{"code", "key", "sig", "auth", "sid", "signature", "X-Amz-Signature"} {
+		for _, form := range []string{
+			"https://a.example.com/?%s=%s", "https://a.example.com/#%s=%s", "/cb?page=2&%s=%s&x=1", "a=b&%s=%s", "a=b&%s=%s&c=d",
+			"%s=%s&a=b", "body: %s=%s&a=b", `{"body":"%s=%s&a=b"}`, "a=b&amp;%s=%s", `a=b\u0026%s=%s`, "a%%3Db%%26%s%%3D%s", "%s%%3D%s%%26a%%3Db",
+			"https://a.example.com/?%s=Bearer %s", "a=b&%s=basic %s", "404=404&%s=404%s", "%s=404%s&a=b",
+		} {
+			text := fmt.Sprintf(form, name, secret)
+			got := scrubEvidenceText(text)
+			if strings.Contains(got, secret) || !strings.Contains(got, "[redacted]") || scrubEvidenceText(got) != got {
+				t.Errorf("%q must be redacted and stable: %q", text, got)
+			}
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	for _, form := range values {
+		for pad := 40; pad < 80; pad += 4 {
+			text := strings.Repeat("x", pad) + " " + fmt.Sprintf(`{"token":%s,"code":1}`, fmt.Sprintf(form, secret))
+			if got := signatureOf(t, map[string]any{"message": text}); strings.Contains(got, secret[:2]) {
+				t.Errorf("%q at %d: part of the secret remains in %q", form, pad, got)
+			}
+		}
+	}
+}
+
 func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 	for _, text := range []string{
 		"HTTP 401 on http node",
 		"token expired",
 		"password: required field",
+		"password: required.",
 		`{"password":"required","token":null,"code":"card_declined"}`,
+		`{"token":"","code":"card_declined"}`,
 		"invalid token: expired",
+		"Invalid token: Unexpected end of input",
+		"Authorization: header is missing",
+		"TokenExpiredError: jwt expired at noon",
+		"AuthorizationError: user 7 cannot publish",
 		"Missing secret: GITHUB_TOKEN",
 		"Unsupported expression token: nodes.fetch.output",
 		"JSON.parse: unexpected token: }",
+		`Unexpected token '=', "=a" is not valid JSON`,
 		"stop_reason=max_tokens after 4096 tokens: raise max_tokens=8192",
+		`{"input_tokens": 12, "max_tokens":8192} over the limit`,
 		"the api key was revoked",
+		`FATAL: password authentication failed for user "app"`,
 		"GET https://api.example.com:8080/@scope/pkg?page=2&email=a@example.com failed",
 		"GET https://registry.example.com/@scope/pkg failed",
+		"GET https://app.example.com/error?code=404&page=2 failed",
+		"HTTP request failed with code=404",
+		"exit code=137&signal=9",
+		"read failed: code=ECONNRESET",
 		"tokenizer: unknown model",
+		"duplicate key: orders_pkey",
+		"dial https://[redacted]@db.example.com: connection refused",
 	} {
 		if got := scrubEvidenceText(text); got != text {
 			t.Errorf("%q must stay readable: %q", text, got)
 		}
 	}
-	const rejected = `rejected {"token":"abc123","code":"card_declined"}`
-	if got := scrubEvidenceText(rejected); got != `rejected {"token":"[redacted]","code":"card_declined"}` {
-		t.Errorf("the rest of a JSON message must stay: %q", got)
+	for text, want := range map[string]string{
+		`rejected {"token":"abc123","code":"card_declined"}`:          `rejected {"token":"[redacted]","code":"card_declined"}`,
+		`rejected {\"token\":\"abc123\",\"code\":\"declined\"}`:       `rejected {\"token\":\"[redacted]\",\"code\":\"declined\"}`,
+		`rejected { token: 'abc123', code: 'declined' }`:              `rejected { token: '[redacted]', code: 'declined' }`,
+		"GET https://a.example.com/?token=abc123&page=2 returned 502": "GET https://a.example.com/?token=[redacted]&page=2 returned 502",
+		"GET https://a.example.com/?code=404123 returned 502":         "GET https://a.example.com/?code=[redacted] returned 502",
+	} {
+		if got := scrubEvidenceText(text); got != want {
+			t.Errorf("%q = %q, want %q", text, got, want)
+		}
 	}
 }
 

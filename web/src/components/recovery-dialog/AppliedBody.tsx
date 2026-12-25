@@ -97,7 +97,7 @@ export function AppliedBody({
         <div className="we-recovery-error" role="alert">
           <div>
             {t('recoveryDialog.evalNotSaved')}{' '}
-            <Button size="sm" onClick={retryExample}>{t('common.retry')}</Button>
+            <Button size="sm" onClick={retryExample}>{t('recoveryDialog.evalRetry')}</Button>
           </div>
         </div>
       )}

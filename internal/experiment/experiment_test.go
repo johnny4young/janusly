@@ -123,6 +123,7 @@ func TestRecommendationNeedsEnoughPairedWins(t *testing.T) {
 	tie := pairOutcome{"right", "right"}
 	controlDown := pairOutcome{"fail", "right"}
 	candidateDown := pairOutcome{"right", "fail"}
+	candidateRefused := pairOutcome{"right", "refused"}
 	repeat := func(parts ...any) []pairOutcome {
 		out := []pairOutcome{}
 		for index := 0; index < len(parts); index += 2 {
@@ -144,7 +145,7 @@ func TestRecommendationNeedsEnoughPairedWins(t *testing.T) {
 		{"seven wins and one loss", "string_equality", repeat(7, win, 1, loss, 2, tie), "promote_candidate", "candidate_score_improved"},
 		{"four examples", "string_equality", repeat(4, win), "inconclusive", "insufficient_sample"},
 		{"four examples lost", "string_equality", repeat(4, loss), "inconclusive", "insufficient_sample"},
-		{"wins only where the control failed", "string_equality", repeat(4, controlDown, 6, tie), "inconclusive", "insufficient_sample"},
+		{"wins only where the control failed", "string_equality", repeat(4, controlDown, 6, tie), "keep_control", "within_noise"},
 		{"control failed every example", "string_equality", repeat(10, controlDown), "inconclusive", "insufficient_sample"},
 		{"one compared pair in five", "string_equality", repeat(2, controlDown, 2, candidateDown, 1, win), "inconclusive", "insufficient_sample"},
 		{"all ties", "string_equality", repeat(10, tie), "keep_control", "within_noise"},
@@ -153,6 +154,8 @@ func TestRecommendationNeedsEnoughPairedWins(t *testing.T) {
 		{"six losses and one win", "string_equality", repeat(6, loss, 1, win, 3, tie), "inconclusive", "insufficient_sample"},
 		{"candidate failed once", "string_equality", repeat(9, win, 1, candidateDown), "keep_control", "candidate_error_regression"},
 		{"last candidate call refused by the rate limit", "string_equality", repeat(9, win, 1, pairOutcome{"wrong", "refused"}), "promote_candidate", "candidate_score_improved"},
+		{"ties and one refused candidate call", "string_equality", repeat(9, tie, 1, candidateRefused), "keep_control", "within_noise"},
+		{"five wins and five refused candidate calls", "string_equality", repeat(5, win, 5, candidateRefused), "promote_candidate", "candidate_score_improved"},
 		{"five judged wins", "llm_judge", repeat(5, win), "promote_candidate", "candidate_score_improved"},
 		{"four judged wins and a tie", "llm_judge", repeat(4, win, 1, tie), "inconclusive", "insufficient_sample"},
 	}
@@ -162,6 +165,9 @@ func TestRecommendationNeedsEnoughPairedWins(t *testing.T) {
 			if summary.Recommendation != tc.recommendation || summary.RecommendationReasonCode != tc.code {
 				t.Fatalf("got %s/%s, want %s/%s: %+v", summary.Recommendation,
 					summary.RecommendationReasonCode, tc.recommendation, tc.code, summary)
+			}
+			if shown := summary.Candidate.MeanScore - summary.Control.MeanScore; shown != summary.ScoreDelta {
+				t.Fatalf("the arm scores must explain the difference: %+v", summary)
 			}
 		})
 	}

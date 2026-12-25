@@ -108,39 +108,106 @@ func fitEvidenceTrail(trail []map[string]any, maxBytes int) []map[string]any {
 	return trail
 }
 
+const (
+	// A name that contains one of these marks the text after it as a credential.
+	credentialName = `[\w.-]*(?:password|passwd|pwd|passphrase|secret|token|jwt|credential|cookie|authorization|` +
+		`(?:api|access|account|auth|encryption|private|secret|signing|subscription)[ _-]?key)[\w.-]*`
+	authScheme    = `(?:(?:basic|bearer)\s+)`
+	urlQueryStart = `(?:[?#]|%(?:25)*(?:3F|23))`
+	urlParamNext  = `(?:&(?:amp;)?|\\+u0026|%(?:25)*26)`
+	urlParamStart = `(?i)((?:` + urlQueryStart + `|` + urlParamNext + `)`
+	// Short names mean a credential only as a parameter of a URL or a form. A
+	// code of up to three digits is a status, not an authorization code.
+	shortParam    = `(?:key|sig|[\w.-]*signature[\w.-]*|auth|sid)` + urlParamEqual + `)` + authScheme + `?[^&#\s"'<>]+`
+	codeParam     = `code` + urlParamEqual + `)` + authScheme + `?(?:[0-9]*[^0-9&#\s"'<>][^&#\s"'<>]*|[0-9]{4,})`
+	urlParamEqual = `(?:=|%(?:25)*3D)`
+	formStart     = `(?i)((?:^|[^\w.%&?#-])`
+	formNext      = `(` + urlParamNext + `[\w.-]+` + urlParamEqual + `)`
+	// Marks a hidden URL value, which ends at its delimiter, while the text is scrubbed.
+	urlRedaction = "\x00"
+	// A quoted value ends for certain only before the next key or a closing bracket.
+	credentialEnd = `\s*(?:$|[}\]]|,\s*\\*["']?[\w.-]+\\*["']?\s*:)`
+)
+
 // Credentials a message shows by their place or name. Fixed token shapes are in
 // aiguidance; these stay out of it because its callers also reject workflow text
 // that matches, and a workflow may name a password without holding one.
 var (
 	urlUserinfoPattern = regexp.MustCompile(
 		`(?i)([a-z][a-z0-9+.-]*://)(?:[^\s/:@"'<>]*:[0-9]*[^0-9\s/?#"'<>@][^\s"'<>]*|[^\s/?#@"'<>]+)(@)`)
-	urlSecretParamPattern = regexp.MustCompile(
-		`(?i)((?:[?&#]|%3F|%26|%23)(?:[a-z0-9_.-]*(?:api[_-]?key|token|secret|password|signature|credential)[a-z0-9_.-]*|key|sig|code|auth|sid)(?:=|%3D))[^&#\s"'<>]+`)
-	cookiePattern    = regexp.MustCompile(`(?i)(cookie\\*["']?\s*:\s*\\*["']?)[^\r\n"'=]+=[^\r\n"']*`)
+	urlQueryPattern       = regexp.MustCompile(`(?i)` + urlQueryStart + `(?:` + authScheme + `|[^\s"'<>])+`)
+	urlSecretParamPattern = regexp.MustCompile(urlParamStart + credentialName + urlParamEqual + `)[^&#]+`)
+	// The first two match where a form starts, the others inside a form or a URL.
+	shortParamPatterns = []*regexp.Regexp{
+		regexp.MustCompile(formStart + shortParam + formNext), regexp.MustCompile(formStart + codeParam + formNext),
+		regexp.MustCompile(urlParamStart + shortParam), regexp.MustCompile(urlParamStart + codeParam),
+	}
 	stripeKeyPattern = regexp.MustCompile(`\b([rs]k_(?:live|test)_)[A-Za-z0-9]{8,}`)
-	// The first alternative skips a colon that introduces a name or parser token.
+	// The first alternative skips a colon after an error class, a token count or
+	// the name of a missing item. Quotes and brackets may surround a name.
 	namedSecretPattern = regexp.MustCompile(
-		`(?i)(?:missing\s+secret|expression\s+token)\s*:|` +
-			`\b([\w.-]*(?:password|passwd|pwd|passphrase|secret|token|jwt|credentials|(?:api|access|account|auth|encryption|private|secret|signing|subscription)[ _-]?key)[0-9]*|(?:proxy-)?authorization)` +
-			`(\\*["']?\s*(?:[:=]|%3[AD])\s*(?:(?:basic|bearer|digest|negotiate|token)\s+)?)` +
-			`(?:(")((?:[^"\\]|\\.)*)|(\\+["']|')([^"'\\]*)|([^\s"'&]+))`)
-	// plainValuePattern is what an error says about a credential, not the credential.
-	plainValuePattern = regexp.MustCompile(
-		`(?i)^(?:an?|blank|cannot|context|denied|did|does|empty|error|expected|expired|failed|false|field|forbidden|has|incorrect|invalid|is|malformed|mismatch|missing|must|nil|no|none|not|null|required|revoked|should|the|too|true|unauthorized|undefined|unknown|was|wrong)?[.,;:!)}\]]*$`)
+		`(?i)(?:missing\s+secret|expression\s+token|after\s+[0-9]+\s+tokens|[\w.-]*(?:error|exception|tokeni[sz]er))\s*:|` +
+			`[\w.-]*tokens["']?\s*[:=]\s*[0-9]+(?:[\s,;)}\]]|$)|` +
+			credentialName + urlParamEqual + urlRedaction + `|(` + credentialName + `)` +
+			`(?:[\\"'*()\[\]\x600-9]|&#?\w+;|%\w\w|\\u\w{4})*` +
+			`\s*(?:[:=>]|->|%(?:25)*3[AD])(?:[\s:=>]|%(?:25)*3[AD])*`)
+	openQuotePattern     = regexp.MustCompile(`^\\*["']`)
+	credentialEndPattern = regexp.MustCompile(`^` + credentialEnd)
+	emptyValuePattern    = regexp.MustCompile(`(?i)^(?:null|nil|none|undefined|true|false)` + credentialEnd)
+	// plainWordsPattern is what an error says about a credential, not the credential.
+	plainWordsPattern = regexp.MustCompile(`(?i)^[\s.,:;!)}\]]*(?:(?:an?|and|are|be|been|blank|by|cannot|context|denied|did|does|empty|end|error|` +
+		`expected|expired|failed|false|field|forbidden|format|has|header|in|incorrect|input|invalid|is|length|malformed|mismatch|missing|must|` +
+		`nil|no|none|not|null|of|or|required|revoked|should|signature|the|too|true|unauthorized|undefined|unexpected|unknown|value|was|wrong)` +
+		`(?:[\s.,:;!)}\]]+|$))*$`)
 )
 
+// scrubEvidenceText hides what follows a credential name: a quoted value up to
+// its certain end, anything else up to the end of the text.
 func scrubEvidenceText(value string) string {
-	value = aiguidance.ScrubGuidanceSecrets(value)
-	for _, pattern := range []*regexp.Regexp{urlUserinfoPattern, urlSecretParamPattern, cookiePattern, stripeKeyPattern} {
+	for _, pattern := range slices.Concat([]*regexp.Regexp{urlUserinfoPattern, stripeKeyPattern}, shortParamPatterns) {
 		value = pattern.ReplaceAllString(value, "${1}[redacted]${2}")
 	}
-	return namedSecretPattern.ReplaceAllStringFunc(value, func(match string) string {
-		part := namedSecretPattern.FindStringSubmatch(match)
-		if part[1] == "" || plainValuePattern.MatchString(part[4]+part[6]+part[7]) {
-			return match
-		}
-		return part[1] + part[2] + part[3] + part[5] + "[redacted]"
+	value = urlQueryPattern.ReplaceAllStringFunc(value, func(query string) string {
+		return urlSecretParamPattern.ReplaceAllString(query, "${1}"+urlRedaction)
 	})
+	var out strings.Builder
+	done := 0
+	for _, match := range namedSecretPattern.FindAllStringSubmatchIndex(value, -1) {
+		start, rest := match[1], value[match[1]:]
+		if match[2] < 0 || match[0] < done || emptyValuePattern.MatchString(rest) {
+			continue
+		}
+		from, to := credentialSpan(rest)
+		if plainWordsPattern.MatchString(rest[from:to]) {
+			continue
+		}
+		out.WriteString(value[done:start+from] + "[redacted]")
+		done = start + to
+	}
+	value = strings.ReplaceAll(out.String()+value[done:], urlRedaction, "[redacted]")
+	// Last, because a token shape can also match a long name and hide it.
+	return aiguidance.ScrubGuidanceSecrets(value)
+}
+
+func credentialSpan(value string) (from, to int) {
+	from = len(openQuotePattern.FindString(value))
+	for at := from; from > 0; at++ {
+		next := strings.IndexByte(value[at:], value[from-1])
+		if next < 0 {
+			break
+		}
+		at += next
+		to = len(strings.TrimRight(value[:at], `\`))
+		// More backslashes than the opening quote has: a quote inside the value.
+		if at-to >= from {
+			continue
+		}
+		if credentialEndPattern.MatchString(value[at+1:]) {
+			return from, to
+		}
+		break
+	}
+	return from, len(value)
 }
 
 // redactEvidenceField hides a value stored under a credential-shaped name.

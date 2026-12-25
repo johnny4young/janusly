@@ -108,7 +108,8 @@ type Call struct {
 	AiError      string
 }
 
-// SideSummary is one arm's aggregate.
+// SideSummary is one arm's aggregate. MeanScore covers only the examples both
+// arms answered.
 type SideSummary struct {
 	MeanScore            float64 `json:"meanScore"`
 	TotalCostUsd         float64 `json:"totalCostUsd"`
@@ -404,7 +405,6 @@ func Run(
 	control, candidate := sideAccumulator{}, sideAccumulator{}
 	compared, wins, losses := 0, 0, 0
 	tally := func(side *sideAccumulator, outcome armOutcome, score ScoreResult) {
-		side.scoreSum += score.Score
 		if score.JudgedByLlm {
 			side.judged++
 		}
@@ -448,9 +448,11 @@ func Run(
 		}
 		tally(&control, controlRun, controlScore)
 		tally(&candidate, candidateRun, candidateScore)
-		// A failed arm says nothing about answer quality, so its pair is not evidence.
+		// A failed arm says nothing about answer quality, so its pair is not scored.
 		if controlRun.aiError == "" && candidateRun.aiError == "" {
 			compared++
+			control.scoreSum += controlScore.Score
+			candidate.scoreSum += candidateScore.Score
 			switch difference := candidateScore.Score - controlScore.Score; {
 			case difference >= MinScoreDelta:
 				wins++
@@ -468,7 +470,7 @@ func Run(
 			ScoringFallbackCount: side.scoringFallbacks,
 		}
 		if n > 0 {
-			summary.MeanScore = side.scoreSum / float64(n)
+			summary.MeanScore = side.scoreSum / float64(max(compared, 1))
 			summary.MeanLatencyMs = side.latencySum / float64(n)
 		}
 		return summary

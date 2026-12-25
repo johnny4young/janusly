@@ -2849,7 +2849,7 @@ func (q *Queries) QueryVerifiedRecoveryStats(ctx context.Context, arg QueryVerif
 	return i, err
 }
 
-const recordRecoveryFeedback = `-- name: RecordRecoveryFeedback :exec
+const recordRecoveryFeedback = `-- name: RecordRecoveryFeedback :one
 WITH recorded AS (
   INSERT INTO recovery_feedback (id, org_id, user_id, dead_letter_id, workflow_id,
     suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent,
@@ -2858,7 +2858,9 @@ WITH recorded AS (
     $6, $7, $8,
     $9, $10, $11, $12,
     $13)
-  RETURNING org_id, workflow_id, approach_label, accepted, created_at
+  ON CONFLICT (id) DO UPDATE SET
+    created_at = EXCLUDED.created_at, failure_signature = EXCLUDED.failure_signature
+  RETURNING org_id, workflow_id, approach_label, accepted, created_at, (xmax = 0) AS inserted
 )
 INSERT INTO recovery_feedback_health (id, org_id, workflow_id, approach_label,
   feedback_last_seen, accepted_fix_last_seen)
@@ -2881,6 +2883,7 @@ ON CONFLICT (org_id, workflow_id, approach_label) DO UPDATE SET
       EXCLUDED.accepted_fix_last_seen
     )
   END
+RETURNING (SELECT inserted FROM recorded)::boolean AS inserted
 `
 
 type RecordRecoveryFeedbackParams struct {
@@ -2901,9 +2904,10 @@ type RecordRecoveryFeedbackParams struct {
 
 // Source decision + compact freshness projection are one durable fact. A
 // concurrent older request may commit last, so both clocks advance with
-// GREATEST rather than commit order.
-func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecoveryFeedbackParams) error {
-	_, err := q.db.Exec(ctx, recordRecoveryFeedback,
+// GREATEST rather than commit order. A repeated decision renews its row, and
+// the result says whether it was new.
+func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecoveryFeedbackParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recordRecoveryFeedback,
 		arg.HealthID,
 		arg.ID,
 		arg.OrgID,
@@ -2918,7 +2922,9 @@ func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecovery
 		arg.EvalConsent,
 		arg.FailureSignature,
 	)
-	return err
+	var inserted bool
+	err := row.Scan(&inserted)
+	return inserted, err
 }
 
 const replaceSemanticRunNodeOutput = `-- name: ReplaceSemanticRunNodeOutput :execrows

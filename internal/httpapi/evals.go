@@ -284,7 +284,8 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 	}
 	datasetID := s.newID()
 	// Rows arrive newest first, so a repeated failure keeps its latest consented
-	// fix. A comment only tells failures apart when there is no signature.
+	// fix. A comment only tells failures apart when the signature cannot.
+	noCause := feedbackFailureSignature("", nil, nil)
 	seen := map[string]bool{"": true}
 	examples := make([]store.InsertEvalExampleParams, 0, len(eligible))
 	for _, row := range eligible {
@@ -293,7 +294,10 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 			comment = strings.TrimSpace(scrubEvidenceText(row.Comment.String))
 			comment, _ = aiconfig.TruncatePrompt(comment, 4000)
 		}
-		failure := cmp.Or(row.FailureSignature.String, comment)
+		failure := row.FailureSignature.String
+		if failure == "" || failure == noCause {
+			failure = cmp.Or(comment, failure)
+		}
 		if seen[failure] {
 			continue
 		}

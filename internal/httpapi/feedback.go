@@ -7,6 +7,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -190,6 +192,18 @@ func consentedFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessag
 	return scrubEvidenceText(strings.TrimRight(feedbackFailureSignature(nodeID, nodeJSON, scrubbed), "…"))
 }
 
+// feedbackDecisionID gives a user's repeated decision the same id, so a retry
+// after a lost response does not count twice.
+func feedbackDecisionID(rc v1Request, body recoveryFeedbackBody) string {
+	decision, _ := json.Marshal([]any{
+		rc.orgID, rc.userID, body.DeadLetterID, body.SuggestionMode, body.ApproachLabel,
+		body.Accepted.Value, body.EvalConsent.Value, body.RawConfidence,
+		scrubEvidenceText(body.Comment.Value), scrubEvidenceText(body.Rationale.Value),
+	})
+	sum := sha256.Sum256(decision)
+	return "feedback:" + hex.EncodeToString(sum[:])
+}
+
 func (s *V1Server) scheduleFeedbackMemory(
 	ctx context.Context,
 	rc v1Request,
@@ -285,8 +299,8 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 	if evalConsent && body.Accepted.Value {
 		failureSignature = consentedFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
 	}
-	if err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
-		ID: s.newID(), HealthID: s.newID(), OrgID: rc.orgID,
+	recorded, err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
+		ID: feedbackDecisionID(rc, body), HealthID: s.newID(), OrgID: rc.orgID,
 		UserID:       pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 		DeadLetterID: body.DeadLetterID, WorkflowID: workflowID,
 		SuggestionMode: body.SuggestionMode, ApproachLabel: body.ApproachLabel,
@@ -294,7 +308,8 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		Comment:          pgtype.Text{String: safeComment, Valid: safeComment != ""},
 		EvalConsent:      evalConsent,
 		FailureSignature: pgtype.Text{String: failureSignature, Valid: failureSignature != ""},
-	}); err != nil {
+	})
+	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
@@ -305,7 +320,9 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 			"accepted": body.Accepted.Value, "evalConsent": evalConsent,
 		},
 	})
-	s.scheduleFeedbackMemory(ctx, rc, dlq, body, workflowID, safeComment)
+	if recorded {
+		s.scheduleFeedbackMemory(ctx, rc, dlq, body, workflowID, safeComment)
+	}
 	return opOK(map[string]any{"ok": true})
 }
 

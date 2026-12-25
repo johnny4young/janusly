@@ -21,13 +21,19 @@
 - An experiment picks an arm on its score only when the difference is unlikely to
   be chance. Recommending the candidate takes at least 5 clear wins, more if it
   also loses some. Otherwise the result is inconclusive with the reason
-  `insufficient_sample`. A call that Janusly stopped at the rate limit no longer
-  counts as a candidate failure.
+  `insufficient_sample`. Scores compare only the examples both arms answered, and
+  a call that Janusly stopped at the rate limit no longer counts as a candidate
+  failure.
+
+- `POST /recovery/feedback` stores a repeated identical decision once, so a retry
+  after a lost response no longer counts twice in confidence calibration.
 
 - Evaluation examples and incident evidence now hide credentials in URLs of any
-  scheme, cookie and authorization headers, and values next to a name such as
-  `password`, `token` or `api_key`. Failure signatures are scrubbed before they
-  are shortened, where part of a credential could escape.
+  scheme, and what follows a name such as `password`, `token`, `api_key`,
+  `cookie` or `authorization`: a quoted JSON value, or else the rest of the text.
+  Status words such as `password: required` stay. A credential without a known
+  format or name is not detected. Failure signatures are scrubbed before they are
+  shortened, where part of a credential could escape.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When

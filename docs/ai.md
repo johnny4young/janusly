@@ -91,36 +91,55 @@ goes only to the LLM judge.
 
 The signature is saved with the feedback at that moment, so the example outlives
 its dead letter and expires with `retention.recoveryFeedbackDays`. Feedback
-without consent stores no signature. An example cannot be withdrawn on its own:
-delete its dataset.
+without consent stores no signature. Sending the same decision again renews its
+row instead of adding one.
 
-Signatures and comments are scrubbed when they are stored, read and sent, and a
-signature is scrubbed before it is shortened. The scrub covers known token
-formats, credentials in URLs, cookie and authorization headers, and values next
-to a name such as `password`, `token` or `api_key`. A credential written without
-such a format or name stays in the text.
+Consent for one fix cannot be withdrawn. Deleting a dataset removes its copy of
+the example, but a new dataset includes it again until the feedback expires.
+
+A dataset scrubs signatures and comments when they are stored, read and sent, and
+a signature is scrubbed before it is shortened. The scrub hides:
+
+- known token formats, such as `ghp_` or a bearer token;
+- the user part of a URL, and query or fragment values under one of the names
+  below;
+- `key`, `sig`, `signature`, `auth` and `sid` values, and a `code` that is not a
+  number of up to three digits, in a URL or a form with several parameters;
+- text that follows `:`, `=` or `>` after a name containing `password`,
+  `passwd`, `pwd`, `passphrase`, `secret`, `token`, `jwt`, `credential`,
+  `cookie`, `authorization`, or an API, access, account, auth, encryption,
+  private, secret, signing or subscription key. A quoted value is hidden up to
+  its closing quote when the next key or a closing bracket follows; anything else
+  is hidden up to the end of the text.
+
+Text after such a name stays only when it holds nothing but status words
+(`password: required`), is a token count, or follows a tokenizer, an error
+class, a missing secret or an expression token. A credential without a known
+format or such a name also stays.
 
 Every run is advisory and bounded to 20 provider requests, including LLM-judge
 calls: 10 examples, or 5 with `llm_judge`. A larger dataset runs on its newest
 examples. A repeated failure counts once, whatever its comments, with its latest
-consented fix. The saved history shows the examples used, not the dataset total.
-SDK retries are disabled. Model comparisons accept only normalized Anthropic
-model references; when a real provider is configured, both models must have
-complete known pricing before the experiment is admitted. Without a provider,
-the run still terminalizes deterministically as inconclusive.
+consented fix. Failures whose error has no message are told apart by comment.
+The saved history shows the examples used, not the dataset total. SDK retries
+are disabled. Model comparisons accept only normalized Anthropic model
+references; when a real provider is configured, both models must have complete
+known pricing before the experiment is admitted. Without a provider, the run
+still terminalizes deterministically as inconclusive.
 
 The summary counts generation and judge spend and latency together. An LLM-judge
 response must be one finite number in `[0,1]`; invalid or unavailable judgments
 retain a deterministic score for diagnosis but mark the comparison inconclusive.
-A promotion needs a mean gain of 0.05 and an exact one-sided sign test at 0.05
-over the examples both arms answered. That takes at least 5 clear wins, so at
-least 5 different failures, and all 5 of 5 with `llm_judge`. With fewer than 5
-such examples, or a gain or loss of 0.05 that fails the test, the result is
-inconclusive with the reason `insufficient_sample`. Janusly also refuses to
-recommend a candidate that produced more failed outputs than the control; calls
-that Janusly itself stopped, such as at the rate limit, do not count. A canceled
-HTTP request cannot strand a run in `running`: terminal persistence uses a
-separate five-second finalization context and records the failure explicitly.
+The score compares only the examples both arms answered. A promotion needs a
+mean gain of 0.05 and an exact one-sided sign test at 0.05 over them. That takes
+at least 5 clear wins, so at least 5 different failures, and all 5 of 5 with
+`llm_judge`. With fewer than 5 such examples, or a gain or loss of 0.05 that
+fails the test, the result is inconclusive with the reason
+`insufficient_sample`. Janusly also refuses to recommend a candidate that
+produced more failed outputs than the control; calls that Janusly itself
+stopped, such as at the rate limit, do not count. A canceled HTTP request cannot
+strand a run in `running`: terminal persistence uses a separate five-second
+finalization context and records the failure explicitly.
 
 Setup has three steps: Dataset, Control vs candidate, and Scorer and run. A
 disabled Run comparison names the first thing still missing.

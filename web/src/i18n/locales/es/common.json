@@ -2740,6 +2740,7 @@
   "recoveryDialog.footer.apply": "Aplicar corrección validada",
   "recoveryDialog.evalConsent": "Guardar esta firma del fallo y el tipo de corrección para experimentos, que los envían al proveedor de IA",
   "recoveryDialog.evalNotSaved": "Esta corrección no se guardó para experimentos.",
+  "recoveryDialog.evalRetry": "Guardar para experimentos",
   "recoveryDialog.footer.applyCluster": "Aplicar a {{count}} entradas",
   "recoveryDialog.footer.applyDisabledReason": "Esta sugerencia no tiene un cambio concreto para aplicar — revisa el diff propuesto o elige otra sugerencia.",
   "recoveryDialog.footer.iterate": "Iterar",
