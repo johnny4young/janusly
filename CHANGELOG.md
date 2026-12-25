@@ -917,6 +917,8 @@
   `delimiter: ","` if it really has one column. `csv.fetch` answers `ok: false`
   when no data row has the header's number of columns, which includes an empty
   export that ends in a line such as `No records found`.
+- The Builder keeps a saved tool input as it is when its field is focused and
+  left without an edit. A tab or a line break used to be lost there.
 
 ## New baseline — 2026-08-03
 

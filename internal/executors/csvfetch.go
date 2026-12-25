@@ -296,7 +296,7 @@ func streamCsvSummary(body io.Reader, sampleCap, maxBytes int, filter map[string
 			summary.totalRows++
 			if len(row) != len(headers) {
 				summary.malformedRows++
-				summary.misfit = summary.misfit || len(row) != 1 || row[0] != ""
+				summary.misfit = summary.misfit || len(row) != 1 || strings.TrimSpace(row[0]) != ""
 				continue
 			}
 			if filter == nil && len(summary.sampleRows) >= sampleCap {
