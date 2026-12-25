@@ -12,6 +12,8 @@
 //     {ok:false, streamTruncated:true, ...partial counts, error}
 //   - non-2xx: the body still streams (an error payload can be CSV) and
 //     statusCode rides the envelope; ok = stream ok && response ok.
+//   - 2xx with data rows and none that fits the header:
+//     {ok:false, streamTruncated:false, ...full counts, error}
 //
 // Malformed rows (column-count mismatch) count toward totalRows but never
 // matchedRows; the sample only ever contains rows that PASSED the filter.
@@ -55,14 +57,15 @@ func NewToolRegistry() *tools.Registry {
 func csvFetchDefinition() tools.Definition {
 	return tools.Definition{
 		Name:        "csv.fetch",
-		Description: "Stream a CSV URL row-by-row and return a bounded summary (counts + sample). Use this for multi-MB CSV payloads instead of `http.request` + `csv.parse` — memory stays O(sampleRows).",
+		Description: "Stream a CSV URL row-by-row and return a bounded summary (counts + sample). Use this for multi-MB CSV payloads instead of `http.request` + `csv.parse` — memory stays O(sampleRows). Set `delimiter` to `;`, `|` or `\\t` when the file does not use commas.",
 		Required:    []string{"url"},
-		Optional:    []string{"headers", "sampleRows", "filter", "maxBytes", "timeoutMs", "maxRedirects"},
+		Optional:    []string{"headers", "sampleRows", "filter", "delimiter", "maxBytes", "timeoutMs", "maxRedirects"},
 		Fields: []tools.Field{
 			{Name: "url", Type: "string", Required: true},
 			{Name: "headers", Type: "object"},
 			{Name: "sampleRows", Type: "number"},
 			{Name: "filter", Type: "object"},
+			{Name: "delimiter", Type: "string"},
 			{Name: "maxBytes", Type: "number"},
 			{Name: "timeoutMs", Type: "number"},
 			{Name: "maxRedirects", Type: "number"},
@@ -122,6 +125,13 @@ func validateCSVFetchInput(input map[string]any, options tools.InputValidationOp
 			return fmt.Errorf("%s must be an integer between %d and %d", spec.field, spec.minimum, spec.maximum)
 		}
 	}
+	delimiterText, _ := input["delimiter"].(string)
+	_, wholeDelimiter := grammar.WholeTemplateReference(delimiterText)
+	if !wholeDelimiter || !options.AllowWholeTemplates {
+		if _, _, err := tools.ResolveCSVDelimiter(input); err != nil {
+			return err
+		}
+	}
 	if raw, present := input["filter"]; present {
 		if text, ok := raw.(string); ok && options.AllowWholeTemplates {
 			if _, whole := grammar.WholeTemplateReference(text); whole {
@@ -176,6 +186,10 @@ func executeCsvFetch(ctx context.Context, input map[string]any) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	delimiter, assumed, err := tools.ResolveCSVDelimiter(input)
+	if err != nil {
+		return nil, fmt.Errorf("Invalid tool input for csv.fetch: %w", err) //nolint:staticcheck // tool error shape
+	}
 	var filter map[string]any
 	if raw, present := input["filter"]; present {
 		filter, _ = raw.(map[string]any)
@@ -201,8 +215,13 @@ func executeCsvFetch(ctx context.Context, input map[string]any) (map[string]any,
 	}
 	defer cleanup()
 
-	summary := streamCsvSummary(res.Body, sampleCap, maxBytes, filter)
 	responseOK := res.StatusCode >= 200 && res.StatusCode < 300
+	// An error page is not the file: its HTTP status is the useful answer.
+	summary := streamCsvSummary(res.Body, sampleCap, maxBytes, filter, delimiter, assumed && responseOK)
+	if summary.ok && responseOK && summary.misfit && summary.malformedRows == summary.totalRows {
+		summary.ok = false
+		summary.err = "No CSV data row matches the header's columns; check the delimiter"
+	}
 	ok := summary.ok && responseOK
 	out := map[string]any{
 		"ok": ok, "statusCode": res.StatusCode,
@@ -232,6 +251,7 @@ type csvSummary struct {
 	totalRows     int
 	matchedRows   int
 	malformedRows int
+	misfit        bool // a malformed row that is not just a blank line
 	streamedBytes int
 	truncated     bool
 	headers       []any
@@ -241,8 +261,8 @@ type csvSummary struct {
 // streamCsvSummary consumes the body row-by-row through the shared RFC 4180
 // state machine. Never returns an error — stream failures land in the
 // summary with partial counts.
-func streamCsvSummary(body io.Reader, sampleCap, maxBytes int, filter map[string]any) csvSummary {
-	state := tools.NewCsvParseState()
+func streamCsvSummary(body io.Reader, sampleCap, maxBytes int, filter map[string]any, delimiter byte, checkSeparator bool) csvSummary {
+	state := tools.NewCsvParseState(delimiter)
 	summary := csvSummary{ok: true, headers: []any{}, sampleRows: []any{}}
 	var headers []string
 
@@ -252,7 +272,14 @@ func streamCsvSummary(body io.Reader, sampleCap, maxBytes int, filter map[string
 				return
 			}
 			if headers == nil {
-				if err := tools.ValidateCSVHeader(row); err != nil {
+				var err error
+				if checkSeparator {
+					err = tools.CheckCSVSeparator(row)
+				}
+				if err == nil {
+					err = tools.ValidateCSVHeader(row)
+				}
+				if err != nil {
 					summary.ok = false
 					summary.truncated = true
 					summary.err = truncateError(err.Error())
@@ -269,6 +296,7 @@ func streamCsvSummary(body io.Reader, sampleCap, maxBytes int, filter map[string
 			summary.totalRows++
 			if len(row) != len(headers) {
 				summary.malformedRows++
+				summary.misfit = summary.misfit || len(row) != 1 || strings.TrimSpace(row[0]) != ""
 				continue
 			}
 			if filter == nil && len(summary.sampleRows) >= sampleCap {

@@ -986,6 +986,17 @@
 - Contextual authoring prefills release obsolete compilation/proposal loading
   and restore input focus without interrupting an in-flight Apply.
 
+- **CSV files that do not use commas.** `csv.parse` and `csv.fetch` accept an
+  optional `delimiter`: `,` (default), `;`, `|`, or a tab, written `\t`. Two
+  answers change for saved workflows, and both now fail `require_ok` steps and
+  `for_each` items. A file with a header row that reads as one column and
+  contains `;` or a tab is an error that names the option, in both tools; set
+  `delimiter: ","` if it really has one column. `csv.fetch` answers `ok: false`
+  when no data row has the header's number of columns, which includes an empty
+  export that ends in a line such as `No records found`.
+- The Builder keeps a saved tool input as it is when its field is focused and
+  left without an edit. A tab or a line break used to be lost there.
+
 ## New baseline — 2026-08-03
 
 - Janusly is now a root-level Go module with a standalone React frontend in

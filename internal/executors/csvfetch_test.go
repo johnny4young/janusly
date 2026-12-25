@@ -178,8 +178,110 @@ func TestCsvFetchAcceptsSafeInternalIntegerBounds(t *testing.T) {
 }
 
 func TestCsvStreamRejectsAmbiguousHeader(t *testing.T) {
-	summary := streamCsvSummary(strings.NewReader("id,id\n1,2\n"), 10, 1024, nil)
+	summary := streamCsvSummary(strings.NewReader("id,id\n1,2\n"), 10, 1024, nil, ',', true)
 	if summary.ok || !summary.truncated || !strings.Contains(summary.err, "unique") || summary.totalRows != 0 {
 		t.Fatalf("duplicate headers must fail before row projection: %+v", summary)
+	}
+}
+
+func TestCsvFetchSeparator(t *testing.T) {
+	const misfit = "No CSV data row matches the header's columns; check the delimiter"
+	for _, test := range []struct {
+		name, body, delimiter string
+		status                int
+		ok, truncated         bool
+		malformed             int
+		wantErr               string
+	}{
+		{name: "decimal commas", body: "id;total\n42;10,5\n43;11,5\n", truncated: true, wantErr: `set delimiter to ";"`},
+		{name: "one silent column", body: "id;total\n42;10\n", truncated: true, wantErr: `set delimiter to ";"`},
+		{name: "quoted cell", body: "id;name\n42;\"Ana\"\n", truncated: true, wantErr: `set delimiter to ";"`},
+		{name: "header over the name limit", body: strings.Repeat("column;", 20) + "x\n1\n", truncated: true, wantErr: `set delimiter to ";"`},
+		{name: "tab", body: "id\ttotal\n42\t10\n", truncated: true, wantErr: `set delimiter to "\t"`},
+		{name: "pipe without the option", body: "id|total\n42|10\n", ok: true},
+		{name: "chosen", body: "id;total\n42;10,5\n43;11,5\n", delimiter: ";", ok: true},
+		{name: "one column kept", body: "id;total\n42;10\n", delimiter: ",", ok: true},
+		{name: "every row misfit", body: "id,total\n1\n2\n", malformed: 2, wantErr: misfit},
+		{name: "some rows misfit", body: "id,total\n1\n2,3\n", ok: true, malformed: 1},
+		{name: "only a blank line", body: "id,total\n\n", ok: true, malformed: 1},
+		{name: "only a line of spaces", body: "id,total\n  \n", ok: true, malformed: 1},
+		{name: "blank lines beside a misfit row", body: "id,total\n \n1\n", malformed: 2, wantErr: misfit},
+		{name: "separators with one cell too many", body: "id,total\n,,\n", malformed: 1, wantErr: misfit},
+		{name: "separators that fit the header", body: "id,total\n , \n", ok: true},
+		{name: "separators of another kind", body: "id,total\n;;\n", malformed: 1, wantErr: misfit},
+		{name: "header only", body: "id,total\n", ok: true},
+		{name: "error page", body: "Service down; retry\n", status: 502, wantErr: "HTTP 502"},
+		{name: "misfit error page", body: "a,b\n1\n", status: 502, malformed: 1, wantErr: "HTTP 502"},
+		{name: "grammar error wins", body: "a,b\n1\n\"open", truncated: true, malformed: 1, wantErr: "unterminated quoted field"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if test.status != 0 {
+					w.WriteHeader(test.status)
+				}
+				// Flush inside the header so it always spans two reads.
+				_, _ = fmt.Fprint(w, test.body[:1])
+				w.(http.Flusher).Flush()
+				_, _ = fmt.Fprint(w, test.body[1:])
+			}))
+			defer server.Close()
+			input := map[string]any{"url": server.URL}
+			if test.delimiter != "" {
+				input["delimiter"] = test.delimiter
+			}
+			out := csvFetch(t, input)
+			message, _ := out["error"].(string)
+			if out["ok"] != test.ok || out["streamTruncated"] != test.truncated || out["malformedRows"] != test.malformed ||
+				!strings.Contains(message, test.wantErr) || (test.wantErr == "HTTP 502" && message != "HTTP 502") || (test.ok && message != "") {
+				t.Fatalf("envelope: %+v", out)
+			}
+		})
+	}
+}
+
+func TestCsvFetchMisfitReachesResultPolicies(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "id,total\n1\n2\n")
+	}))
+	defer server.Close()
+	registry := NewToolRegistry()
+	input := map[string]any{"url": server.URL}
+	run := func(exec Func, config map[string]any) (any, error) {
+		return exec(context.Background(), Input{Config: config, Context: map[string]any{}})
+	}
+	out, err := run(NewToolExecutor(registry), map[string]any{"tool": "csv.fetch", "input": input})
+	if err != nil || out.(map[string]any)["result"].(map[string]any)["ok"] != false {
+		t.Fatalf("default envelope policy: %+v %v", out, err)
+	}
+	if _, err = run(NewToolExecutor(registry), map[string]any{"tool": "csv.fetch", "resultPolicy": "require_ok", "input": input}); err == nil {
+		t.Fatal("require_ok finished green")
+	}
+	if _, err = run(NewLoopExecutor(registry), map[string]any{"mode": "for_each", "tool": "csv.fetch", "items": []any{"x"}, "input": input}); err == nil {
+		t.Fatal("for_each finished green")
+	}
+}
+
+func TestCsvFetchDelimiterIsValidatedBesideATemplateFilter(t *testing.T) {
+	registry := NewToolRegistry()
+	input := map[string]any{"url": "https://example.com/a.csv", "filter": "{{context.x.output}}", "delimiter": "semicolon"}
+	if err := registry.ValidateInput("csv.fetch", input); err == nil || !strings.Contains(err.Error(), "delimiter must be one of") {
+		t.Fatalf("bad delimiter: %v", err)
+	}
+	input["delimiter"] = "{{context.x.output.sep}}"
+	if err := registry.ValidateInput("csv.fetch", input); err != nil {
+		t.Fatalf("deferred delimiter: %v", err)
+	}
+}
+
+func TestCsvFetchFiltersASemicolonFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "id;total\n42;10,5\n43;11,5\n")
+	}))
+	defer server.Close()
+	out := csvFetch(t, map[string]any{"url": server.URL, "delimiter": ";", "filter": map[string]any{"id": "42"}})
+	sample := out["sampleRows"].([]any)
+	if out["ok"] != true || out["matchedRows"] != 1 || len(sample) != 1 || sample[0].(map[string]any)["total"] != "10,5" {
+		t.Fatalf("filtered semicolon file: %+v", out)
 	}
 }
