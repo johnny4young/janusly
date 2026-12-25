@@ -500,8 +500,10 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 	} {
 		bed.accept(bed.deadLetter(name, bed.h.org, strings.Repeat(name+" ", 10)+secret), map[string]any{"evalConsent": true})
 	}
+	const link = "https://api.example.com/v1?api_key=hunter2"
+	bed.accept(bed.deadLetter("charlie", bed.h.org, "refused "+link), map[string]any{"evalConsent": true, "comment": "see " + link})
 	dataset, count := bed.dataset("secrets")
-	if count != 2 {
+	if count != 3 {
 		t.Fatalf("the readable part must remain usable: %d", count)
 	}
 	assertClean := func(label, text string) {
@@ -516,7 +518,7 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 		}
 	}
 	var stored string
-	if err := bed.pool.QueryRow(t.Context(), `SELECT string_agg(failure_signature, '|') FROM eval_examples WHERE dataset_id = $1`,
+	if err := bed.pool.QueryRow(t.Context(), `SELECT string_agg(failure_signature || '|' || input_context, '|') FROM eval_examples WHERE dataset_id = $1`,
 		dataset).Scan(&stored); err != nil {
 		t.Fatalf("read examples: %v", err)
 	}
@@ -530,7 +532,7 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 	export, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset+"/export?format=json", nil, "").body)
 	assertClean("export", string(export))
 	res, prompts := bed.run(dataset, "string_equality")
-	if res.status != 200 || len(prompts) != 3 {
+	if res.status != 200 || len(prompts) != 4 {
 		t.Fatalf("run: %d %+v prompts=%v", res.status, res.body, prompts)
 	}
 	assertClean("prompt", strings.Join(prompts, "|"))

@@ -19,8 +19,9 @@
   inconclusive with the reason `insufficient_sample`.
 
 - Evaluation examples no longer keep the end of a truncated failure signature,
-  where part of a credential could escape the secret scrub. Exports and dataset
-  reads clean rows stored before this change.
+  where part of a credential could escape the secret scrub, nor credentials in
+  URL query parameters. Exports and dataset reads clean rows stored before this
+  change.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When

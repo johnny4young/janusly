@@ -26,7 +26,6 @@ import (
 	"github.com/johnny4young/janusly/internal/ai"
 	"github.com/johnny4young/janusly/internal/aibudget"
 	"github.com/johnny4young/janusly/internal/aiconfig"
-	"github.com/johnny4young/janusly/internal/aiguidance"
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/experiment"
@@ -134,7 +133,7 @@ func safeFailureSignature(text string) string {
 		text = text[:max(0, strings.LastIndexFunc(text, unicode.IsSpace))]
 		text = strings.TrimRightFunc(text, func(r rune) bool { return r == '…' || unicode.IsSpace(r) })
 	}
-	return aiguidance.ScrubGuidanceSecrets(text)
+	return scrubEvidenceText(text)
 }
 
 // evalExampleInput composes what a run sends to the provider for one example.
@@ -143,7 +142,7 @@ func evalExampleInput(failureSignature, comment string) string {
 	if text := safeFailureSignature(failureSignature); text != "" {
 		parts = append(parts, "Failure: "+text)
 	}
-	if text := strings.TrimSpace(aiguidance.ScrubGuidanceSecrets(comment)); text != "" {
+	if text := strings.TrimSpace(scrubEvidenceText(comment)); text != "" {
 		parts = append(parts, "Operator comment: "+text)
 	}
 	return strings.Join(parts, "\n")
@@ -156,7 +155,7 @@ func evalExampleView(row store.EvalExample) map[string]any {
 		"id": row.ID, "workflowId": textOrNull(row.WorkflowID),
 		"deadLetterId":          textOrNull(row.DeadLetterID),
 		"failureSignature":      safeFailureSignature(row.FailureSignature),
-		"inputContext":          aiguidance.ScrubGuidanceSecrets(row.InputContext),
+		"inputContext":          scrubEvidenceText(row.InputContext),
 		"expectedApproachLabel": row.ExpectedApproachLabel,
 		"accepted":              row.Accepted, "suggestionMode": row.SuggestionMode,
 	}
@@ -307,7 +306,7 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 		}
 		comment := ""
 		if row.Comment.Valid {
-			comment = aiguidance.ScrubGuidanceSecrets(row.Comment.String)
+			comment = scrubEvidenceText(row.Comment.String)
 			comment, _ = aiconfig.TruncatePrompt(comment, 4000)
 		}
 		input := evalExampleInput(failureSignature, comment)
