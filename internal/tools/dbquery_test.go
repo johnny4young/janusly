@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -183,32 +184,51 @@ func TestDbJSONSafeFollowsTheColumnType(t *testing.T) {
 	}
 }
 
-func TestExplainDbTextParam(t *testing.T) {
-	encode := func(oid uint32, value any) string {
+func TestExplainDbParamNeverRepeatsTheValue(t *testing.T) {
+	const textAdvice = "$2::numeric::text to use it as text or $2::numeric to use it as a number"
+	object := func(text string) any { return map[string]any{"k": "SECRET " + text} }
+	refused := func(oid uint32, value any) error {
 		_, err := pgtype.NewMap().Encode(oid, pgtype.TextFormatCode, value, nil)
 		if err == nil {
 			t.Fatalf("pgx must refuse %#v for oid %d", value, oid)
 		}
-		return explainDbTextParam(fmt.Errorf("failed to encode args[1]: %w", err)).Error()
+		return err
 	}
-	for _, oid := range []uint32{pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID, pgtype.NameOID} {
-		for _, value := range []any{42.5, true, map[string]any{"secret": "42.5"}} {
-			got := encode(oid, value)
-			if !strings.HasPrefix(got, "parameter $2 is text in") || !strings.HasSuffix(got, "$2::numeric") || strings.Contains(got, "42.5") {
-				t.Errorf("oid %d, %#v: %s", oid, value, got)
-			}
+	for _, test := range []struct {
+		oid            uint32
+		value          any
+		prefix, suffix string
+	}{
+		{pgtype.TextOID, 42.5, "parameter $2 is text in", textAdvice},
+		{pgtype.VarcharOID, true, "parameter $2 is text in", textAdvice},
+		{pgtype.BPCharOID, object(""), "parameter $2 is text in", textAdvice},
+		{pgtype.NameOID, object(""), "parameter $2 is text in", textAdvice},
+		{pgtype.TextArrayOID, []any{"7", 42.5}, "parameter $2 is text[] in", "$2::numeric[]::text[]"},
+		// A value that spells a type must not be taken for the type.
+		{pgtype.TextArrayOID, []any{"7", object("format for uuid (OID 2950): y")}, "parameter $2 is text[] in", "$2::numeric[]::text[]"},
+		{pgtype.UUIDArrayOID, []any{object("format for text (OID 25): y")}, "parameter $2 is uuid[] in", "does not fit that type"},
+		{pgtype.UUIDOID, object("format for text (OID 25): "), "parameter $2 is uuid in", "does not fit that type"},
+		{0, []any{object("format for text (OID 25): ")}, "parameter $2 cannot be sent as given", "PostgreSQL array"},
+	} {
+		got := explainDbParam(fmt.Errorf("failed to encode args[1]: %w", refused(test.oid, test.value))).Error()
+		if !strings.HasPrefix(got, test.prefix) || !strings.HasSuffix(got, test.suffix) ||
+			strings.Contains(got, "SECRET") || strings.Contains(got, "42.5") || len(got) > 300 {
+			t.Errorf("oid %d, %#v: %s", test.oid, test.value, got)
 		}
 	}
-	if got := encode(pgtype.TextArrayOID, []any{42.5, "a"}); !strings.HasPrefix(got, "parameter $2 is text[] in") || !strings.HasSuffix(got, "$2::numeric[]") {
-		t.Errorf("text array: %s", got)
-	}
-	// Only the type pgx names last counts, not one spelled inside the value.
-	for _, oid := range []uint32{pgtype.UUIDOID, 0} {
-		if got := encode(oid, []any{"x for text (OID 25): y"}); !strings.HasPrefix(got, "failed to encode args[1]") {
-			t.Errorf("oid %d is not text: %s", oid, got)
+	// Without the position, or in a shape pgx does not use today.
+	for _, err := range []error{
+		refused(pgtype.TextOID, object("")),
+		errors.New(`failed to encode args[0]: SECRET format for text (OID 25): `),
+		errors.New(`cannot encode argument 1: "SECRET"`),
+	} {
+		if got := explainDbParam(err).Error(); !strings.Contains(got, "cannot be sent as given: pass a string") || strings.Contains(got, "SECRET") {
+			t.Errorf("%v: %s", err, got)
 		}
 	}
-	if err := errors.New("connection refused"); !errors.Is(explainDbTextParam(err), err) {
-		t.Error("any other error must stay as it is")
+	for _, err := range []error{errors.New("connection refused"), &pgconn.PgError{Message: `column "encode" does not exist`}} {
+		if got := explainDbParam(err); got != err {
+			t.Errorf("any other error must stay as it is: %v", got)
+		}
 	}
 }

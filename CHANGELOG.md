@@ -141,9 +141,13 @@
   `select sum(a), sum(b)`, used to keep only the last value and is now refused
   until each column has its own alias; a write refused this way changes nothing.
   `rowCount` of a write is the number of rows changed, even when `returning`
-  gives back fewer. A number sent to a text parameter is still refused, and the
-  error now names the parameter and asks for a string or a cast. Review queries
-  and the steps that read their results before upgrading.
+  gives back fewer. A number sent to a `text`, `varchar` or `char` parameter is
+  still refused, and the error now names the parameter and asks for a string or
+  a cast. As before, a number is sent as text without an error to a type
+  such as `citext`, an enum or a domain column being written, and with
+  `default_query_exec_mode=exec` or `simple_protocol`, so pass long identifiers
+  as strings. Review queries and the steps that read their results before
+  upgrading.
 
 - Expressions and templates can read the organization catalog inline with
   `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A

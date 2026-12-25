@@ -195,7 +195,8 @@ func TestDbRepeatedColumnNamesAreRefused(t *testing.T) {
 	result := h.tool("db.query.transaction", "")(map[string]any{"statements": []any{
 		map[string]any{"sql": "update customers set name = 'changed'"}, map[string]any{"sql": rename},
 	}})
-	if result["ok"] != false || result["dispatched"] != false {
+	message, _ := result["error"].(string)
+	if result["ok"] != false || result["dispatched"] != false || !strings.HasPrefix(message, "statements[1]: give each") {
 		t.Errorf("transaction with repeated names: %+v", result)
 	}
 	if got := h.scalar("select (select name from customers) || ' ' || (select name from orders)"); got != "Ana first" {
@@ -296,6 +297,67 @@ func TestDbNumberForTextParameterIsRefused(t *testing.T) {
 	}
 	if got := h.scalar("select t || ' ' || n || ' ' || count(*) over () from contacts"); got != "100000000000000000 7 1" {
 		t.Errorf("a refused write must change nothing: %s", got)
+	}
+}
+
+func TestDbRefusedParameterAdviceWorks(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create type mood as enum ('7', 'calm')")
+	h.exec("create domain phone as text")
+	h.exec("create table contacts (t text, m mood, p phone, u uuid)")
+	h.exec("insert into contacts values ('7', '7', '7', null)")
+	secret := map[string]any{"k": "SECRET format for uuid (OID 2950): y"}
+	const asGiven = "cannot be sent as given: pass a string"
+	for index, mode := range dbQueryModes {
+		read, write := h.tool("db.query.read", mode), h.tool("db.query.write", mode)
+		for _, test := range []struct {
+			where   string
+			param   any
+			refusal string // in the modes that know the parameter type
+			works   string // the same condition after following the advice
+			with    any
+		}{
+			{"t = $1", secret, "parameter $1 is text in", "t = $1", "7"},
+			{"t = $1", []any{7.0, "SECRET"}, "parameter $1 is text in", "t = $1::numeric::text", 7.0},
+			{"t = any($1)", []any{"7", secret}, "parameter $1 is text[] in", "t = any($1)", "{7,8}"},
+			{"m = $1", secret, "parameter $1 " + asGiven, "m = $1", "7"},
+			{"m = any($1)", []any{"7", "SECRET"}, "parameter $1 " + asGiven, "m = any($1)", "{7,calm}"},
+			{"u = any($1) or true", []any{secret}, "parameter $1 is uuid[] in", "u = any($1) or true", "{}"},
+		} {
+			want := test.refusal
+			if index >= 3 {
+				want = asGiven
+			}
+			result := read(map[string]any{"sql": "select t from contacts where " + test.where, "params": []any{test.param}})
+			message, _ := result["error"].(string)
+			if result["ok"] != false || !strings.Contains(message, want) || strings.Contains(message, "SECRET") {
+				t.Errorf("mode %q: %s: %+v", mode, test.where, result)
+			}
+			onlyRow(t, read(map[string]any{"sql": "select t from contacts where " + test.works, "params": []any{test.with}}))
+		}
+		if index < 3 { // the other two cannot send an array
+			for _, test := range []struct {
+				where string
+				param any
+			}{{"t = any($1)", []any{"7", "8"}}, {"t = any($1::numeric[]::text[])", []any{7.0, 8.0}}} {
+				onlyRow(t, read(map[string]any{"sql": "select t from contacts where " + test.where, "params": []any{test.param}}))
+			}
+		}
+		// pgx does not know these types, so a number keeps being sent as text.
+		onlyRow(t, read(map[string]any{"sql": "select t from contacts where m = $1", "params": []any{7.0}}))
+		row := onlyRow(t, write(map[string]any{"sql": "update contacts set p = $1 returning p", "params": []any{7.0}}))
+		if row["p"] != "7" {
+			t.Errorf("mode %q: number written to a domain column: %+v", mode, row)
+		}
+
+		result := h.tool("db.query.transaction", mode)(map[string]any{"statements": []any{
+			map[string]any{"sql": "select t from contacts"},
+			map[string]any{"sql": "update contacts set t = $1", "params": []any{secret}},
+		}})
+		message, _ := result["error"].(string)
+		if result["ok"] != false || !strings.HasPrefix(message, "statements[1]: ") || strings.Contains(message, "SECRET") {
+			t.Errorf("mode %q: transaction: %+v", mode, result)
+		}
 	}
 }
 

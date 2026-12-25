@@ -200,19 +200,25 @@ keyed by column name, so a result that repeats a name is refused, before any
 write commits, and asks for aliases. For a write, `rowCount` is the number of
 rows changed, while `rows` and `truncated` describe the rows returned.
 
-A number is never converted for a text parameter. PostgreSQL reports `text` both
-for a text column and for a parameter whose type it could not infer, as in
+A number is refused, not converted, for a parameter that PostgreSQL reports as
+`text`, `varchar`, `char` or `name`, or as an array of them. It reports `text`
+both for a text column and for a parameter whose type it could not infer, as in
 `$1 < $2` or `doc -> $1`, where a converted number would give a wrong answer.
-The error names the parameter: pass a string, or cast it, as in `$1::numeric`
-for a number or `$1::numeric::text` to match a text column. Pass long
-identifiers as strings, because a number above 2^53 is already rounded.
+Pass a string, or cast the number: `$1::numeric::text` to use it as text,
+`$1::numeric` to use it as a number. In a transaction, an error starts with the
+statement that failed, as in `statements[1]: `.
 
-A credential with `default_query_exec_mode=exec` or `simple_protocol` does not
-have this protection: pgx does not ask PostgreSQL for parameter types, so a
-number is sent as text without an error and needs the same casts. These modes
-also read results as text: an infinite `interval`, most intervals under an
-`intervalstyle` other than `postgres`, and dates and timestamps under a non-ISO
-`datestyle` fail with an error.
+Two cases do not have this protection, and a number or a boolean is sent as text
+without an error. One is a type that pgx does not know, such as `citext`, an
+enum, or a domain that the query writes to or casts to. The other is a credential
+with `default_query_exec_mode=exec` or `simple_protocol`, where pgx does not ask
+for parameter types; an object or an array must also be passed as a string
+there. Always pass long identifiers as strings: a number above 2^53 is already
+rounded, so in these cases it can match or store the wrong value.
+
+Those two modes also read results as text: an infinite `interval`, most
+intervals under an `intervalstyle` other than `postgres`, and dates and
+timestamps under a non-ISO `datestyle` fail with an error.
 
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the

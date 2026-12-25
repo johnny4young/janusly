@@ -60,8 +60,9 @@ var (
 	dbDangerousPattern = regexp.MustCompile(`(?i)\b(create|alter|drop|truncate|grant|revoke|copy|listen|notify|vacuum|analyze|call|do|execute|prepare|deallocate|reset|show|begin|commit|rollback|savepoint|release)\b`)
 	dbPlaceholder      = regexp.MustCompile(`\$(\d+)`)
 	dbPostgresURL      = regexp.MustCompile(`(?i)postgres(?:ql)?://\S+`)
-	// pgx gives the position and type of a refused parameter only as text.
-	dbEncodeError = regexp.MustCompile(`^failed to encode args\[(\d+)\]: .* for ([\w ]+) \(OID \d+\): `)
+	// pgx writes the position before the refused value and the type after it.
+	dbEncodePosition = regexp.MustCompile(`^failed to encode args\[(\d+)\]: `)
+	dbEncodeType     = regexp.MustCompile(` format for (\w+) \(OID \d+\): $`)
 )
 
 /* ---------------------------- SQL validation --------------------------- */
@@ -462,27 +463,46 @@ func collectDbRows(rows pgx.Rows, maxRows int) ([]any, bool, error) {
 	return collected, truncated, nil
 }
 
-// explainDbTextParam rewrites pgx's refusal to send a non-string as text. It is
-// not converted: PostgreSQL also reports text for a parameter it could not
-// infer, as in $1 < $2, where converted numbers would compare as text.
-func explainDbTextParam(err error) error {
-	match := dbEncodeError.FindStringSubmatch(err.Error())
+// explainDbParam replaces pgx's refusal to encode a parameter, which quotes the
+// value. A number is not converted to text: PostgreSQL also reports text for a
+// type it could not infer, as in $1 < $2, where numbers would compare as text.
+func explainDbParam(err error) error {
+	var serverError *pgconn.PgError
+	if errors.As(err, &serverError) || !strings.Contains(err.Error(), "encode") {
+		return err
+	}
+	name := "a parameter"
+	if position := dbEncodePosition.FindStringSubmatch(err.Error()); position != nil {
+		index, _ := strconv.Atoi(position[1])
+		name = fmt.Sprintf("parameter $%d", index+1)
+		switch kind := refusedDbParamType(errors.Unwrap(err)); kind {
+		case "":
+		case "text", "varchar", "bpchar", "name":
+			return fmt.Errorf("%[1]s is text in this query and takes only strings: pass a string, or cast a number with $%[2]d::numeric::text to use it as text or $%[2]d::numeric to use it as a number", name, index+1)
+		case "_text", "_varchar", "_bpchar", "_name":
+			return fmt.Errorf("%[1]s is text[] in this query and takes only strings: pass an array of strings, or cast an array of numbers with $%[2]d::numeric[]::text[]", name, index+1)
+		default:
+			if element, isArray := strings.CutPrefix(kind, "_"); isArray {
+				kind = element + "[]"
+			}
+			return fmt.Errorf("%s is %s in this query and the value sent does not fit that type", name, kind)
+		}
+	}
+	return fmt.Errorf("%s cannot be sent as given: pass a string, with JSON text for an object or {a,b} for a PostgreSQL array", name)
+}
+
+// refusedDbParamType returns pgx's name for the type, or "" when it has none.
+// Cutting the wrapped cause leaves the type last, so the value cannot forge it.
+func refusedDbParamType(err error) string {
+	cause := errors.Unwrap(err)
+	if cause == nil {
+		return ""
+	}
+	match := dbEncodeType.FindStringSubmatch(strings.TrimSuffix(err.Error(), cause.Error()))
 	if match == nil {
-		return err
+		return ""
 	}
-	element, isArray := strings.CutPrefix(match[2], "_")
-	switch element {
-	case "text", "varchar", "bpchar", "name":
-	default:
-		return err
-	}
-	array := ""
-	if isArray {
-		array = "[]"
-	}
-	index, _ := strconv.Atoi(match[1])
-	return fmt.Errorf("parameter $%[1]d is text%[2]s in this query and takes only strings: pass a string, or cast it to the type you need, for example $%[1]d::numeric%[2]s",
-		index+1, array)
+	return match[1]
 }
 
 // safeDbError redacts connection URLs and secret shapes; never empty.
@@ -738,7 +758,7 @@ func runDbTool(ctx context.Context, tx pgx.Tx, name string, input map[string]any
 		wrapped := fmt.Sprintf("select * from (%s) as janusly_db_query limit %d", statement.sql, plan.maxRows+1)
 		rows, err := tx.Query(ctx, wrapped, statement.params...)
 		if err != nil {
-			return nil, err
+			return nil, explainDbParam(err)
 		}
 		collected, truncated, err := collectDbRows(rows, plan.maxRows)
 		if err != nil {
@@ -750,7 +770,7 @@ func runDbTool(ctx context.Context, tx pgx.Tx, name string, input map[string]any
 		statement := statements[0]
 		rows, err := tx.Query(ctx, statement.sql, statement.params...)
 		if err != nil {
-			return nil, err
+			return nil, explainDbParam(err)
 		}
 		collected, truncated, err := collectDbRows(rows, plan.maxRows)
 		if err != nil {
@@ -761,18 +781,18 @@ func runDbTool(ctx context.Context, tx pgx.Tx, name string, input map[string]any
 
 	default: // db.query.transaction
 		results := make([]any, 0, len(statements))
-		for _, statement := range statements {
+		for index, statement := range statements {
 			sql := statement.sql
 			if FirstSQLVerb(sql) == "select" {
 				sql = fmt.Sprintf("select * from (%s) as janusly_db_query limit %d", sql, plan.maxRows+1)
 			}
 			rows, err := tx.Query(ctx, sql, statement.params...)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("statements[%d]: %w", index, explainDbParam(err))
 			}
 			collected, truncated, err := collectDbRows(rows, plan.maxRows)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("statements[%d]: %w", index, err)
 			}
 			rowCount := len(collected)
 			// A SELECT tag also counts the extra row read to detect truncation.
@@ -855,7 +875,7 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	result, err := runDbTool(ctx, tx, name, input, plan)
 	if err != nil {
 		// Never committed, so nothing was applied; only a failed commit is ambiguous.
-		return answerPreDispatchError(safeErr(explainDbTextParam(err)))
+		return answerPreDispatchError(safeErr(err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return answerError(safeErr(err))
