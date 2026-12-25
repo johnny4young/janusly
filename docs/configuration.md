@@ -271,7 +271,12 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
 - Member invitations email a link through this mailer when `JANUSLY_WEB_BASE_URL` is an absolute `http(s)` URL; the email names the organization, and a delivery failure never fails the invitation
 - `JANUSLY_OBJECT_STORE_PROVIDER`
 - `JANUSLY_OBJECT_STORE_BUCKET`, region, endpoint, and public base URL
-- standard AWS credential variables for S3-compatible storage
+- `JANUSLY_OBJECT_STORE_LOCAL_DIR`; use a subdirectory of the mounted volume, so
+  that an unmounted volume is an error instead of an empty store
+- standard AWS credential variables for S3-compatible storage; they need
+  `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject`. Without the last one,
+  retention cannot delete the files of expired runs and reports a failed pass.
+  See [stored files](architecture/integrations.md#stored-files-and-retention)
 
 Tenant credentials are created through the credential API. Environment-backed
 credential references are restricted by the reserved namespace and optional

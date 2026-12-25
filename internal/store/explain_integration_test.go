@@ -29,7 +29,7 @@ var watchedTables = map[string]bool{
 	"eval_examples": true, "usage_events": true, "audit_logs": true,
 	"trigger_events": true, "trigger_resource_dedupes": true, "schedule_entries": true, "run_start_idempotency": true,
 	"rate_limit_windows": true, "sso_state_nonces": true, "auto_healing_runs": true,
-	"tool_approval_requests": true,
+	"tool_approval_requests": true, "stored_objects": true,
 }
 
 type explainCase struct {
@@ -85,6 +85,9 @@ func TestHotQueryPlansAreIndexServed(t *testing.T) {
 		{"deleteExpiredDeadLettersBatch", deleteExpiredDeadLettersBatch, []any{"org-x", now, int32(100)}},
 		{"deleteExpiredRunsBatch", deleteExpiredRunsBatch, []any{"org-x", now, false, now, int32(100)}},
 		{"deleteExpiredOrphanTriggerEventsBatch", deleteExpiredOrphanTriggerEventsBatch, []any{"org-x", now, int32(100)}},
+		{"lockDueStoredObjects", lockDueStoredObjects, []any{int32(100)}},
+		{"claimStoredObjects", claimStoredObjects, []any{"local", "/x", []string{"id-x"}}},
+		{"insertStoredObject", insertStoredObject, []any{"id-x", "org-x", nil, "local", "/x", "orgs/org-x/pdf/x", "run-x"}},
 		{"sumUsageEventsForBilling", sumUsageEventsForBilling, []any{"org-x", now}},
 		{"aggregateUsageBreakdownForBilling", aggregateUsageBreakdownForBilling, []any{"org-x", int32(1001), now, true, true, false, true, false, true}},
 		{"listUsageCostModels", listUsageCostModels, []any{"org-x", now}},

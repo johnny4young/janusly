@@ -198,6 +198,45 @@ formulas are emitted as literal text. The local object-store provider streams
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
 
+### Stored files and retention
+
+The object store is chosen for the whole process, never per organization. Each
+prefix has its own lifetime:
+
+| Prefix | Content | Deleted |
+| --- | --- | --- |
+| `orgs/<org>/email/` | Attachments of inbound email | With the trigger event, under `retention.runsDays` |
+| `orgs/<org>/pdf/` | `pdf.generate` output | Once its run, the parent runs and their other children are all gone, under `retention.runsDays` |
+| `orgs/<org>/archive/run-events/` | Exported run events | Never by Janusly |
+| `orgs/<org>/sheets/` | `sheet.append` files | Never by Janusly; they belong to the organization |
+
+Janusly records each email and PDF file in `stored_objects` before it uploads
+the file. Retention deletes the database rows first and then their files, in the
+same hourly pass. A file that cannot be deleted keeps its record: the pass is
+reported as failed and the file is tried again on a later pass. An attachment
+also stays while a validation replay of its event is retained.
+
+A copied key does not keep a file: input presets, eval examples, archived events
+and pinned draft-test outputs can name a file that retention already deleted.
+
+A bucket lifecycle rule on `email/` and `pdf/` is an optional second line. Make
+it longer than the longest `retention.runsDays` in use (at most 730 days). On a
+versioned bucket a delete only hides the file, so also expire noncurrent
+versions. Never apply such a rule to `archive/`.
+
+**Changing the store.** Files are deleted only from the store that holds them.
+After the provider, bucket, endpoint or directory changes, files of purged runs
+stay in the old store and the pass logs one warning with their number. If you
+move the files, update `provider` and `location` in `stored_objects` together.
+The location is the absolute directory for `local`,
+`<endpoint host and port>/<bucket>` for a custom S3 endpoint, and
+`amazonaws.com/<bucket>` for AWS.
+
+**Files older than the database.** A new database has no record of the files
+that an earlier one stored. Delete the objects under `orgs/*/email/` and
+`orgs/*/pdf/` whose modification time is before the new database was created, in
+the bucket or in the local directory. Leave `archive/` and `sheets/`.
+
 ## Extensible signed inbound webhooks
 
 `POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}` is the public

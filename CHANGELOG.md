@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Run retention now deletes the files of expired runs. Schema baseline change
+  (requires fresh DB / `make db-reset CONFIRM=reset` in local dev).** Email
+  attachments and generated PDFs used to stay in the object store forever after
+  `retention.runsDays` removed their run. They are now recorded in
+  `stored_objects` and deleted with it; archives and sheets are kept. S3
+  credentials need `s3:DeleteObject`, or each retention pass is reported as
+  failed. A restored or cloned database must not share its bucket or directory
+  with the original. Files stored before the new database have no record; see
+  "Stored files and retention" in `docs/architecture/integrations.md` to remove
+  them.
+
+- Two emails without a `messageId` whose attachments had the same name and size
+  no longer overwrite each other's file, and an S3 file name with `?`, `%` or
+  `#` no longer fails to upload.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery

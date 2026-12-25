@@ -138,6 +138,8 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		"public.catalog_entries",
 		"public.catalog_links",
 		"public.trigger_resource_dedupes",
+		"public.stored_objects",
+		"public.runs_source_trigger_event_idx",
 		"public.run_events_run_seq_idx",
 		"public.workflows_active_search_trgm_idx",
 		"public.dead_letters_recovery_search_trgm_idx",

@@ -20,12 +20,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -156,6 +159,19 @@ func (cfg s3Config) objectURL(key string) (base *url.URL, path string, err error
 	return parsed, "/" + key, nil
 }
 
+// location names the bucket and the service that holds it. AWS bucket names
+// are global, so the region stays out.
+func (cfg s3Config) location() (string, error) {
+	if cfg.endpoint == "" {
+		return "amazonaws.com/" + cfg.bucket, nil
+	}
+	base, _, err := cfg.objectURL("")
+	if err != nil {
+		return "", err
+	}
+	return strings.ToLower(base.Host) + "/" + cfg.bucket, nil
+}
+
 // A signed request is for one exact URL; following a redirect would replay
 // the SigV4 Authorization against a host the signature never named.
 var s3HTTPClient = &http.Client{
@@ -165,18 +181,15 @@ var s3HTTPClient = &http.Client{
 	},
 }
 
-// s3Put uploads via SigV4-signed PUT and returns the object URL. The
-// context is honored: without it a stalled endpoint pinned the calling
-// worker for the full client timeout and survived both run cancellation
-// and graceful shutdown.
-func s3Put(ctx context.Context, key string, body []byte, contentType string) PutResult {
+// newS3Request signs one request for key; a problem is reported as text.
+func newS3Request(ctx context.Context, method, key string, body []byte, contentType string) (*http.Request, s3Config, string) {
 	cfg, configErr := loadS3Config()
 	if configErr != "" {
-		return PutResult{Ok: false, Provider: "s3", Error: configErr}
+		return nil, cfg, configErr
 	}
 	base, path, err := cfg.objectURL(key)
 	if err != nil {
-		return PutResult{Ok: false, Provider: "s3", Error: err.Error()}
+		return nil, cfg, err.Error()
 	}
 	now := sigv4Now()
 	payloadHash := sha256Hex(body)
@@ -184,24 +197,40 @@ func s3Put(ctx context.Context, key string, body []byte, contentType string) Put
 		"host":                 base.Host,
 		"x-amz-date":           now.UTC().Format("20060102T150405Z"),
 		"x-amz-content-sha256": payloadHash,
-		"content-type":         contentType,
 	}
-	signed := []string{"content-type", "host", "x-amz-content-sha256", "x-amz-date"}
-	signature, scope := signV4(http.MethodPut, path, url.Values{}, headers, signed, payloadHash, cfg.secret, cfg.region, now)
-
-	// bytes.NewReader over the slice: the previous strings.NewReader(string(body))
-	// copied the whole payload (multi-MB PDFs) for no reason.
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut,
-		base.Scheme+"://"+base.Host+path, bytes.NewReader(body))
+	signed := []string{"host", "x-amz-content-sha256", "x-amz-date"}
+	if contentType != "" {
+		headers["content-type"] = contentType
+		signed = append(signed, "content-type")
+	}
+	signature, scope := signV4(method, path, url.Values{}, headers, signed, payloadHash, cfg.secret, cfg.region, now)
+	// The path goes out as it was signed: a "?" or "%" in a filename would
+	// otherwise address another key.
+	request, err := http.NewRequestWithContext(ctx, method,
+		base.Scheme+"://"+base.Host+uriEncode(path, false), bytes.NewReader(body))
 	if err != nil {
-		return PutResult{Ok: false, Provider: "s3", Error: "s3 request build failed"}
+		return nil, cfg, "s3 request build failed"
 	}
 	request.Header.Set("X-Amz-Date", headers["x-amz-date"])
 	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	request.Header.Set("Content-Type", contentType)
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
 	request.Header.Set("Authorization", fmt.Sprintf(
 		"AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		cfg.accessKey, scope, strings.Join(signed, ";"), signature))
+	return request, cfg, ""
+}
+
+// s3Put uploads via SigV4-signed PUT and returns the object URL. The
+// context is honored: without it a stalled endpoint pinned the calling
+// worker for the full client timeout and survived both run cancellation
+// and graceful shutdown.
+func s3Put(ctx context.Context, key string, body []byte, contentType string) PutResult {
+	request, cfg, problem := newS3Request(ctx, http.MethodPut, key, body, contentType)
+	if problem != "" {
+		return PutResult{Ok: false, Provider: "s3", Error: problem}
+	}
 	response, err := s3HTTPClient.Do(request)
 	if err != nil {
 		return PutResult{Ok: false, Provider: "s3", Error: "s3 put failed: " + err.Error()}
@@ -246,39 +275,16 @@ func s3PresignGet(cfg s3Config, key string, at time.Time) string {
 	headers := map[string]string{"host": base.Host}
 	signature, _ := signV4(http.MethodGet, path, query, headers, []string{"host"}, "UNSIGNED-PAYLOAD", cfg.secret, cfg.region, at)
 	query.Set("X-Amz-Signature", signature)
-	return base.Scheme + "://" + base.Host + path + "?" + query.Encode()
+	return base.Scheme + "://" + base.Host + uriEncode(path, false) + "?" + query.Encode()
 }
 
 // s3Get mirrors s3Put with a signed GET; 404/NoSuchKey maps to the
 // distinct NotFound outcome so append flows can start from empty.
 func s3Get(ctx context.Context, key string, maxBytes int64) GetResult {
-	cfg, configErr := loadS3Config()
-	if configErr != "" {
-		return GetResult{Ok: false, Provider: "s3", Error: configErr}
+	request, _, problem := newS3Request(ctx, http.MethodGet, key, nil, "")
+	if problem != "" {
+		return GetResult{Ok: false, Provider: "s3", Error: problem}
 	}
-	base, path, err := cfg.objectURL(key)
-	if err != nil {
-		return GetResult{Ok: false, Provider: "s3", Error: err.Error()}
-	}
-	now := sigv4Now()
-	payloadHash := sha256Hex(nil)
-	headers := map[string]string{
-		"host":                 base.Host,
-		"x-amz-date":           now.UTC().Format("20060102T150405Z"),
-		"x-amz-content-sha256": payloadHash,
-	}
-	signed := []string{"host", "x-amz-content-sha256", "x-amz-date"}
-	signature, scope := signV4(http.MethodGet, path, url.Values{}, headers, signed, payloadHash, cfg.secret, cfg.region, now)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		base.Scheme+"://"+base.Host+path, nil)
-	if err != nil {
-		return GetResult{Ok: false, Provider: "s3", Error: "s3 request build failed"}
-	}
-	request.Header.Set("X-Amz-Date", headers["x-amz-date"])
-	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	request.Header.Set("Authorization", fmt.Sprintf(
-		"AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		cfg.accessKey, scope, strings.Join(signed, ";"), signature))
 	response, err := s3HTTPClient.Do(request)
 	if err != nil {
 		return GetResult{Ok: false, Provider: "s3", Error: "s3 get failed: " + err.Error()}
@@ -300,4 +306,37 @@ func s3Get(ctx context.Context, key string, maxBytes int64) GetResult {
 		return GetResult{Ok: false, Provider: "s3", Error: "object exceeds the read limit"}
 	}
 	return GetResult{Ok: true, Provider: "s3", Body: body}
+}
+
+var s3ErrorCode = regexp.MustCompile(`<Code>([A-Za-z0-9]{1,64})</Code>`)
+
+// s3Delete removes one object. Its errors name the status and the S3 code
+// only: a response body or a transport error would repeat the key.
+func s3Delete(ctx context.Context, key string) DeleteResult {
+	fail := func(problem string) DeleteResult { return DeleteResult{Provider: "s3", Error: problem} }
+	request, _, problem := newS3Request(ctx, http.MethodDelete, key, nil, "")
+	if problem != "" {
+		return fail(problem)
+	}
+	response, err := s3HTTPClient.Do(request)
+	if err != nil {
+		if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+			return fail("s3 delete failed: timeout")
+		}
+		return fail("s3 delete failed: connection failed")
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode >= 200 && response.StatusCode <= 299 {
+		return DeleteResult{Ok: true, Provider: "s3"}
+	}
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+	code := "no error code"
+	if match := s3ErrorCode.FindSubmatch(raw); match != nil {
+		code = string(match[1])
+	}
+	// A missing bucket also answers 404, and its objects are not gone.
+	if response.StatusCode == http.StatusNotFound && code == "NoSuchKey" {
+		return DeleteResult{Ok: true, Provider: "s3"}
+	}
+	return fail(fmt.Sprintf("s3 delete status %d: %s", response.StatusCode, code))
 }

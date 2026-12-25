@@ -119,6 +119,12 @@ docker compose run --rm janusly migrate
 docker compose up -d janusly
 ```
 
+Give a restored copy its own bucket or object-store directory unless it replaces
+the original: its retention sweep deletes the files of expired runs, including
+the original's when both share storage. Files stored after the backup have no
+record in the restored database; see
+[stored files](architecture/integrations.md#stored-files-and-retention).
+
 This package covers the Janusly application database. Supabase identities and
 the credential root key are separate operator-owned systems and require their
 own provider backup and escrow procedures. Protect the backup directory as

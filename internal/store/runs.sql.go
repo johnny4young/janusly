@@ -383,8 +383,8 @@ func (q *Queries) DeleteAutoHealingClaim(ctx context.Context, id string) error {
 	return err
 }
 
-const deleteExpiredOrphanTriggerEventsBatch = `-- name: DeleteExpiredOrphanTriggerEventsBatch :execrows
-DELETE FROM trigger_events WHERE id IN (
+const deleteExpiredOrphanTriggerEventsBatch = `-- name: DeleteExpiredOrphanTriggerEventsBatch :one
+WITH expired AS (
   SELECT te.id FROM trigger_events te
   WHERE te.org_id = $1::text
     AND te.run_id IS NULL
@@ -392,7 +392,14 @@ DELETE FROM trigger_events WHERE id IN (
     AND te.created_at < $2::timestamptz
   ORDER BY te.created_at, te.id
   LIMIT $3
+  FOR UPDATE SKIP LOCKED
+),
+deleted AS (DELETE FROM trigger_events WHERE id IN (SELECT id FROM expired) RETURNING id),
+due_objects AS (
+  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
+  WHERE org_id = $1::text AND trigger_event_id IS NOT NULL AND trigger_event_id IN (SELECT id FROM deleted)
 )
+SELECT count(*) FROM deleted
 `
 
 type DeleteExpiredOrphanTriggerEventsBatchParams struct {
@@ -402,12 +409,13 @@ type DeleteExpiredOrphanTriggerEventsBatchParams struct {
 }
 
 // Terminal orphan/skipped trigger events not attached to any run and not parked for backfill.
+// The row lock rechecks both conditions, so an event that a redelivery is
+// starting keeps its row and its files.
 func (q *Queries) DeleteExpiredOrphanTriggerEventsBatch(ctx context.Context, arg DeleteExpiredOrphanTriggerEventsBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredOrphanTriggerEventsBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	row := q.db.QueryRow(ctx, deleteExpiredOrphanTriggerEventsBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteExpiredRunEventsBatch = `-- name: DeleteExpiredRunEventsBatch :execrows
@@ -483,7 +491,15 @@ del_wakeups AS (DELETE FROM run_wakeups WHERE run_node_id IN (SELECT id FROM del
 del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
 del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
 del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
-del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired) RETURNING id),
+due_run_objects AS (
+  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
+  WHERE org_id = $1::text AND root_run_id IS NOT NULL AND root_run_id IN (SELECT id FROM expired)
+),
+due_event_objects AS (
+  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
+  WHERE org_id = $1::text AND trigger_event_id IS NOT NULL AND trigger_event_id IN (SELECT id FROM del_triggers)
+),
 del_actors AS (DELETE FROM run_actors WHERE run_id IN (SELECT id FROM expired)),
 del_memory_jobs AS (DELETE FROM run_summary_memory_jobs WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
 del_approvals AS (DELETE FROM tool_approval_requests WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
@@ -501,7 +517,9 @@ type DeleteExpiredRunsBatchParams struct {
 
 // Batched per-org retention for terminal runs and their child history tables.
 // Active/paused runs, runs with open dead letters or open recovery cases, and
-// runs carrying an active legal hold on run_events never age out.
+// runs carrying an active legal hold on run_events never age out. The files of
+// the purged rows become due in the same statement, but never within a day of
+// the upload: a redelivery stores its file before it inserts the same event.
 func (q *Queries) DeleteExpiredRunsBatch(ctx context.Context, arg DeleteExpiredRunsBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredRunsBatch,
 		arg.TargetOrg,

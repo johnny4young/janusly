@@ -16,7 +16,9 @@ package objectstore
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -70,6 +72,31 @@ func sanitizeKey(key string) string {
 		return ""
 	}
 	return strings.TrimPrefix(cleaned, "/")
+}
+
+// ValidKey reports whether Put would store under exactly this key instead of a
+// normalized one, which can belong to another tenant.
+func ValidKey(key string) bool {
+	return key != "" && sanitizeKey(key) == key
+}
+
+// Location names the active store, so a record of an object can tell whether
+// it is still the store that holds it. It never contains credentials.
+func Location() (provider, location string, err error) {
+	provider = resolveProvider("")
+	switch provider {
+	case "local":
+		location, err = filepath.Abs(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"))
+	case "s3":
+		cfg, problem := loadS3Config()
+		if problem != "" {
+			return provider, "", errors.New(problem)
+		}
+		location, err = cfg.location()
+	default:
+		err = errors.New("object store not configured")
+	}
+	return provider, location, err
 }
 
 // Put stores one object. NEVER panics or errors out-of-band.
@@ -193,6 +220,67 @@ func Get(ctx context.Context, providerOverride, key string, maxBytes int64) GetR
 		return GetResult{Ok: false, Provider: "noop",
 			Error: "Object store not configured. Set JANUSLY_OBJECT_STORE_PROVIDER=local|s3 and its settings."}
 	}
+}
+
+// DeleteResult is the never-throw envelope of Delete.
+type DeleteResult struct {
+	Ok       bool
+	Provider string
+	Error    string
+}
+
+// Delete removes one object; one that is already gone is a success. Errors
+// never contain the key, because keys contain filenames.
+func Delete(ctx context.Context, key string) DeleteResult {
+	provider := resolveProvider("")
+	switch {
+	case provider == "noop":
+		return DeleteResult{Provider: provider, Error: "object store not configured"}
+	case !ValidKey(key):
+		return DeleteResult{Provider: provider, Error: "object store key invalid"}
+	case provider == "s3":
+		return s3Delete(ctx, key)
+	default:
+		return localDelete(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), key)
+	}
+}
+
+func localDelete(root, key string) DeleteResult {
+	fail := func(problem string) DeleteResult { return DeleteResult{Provider: "local", Error: problem} }
+	gone := DeleteResult{Ok: true, Provider: "local"}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return fail("object store root unavailable")
+	}
+	// The root comes first: when it is missing, for example an unmounted
+	// volume, a missing file proves nothing.
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fail("object store root unavailable")
+	}
+	target := filepath.Join(resolvedRoot, filepath.FromSlash(key))
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if errors.Is(err, fs.ErrNotExist) {
+		return gone
+	}
+	if err != nil {
+		return fail("object store delete failed")
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedParent) {
+		return fail("object store key escapes the root")
+	}
+	target = filepath.Join(resolvedParent, filepath.Base(target))
+	info, err := os.Lstat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return gone
+	}
+	if err != nil || info.IsDir() {
+		return fail("object store delete failed")
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail("object store delete failed")
+	}
+	return gone
 }
 
 func pathWithinRoot(root, candidate string) bool {
