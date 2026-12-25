@@ -12,6 +12,13 @@
   `POST /mcp/connections/{alias}/tools/{toolName}` accepts the `definitionSha256`
   being approved, with `409 mcp_tool_definition_changed` if it is out of date.
 
+- **`sheet.append` keeps accepting array rows sent without `header`.** When the
+  row that created the sheet had a repeated, empty, untrimmed, multi-line or
+  very long cell, every later append failed with "existing sheet header is
+  invalid". Array rows are now placed by position, and sheets already in that
+  state work again. Object rows still need column names, and the error says so.
+  Blank rows in a one-column sheet are no longer dropped.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery

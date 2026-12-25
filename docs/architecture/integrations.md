@@ -192,9 +192,12 @@ Validation mode suppresses every write-capable database operation.
 
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the
-multi-replica correctness boundary for its read-modify-write CSV format. Header
-shape is fail-closed and string cells that could execute as spreadsheet
-formulas are emitted as literal text. The local object-store provider streams
+multi-replica correctness boundary for its read-modify-write CSV format. Explicit
+and derived headers are fail-closed. A sheet created from array rows without
+`header` has no column names, and a `header` sent later does not add them: array
+rows are placed by position, and object rows are refused unless the first row
+happens to be a valid header with matching names. String cells that could run as
+spreadsheet formulas become literal text. The local object-store provider streams
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
 
