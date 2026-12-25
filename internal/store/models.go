@@ -750,19 +750,20 @@ type RecoveryCaseTransition struct {
 }
 
 type RecoveryFeedback struct {
-	ID             string
-	OrgID          string
-	UserID         pgtype.Text
-	DeadLetterID   string
-	WorkflowID     string
-	SuggestionMode string
-	ApproachLabel  string
-	Accepted       bool
-	RawConfidence  pgtype.Int4
-	Comment        pgtype.Text
-	EvalConsent    bool
-	CreatedAt      *time.Time
-	HoldUntil      *time.Time
+	ID               string
+	OrgID            string
+	UserID           pgtype.Text
+	DeadLetterID     string
+	WorkflowID       string
+	SuggestionMode   string
+	ApproachLabel    string
+	Accepted         bool
+	RawConfidence    pgtype.Int4
+	Comment          pgtype.Text
+	EvalConsent      bool
+	FailureSignature pgtype.Text
+	CreatedAt        *time.Time
+	HoldUntil        *time.Time
 }
 
 type RecoveryFeedbackHealth struct {

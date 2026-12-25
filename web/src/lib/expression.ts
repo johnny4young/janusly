@@ -459,14 +459,15 @@ function matchesGlob(value: string, pattern: string): boolean {
 
   while (valueIndex < value.length) {
     const patternChar = pattern[patternIndex];
-    if (patternChar === "?" || patternChar === value[valueIndex]) {
-      patternIndex++;
-      valueIndex++;
-      continue;
-    }
+    // The wildcard goes first: a `*` in the value is not its literal match.
     if (patternChar === "*") {
       starIndex = patternIndex++;
       starValueIndex = valueIndex;
+      continue;
+    }
+    if (patternChar === "?" || patternChar === value[valueIndex]) {
+      patternIndex++;
+      valueIndex++;
       continue;
     }
     if (starIndex >= 0) {

@@ -3,10 +3,17 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"math/rand/v2"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // The closed statement grammar: every rejection class, both verb classes,
@@ -405,5 +412,92 @@ func TestSafeDbError(t *testing.T) {
 	}
 	if safeDbError(nil) != "database query failed" {
 		t.Fatal("nil error needs the generic message")
+	}
+}
+
+func TestDbJSONSafeFollowsTheColumnType(t *testing.T) {
+	midnight := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	bogota := time.FixedZone("", -5*60*60)
+	id := [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}
+	interval := func(months, days int32, micros int64) pgtype.Interval {
+		return pgtype.Interval{Months: months, Days: days, Microseconds: micros, Valid: true}
+	}
+	for _, test := range []struct {
+		name  string
+		value any
+		oid   uint32
+		want  any
+	}{
+		{"date", midnight, pgtype.DateOID, "2026-12-22"},
+		{"date array", []any{midnight, nil}, pgtype.DateArrayOID, []any{"2026-12-22", nil}},
+		{"date BC", time.Date(0, 12, 31, 0, 0, 0, 0, time.UTC), pgtype.DateOID, "0001-12-31 BC"},
+		{"infinite date", pgtype.NegativeInfinity, pgtype.DateOID, "-infinity"},
+		{"timestamp", midnight, pgtype.TimestampOID, "2026-12-22T00:00:00Z"},
+		{"timestamptz array", []any{midnight.In(bogota)}, pgtype.TimestamptzArrayOID, []any{"2026-12-22T00:00:00Z"}},
+		{"uuid", id, pgtype.UUIDOID, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"},
+		{"bytea array", []any{[]byte{1, 2}}, pgtype.ByteaArrayOID, []any{"AQI="}},
+		{"json array", []any{"2026-12-22", []any{1.0, nil}}, pgtype.JSONBOID, []any{"2026-12-22", []any{1.0, nil}}},
+		{"time", pgtype.Time{Microseconds: 37_800_500_000, Valid: true}, pgtype.TimeOID, "10:30:00.5"},
+		{"end of day", pgtype.Time{Microseconds: 86_400_000_000, Valid: true}, pgtype.TimeOID, "24:00:00"},
+		{"zero interval", interval(0, 0, 0), pgtype.IntervalOID, "00:00:00"},
+		{"interval", interval(14, 1, 14_706_700_000), pgtype.IntervalOID, "1 year 2 mons 1 day 04:05:06.7"},
+		{"mixed signs", interval(-13, 5, -500_000), pgtype.IntervalOID, "-1 years -1 mons +5 days -00:00:00.5"},
+		{"plus on the clock", interval(0, -1, 7_200_000_000), pgtype.IntervalOID, "-1 days +02:00:00"},
+		{"smallest clock", interval(0, 0, math.MinInt64), pgtype.IntervalOID, "-2562047788:00:54.775808"},
+		{"infinite interval", interval(math.MaxInt32, math.MaxInt32, math.MaxInt64), pgtype.IntervalOID, "infinity"},
+		{"negative infinite interval", interval(math.MinInt32, math.MinInt32, math.MinInt64), pgtype.IntervalOID, "-infinity"},
+	} {
+		if got := dbJSONSafe(test.value, test.oid); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %#v, want %#v", test.name, got, test.want)
+		}
+	}
+}
+
+func TestExplainDbParamNeverRepeatsTheValue(t *testing.T) {
+	const textAdvice = "$2::int as a position or index, $2::numeric as any other number, $2::numeric::text as text"
+	object := func(text string) any { return map[string]any{"k": "SECRET " + text} }
+	refused := func(oid uint32, value any) error {
+		_, err := pgtype.NewMap().Encode(oid, pgtype.TextFormatCode, value, nil)
+		if err == nil {
+			t.Fatalf("pgx must refuse %#v for oid %d", value, oid)
+		}
+		return err
+	}
+	for _, test := range []struct {
+		oid            uint32
+		value          any
+		prefix, suffix string
+	}{
+		{pgtype.TextOID, 42.5, "parameter $2 is text in", textAdvice},
+		{pgtype.VarcharOID, true, "parameter $2 is text in", textAdvice},
+		{pgtype.BPCharOID, object(""), "parameter $2 is text in", textAdvice},
+		{pgtype.NameOID, object(""), "parameter $2 is text in", textAdvice},
+		{pgtype.TextArrayOID, []any{"7", 42.5}, "parameter $2 is text[] in", "$2::numeric[] as numbers, $2::numeric[]::text[] as text"},
+		// A value that spells a type must not be taken for the type.
+		{pgtype.TextArrayOID, []any{"7", object("format for uuid (OID 2950): y")}, "parameter $2 is text[] in", "$2::numeric[] as numbers, $2::numeric[]::text[] as text"},
+		{pgtype.UUIDArrayOID, []any{object("format for text (OID 25): y")}, "parameter $2 is uuid[] in", "does not fit that type"},
+		{pgtype.UUIDOID, object("format for text (OID 25): "), "parameter $2 is uuid in", "does not fit that type"},
+		{0, []any{object("format for text (OID 25): ")}, "parameter $2 cannot be sent as given", "PostgreSQL array"},
+	} {
+		got := explainDbParam(fmt.Errorf("failed to encode args[1]: %w", refused(test.oid, test.value))).Error()
+		if !strings.HasPrefix(got, test.prefix) || !strings.HasSuffix(got, test.suffix) ||
+			strings.Contains(got, "SECRET") || strings.Contains(got, "42.5") || len(got) > 300 {
+			t.Errorf("oid %d, %#v: %s", test.oid, test.value, got)
+		}
+	}
+	// Without the position, or in a shape pgx does not use today.
+	for _, err := range []error{
+		refused(pgtype.TextOID, object("")),
+		errors.New(`failed to encode args[0]: SECRET format for text (OID 25): `),
+		errors.New(`cannot encode argument 1: "SECRET"`),
+	} {
+		if got := explainDbParam(err).Error(); !strings.Contains(got, "cannot be sent as given: pass a string") || strings.Contains(got, "SECRET") {
+			t.Errorf("%v: %s", err, got)
+		}
+	}
+	for _, err := range []error{errors.New("connection refused"), &pgconn.PgError{Message: `column "encode" does not exist`}} {
+		if got := explainDbParam(err); got != err {
+			t.Errorf("any other error must stay as it is: %v", got)
+		}
 	}
 }

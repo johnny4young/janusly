@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -406,5 +407,251 @@ func TestFeedbackMemorySaturationKeepsPrimaryFeedbackAccepted(t *testing.T) {
 				memoryRows, embeddingCalls.Load())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A client that leaves early must not cost the decision its memory: a retry
+// finds the stored row and skips it. Shutdown waits for that work.
+func TestFeedbackOutlivesItsClient(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	// Each lock holds the request at one step: storing the decision, then its audit.
+	for _, table := range []string{"recovery_feedback_health", "audit_logs"} {
+		t.Run(table, func(t *testing.T) {
+			h := newAPIHarnessWithoutWorkers(t)
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			workflowID := "wf-feedback-left-" + suffix
+			deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+			if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+				(id, org_id, key, value_json, category, description, value_type)
+				VALUES
+				($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+				($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+				"cfg-left-on-"+suffix, h.org, "cfg-left-kinds-"+suffix); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := lock.Exec(ctx, "LOCK TABLE "+table+" IN SHARE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			clientCtx, leave := context.WithCancel(ctx)
+			defer leave()
+			req, _ := http.NewRequestWithContext(clientCtx, http.MethodPost, h.server.URL+"/recovery/feedback", strings.NewReader(
+				`{"deadLetterId":"`+deadLetterID+`","suggestionMode":"ai","approachLabel":"add_retry","accepted":true}`))
+			req.Header.Set("content-type", "application/json")
+			req.Header.Set("x-org-id", h.org)
+			req.Header.Set("x-user-id", "api-tester")
+			left := make(chan error, 1)
+			go func() {
+				res, err := http.DefaultClient.Do(req)
+				if err == nil {
+					_ = res.Body.Close()
+				}
+				left <- err
+			}()
+			waiting := false
+			for deadline := time.Now().Add(4 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation = $1::regclass)`,
+					table).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !waiting {
+				t.Fatal("the request never reached the locked table")
+			}
+			leave()
+			if err := <-left; err == nil {
+				t.Fatal("the client must lose the response")
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- h.server.Config.Shutdown(ctx) }()
+			select {
+			case err := <-stopped:
+				t.Errorf("shutdown did not wait for the stored decision: %v", err)
+			case <-time.After(300 * time.Millisecond):
+				defer func() {
+					if err := <-stopped; err != nil {
+						t.Errorf("shutdown: %v", err)
+					}
+				}()
+			}
+			if err := lock.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var decisions, audits, memories int
+			for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT
+					(SELECT count(*) FROM recovery_feedback WHERE dead_letter_id = $1),
+					(SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'recovery.feedback'),
+					(SELECT count(*) FROM memory_entries WHERE workflow_id = $2)`,
+					deadLetterID, workflowID).Scan(&decisions, &audits, &memories); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if decisions != 1 || audits != 1 || memories != 1 {
+				t.Fatalf("decisions=%d audits=%d memories=%d, want one of each", decisions, audits, memories)
+			}
+		})
+	}
+}
+
+// A slow step must not spend the time of the next one: a retry finds the stored
+// row, so a memory skipped here never comes back.
+func TestSlowFeedbackKeepsItsAuditAndMemory(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	for name, tc := range map[string]struct {
+		storeHeld, auditHeld time.Duration
+		audits               int
+	}{
+		"slow store and audit": {4 * time.Second, 5500 * time.Millisecond, 1},
+		"audit never answers":  {0, 20 * time.Second, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAPIHarnessWithoutWorkers(t)
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			workflowID := "wf-feedback-slow-" + suffix
+			deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+			if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+				(id, org_id, key, value_json, category, description, value_type)
+				VALUES
+				($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+				($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+				"cfg-slow-on-"+suffix, h.org, "cfg-slow-kinds-"+suffix); err != nil {
+				t.Fatal(err)
+			}
+			for table, held := range map[string]time.Duration{"recovery_feedback_health": tc.storeHeld, "audit_logs": tc.auditHeld} {
+				if held == 0 {
+					continue
+				}
+				lock, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := lock.Exec(ctx, "LOCK TABLE "+table+" IN SHARE MODE"); err != nil {
+					t.Fatal(err)
+				}
+				release := sync.OnceFunc(func() { _ = lock.Rollback(context.WithoutCancel(ctx)) })
+				timer := time.AfterFunc(held, release)
+				defer func() { timer.Stop(); release() }()
+			}
+			started := time.Now()
+			res := h.call("POST", "/recovery/feedback", map[string]any{
+				"deadLetterId": deadLetterID, "suggestionMode": "ai", "approachLabel": "add_retry", "accepted": true,
+			}, "")
+			if res.status != http.StatusOK || time.Since(started) > 10*time.Second {
+				t.Fatalf("feedback: %d %+v after %s", res.status, res.body, time.Since(started))
+			}
+			var decisions, audits, memories int
+			for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT
+					(SELECT count(*) FROM recovery_feedback WHERE dead_letter_id = $1),
+					(SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'recovery.feedback'),
+					(SELECT count(*) FROM memory_entries WHERE workflow_id = $2)`,
+					deadLetterID, workflowID).Scan(&decisions, &audits, &memories); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if decisions != 1 || audits != tc.audits || memories != 1 {
+				t.Fatalf("decisions=%d audits=%d memories=%d, want 1, %d and 1", decisions, audits, memories, tc.audits)
+			}
+		})
+	}
+}
+
+// The memory check may be slow; the answer does not wait for it and the memory
+// is still kept.
+func TestSlowMemoryCheckKeepsTheFeedbackMemory(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	h := newAPIHarnessWithoutWorkers(t)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	workflowID := "wf-feedback-check-" + suffix
+	deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+		(id, org_id, key, value_json, category, description, value_type)
+		VALUES
+		($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+		($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+		"cfg-check-on-"+suffix, h.org, "cfg-check-kinds-"+suffix); err != nil {
+		t.Fatal(err)
+	}
+	lock := func(table, mode string) func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		t.Cleanup(release)
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+table+" IN "+mode+" MODE"); err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	// The request reads its settings first, so the store holds it until they are locked.
+	storeDecision := lock("recovery_feedback_health", "SHARE")
+	answered := make(chan time.Time, 1)
+	go func() {
+		res := h.call("POST", "/recovery/feedback", map[string]any{
+			"deadLetterId": deadLetterID, "suggestionMode": "ai", "approachLabel": "add_retry", "accepted": true,
+		}, "")
+		if res.status != http.StatusOK {
+			t.Errorf("feedback: %d %+v", res.status, res.body)
+		}
+		answered <- time.Now()
+	}()
+	waiting := false
+	for deadline := time.Now().Add(4 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'recovery_feedback_health'::regclass)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !waiting {
+		t.Fatal("the request never reached the store")
+	}
+	readSettings := lock("org_configs", "ACCESS EXCLUSIVE")
+	storeDecision()
+	time.Sleep(3 * time.Second)
+	released := time.Now()
+	readSettings()
+	if at := <-answered; at.After(released) {
+		t.Errorf("the answer waited for the memory check")
+	}
+	memories := 0
+	for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM memory_entries WHERE workflow_id = $1`, workflowID).Scan(&memories); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if memories != 1 {
+		t.Fatalf("memories=%d, want 1", memories)
 	}
 }

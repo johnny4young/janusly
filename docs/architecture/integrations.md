@@ -172,6 +172,15 @@ is safe to feed back into the web/API contract. Buffered CSV is limited to
 parser enforces the same quote and shape grammar across chunk boundaries and
 reports a bounded terminal error instead of returning a partial success.
 
+`csv.parse` and `csv.fetch` split on commas unless `delimiter` is `;`, `|`, a
+tab, or the two characters `\t`, which are easier to type. The separator is
+never guessed. Without `delimiter`, a header row that reads as one column and
+contains `;` or a tab is an error that names the option; `delimiter: ","` reads
+such a file as one column. `csv.fetch` also answers `ok: false` when a 2xx file
+has data rows and none has the header's number of columns; blank lines alone do
+not count. A read step continues after `ok: false` unless it uses `require_ok`
+or a later step branches on `result.ok`.
+
 Database tools connect only through an organization-scoped `postgres`
 credential. They accept parameterized, single-statement SQL from a closed
 `SELECT|INSERT|UPDATE|DELETE` grammar, with contiguous placeholders and bounded
@@ -223,11 +232,50 @@ connection acquisition. Shutdown stops admission and drains all leases after
 the supervised workers stop, before runtime database pools close.
 Validation mode suppresses every write-capable database operation.
 
+Result values follow the column type, also inside arrays: `uuid` is hyphenated,
+`date` is `YYYY-MM-DD`, `time` and `interval` use PostgreSQL's default text, and
+timestamps are RFC 3339, with `infinity` and `-infinity` as text. pgx does not
+report the field types of a composite, so a date inside `row(...)` can be written
+as a timestamp; select it as its own column. Integers above 2^53 round like any
+other workflow number; select them with `::text` to keep every digit. A row is
+keyed by column name, so a result that repeats a name is refused, before any
+write commits, and asks for aliases. For a write, `rowCount` is the number of
+rows changed, while `rows` and `truncated` describe the rows returned.
+
+A number is refused, not converted, for a parameter that PostgreSQL reports as
+`text`, `varchar`, `char` or `name`, or as an array of them. It reports `text`
+both for a text column and for a parameter whose type it could not infer, as in
+`$1 < $2` or `doc -> $1`, where a converted number would give a wrong answer.
+Pass a string for text or a long identifier, or cast the number: `$1::int` as a
+position or index, as in `doc -> $1::int`, `$1::numeric` as any other number, and
+`$1::numeric::text` as text. In a transaction, an error in a statement starts
+with its position, as in `statements[1]: `.
+
+Two cases do not have this protection, and a number or a boolean is sent as text
+without an error. One is a type that pgx does not know, such as `citext`, an
+enum, or a domain that the query writes to or casts to. The other is a credential
+with `default_query_exec_mode=exec` or `simple_protocol`, where pgx does not ask
+for parameter types. In both cases an object or an array must be passed as a
+string: JSON text for a `json` or `jsonb` value, or `{"a","b"}` for a PostgreSQL
+array.
+
+The `exec` and `simple_protocol` modes also read results as text: an infinite
+`interval`, most intervals under an `intervalstyle` other than `postgres`, and
+dates and timestamps under a non-ISO `datestyle` fail with an error.
+
+Always pass long identifiers as strings, whatever the parameter type or cast. A
+number above 2^53 may already be rounded when it reaches the tool, so a `bigint`
+or `numeric` parameter, or `$1::numeric::text`, can match or store the wrong
+value without an error.
+
 `sheet.append` serializes each tenant/object key with a PostgreSQL advisory
 lock held across the bounded object read and atomic replacement. This is the
-multi-replica correctness boundary for its read-modify-write CSV format. Header
-shape is fail-closed and string cells that could execute as spreadsheet
-formulas are emitted as literal text. The local object-store provider streams
+multi-replica correctness boundary for its read-modify-write CSV format. Explicit
+and derived headers are fail-closed. A sheet created from array rows without
+`header` has no column names, and a `header` sent later does not add them: array
+rows are placed by position, and object rows are refused unless the first row
+happens to be a valid header with matching names. String cells that could run as
+spreadsheet formulas become literal text. The local object-store provider streams
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
 
@@ -347,8 +395,41 @@ draft and suggested-fix replays) reject `nudgeEveryMs` below 60000; stored
 versions with a shorter interval still start, trigger, and replay, and remind
 every 60000 ms. A
 policy's `stalledMinutes` still applies: a nudge pages only once the approval has
-waited that long. Failed Slack deliveries record a fixed code such as
-`delivery_failed` or `delivery_http_404`, never the webhook URL.
+waited that long.
+
+Alert policies accept only what can alert:
+
+- **Triggers** (`engine.AlertTriggers`): the ones production code dispatches,
+  namely the four above plus `dlq.entry_created`, `recovery_item.created`, and
+  `workflow.circuit_breaker_tripped`. A test compares the catalog with every
+  `DispatchAlert` call. Two limits: `recovery_item.created` fires when a dead
+  letter is replayed, not when its recovery item opens, and always with severity
+  `p3`, so a `severities` filter without `p3` never matches; `agent_gate.opened`
+  carries no workflow, so a `workflowIds` filter on it never matches.
+- **Destinations:** `slack` with `params.credential` and `webhook` with
+  `params.url`, an absolute HTTP(S) URL with a host and a port from 1 to 65535 if
+  it names one, and without user info or a fragment. Alerts do not resolve
+  templates: `{{...}}` is sent as literal text in the path or query and refused in
+  the host or port. Anything else is a 422 `alert_policy_invalid`. Delivery uses
+  the same check, so a saved URL that fails it never reads `delivery_unreachable`.
+  Addresses are checked only on delivery: a private one is accepted here and
+  blocked there unless private targets are allowed.
+- **Saved policies** with a retired trigger, or with no channel that can
+  deliver, stay listed with `supported: false`. The console can disable and
+  delete them, and the API can also rename them; neither can turn them back on
+  while unsupported. Saving a policy in the console sends all its channels, so
+  one that cannot deliver has to be removed or completed first.
+- **`errorSignaturePattern`** is a glob (`*`, `?`) matched anywhere in the error
+  signature; patterns over the matcher's limit are compared as plain text.
+- **Cooldown:** an alert holds its dedupe key for the policy's cooldown. The hold
+  is one minute, and the next event tries again, only when a channel was refused
+  (`delivery_unreachable`: the lookup, dial or TLS handshake failed;
+  `delivery_http_<status>`) and no channel may have received the alert. A
+  delivered channel, a timeout, `delivery_http_504`, an unreadable answer, a
+  channel that cannot send, or a dispatch cut short by a crash keeps the whole
+  cooldown. There is no automatic retry. Each channel gets at most 10 seconds.
+- Failed deliveries record a fixed code such as `delivery_failed` or
+  `delivery_http_404`, never the webhook URL.
 
 ## Organization context catalog
 

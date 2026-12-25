@@ -73,9 +73,9 @@ export type RecoveryDialogProps = {
  * Fire-and-forget POST to `/recovery/feedback`. Captures the operator's
  * accept/reject decision so the next patch suggestion for the same
  * workflow can deprioritize approaches that have already been
- * rejected. Failures are logged (console warn) but never surface to
- * the operator — the feedback is supplementary, losing one row is
- * better than blocking the apply chain on a transport error.
+ * rejected. Failures are logged (console warn) and never block the
+ * apply chain; only a fix the operator chose to save for experiments
+ * reports the loss.
  */
 async function recordFeedback(input: {
   deadLetterId: string
@@ -93,6 +93,8 @@ async function recordFeedback(input: {
    *  confidence-calibration sweep can bucket decisions by raw confidence
    *  and fit the per-approach curve. Omitted by headless callers. */
   rawConfidence?: number
+  /** Explicit opt-in: only consented rows can become experiment examples. */
+  evalConsent?: boolean
 }): Promise<boolean> {
   try {
     await api('/recovery/feedback', {
@@ -133,6 +135,7 @@ export function useRecoveryDialogController({
   const [fetchedLoopProgress, setFetchedLoopProgress] = useState<LoopProgress | null | undefined>(undefined)
   const [confirmChangedInputs, setConfirmChangedInputs] = useState(false)
   const [confirmUnknownItems, setConfirmUnknownItems] = useState(false)
+  const [evalConsent, setEvalConsent] = useState(false)
   const busy = step.kind === 'loading' || step.kind === 'applying' || step.kind === 'validating' || step.kind === 'cancelling' || playbookBusy !== null
 
   // Only entering a fresh review releases the synchronous request claim.
@@ -156,6 +159,10 @@ export function useRecoveryDialogController({
       ? snapshotWorkflowId
       : null
   }, [dlq.recovery?.metadataWorkflowId, dlq.workflowJson])
+
+  // The feedback route stores a row only when the snapshot itself names a workflow.
+  const snapshotId = (dlq.workflowJson as { id?: unknown } | null)?.id
+  const canSaveEvalExample = step.kind === 'validated' && typeof snapshotId === 'string' && snapshotId !== ''
 
   const priorFailureSignature = useMemo(() => {
     const errorJson = dlq.errorJson
@@ -419,6 +426,8 @@ export function useRecoveryDialogController({
     const selected = suggestion.suggestions[safeSelectedIndex]
     if (!selected) return
     validationRequestPendingRef.current = true
+    // Consent covers one fix. Every newly validated fix passes here; a retried replay does not.
+    setEvalConsent(false)
     setStep({ kind: 'validating', suggestion, selectedIndex: safeSelectedIndex, runId: null })
     const requestSignal = AbortSignal.timeout(60_000)
     try {
@@ -550,32 +559,43 @@ export function useRecoveryDialogController({
       bumpPlatformVersion()
       // Both apply modes make the same operator decision durable. A feedback
       // failure cannot undo the workflow save or the production replay.
-      const feedbackRecorded = await recordFeedback({
-        deadLetterId: dlq.id,
-        suggestionMode: suggestion.mode,
-        approachLabel: selected.approachLabel,
-        accepted: true,
-        rationale: selected.rationale,
-        rawConfidence: suggestion.mode === 'playbook' ? undefined : selected.confidence,
-      })
-      setStep({
-        kind: 'applied',
-        ...applyOutcome,
-        appliedWorkflowId,
-        appliedVersion,
-        priorFailureSignature,
-        preSaveBeforeSnapshot,
-        playbookUsePending: Boolean(suggestion.playbook),
-        ...(!suggestion.playbook && feedbackRecorded && sourceWorkflowVersionId ? {
-          playbookPromotionSource: {
-            deadLetterId: dlq.id,
-            validationRunId,
-            sourceWorkflowVersionId,
-            defaultTitle: t('recoveryDialog.playbook.defaultTitle', { nodeId: dlq.nodeId }),
-            defaultInstructions: selected.rationale,
-          },
-        } : {}),
-      })
+      const recordDecision = async () => {
+        const feedbackRecorded = await recordFeedback({
+          deadLetterId: dlq.id,
+          suggestionMode: suggestion.mode,
+          approachLabel: selected.approachLabel,
+          accepted: true,
+          rationale: selected.rationale,
+          evalConsent,
+          rawConfidence: suggestion.mode === 'playbook' ? undefined : selected.confidence,
+        })
+        setStep({
+          kind: 'applied',
+          ...applyOutcome,
+          appliedWorkflowId,
+          appliedVersion,
+          priorFailureSignature,
+          preSaveBeforeSnapshot,
+          playbookUsePending: Boolean(suggestion.playbook),
+          ...(!suggestion.playbook && feedbackRecorded && sourceWorkflowVersionId ? {
+            playbookPromotionSource: {
+              deadLetterId: dlq.id,
+              validationRunId,
+              sourceWorkflowVersionId,
+              defaultTitle: t('recoveryDialog.playbook.defaultTitle', { nodeId: dlq.nodeId }),
+              defaultInstructions: selected.rationale,
+            },
+          } : {}),
+          // Hidden while it runs, so one click sends one request.
+          ...(evalConsent && !feedbackRecorded ? {
+            retryExample: () => {
+              setStep((current) => (current.kind === 'applied' ? { ...current, retryExample: undefined } : current))
+              void recordDecision()
+            },
+          } : {}),
+        })
+      }
+      await recordDecision()
     } catch (error) {
       setStep({
         kind: 'error',
@@ -695,6 +715,9 @@ export function useRecoveryDialogController({
     setConfirmChangedInputs,
     confirmUnknownItems,
     setConfirmUnknownItems,
+    canSaveEvalExample,
+    evalConsent,
+    setEvalConsent,
     priorFailureSignature,
     setSelectedSuggestionIndex,
     generateSuggestion,

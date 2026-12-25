@@ -91,6 +91,41 @@ func TestStringAndCollectionOperators(t *testing.T) {
 	}
 }
 
+// A `*` in the value must not consume the pattern's wildcard as a literal.
+func TestMatchesGlobAgreesWithItsDefinition(t *testing.T) {
+	var matches func(value, pattern string) bool
+	matches = func(value, pattern string) bool {
+		switch {
+		case pattern == "":
+			return value == ""
+		case pattern[0] == '*':
+			return matches(value, pattern[1:]) || (value != "" && matches(value[1:], pattern))
+		default:
+			return value != "" && (pattern[0] == '?' || pattern[0] == value[0]) && matches(value[1:], pattern[1:])
+		}
+	}
+	words := []string{""}
+	for start, length := 0, 1; length <= 4; length++ {
+		end := len(words)
+		for _, prefix := range words[start:end] {
+			for _, char := range "ab*?" {
+				words = append(words, prefix+string(char))
+			}
+		}
+		start = end
+	}
+	for _, value := range words {
+		for _, pattern := range words {
+			if got, err := MatchesGlob(value, pattern); err != nil || got != matches(value, pattern) {
+				t.Fatalf("MatchesGlob(%q, %q) = %v, %v; want %v", value, pattern, got, err, !got)
+			}
+		}
+	}
+	if !evalOK(t, "'** gateway rejected' matches '*gateway*'", specScope()) {
+		t.Fatal("a value that starts with an asterisk must still match")
+	}
+}
+
 func TestLexicographicStringsAndNumericComparisons(t *testing.T) {
 	// "compares strings lexicographically while preserving numeric comparisons"
 	scope := specScope()

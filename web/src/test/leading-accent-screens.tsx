@@ -121,9 +121,9 @@ const recoveryCaseModel = {
 } as unknown as RecoveryCaseModel
 
 export const RECENT_ALERTS = {
-  items: [
-    { id: 'alert-delivered', policyName: 'Failure spike', trigger: 'run_failed', outcome: 'delivered', dispatchedAt: '2026-07-01T10:00:00.000Z', channelResults: [] },
-    { id: 'alert-failed', policyName: 'Queue backlog', trigger: 'dlq_backlog', outcome: 'delivery_failed', dispatchedAt: '2026-07-01T09:00:00.000Z', channelResults: [] },
+  dispatches: [
+    { id: 'alert-delivered', policyName: 'Failure spike', trigger: 'dlq.entry_created', outcome: 'delivered', dispatchedAt: '2026-07-01T10:00:00.000Z', channelResults: [] },
+    { id: 'alert-failed', policyName: 'Stalled approvals', trigger: 'approval.stalled', outcome: 'failed', dispatchedAt: '2026-07-01T09:00:00.000Z', channelResults: [] },
   ],
 }
 

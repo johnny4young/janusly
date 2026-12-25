@@ -517,15 +517,20 @@ FOR UPDATE;
 
 -- Source decision + compact freshness projection are one durable fact. A
 -- concurrent older request may commit last, so both clocks advance with
--- GREATEST rather than commit order.
--- name: RecordRecoveryFeedback :exec
+-- GREATEST rather than commit order. A repeated decision renews its row, and
+-- the result says whether it was new.
+-- name: RecordRecoveryFeedback :one
 WITH recorded AS (
   INSERT INTO recovery_feedback (id, org_id, user_id, dead_letter_id, workflow_id,
-    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent)
+    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent,
+    failure_signature)
   VALUES (sqlc.arg(id), sqlc.arg(org_id), sqlc.narg(user_id), sqlc.arg(dead_letter_id),
     sqlc.arg(workflow_id), sqlc.arg(suggestion_mode), sqlc.arg(approach_label),
-    sqlc.arg(accepted), sqlc.narg(raw_confidence), sqlc.narg(comment), sqlc.arg(eval_consent))
-  RETURNING org_id, workflow_id, approach_label, accepted, created_at
+    sqlc.arg(accepted), sqlc.narg(raw_confidence), sqlc.narg(comment), sqlc.arg(eval_consent),
+    sqlc.narg(failure_signature))
+  ON CONFLICT (id) DO UPDATE SET
+    created_at = EXCLUDED.created_at, failure_signature = EXCLUDED.failure_signature
+  RETURNING org_id, workflow_id, approach_label, accepted, created_at, (xmax = 0) AS inserted
 )
 INSERT INTO recovery_feedback_health (id, org_id, workflow_id, approach_label,
   feedback_last_seen, accepted_fix_last_seen)
@@ -547,7 +552,8 @@ ON CONFLICT (org_id, workflow_id, approach_label) DO UPDATE SET
       ),
       EXCLUDED.accepted_fix_last_seen
     )
-  END;
+  END
+RETURNING (SELECT inserted FROM recorded)::boolean AS inserted;
 
 -- name: ListCalibrationSamples :many
 SELECT raw_confidence, accepted FROM recovery_feedback
@@ -816,13 +822,13 @@ WHERE org_id = $1 AND id = $2 AND status = 'validating';
 -- name: QueryEligibleFeedbackForEval :many
 SELECT rf.id AS feedback_id, rf.workflow_id, rf.dead_letter_id,
        rf.approach_label, rf.suggestion_mode, rf.comment,
-       dl.error_json
+       COALESCE(rf.created_at, now())::timestamptz AS accepted_at,
+       rf.failure_signature
 FROM recovery_feedback rf
-LEFT JOIN dead_letters dl ON dl.id = rf.dead_letter_id
 WHERE rf.org_id = sqlc.arg(org_id)
   AND rf.accepted = true AND rf.eval_consent = true
   AND (sqlc.narg(workflow_id)::text IS NULL OR rf.workflow_id = sqlc.narg(workflow_id)::text)
-ORDER BY rf.created_at DESC
+ORDER BY accepted_at DESC, rf.id DESC
 LIMIT 500;
 
 -- name: FindOpenRecoveryItemForDebounce :one

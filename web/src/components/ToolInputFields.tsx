@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { useT } from '../i18n'
 import { tToolInputLabel } from '../i18n/tool-input-label'
@@ -42,6 +42,7 @@ function ToolInputField({
 }) {
   const { t } = useT()
   const [error, setError] = useState<ToolInputDraftError | null>(null)
+  const edited = useRef(false)
   const label = tToolInputLabel(field.name, inputDisplayLabel(field.name))
   const id = fieldId(scope, field.name)
   const datalistId = `${id}-options`
@@ -54,7 +55,9 @@ function ToolInputField({
       return
     }
     setError(null)
-    onChange(field, parsed)
+    // A control cannot show every saved string (a tab, or a line break in one
+    // line), so its text replaces the saved value only after an edit.
+    if (edited.current) onChange(field, parsed)
   }
 
   return (
@@ -72,6 +75,7 @@ function ToolInputField({
               className="ui-config-code ui-config-code--short"
               defaultValue={draft}
               aria-required={field.required || undefined}
+              onChange={() => { edited.current = true }}
               onBlur={(event) => commit(event.currentTarget.value)}
             />
           ) : (
@@ -81,6 +85,7 @@ function ToolInputField({
               aria-required={field.required || undefined}
               inputMode={field.kind === 'number' || field.kind === 'integer' ? 'decimal' : undefined}
               list={options?.length ? datalistId : undefined}
+              onChange={() => { edited.current = true }}
               onBlur={(event) => commit(event.currentTarget.value)}
             />
           )}
