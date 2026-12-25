@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/agentclient"
 	"github.com/johnny4young/janusly/internal/agentsession"
@@ -395,5 +396,58 @@ func TestGateClosesForTheAgentAndTheDeciderTogether(t *testing.T) {
 	late := DecideGateByActor(t.Context(), h.pool, audit.NewWriter(grammar.Persister{}), nil, nil, tn.org, "someone", gateID, "approve", "", nil)
 	if late.Status != http.StatusConflict {
 		t.Fatalf("a late decision answered %d", late.Status)
+	}
+}
+
+// A decision stamped in time can commit after the expiry: the closing poll
+// waits for it instead of answering "ask".
+func TestDecisionSavedAcrossTheExpiryReachesTheAgent(t *testing.T) {
+	e := newEscalation(t)
+	inTime := e.clock.now().UTC()
+	tx, err := e.h.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := store.New(tx).DecideAgentGate(t.Context(), store.DecideAgentGateParams{
+		OrgID: e.tn.org, ID: e.gateID, Status: "approved", DecidedBy: pgtype.Text{String: e.first, Valid: true}, DecidedAt: &inTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Past the default wait, inside the window in which an approval counts.
+	e.clock.advance(119 * time.Second)
+	answered := make(chan reply, 1)
+	go func() { answered <- e.h.gateCall(t, e.token, "GET", e.poll, nil) }()
+	for blocked := false; !blocked; {
+		select {
+		case res := <-answered:
+			t.Fatalf("answered %s while the decision was being saved", res.raw)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if err := e.h.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid)))`,
+			int32(tx.Conn().PgConn().PID())).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-answered; res.body["decision"] != "allow" {
+		t.Fatalf("the accepted approval reached the agent as %s", res.raw)
+	}
+}
+
+// Once the agent has "ask", not even a decider whose clock runs late is told
+// that the decision was accepted.
+func TestNoDecisionIsAcceptedAfterTheAgentHasAsk(t *testing.T) {
+	e := newEscalation(t)
+	late := e.clock.now()
+	e.clock.advance(119 * time.Second)
+	if res := e.h.gateCall(t, e.token, "GET", e.poll, nil); res.body["decision"] != "ask" {
+		t.Fatalf("poll: %s", res.raw)
+	}
+	decided := DecideGateByActor(t.Context(), e.h.pool, audit.NewWriter(grammar.Persister{}), func() time.Time { return late }, nil, e.tn.org, e.first, e.gateID, "approve", "", nil)
+	if decided.Status != http.StatusConflict {
+		t.Fatalf("decision answered %d", decided.Status)
 	}
 }

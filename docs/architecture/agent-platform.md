@@ -782,7 +782,8 @@ Rules:
   `gateEscalateTo` once, whatever the number of polls or replicas, and writes
   `agent_gate.escalated` (from, to) in the same transaction. It happens within
   the first half of the bridge's real wait even when `escalateAfterSeconds` is
-  longer. A bridge that stopped polling holds no call, so its gate keeps its
+  longer; with a wait of 6 seconds or less the gate closes first and never
+  escalates. A bridge that stopped polling holds no call, so its gate keeps its
   first assignee until it expires.
 - **Alerts follow the answer.** Opening and escalating a gate each dispatch
   `agent_gate.opened` (`dedupeKey` `agent_gate:<id>` and
@@ -792,11 +793,13 @@ Rules:
   each, so a slow one loses only its own notice. Each notice is sent at most
   once, a crash loses it, and `/needs-you` still lists the gate.
 - **No answer is `ask`.** A gate closes 3 seconds before its bridge gives up
-  (at most 10 minutes), and that is the `expiresAt` people see. An accepted
-  decision therefore still reaches the agent, and a later one is refused with
-  `agent_gate_settled`. Expired, unanswered, refused, unreachable, or past
-  20 open gates per client: the bridge prints `ask` and the person decides in
-  their terminal. Nothing defaults to `allow`.
+  (at most 10 minutes), and that is the `expiresAt` people see. The poll that
+  finds the gate expired closes it before answering, and waits for a decision
+  being saved at that moment. An accepted decision therefore still reaches the
+  agent, and a later one is refused with `agent_gate_settled`. Expired,
+  unanswered, refused, unreachable, or past 20 open gates per client: the
+  bridge prints `ask` and the person decides in their terminal. Nothing
+  defaults to `allow`.
 - **A decision is for one call, briefly.** A repeated open answers with the
   stored gate only when it names the same tool and server; an approval stops
   answering `allow` two minutes after it is given.

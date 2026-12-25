@@ -42,6 +42,12 @@ SET status = sqlc.arg(status), decided_by = sqlc.arg(decided_by), decided_at = s
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id) AND status = 'pending' AND expires_at > sqlc.arg(decided_at)
 RETURNING *;
 
+-- Takes the row lock, so it waits for a decision being saved and then leaves it alone.
+-- name: ExpireAgentGate :exec
+UPDATE agent_session_gates SET status = 'expired'
+WHERE org_id = sqlc.arg(org_id) AND agent_client_id = sqlc.arg(agent_client_id) AND id = sqlc.arg(id)
+  AND status = 'pending' AND expires_at <= sqlc.arg(now)::timestamptz;
+
 -- name: ExpireAgentGatesForClient :exec
 UPDATE agent_session_gates SET status = 'expired'
 WHERE agent_client_id = sqlc.arg(agent_client_id) AND status = 'pending' AND expires_at <= sqlc.arg(now)::timestamptz;

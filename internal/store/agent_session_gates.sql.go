@@ -137,6 +137,30 @@ func (q *Queries) EscalateAgentGate(ctx context.Context, arg EscalateAgentGatePa
 	return i, err
 }
 
+const expireAgentGate = `-- name: ExpireAgentGate :exec
+UPDATE agent_session_gates SET status = 'expired'
+WHERE org_id = $1 AND agent_client_id = $2 AND id = $3
+  AND status = 'pending' AND expires_at <= $4::timestamptz
+`
+
+type ExpireAgentGateParams struct {
+	OrgID         string
+	AgentClientID string
+	ID            string
+	Now           time.Time
+}
+
+// Takes the row lock, so it waits for a decision being saved and then leaves it alone.
+func (q *Queries) ExpireAgentGate(ctx context.Context, arg ExpireAgentGateParams) error {
+	_, err := q.db.Exec(ctx, expireAgentGate,
+		arg.OrgID,
+		arg.AgentClientID,
+		arg.ID,
+		arg.Now,
+	)
+	return err
+}
+
 const expireAgentGates = `-- name: ExpireAgentGates :execrows
 UPDATE agent_session_gates SET status = 'expired'
 WHERE status = 'pending' AND expires_at <= $1::timestamptz

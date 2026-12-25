@@ -5,8 +5,9 @@
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an agent client can assign its held calls to a member (`gateAssignee`) and
   escalate to another one (`gateEscalateTo`, `escalateAfterSeconds`, 10 to 270)
-  when nobody answers. Home and the Slack card name the assignee; someone who
-  can no longer decide is skipped. The escalation sends a second
+  when nobody answers. Home names the assignee, and the Slack card mentions
+  them when they have one Slack identity; someone who can no longer decide is
+  skipped. The escalation sends a second
   `agent_gate.opened` notice and is audited as `agent_gate.escalated`. Everyone
   who can decide a gate still can. Webhook channels receive `assigneeUserId` and
   `escalated` for assigned gates.

@@ -297,18 +297,15 @@ SELECT * FROM slack_interaction_connections WHERE org_id = $1 ORDER BY name LIMI
 -- name: GetSlackInteractionConnection :one
 SELECT * FROM slack_interaction_connections WHERE org_id = $1 AND id = $2;
 
--- A mapping outlives the membership, so only a current member is named.
+-- A mapping outlives the membership, so only a current member is mentioned.
 -- The path yields nothing for a connection saved without mappings (JSON null).
--- name: GetSlackMember :one
-SELECT coalesce(nullif(o.email, ''), o.user_id)::text AS name, ARRAY(
-  SELECT DISTINCT m.value->>'slackUserId'
-  FROM slack_interaction_connections c
-  CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
-  WHERE c.org_id = o.org_id AND c.enabled AND m.value->>'userId' = o.user_id
-    AND m.value->>'slackUserId' IS NOT NULL
-)::text[] AS slack_user_ids
+-- name: ListSlackUserIDsForMember :many
+SELECT DISTINCT (m.value->>'slackUserId')::text AS slack_user_id
 FROM org_members o
-WHERE o.org_id = sqlc.arg(org_id) AND o.user_id = sqlc.arg(user_id);
+JOIN slack_interaction_connections c ON c.org_id = o.org_id AND c.enabled
+CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
+WHERE o.org_id = sqlc.arg(org_id) AND o.user_id = sqlc.arg(user_id)
+  AND m.value->>'userId' = o.user_id AND m.value->>'slackUserId' IS NOT NULL;
 
 -- name: GetSlackInteractionConnectionForCallback :one
 SELECT * FROM slack_interaction_connections WHERE id = $1;

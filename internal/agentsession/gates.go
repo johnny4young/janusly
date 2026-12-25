@@ -209,11 +209,20 @@ func liveDecision(status string, expiresAt time.Time, decidedAt *time.Time, now 
 	return GateDecision(status)
 }
 
-// ReadGate is the agent's poll: only its own client's gate.
+// ReadGate is the agent's poll: only its own client's gate. It closes an
+// expired gate before answering "ask", so no decision is accepted afterwards.
 func ReadGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Principal, gateID string, now time.Time) (Gate, error) {
-	row, err := store.New(pool).GetAgentGateForClient(ctx, store.GetAgentGateForClientParams{
-		OrgID: principal.OrgID, AgentClientID: principal.ClientID, ID: gateID,
-	})
+	q := store.New(pool)
+	key := store.GetAgentGateForClientParams{OrgID: principal.OrgID, AgentClientID: principal.ClientID, ID: gateID}
+	row, err := q.GetAgentGateForClient(ctx, key)
+	if err == nil && row.Status == "pending" && !now.Before(row.ExpiresAt) {
+		if err := q.ExpireAgentGate(ctx, store.ExpireAgentGateParams{
+			OrgID: key.OrgID, AgentClientID: key.AgentClientID, ID: key.ID, Now: now.UTC(),
+		}); err != nil {
+			return Gate{}, err
+		}
+		row, err = q.GetAgentGateForClient(ctx, key)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Gate{}, ErrGateNotFound
 	}

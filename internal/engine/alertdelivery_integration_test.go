@@ -65,29 +65,29 @@ func TestSlackCardMentionsOnlyOneCurrentIdentity(t *testing.T) {
 		elsewhere, disabled bool
 		mappings            string
 	}
+	const neutral = "a member; see who in Janusly"
 	cases := []struct {
 		name        string
 		connections []connection
-		email       string
 		removed     bool
 		want        string
 	}{
 		{name: "one mapping", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"},{"slackUserId":"U9","userId":"ben"}]`}}, want: "<@U1>"},
 		{name: "same id in two workspaces", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`}, {mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: "<@U1>"},
 		{name: "a connection without mappings", connections: []connection{{mappings: `null`}, {mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: "<@U1>"},
-		{name: "two ids", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"},{"slackUserId":"U2","userId":"ana"}]`}}, email: "ana@example.test", want: "ana@example.test"},
-		{name: "disabled", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`, disabled: true}}, want: "ana"},
-		{name: "another organization", connections: []connection{{elsewhere: true, mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: "ana"},
-		{name: "unmapped, unsafe email", email: "<!channel>@example.test", want: "&lt;!channel&gt;@example.test"},
-		{name: "malformed id", connections: []connection{{mappings: `[{"slackUserId":"U1> <!channel","userId":"ana"}]`}}, want: "ana"},
-		{name: "former member", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, removed: true},
+		{name: "two ids", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"},{"slackUserId":"U2","userId":"ana"}]`}}, want: neutral},
+		{name: "disabled", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`, disabled: true}}, want: neutral},
+		{name: "another organization", connections: []connection{{elsewhere: true, mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: neutral},
+		{name: "unmapped", want: neutral},
+		{name: "malformed id", connections: []connection{{mappings: `[{"slackUserId":"U1> <!channel","userId":"ana"}]`}}, want: neutral},
+		{name: "former member", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, removed: true, want: neutral},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			org := fmt.Sprintf("%s-mention-%d", base, i)
 			if !tc.removed {
-				if _, err := pool.Exec(ctx, `INSERT INTO org_members (id, org_id, user_id, email, role) VALUES ($1, $2, 'ana', nullif($3, ''), 'editor')`,
-					uuid.NewString(), org, tc.email); err != nil {
+				if _, err := pool.Exec(ctx, `INSERT INTO org_members (id, org_id, user_id, email, role) VALUES ($1, $2, 'ana', 'ana@example.test', 'editor')`,
+					uuid.NewString(), org); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -103,12 +103,12 @@ func TestSlackCardMentionsOnlyOneCurrentIdentity(t *testing.T) {
 			}
 			payload := map[string]any{"gateId": "g1", "assigneeUserId": "ana"}
 			card := fmt.Sprint(BuildSlackAlertPayload("agent_gate.opened", "Ops", withSlackAssignee(ctx, store.New(pool), org, payload)))
-			if tc.want == "" {
-				if strings.Contains(card, "Assigned to") {
-					t.Fatalf("named a former member: %s", card)
-				}
-			} else if !strings.Contains(card, "*Assigned to:* "+tc.want) || strings.Contains(card, "<!") {
+			if !strings.Contains(card, "*Assigned to:* "+tc.want) || strings.Contains(card, "<!") {
 				t.Fatalf("want %q in %s", tc.want, card)
+			}
+			// A channel can hold people who may not read the member list.
+			if strings.Contains(card, "example.test") || strings.Contains(card, "ana") {
+				t.Fatalf("the card identifies the member: %s", card)
 			}
 			if len(payload) != 2 {
 				t.Fatalf("the shared payload changed: %v", payload)

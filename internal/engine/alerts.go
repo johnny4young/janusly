@@ -23,8 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
@@ -243,26 +241,23 @@ func deliverAlertChannel(
 	return "dispatcher_unavailable"
 }
 
-// withSlackAssignee names a gate's assignee for a card only: the Slack mapping
+// withSlackAssignee adds the assignee's Slack id for a card only: the mapping
 // never reaches the stored payload or another channel.
 func withSlackAssignee(ctx context.Context, q *store.Queries, orgID string, payload map[string]any) map[string]any {
 	userID := payloadText(payload, "assigneeUserId")
 	if userID == "" {
 		return payload
 	}
-	member, err := q.GetSlackMember(ctx, store.GetSlackMemberParams{OrgID: orgID, UserID: userID})
+	ids, err := q.ListSlackUserIDsForMember(ctx, store.ListSlackUserIDsForMemberParams{OrgID: orgID, UserID: userID})
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("[alerts] assignee lookup failed", "error", err)
-		}
+		slog.Warn("[alerts] assignee lookup failed", "error", err)
+	}
+	// Two different Slack ids name nobody in particular.
+	if len(ids) != 1 {
 		return payload
 	}
 	card := maps.Clone(payload)
-	card["assigneeName"] = member.Name
-	// Two different Slack ids name nobody in particular.
-	if len(member.SlackUserIds) == 1 {
-		card["assigneeSlackId"] = member.SlackUserIds[0]
-	}
+	card["assigneeSlackId"] = ids[0]
 	return card
 }
 
