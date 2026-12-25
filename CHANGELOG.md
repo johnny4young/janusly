@@ -129,9 +129,9 @@
   mention `context.input` before upgrading.
 
 - **Saved workflows that use the database tools will see different values.**
-  `db.query.read`, `db.query.write` and `db.query.transaction` now return what
-  PostgreSQL shows: a `uuid` with its hyphens, a `date` as `2026-12-22` instead
-  of `2026-12-22T00:00:00Z`, and `time` and `interval` as text such as
+  `db.query.read`, `db.query.write` and `db.query.transaction` now return a
+  `uuid` with its hyphens, a `date` as `2026-12-22` instead of
+  `2026-12-22T00:00:00Z`, and `time` and `interval` as text such as
   `10:30:00` and `1 day 02:00:00`, also inside arrays. `.Microseconds`, `.Days`
   and `.Months` no longer exist on them, infinite dates and timestamps are
   `infinity` or `-infinity` instead of `1` or `-1`, and `timestamptz[]` elements
@@ -141,9 +141,9 @@
   `select sum(a), sum(b)`, used to keep only the last value and is now refused
   until each column has its own alias; a write refused this way changes nothing.
   `rowCount` of a write is the number of rows changed, even when `returning`
-  gives back fewer. A number can now be a parameter for a `text`, `varchar` or
-  `char` column. Review queries and the steps that read their results before
-  upgrading.
+  gives back fewer. A number sent to a text parameter is still refused, and the
+  error now names the parameter and asks for a string or a cast. Review queries
+  and the steps that read their results before upgrading.
 
 - Expressions and templates can read the organization catalog inline with
   `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A

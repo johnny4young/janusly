@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -182,21 +183,32 @@ func TestDbJSONSafeFollowsTheColumnType(t *testing.T) {
 	}
 }
 
-func TestDbTextParametersAcceptNumbers(t *testing.T) {
-	types := pgtype.NewMap()
-	registerDbTextTypes(types)
-	for _, oid := range []uint32{pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID} {
-		for want, value := range map[string]any{
-			"573001234567": float64(573001234567), "7.5": 7.5, "-7": -7, "42": uint32(42),
-			"9007199254740993": json.Number("9007199254740993"), "it's": "it's",
-		} {
-			got, err := types.Encode(oid, pgtype.TextFormatCode, value, nil)
-			if err != nil || string(got) != want {
-				t.Errorf("oid %d: %#v encoded as %q, %v", oid, value, got, err)
+func TestExplainDbTextParam(t *testing.T) {
+	encode := func(oid uint32, value any) string {
+		_, err := pgtype.NewMap().Encode(oid, pgtype.TextFormatCode, value, nil)
+		if err == nil {
+			t.Fatalf("pgx must refuse %#v for oid %d", value, oid)
+		}
+		return explainDbTextParam(fmt.Errorf("failed to encode args[1]: %w", err)).Error()
+	}
+	for _, oid := range []uint32{pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID, pgtype.NameOID} {
+		for _, value := range []any{42.5, true, map[string]any{"secret": "42.5"}} {
+			got := encode(oid, value)
+			if !strings.HasPrefix(got, "parameter $2 is text in") || !strings.HasSuffix(got, "$2::numeric") || strings.Contains(got, "42.5") {
+				t.Errorf("oid %d, %#v: %s", oid, value, got)
 			}
 		}
-		if _, err := types.Encode(oid, pgtype.TextFormatCode, math.NaN(), nil); err == nil {
-			t.Errorf("oid %d: NaN has no JSON number form and must fail", oid)
+	}
+	if got := encode(pgtype.TextArrayOID, []any{42.5, "a"}); !strings.HasPrefix(got, "parameter $2 is text[] in") || !strings.HasSuffix(got, "$2::numeric[]") {
+		t.Errorf("text array: %s", got)
+	}
+	// Only the type pgx names last counts, not one spelled inside the value.
+	for _, oid := range []uint32{pgtype.UUIDOID, 0} {
+		if got := encode(oid, []any{"x for text (OID 25): y"}); !strings.HasPrefix(got, "failed to encode args[1]") {
+			t.Errorf("oid %d is not text: %s", oid, got)
 		}
+	}
+	if err := errors.New("connection refused"); !errors.Is(explainDbTextParam(err), err) {
+		t.Error("any other error must stay as it is")
 	}
 }

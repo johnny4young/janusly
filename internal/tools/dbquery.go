@@ -60,6 +60,8 @@ var (
 	dbDangerousPattern = regexp.MustCompile(`(?i)\b(create|alter|drop|truncate|grant|revoke|copy|listen|notify|vacuum|analyze|call|do|execute|prepare|deallocate|reset|show|begin|commit|rollback|savepoint|release)\b`)
 	dbPlaceholder      = regexp.MustCompile(`\$(\d+)`)
 	dbPostgresURL      = regexp.MustCompile(`(?i)postgres(?:ql)?://\S+`)
+	// pgx gives the position and type of a refused parameter only as text.
+	dbEncodeError = regexp.MustCompile(`^failed to encode args\[(\d+)\]: .* for ([\w ]+) \(OID \d+\): `)
 )
 
 /* ---------------------------- SQL validation --------------------------- */
@@ -460,6 +462,29 @@ func collectDbRows(rows pgx.Rows, maxRows int) ([]any, bool, error) {
 	return collected, truncated, nil
 }
 
+// explainDbTextParam rewrites pgx's refusal to send a non-string as text. It is
+// not converted: PostgreSQL also reports text for a parameter it could not
+// infer, as in $1 < $2, where converted numbers would compare as text.
+func explainDbTextParam(err error) error {
+	match := dbEncodeError.FindStringSubmatch(err.Error())
+	if match == nil {
+		return err
+	}
+	element, isArray := strings.CutPrefix(match[2], "_")
+	switch element {
+	case "text", "varchar", "bpchar", "name":
+	default:
+		return err
+	}
+	array := ""
+	if isArray {
+		array = "[]"
+	}
+	index, _ := strconv.Atoi(match[1])
+	return fmt.Errorf("parameter $%[1]d is text%[2]s in this query and takes only strings: pass a string, or cast it to the type you need, for example $%[1]d::numeric%[2]s",
+		index+1, array)
+}
+
 // safeDbError redacts connection URLs and secret shapes; never empty.
 // redactedValues carries the RESOLVED credential material (the DSN):
 // pgx quotes the whole connection string verbatim in parse failures, and
@@ -830,7 +855,7 @@ func executeDbTool(ctx context.Context, name string, input map[string]any, deps 
 	result, err := runDbTool(ctx, tx, name, input, plan)
 	if err != nil {
 		// Never committed, so nothing was applied; only a failed commit is ambiguous.
-		return answerPreDispatchError(safeErr(err))
+		return answerPreDispatchError(safeErr(explainDbTextParam(err)))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return answerError(safeErr(err))

@@ -3,13 +3,10 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -99,39 +96,7 @@ func dbToolPoolConfig(dsn string) (*pgxpool.Config, error) {
 	}
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	config.ConnConfig.ConnectTimeout = 10 * time.Second
-	config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
-		registerDbTextTypes(conn.TypeMap())
-		return nil
-	}
 	return config, nil
-}
-
-func registerDbTextTypes(types *pgtype.Map) {
-	types.RegisterTypes([]*pgtype.Type{
-		{Name: "text", OID: pgtype.TextOID, Codec: dbTextCodec{}},
-		{Name: "varchar", OID: pgtype.VarcharOID, Codec: dbTextCodec{}},
-		{Name: "bpchar", OID: pgtype.BPCharOID, Codec: dbTextCodec{}},
-	})
-}
-
-// dbTextCodec also encodes a number, which pgx refuses to send to a text
-// parameter although workflow JSON often holds a phone or code as one.
-type dbTextCodec struct{ pgtype.TextCodec }
-
-func (c dbTextCodec) PlanEncode(types *pgtype.Map, oid uint32, format int16, value any) pgtype.EncodePlan {
-	switch value.(type) {
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return dbNumberTextPlan{}
-	}
-	return c.TextCodec.PlanEncode(types, oid, format, value)
-}
-
-type dbNumberTextPlan struct{}
-
-// Encode uses JSON's number form: %v would write 573001234567 as 5.73001234567e+11.
-func (dbNumberTextPlan) Encode(value any, buf []byte) ([]byte, error) {
-	text, err := json.Marshal(value)
-	return append(buf, text...), err
 }
 
 // A nil config admits only a cached pool with the same fingerprint; any other

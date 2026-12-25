@@ -251,34 +251,77 @@ func TestDbRowCountIsTheAffectedCount(t *testing.T) {
 	}
 }
 
-func TestDbNumberParameterMatchesTextColumn(t *testing.T) {
+// PostgreSQL also reports text for a parameter it could not infer, so sending a
+// number as text would answer some of these queries wrongly with ok true.
+func TestDbNumberForTextParameterIsRefused(t *testing.T) {
 	h := newDbToolHarness(t)
 	h.exec("create domain phone as text")
-	h.exec("create type size as enum ('7', '8')")
-	h.exec("create table contacts (t text, v varchar(20), c char(12), p phone, s size, n int, tags text[])")
-	h.exec("insert into contacts values ('573001234567', '573001234567', '573001234567', '573001234567', '7', 7, '{7,8}')")
-	const phone = float64(573001234567)
-	for _, mode := range dbQueryModes {
-		read := h.tool("db.query.read", mode)
-		for column, param := range map[string]any{"t": phone, "v": phone, "c": phone, "p": phone, "s": 7.0, "n": 7.0} {
-			result := read(map[string]any{"sql": "select n from contacts where " + column + " = $1", "params": []any{param}})
-			if rows, _ := result["rows"].([]any); len(rows) != 1 {
-				t.Errorf("mode %q: column %s: %+v", mode, column, result)
+	h.exec("create table contacts (t text, v varchar(20), c char(12), p phone, n int, doc jsonb)")
+	h.exec(`insert into contacts values ('100000000000000000', '7', '7', '7', 7, '["a","b"]')`)
+	const number = float64(573001234567)
+	for _, mode := range dbQueryModes[:3] { // the other two never learn the parameter type
+		read, write := h.tool("db.query.read", mode), h.tool("db.query.write", mode)
+		for _, test := range []struct {
+			sql    string
+			params []any
+			want   string
+		}{
+			{"select n from contacts where t = $1", []any{number}, "parameter $1 is text "},
+			{"select n from contacts where t = $1", []any{float64(100000000000000001)}, "parameter $1 is text "},
+			{"select n from contacts where v = $1", []any{number}, "parameter $1 is text "},
+			{"select n from contacts where c = $1", []any{number}, "parameter $1 is text "},
+			{"select n from contacts where p = $1", []any{number}, "parameter $1 is text "},
+			{"select n from contacts where n = $1 and t = $2", []any{7.0, number}, "parameter $2 is text "},
+			{"select n from contacts where t = any($1)", []any{[]any{number, "a"}}, "parameter $1 is text[] "},
+			{"select $1::text as value", []any{number}, "parameter $1 is text "},
+			{"select $1 < $2 as value", []any{number, 10.0}, "parameter $1 is text "},
+			{"select greatest($1, $2) as value", []any{number, 9.0}, "parameter $1 is text "},
+			{"select doc -> $1 as value from contacts", []any{number}, "parameter $1 is text "},
+			{"select substring('abcdef' from $1) as value", []any{number}, "parameter $1 is text "},
+			{"update contacts set t = $1", []any{number}, "parameter $1 is text "},
+			{"insert into contacts (v) values ($1)", []any{number}, "parameter $1 is text "},
+			{"update contacts set n = 0 where $1 > $2", []any{number, 10.0}, "parameter $1 is text "},
+		} {
+			call := read
+			if !strings.HasPrefix(test.sql, "select") {
+				call = write
+			}
+			result := call(map[string]any{"sql": test.sql, "params": test.params})
+			message, _ := result["error"].(string)
+			if result["ok"] != false || result["dispatched"] != false || !strings.HasPrefix(message, test.want) ||
+				!strings.Contains(message, "::numeric") || strings.Contains(message, "573001234567") || strings.Contains(message, "e+") {
+				t.Errorf("mode %q: %s: %+v", mode, test.sql, result)
 			}
 		}
+	}
+	if got := h.scalar("select t || ' ' || n || ' ' || count(*) over () from contacts"); got != "100000000000000000 7 1" {
+		t.Errorf("a refused write must change nothing: %s", got)
+	}
+}
+
+func TestDbTypedParametersKeepTheirValue(t *testing.T) {
+	h := newDbToolHarness(t)
+	h.exec("create table contacts (t text, n int, doc jsonb)")
+	h.exec(`insert into contacts values ('573001234567', 7, '["a","b"]')`)
+	const number = float64(573001234567)
+	for _, mode := range dbQueryModes {
+		read := h.tool("db.query.read", mode)
 		for _, test := range []struct {
 			expression string
 			param      any
 			want       string
 		}{
-			{"$1::text", 7.5, "7.5"},
+			{"(t = $1)", "573001234567", "true"},
+			{"(t = $1::numeric::text)", number, "true"},
+			{"(n = $1)", 7.0, "true"},
+			{"($1::numeric > 9)", 10.0, "true"},
+			{"doc ->> $1::int", 1.0, "b"},
 			{"$1::text", "7' or '1'='1", "7' or '1'='1"},
 			{"$1::text", nil, "<nil>"},
 			{"$1::numeric::text", 7.5, "7.5"},
-			{"$1::int::text", 7.0, "7"},
 			{"$1::jsonb::text", 7.5, "7.5"},
 		} {
-			row := onlyRow(t, read(map[string]any{"sql": "select " + test.expression + " as value", "params": []any{test.param}}))
+			row := onlyRow(t, read(map[string]any{"sql": "select " + test.expression + " as value from contacts", "params": []any{test.param}}))
 			if fmt.Sprint(row["value"]) != test.want {
 				t.Errorf("mode %q: %s with %v: got %v", mode, test.expression, test.param, row["value"])
 			}
@@ -287,11 +330,5 @@ func TestDbNumberParameterMatchesTextColumn(t *testing.T) {
 		if rows, _ := result["rows"].([]any); len(rows) != 2 {
 			t.Errorf("mode %q: limit $1: %+v", mode, result)
 		}
-	}
-	row := onlyRow(t, h.tool("db.query.read", "")(map[string]any{
-		"sql": "select $1::text[] as value", "params": []any{[]any{7.0, nil, "a"}},
-	}))
-	if !reflect.DeepEqual(row["value"], []any{"7", nil, "a"}) {
-		t.Errorf("text array: %+v", row)
 	}
 }
