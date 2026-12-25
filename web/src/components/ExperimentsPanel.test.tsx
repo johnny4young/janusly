@@ -7,7 +7,9 @@ import { api } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { useWorkflowStore } from '../store'
 import { ExperimentsPanel } from './ExperimentsPanel'
-import { MIN_SCORE_DELTA } from './experiments/types'
+import en from '../i18n/locales/en/common.json'
+import es from '../i18n/locales/es/common.json'
+import { MIN_SCORE_DELTA, parseSummary } from './experiments/types'
 import { useInvalidationNonce } from '../lib/query-cache'
 
 vi.mock('../api', () => ({ api: vi.fn() }))
@@ -207,25 +209,28 @@ describe('<ExperimentsPanel />', () => {
     expect(screen.queryByText(/has no examples/i)).not.toBeInTheDocument()
   })
 
-  it('shows the provider-call plan and blocks an oversized LLM-judge run', async () => {
+  it('shows how many of the newest examples fit and lets an oversized dataset run', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => {
       if (path === '/experiments') return { experiments: [], limits: { maxProviderCalls: 20 } }
-      if (path === '/eval/datasets') return { datasets: [{ id: 'dataset-1', name: 'Six cases', description: '', exampleCount: 6 }] }
+      if (path === '/eval/datasets') return { datasets: [{ id: 'dataset-1', name: 'Thirty cases', description: '', exampleCount: 30 }] }
       return {}
     })
 
     render(<ExperimentsPanel />)
 
-    await screen.findByRole('option', { name: 'Six cases · 6 examples' })
+    await screen.findByRole('option', { name: 'Thirty cases · 30 examples' })
     fireEvent.click(screen.getByTestId('experiment-step-arms'))
     fireEvent.change(screen.getByLabelText('Control reference'), { target: { value: 'model-a' } })
     fireEvent.change(screen.getByLabelText('Candidate reference'), { target: { value: 'model-b' } })
     fireEvent.click(screen.getByTestId('experiment-step-run'))
     fireEvent.change(screen.getByLabelText('Experiment name'), { target: { value: 'Judge candidate' } })
-    fireEvent.change(screen.getByLabelText('Scorer'), { target: { value: 'llm_judge' } })
 
-    expect(screen.getByRole('alert')).toHaveTextContent('This plan needs 24 provider calls')
-    expect(screen.getByRole('button', { name: 'Run comparison' })).toBeDisabled()
+    const plan = () => document.getElementById('experiment-call-plan')
+    expect(plan()).toHaveTextContent('Runs up to 10 of 30 examples, newest first and without repeats: up to 20 of 20 provider calls.')
+    expect(plan()).toHaveAttribute('role', 'status')
+    fireEvent.change(screen.getByLabelText('Scorer'), { target: { value: 'llm_judge' } })
+    expect(plan()).toHaveTextContent('Runs up to 5 of 30 examples, newest first and without repeats: up to 20 of 20 provider calls.')
+    expect(screen.getByRole('button', { name: 'Run comparison' })).toBeEnabled()
     expect(screen.queryByLabelText('Judge model override')).not.toBeInTheDocument()
   })
 
@@ -463,24 +468,6 @@ describe('<ExperimentsPanel />', () => {
       expect(runButton()).toHaveAttribute('aria-describedby', 'experiment-call-plan experiment-run-blocker')
     })
 
-    it('names the step that can actually lower the provider calls', async () => {
-      mockData([dataset(6)], { maxProviderCalls: 20 })
-      const { unmount } = render(<ExperimentsPanel />)
-      await screen.findByRole('option', { name: 'Bed · 6 examples' })
-      fireEvent.click(screen.getByTestId('experiment-step-arms'))
-      fireEvent.change(screen.getByLabelText('Control reference'), { target: { value: 'a' } })
-      fireEvent.change(screen.getByLabelText('Candidate reference'), { target: { value: 'b' } })
-      fireEvent.click(screen.getByTestId('experiment-step-run'))
-      fireEvent.change(screen.getByLabelText('Scorer'), { target: { value: 'llm_judge' } })
-      expect(blocker()).toHaveTextContent('Step 3 · Scorer and run: choose a scorer without LLM calls')
-      unmount()
-
-      mockData([dataset(11)], { maxProviderCalls: 20 })
-      render(<ExperimentsPanel />)
-      await screen.findByRole('option', { name: 'Bed · 11 examples' })
-      expect(blocker()).toHaveTextContent('Step 1 · Dataset: choose a smaller dataset')
-    })
-
     it('tells a read-only role why it cannot run and hides dataset creation', async () => {
       mockData([dataset(4)])
       render(<ExperimentsPanel canWrite={false} />)
@@ -619,6 +606,28 @@ describe('<ExperimentsPanel />', () => {
     it('uses the same noise floor as the server recommendation', () => {
       const source = readFileSync(resolve(process.cwd(), '../internal/experiment/experiment.go'), 'utf8')
       expect(Number(source.match(/MinScoreDelta\s*=\s*([\d.]+)/)?.[1])).toBe(MIN_SCORE_DELTA)
+    })
+
+    it('knows and explains every reason code the server can return', () => {
+      const source = readFileSync(resolve(process.cwd(), '../internal/experiment/experiment.go'), 'utf8')
+      const codes = [...source.matchAll(/reasonCode(?:, reason)? :?= (?:"(?:promote_candidate|keep_control|inconclusive)", )?"([a-z_]+)"/g)]
+        .map((match) => match[1]).sort()
+      expect(codes).toContain('insufficient_sample')
+      const prefix = 'experiments.recommendation.reason.'
+      for (const locale of [en, es]) {
+        expect(Object.keys(locale).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)).sort()).toEqual(codes)
+      }
+      for (const code of codes) {
+        expect(parseSummary({ ...summary, recommendationReasonCode: code }), code).not.toBeNull()
+      }
+    })
+
+    it('explains too small a sample and gives its score change no verdict', async () => {
+      await open({ control: side, candidate: { ...side, meanScore: 0.6 }, recommendation: 'inconclusive', recommendationReasonCode: 'insufficient_sample' })
+
+      expect(screen.getByText('Too few examples separate the arms. Promotion needs at least 5 clear wins.')).toBeInTheDocument()
+      expect(screen.getByTestId('experiment-delta-score')).toHaveTextContent('+10.0%')
+      expect(screen.getByTestId('experiment-delta-score')).toHaveAttribute('data-verdict', 'neutral')
     })
 
     it('gives no score verdict inside the recommendation noise floor', async () => {

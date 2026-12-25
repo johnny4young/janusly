@@ -18,14 +18,17 @@ import { asRecord, isFiniteNumber } from '../../lib/guards'
 export type ExperimentKind = 'prompt' | 'model'
 export type ExperimentStatus = 'pending' | 'running' | 'completed' | 'failed'
 export type Recommendation = 'promote_candidate' | 'keep_control' | 'inconclusive'
-export type RecommendationReasonCode =
-  | 'empty_dataset'
-  | 'all_arms_failed'
-  | 'scoring_fallback'
-  | 'candidate_error_regression'
-  | 'candidate_score_improved'
-  | 'control_score_improved'
-  | 'within_noise'
+const recommendationReasonCodes = [
+  'empty_dataset',
+  'all_arms_failed',
+  'scoring_fallback',
+  'candidate_error_regression',
+  'insufficient_sample',
+  'candidate_score_improved',
+  'control_score_improved',
+  'within_noise',
+] as const
+export type RecommendationReasonCode = typeof recommendationReasonCodes[number]
 
 export type Experiment = {
   id: string
@@ -107,7 +110,7 @@ export type DatasetsState = 'loading' | 'failed' | 'ready'
 
 export type RunBlocker = {
   step: SetupStep
-  reason: 'datasetsLoading' | 'datasetsFailed' | 'noDataset' | 'chooseDataset' | 'emptyDataset' | 'datasetTooLarge' | 'control' | 'candidate' | 'refTooLong' | 'callLimit' | 'name' | 'nameTooLong'
+  reason: 'datasetsLoading' | 'datasetsFailed' | 'noDataset' | 'chooseDataset' | 'emptyDataset' | 'control' | 'candidate' | 'refTooLong' | 'name' | 'nameTooLong'
   field: string
 }
 
@@ -116,7 +119,6 @@ export function getRunBlockers(
   form: RunForm,
   datasets: readonly EvalDataset[],
   datasetsState: DatasetsState,
-  maxProviderCalls: number,
 ): RunBlocker[] {
   const blockers: RunBlocker[] = []
   const dataset = datasets.find((item) => item.id === form.evalDatasetId)
@@ -129,25 +131,14 @@ export function getRunBlockers(
     blockers.push({ step: 'dataset', reason, field })
   } else if (!(dataset.exampleCount > 0)) {
     blockers.push({ step: 'dataset', reason: 'emptyDataset', field: 'experiment-dataset' })
-  } else if (estimateProviderCalls(dataset.exampleCount, 'string_equality') > maxProviderCalls) {
-    blockers.push({ step: 'dataset', reason: 'datasetTooLarge', field: 'experiment-dataset' })
   }
   for (const [key, field] of [['controlRef', 'experiment-control'], ['candidateRef', 'experiment-candidate']] as const) {
     if (!form[key].trim()) blockers.push({ step: 'arms', reason: key === 'controlRef' ? 'control' : 'candidate', field })
     else if (utf8Length(form[key]) > TEXT_LIMITS.ref) blockers.push({ step: 'arms', reason: 'refTooLong', field })
   }
-  if (dataset && estimateProviderCalls(dataset.exampleCount, 'string_equality') <= maxProviderCalls
-    && estimateProviderCalls(dataset.exampleCount, form.scorerKind) > maxProviderCalls) {
-    blockers.push({ step: 'run', reason: 'callLimit', field: 'experiment-scorer' })
-  }
   if (!form.name.trim()) blockers.push({ step: 'run', reason: 'name', field: 'experiment-name' })
   else if (utf8Length(form.name) > TEXT_LIMITS.name) blockers.push({ step: 'run', reason: 'nameTooLong', field: 'experiment-name' })
   return blockers
-}
-
-export function estimateProviderCalls(exampleCount: number, scorerKind: RunForm['scorerKind']): number {
-  if (!Number.isFinite(exampleCount) || exampleCount <= 0) return 0
-  return Math.floor(exampleCount) * (scorerKind === 'llm_judge' ? 4 : 2)
 }
 
 export { asRecord }
@@ -159,16 +150,6 @@ function isNonNegativeNumber(value: unknown): value is number {
 function isNonNegativeInteger(value: unknown): value is number {
   return isNonNegativeNumber(value) && Number.isSafeInteger(value)
 }
-
-const recommendationReasonCodes: readonly string[] = [
-  'empty_dataset',
-  'all_arms_failed',
-  'scoring_fallback',
-  'candidate_error_regression',
-  'candidate_score_improved',
-  'control_score_improved',
-  'within_noise',
-]
 
 function parseSide(value: unknown): SideSummary | null {
   const record = asRecord(value)
@@ -197,7 +178,7 @@ export function parseSummary(value: unknown): ExperimentSummary | null {
       !isFiniteNumber(record.costDelta)) return null
   if (!['promote_candidate', 'keep_control', 'inconclusive'].includes(recommendation as string)) return null
   const reasonCode = record.recommendationReasonCode
-  if (reasonCode !== undefined && (typeof reasonCode !== 'string' || !recommendationReasonCodes.includes(reasonCode))) return null
+  if (reasonCode !== undefined && !recommendationReasonCodes.includes(reasonCode as RecommendationReasonCode)) return null
   return {
     ...record,
     control,

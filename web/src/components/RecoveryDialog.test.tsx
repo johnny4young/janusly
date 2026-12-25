@@ -717,6 +717,90 @@ describe('<RecoveryDialog />', () => {
     })
   })
 
+  describe('consent to use an accepted fix in experiments', () => {
+    const consentBox = () => screen.queryByRole('checkbox', { name: /for experiments, which send them to the AI provider/i })
+    const savedDlq = { ...baseDlq, workflowJson: { ...(baseDlq.workflowJson as object), id: 'wf-saved' } } as DeadLetter
+    const suggestions = ['add_retry', 'raise_timeout'].map((approachLabel, index) => ({
+      workflow: { dslVersion: '1.0', nodes: [{ id: 'fetch', type: 'http', config: { url: 'https://x', timeoutMs: 5_000 + index } }], edges: [] },
+      rationale: `Option ${index}`, approachLabel, confidence: 80 - index,
+    }))
+
+    function mockRecovery() {
+      vi.mocked(api).mockImplementation(async (path: string) => {
+        if (path.includes('/recovery/playbooks/match')) return { playbook: null }
+        if (path === '/ai/patch-workflow') {
+          return { mode: 'ai', suggestedWorkflow: suggestions[0].workflow, rationale: 'Option 0', recoveryPassport: currentRecoveryPassport, suggestions }
+        }
+        if (path === '/dlq/validate-fix') return { runId: 'val-consent' }
+        if (path.startsWith('/run?runId=val-consent')) {
+          return {
+            events: [], eventsCursor: null, eventsHasMore: false,
+            run: { id: 'val-consent', status: 'succeeded' }, nodes: [{ nodeId: 'fetch', status: 'succeeded' }],
+          }
+        }
+        if (path === '/workflows/save') return { workflowId: 'wf-saved', versionId: 'v2', version: 2 }
+        return inertFallback(path)
+      })
+    }
+    const validate = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Validate in sandbox/i }))
+      return screen.findByRole('button', { name: /Apply validated fix/i })
+    }
+    const feedback = () => vi.mocked(api).mock.calls.filter(([path]) => path === '/recovery/feedback')
+      .map(([, init]) => JSON.parse((init as { body: string }).body))
+
+    it.each([false, true])('is off until ticked and sends the choice with the fix: %s', async (ticked) => {
+      mockRecovery()
+      render(<RecoveryDialog dlq={savedDlq} onClose={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      await screen.findByRole('button', { name: /Validate in sandbox/i })
+      expect(consentBox()).not.toBeInTheDocument()
+      const apply = await validate()
+      expect(consentBox()).not.toBeChecked()
+      if (ticked) fireEvent.click(consentBox()!)
+      fireEvent.click(apply)
+      await screen.findByText(/Patch applied/i)
+      expect(feedback()).toEqual([expect.objectContaining({ accepted: true, evalConsent: ticked })])
+    })
+
+    it('asks again for another fix, also after a failed request and a tab change', async () => {
+      const failing = new Set(['/workflows/save'])
+      mockRecovery()
+      const respond = vi.mocked(api).getMockImplementation()!
+      vi.mocked(api).mockImplementation(async (path, init) => {
+        if (failing.delete(path)) throw new Error(`${path} failed`)
+        return respond(path, init)
+      })
+      render(<RecoveryDialog dlq={savedDlq} onClose={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      let apply = await validate()
+      fireEvent.click(consentBox()!)
+      expect(consentBox()).toBeChecked()
+      fireEvent.click(apply)
+      await screen.findByText('/workflows/save failed')
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Generate suggestion/i }))
+      failing.add('/dlq/validate-fix')
+      fireEvent.click(await screen.findByRole('button', { name: /Validate in sandbox/i }))
+      await screen.findByText('/dlq/validate-fix failed')
+      fireEvent.click(screen.getByRole('button', { name: 'Review patch' }))
+      fireEvent.click(await screen.findByRole('tab', { name: /Raise timeout/i }))
+      apply = await validate()
+      expect(consentBox()).not.toBeChecked()
+      fireEvent.click(apply)
+      await screen.findByText(/Patch applied/i)
+      expect(feedback()).toEqual([expect.objectContaining({ approachLabel: 'raise_timeout', evalConsent: false })])
+    })
+
+    it('is not offered for an unsaved workflow, whose feedback is not stored', async () => {
+      mockRecovery()
+      render(<RecoveryDialog dlq={baseDlq} onClose={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      await validate()
+      expect(consentBox()).not.toBeInTheDocument()
+    })
+  })
+
   it('disables Apply when an AI suggestion has no structural workflow changes', async () => {
     vi.mocked(api).mockResolvedValueOnce({
       mode: 'ai',
@@ -1048,6 +1132,35 @@ describe('<RecoveryDialog />', () => {
       expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/workflows/save')).toHaveLength(1)
       expect(replays).toHaveLength(2)
       expect(replays[1]).toMatchObject({ confirmChangedInputs: true, confirmUnknownItems: true })
+    })
+
+    it('keeps the experiments consent when a declined replay of the same fix is confirmed later', async () => {
+      mockLoopRecovery((body) => {
+        if (body.confirmUnknownItems) return { ok: true }
+        throw Object.assign(new Error('confirm'), {
+          statusCode: 409,
+          code: 'loop_replay_confirmation_required',
+          params: { reason: 'unknown_items', loopProgress: { ...loopDlq.loopProgress, unknownCount: 1 } },
+        })
+      })
+      render(
+        <ConfirmProvider>
+          <RecoveryDialog dlq={{ ...loopDlq, loopProgress: { ...loopDlq.loopProgress, unknownCount: 0 } }} onClose={vi.fn()} />
+        </ConfirmProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      fireEvent.click(await screen.findByRole('button', { name: /Validate in sandbox/i }))
+      const applyBtn = await screen.findByRole('button', { name: /Apply validated fix/i })
+      fireEvent.click(screen.getByTestId('recovery-loop-confirm-inputs'))
+      fireEvent.click(screen.getByRole('checkbox', { name: /for experiments/i }))
+      fireEvent.click(applyBtn)
+
+      fireEvent.click(await screen.findByTestId('confirm-dialog-cancel'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Confirm replay' }))
+      fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'))
+      expect(await screen.findByText(/Patch applied/i)).toBeInTheDocument()
+      const feedback = vi.mocked(api).mock.calls.find(([path]) => path === '/recovery/feedback')
+      expect(JSON.parse((feedback![1] as { body: string }).body)).toMatchObject({ accepted: true, evalConsent: true })
     })
   })
 })

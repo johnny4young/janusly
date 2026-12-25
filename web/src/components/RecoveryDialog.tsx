@@ -85,6 +85,9 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     setConfirmChangedInputs,
     confirmUnknownItems,
     setConfirmUnknownItems,
+    canSaveEvalExample,
+    evalConsent,
+    setEvalConsent,
     primaryRef,
     priorFailureSignature,
     setSelectedSuggestionIndex,
@@ -304,6 +307,13 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
               failureSignature={priorFailureSignature}
               selectionLocked={step.kind === 'validated'}
             />
+          )}
+
+          {canSaveEvalExample && canApplyPatch && (
+            <label className="we-recovery-loop-progress__checkbox">
+              <input type="checkbox" checked={evalConsent} onChange={(event) => setEvalConsent(event.target.checked)} />
+              <span>{t('recoveryDialog.evalConsent')}</span>
+            </label>
           )}
 
           {step.kind === 'validating' && (

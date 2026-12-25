@@ -93,6 +93,8 @@ async function recordFeedback(input: {
    *  confidence-calibration sweep can bucket decisions by raw confidence
    *  and fit the per-approach curve. Omitted by headless callers. */
   rawConfidence?: number
+  /** Explicit opt-in: only consented rows can become experiment examples. */
+  evalConsent?: boolean
 }): Promise<boolean> {
   try {
     await api('/recovery/feedback', {
@@ -133,6 +135,7 @@ export function useRecoveryDialogController({
   const [fetchedLoopProgress, setFetchedLoopProgress] = useState<LoopProgress | null | undefined>(undefined)
   const [confirmChangedInputs, setConfirmChangedInputs] = useState(false)
   const [confirmUnknownItems, setConfirmUnknownItems] = useState(false)
+  const [evalConsent, setEvalConsent] = useState(false)
   const busy = step.kind === 'loading' || step.kind === 'applying' || step.kind === 'validating' || step.kind === 'cancelling' || playbookBusy !== null
 
   // Only entering a fresh review releases the synchronous request claim.
@@ -156,6 +159,10 @@ export function useRecoveryDialogController({
       ? snapshotWorkflowId
       : null
   }, [dlq.recovery?.metadataWorkflowId, dlq.workflowJson])
+
+  // The feedback route stores a row only when the snapshot itself names a workflow.
+  const snapshotId = (dlq.workflowJson as { id?: unknown } | null)?.id
+  const canSaveEvalExample = step.kind === 'validated' && typeof snapshotId === 'string' && snapshotId !== ''
 
   const priorFailureSignature = useMemo(() => {
     const errorJson = dlq.errorJson
@@ -419,6 +426,8 @@ export function useRecoveryDialogController({
     const selected = suggestion.suggestions[safeSelectedIndex]
     if (!selected) return
     validationRequestPendingRef.current = true
+    // Consent covers one fix. Every newly validated fix passes here; a retried replay does not.
+    setEvalConsent(false)
     setStep({ kind: 'validating', suggestion, selectedIndex: safeSelectedIndex, runId: null })
     const requestSignal = AbortSignal.timeout(60_000)
     try {
@@ -556,6 +565,7 @@ export function useRecoveryDialogController({
         approachLabel: selected.approachLabel,
         accepted: true,
         rationale: selected.rationale,
+        evalConsent,
         rawConfidence: suggestion.mode === 'playbook' ? undefined : selected.confidence,
       })
       setStep({
@@ -695,6 +705,9 @@ export function useRecoveryDialogController({
     setConfirmChangedInputs,
     confirmUnknownItems,
     setConfirmUnknownItems,
+    canSaveEvalExample,
+    evalConsent,
+    setEvalConsent,
     priorFailureSignature,
     setSelectedSuggestionIndex,
     generateSuggestion,

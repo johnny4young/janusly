@@ -31,7 +31,7 @@ type Metric = {
   digits: number
   format: (value: number) => string
   comparable: boolean
-  // A change smaller than the recommendation's noise floor gets no verdict.
+  // A change the recommendation cannot tell from noise gets no verdict.
   belowNoise?: boolean
   flagNonZero?: boolean
 }
@@ -53,7 +53,8 @@ function buildMetrics(summary: ExperimentSummary, t: ReturnType<typeof useT>['t'
       digits: 1,
       format: formatPercent,
       comparable: !judgeFellBack,
-      belowNoise: Math.abs(candidate.meanScore - control.meanScore) < MIN_SCORE_DELTA,
+      belowNoise: summary.recommendationReasonCode === 'insufficient_sample'
+        || Math.abs(candidate.meanScore - control.meanScore) < MIN_SCORE_DELTA,
     },
     {
       id: 'cost',
