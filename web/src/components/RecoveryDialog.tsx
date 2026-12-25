@@ -85,6 +85,9 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     setConfirmChangedInputs,
     confirmUnknownItems,
     setConfirmUnknownItems,
+    canSaveEvalExample,
+    evalConsent,
+    setEvalConsent,
     primaryRef,
     priorFailureSignature,
     setSelectedSuggestionIndex,
@@ -97,7 +100,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
   // The focus trap belongs with the dialog element it guards.
   const dialogRef = useRef<HTMLDivElement | null>(null)
   useDialogFocusTrap(dialogRef)
-  // Async steps replace the focused footer action. Keep focus in the modal
+  // Async steps replace the focused action. Keep focus in the modal
   // instead of letting the browser fall back to <body>. Do not auto-focus a
   // newly available Apply button: an echoed Enter must never apply a fix.
   useLayoutEffect(() => {
@@ -105,7 +108,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     if (dialog && !dialog.contains(document.activeElement)) {
       (step.kind === 'idle' ? primaryRef.current ?? dialog : dialog).focus()
     }
-  }, [step.kind, primaryRef])
+  }, [step, primaryRef])
 
   const stages = recoveryStages(step)
   const showLoopBanner = (step.kind === 'idle' || step.kind === 'review' || step.kind === 'validated')
@@ -304,6 +307,13 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
               failureSignature={priorFailureSignature}
               selectionLocked={step.kind === 'validated'}
             />
+          )}
+
+          {canSaveEvalExample && canApplyPatch && (
+            <label className="we-recovery-loop-progress__checkbox">
+              <input type="checkbox" checked={evalConsent} onChange={(event) => setEvalConsent(event.target.checked)} />
+              <span>{t('recoveryDialog.evalConsent')}</span>
+            </label>
           )}
 
           {step.kind === 'validating' && (

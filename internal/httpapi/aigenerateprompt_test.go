@@ -91,6 +91,7 @@ func TestGeneratePromptAdvertisesExecutableMultiAgentGrammar(t *testing.T) {
 		"a team has 1..16 agents",
 		"catalog(type, key, path)",
 		"coalesce(a, b, ...)",
+		"on conflict (<column>) do update set",
 	} {
 		if !strings.Contains(generateSystemPrompt, fragment) {
 			t.Fatalf("authoring prompt drifted from executable grammar: missing %q", fragment)

@@ -12,6 +12,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/johnny4young/janusly/internal/ai/failcat"
 	"github.com/johnny4young/janusly/internal/usage"
 )
@@ -581,5 +586,45 @@ func TestTruncatedErrorSuggestsOnlyTheLimitThatApplied(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGenerateTextDisablesAnthropicOpenTelemetryAndPropagation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	prevProvider := otel.GetTracerProvider()
+	prevPropagator := otel.GetTextMapPropagator()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevProvider)
+		otel.SetTextMapPropagator(prevPropagator)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	var gotTraceparent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTraceparent = r.Header.Get("Traceparent")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(successBody))
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, parent := provider.Tracer("janusly.test").Start(t.Context(), "parent")
+	result, aiErr := New(Config{APIKey: "test-key", BaseURL: server.URL}).GenerateText(
+		ctx, GenerateTextInput{Prompt: "secret prompt content"},
+	)
+	parent.End()
+	if aiErr != nil || result == nil {
+		t.Fatalf("GenerateText failed: result=%+v err=%+v", result, aiErr)
+	}
+
+	if gotTraceparent != "" {
+		t.Errorf("provider request carried traceparent %q", gotTraceparent)
+	}
+	// Counting every span also catches an SDK instrumentation scope that gets renamed.
+	if spans := recorder.Ended(); len(spans) != 1 {
+		t.Errorf("recorded %d spans, want only the parent: %v", len(spans), spans)
 	}
 }

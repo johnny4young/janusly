@@ -37,7 +37,7 @@ export const en = {
     titleAfter: ' for your business workflows.',
     lede:
       'Janusly turns intent into a reviewable workflow, holds risky writes in a live decision inbox, governs external agents over Remote MCP, and brings failures into recovery with the evidence attached.',
-    note: 'Single Go binary or Docker image. PostgreSQL 18. Light and dark console. No control plane to rent.',
+    note: 'Single Go binary or Docker image. PostgreSQL 18. Supabase Auth for production sign-in. Light and dark console.',
     statusBadge: '1 waiting · 2 open',
     screenshotAlt:
       'Janusly Home decision inbox: a pending tool approval with the exact call payload, deadline ring, and second-person rule beside open recovery failures',
@@ -202,11 +202,11 @@ export const en = {
     items: [
       {
         q: 'Do I need Kubernetes?',
-        a: 'No. One executable serves the API, the web app, the workers and the maintenance loops, and PostgreSQL 18 is the only dependency. A container image build is part of every release.',
+        a: 'No. One executable serves the API, the web app, the workers and the maintenance loops. It needs PostgreSQL 18 and, in production, a Supabase Auth project for sign-in; WorkOS SSO is optional and does not replace it. A container image build is part of every release.',
       },
       {
         q: 'Where does my data live?',
-        a: 'Workflow state and evidence live in your PostgreSQL. Configured integrations and AI providers receive the data needed for their calls. Credentials are encrypted at rest and withheld from lists, logs and error payloads; authorized provider calls use them.',
+        a: 'Workflow state and evidence live in your PostgreSQL, along with member emails and roles. Email and password accounts live in your Supabase Auth project. Configured integrations and AI providers receive the data needed for their calls. Credentials are encrypted at rest and withheld from lists, logs and error payloads; authorized provider calls use them.',
       },
       {
         q: 'How does Janusly govern external agents like Claude Code, Codex, or Cursor?',
@@ -312,7 +312,7 @@ export const en = {
         {
           area: 'Deployment footprint',
           n8n: 'Docker-based deployment (npm/npx removed; Helm chart 2.0 for Kubernetes).',
-          janusly: 'One Go executable or Docker image serving API, React console, workers, and maintenance loops.',
+          janusly: 'One Go executable or Docker image serving API, React console, workers, and maintenance loops. Production sign-in needs Supabase Auth.',
         },
         {
           area: 'Durable queue & state',

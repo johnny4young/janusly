@@ -87,6 +87,13 @@ LIMIT $3;
 SELECT * FROM scim_group_role_mappings WHERE org_id = $1 AND scim_directory_id = $2
 ORDER BY created_at ASC;
 
+-- name: ListNamedScimGroupRoleMappings :many
+SELECT sqlc.embed(m), g.name AS group_name FROM scim_group_role_mappings m
+LEFT JOIN scim_group_state g ON g.org_id = m.org_id
+  AND g.scim_directory_id = m.scim_directory_id AND g.provider_group_id = m.provider_group_id
+WHERE m.org_id = $1 AND m.scim_directory_id = $2
+ORDER BY m.created_at ASC;
+
 -- name: GetScimGroupRoleMappingByID :one
 SELECT * FROM scim_group_role_mappings WHERE id = $1 AND org_id = $2;
 

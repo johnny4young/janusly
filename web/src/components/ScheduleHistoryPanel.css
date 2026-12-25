@@ -2,6 +2,7 @@
 
 /* ── Schedule observability (cron heatmap) ─────────────────────────────── */
 .we-schedule-panel {
+  min-width: 0;
   margin-top: 12px;
 }
 
@@ -33,6 +34,7 @@
 }
 
 .we-schedule-heatmap__cell {
+  fill: var(--cell);
   stroke: var(--we-line);
   stroke-width: 0.5;
   transition: opacity 0.12s ease;
@@ -42,30 +44,31 @@
   opacity: 0.75;
 }
 
-.we-schedule-heatmap__cell--empty {
-  fill: var(--we-surface-muted);
-}
+.we-schedule-heatmap__cell--empty { --cell: var(--we-surface-muted); }
+
+/* Only fires that have not finished yet. */
+.we-schedule-heatmap__cell--active { --cell: color-mix(in srgb, var(--we-text-2) 45%, transparent); }
 
 /* Success ramp — three intensity steps by fire volume. */
-.we-schedule-heatmap__cell--success-1 { fill: color-mix(in srgb, var(--we-success) 30%, transparent); }
+.we-schedule-heatmap__cell--success-1 { --cell: color-mix(in srgb, var(--we-success) 30%, transparent); }
 
-.we-schedule-heatmap__cell--success-2 { fill: color-mix(in srgb, var(--we-success) 60%, transparent); }
+.we-schedule-heatmap__cell--success-2 { --cell: color-mix(in srgb, var(--we-success) 60%, transparent); }
 
-.we-schedule-heatmap__cell--success-3 { fill: var(--we-success); }
+.we-schedule-heatmap__cell--success-3 { --cell: var(--we-success); }
 
-/* Mixed ramp — mostly success but some failures (amber). */
-.we-schedule-heatmap__cell--mixed-1 { fill: color-mix(in srgb, var(--we-warning) 30%, transparent); }
+/* Mixed ramp — some finished fires did not succeed (amber). */
+.we-schedule-heatmap__cell--mixed-1 { --cell: color-mix(in srgb, var(--we-warning) 30%, transparent); }
 
-.we-schedule-heatmap__cell--mixed-2 { fill: color-mix(in srgb, var(--we-warning) 60%, transparent); }
+.we-schedule-heatmap__cell--mixed-2 { --cell: color-mix(in srgb, var(--we-warning) 60%, transparent); }
 
-.we-schedule-heatmap__cell--mixed-3 { fill: var(--we-warning); }
+.we-schedule-heatmap__cell--mixed-3 { --cell: var(--we-warning); }
 
-/* Fail ramp — failures dominate (red). */
-.we-schedule-heatmap__cell--fail-1 { fill: color-mix(in srgb, var(--we-danger) 30%, transparent); }
+/* Fail ramp — half or more of the finished fires failed (red). */
+.we-schedule-heatmap__cell--fail-1 { --cell: color-mix(in srgb, var(--we-danger) 30%, transparent); }
 
-.we-schedule-heatmap__cell--fail-2 { fill: color-mix(in srgb, var(--we-danger) 60%, transparent); }
+.we-schedule-heatmap__cell--fail-2 { --cell: color-mix(in srgb, var(--we-danger) 60%, transparent); }
 
-.we-schedule-heatmap__cell--fail-3 { fill: var(--we-danger); }
+.we-schedule-heatmap__cell--fail-3 { --cell: var(--we-danger); }
 
 /* Anomaly overlay dot — a danger-filled dot with a surface-colored ring so it
    stays visible on both a light empty cell and a solid --we-danger fail-3
@@ -79,15 +82,17 @@
 
 .we-schedule-legend {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 5px 12px;
   margin: 8px 0;
   font-size: 11px;
   color: var(--we-text-2);
 }
 
-.we-schedule-legend__label {
-  font-size: 11px;
+.we-schedule-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .we-schedule-legend__swatch {
@@ -96,10 +101,7 @@
   height: 12px;
   border-radius: 2px;
   border: 0.5px solid var(--we-line);
-}
-
-.we-schedule-legend__swatch--gap {
-  margin-left: 8px;
+  background: var(--cell);
 }
 
 /* Legend marker for the anomaly overlay — a small round danger dot matching

@@ -134,6 +134,10 @@ When `JANUSLY_ENV=production`:
 
 - the binary must contain valid commit and tree provenance;
 - `JANUSLY_RESUME_TOKEN_SECRET` must be set (and `JANUSLY_ALLOW_DEV_SIGNING_SECRET` is refused; use `JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS` for zero-downtime rotation);
+- `SUPABASE_URL` must be set or startup is refused; WorkOS alone does not satisfy
+  this, and the only override is the `ALLOW_DEV_AUTH_HEADERS=true` case below;
+- `SUPABASE_SERVICE_ROLE_KEY` is also required but not checked at startup:
+  without it every Supabase session is rejected;
 - development SSO bypass is refused;
 - local-stack and integration-simulator gates are refused;
 - development auth headers require explicit `ALLOW_DEV_AUTH_HEADERS=true` when
@@ -150,8 +154,8 @@ the database.
 
 | Variable | Purpose |
 | --- | --- |
-| `SUPABASE_URL` | External Supabase project URL. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase verification key. |
+| `SUPABASE_URL` | External Supabase project URL. Required in production. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase verification key. Required in production. |
 | `VITE_SUPABASE_URL` | Frontend build-time Supabase project URL. |
 | `VITE_SUPABASE_ANON_KEY` | Frontend build-time public Supabase key. |
 | `WORKOS_CLIENT_ID` | WorkOS project client identifier. |

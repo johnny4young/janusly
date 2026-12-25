@@ -20,7 +20,7 @@ import { api } from '../api'
 import { tApiError, useT } from '../i18n'
 import { useWorkflowStore } from '../store'
 import { ExperimentSummaryDetail } from './experiments/ExperimentSummary'
-import { asRecord, DEFAULT_MAX_PROVIDER_CALLS, estimateProviderCalls, formatDate, getRunBlockers, INITIAL_RUN_FORM, SETUP_STEPS, TEXT_LIMITS, updateExperiment, utf8Length, type EvalDataset, type Experiment, type ExperimentKind, type RunForm, type SetupStep } from './experiments/types'
+import { asRecord, DEFAULT_MAX_PROVIDER_CALLS, formatDate, getRunBlockers, INITIAL_RUN_FORM, MIN_EXAMPLES, SETUP_STEPS, TEXT_LIMITS, updateExperiment, utf8Length, type EvalDataset, type Experiment, type ExperimentKind, type RunForm, type SetupStep } from './experiments/types'
 import { EmptyView } from './panel-primitives'
 import { Button } from '@/components/ui/Button'
 import { FieldLabel, SelectControl, TextInput } from '@/components/ui/Form'
@@ -195,9 +195,10 @@ function ExperimentsPanelForOrganization({ canWrite }: { canWrite: boolean }): R
   const datasetOverLimit = utf8Length(datasetName) > TEXT_LIMITS.datasetName
     || utf8Length(datasetDescription) > TEXT_LIMITS.datasetDescription
   const selectedDataset = datasets.find((dataset) => dataset.id === runForm.evalDatasetId) ?? null
-  const providerCallEstimate = estimateProviderCalls(selectedDataset?.exampleCount ?? 0, runForm.scorerKind)
-  const callPlanAllowed = providerCallEstimate > 0 && providerCallEstimate <= maxProviderCalls
-  const blockers = getRunBlockers(runForm, datasets, loading ? 'loading' : datasetsFailed ? 'failed' : 'ready', maxProviderCalls)
+  const total = selectedDataset?.exampleCount ?? 0
+  const callsPerExample = runForm.scorerKind === 'llm_judge' ? 4 : 2
+  const used = Math.min(total, Math.floor(maxProviderCalls / callsPerExample))
+  const blockers = getRunBlockers(runForm, datasets, loading ? 'loading' : datasetsFailed ? 'failed' : 'ready')
   const blocker = blockers[0]
   const canRun = canWrite && !blocker
   const nextStep = SETUP_STEPS[SETUP_STEPS.indexOf(step) + 1]
@@ -320,14 +321,13 @@ function ExperimentsPanelForOrganization({ canWrite }: { canWrite: boolean }): R
         {selectedDataset && (
           <p
             id="experiment-call-plan"
-            className={`helper-text${callPlanAllowed ? '' : ' helper-text--error'}`}
-            role={callPlanAllowed ? 'status' : 'alert'}
+            className={`helper-text${total ? '' : ' helper-text--error'}`}
+            role={total ? 'status' : 'alert'}
           >
-            {selectedDataset.exampleCount === 0
-              ? t('experiments.plan.empty')
-              : providerCallEstimate > maxProviderCalls
-                ? t('experiments.plan.exceeds', { count: providerCallEstimate, max: maxProviderCalls })
-                : t('experiments.plan.calls', { count: providerCallEstimate, max: maxProviderCalls })}
+            {total
+              ? t('experiments.plan.calls', { used, total, count: used * callsPerExample, max: maxProviderCalls })
+              : t('experiments.plan.empty')}
+            {total > 0 && used < MIN_EXAMPLES && ` ${t('experiments.plan.tooFew')}`}
           </p>
         )}
         <div className="form-actions we-experiments__actions">

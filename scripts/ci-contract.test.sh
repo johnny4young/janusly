@@ -35,6 +35,30 @@ check_go_version_sync() {
   [[ "$readme_ver" == "$mod_ver" ]] || { printf 'README Go version (%s) != go.mod toolchain (%s)\n' "$readme_ver" "$mod_ver" >&2; return 1; }
 }
 
+# The README holds the floor; the manifests, the lockfile and the images must agree with it.
+check_node_version_sync() {
+  local dir=$1 line floor f got
+  line=$(<"$dir/.nvmrc")
+  [[ "$line" =~ ^[0-9]+$ ]] || { printf '.nvmrc must name a Node line, got %s\n' "$line" >&2; return 1; }
+  got=$(<"$dir/web/.node-version")
+  [[ "$got" == "$line" ]] || { printf 'web/.node-version (%s) != .nvmrc (%s)\n' "$got" "$line" >&2; return 1; }
+  floor=$(sed -nE "s/^- Node\\.js $line LTS, ($line\\.[0-9]+\\.[0-9]+) or newer.*/\\1/p" "$dir/README.md")
+  [[ "$floor" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'README.md must state one Node %s floor, got (%s)\n' "$line" "$floor" >&2; return 1; }
+  for f in web/package.json website/package.json website/package-lock.json; do
+    got=$(jq -r '(.packages[""] // .).engines.node // ""' "$dir/$f")
+    [[ "$got" == ">=$floor <$((line + 1))" ]] || { printf '%s engines.node (%s) != >=%s <%s\n' "$f" "$got" "$floor" "$((line + 1))" >&2; return 1; }
+    got=$(jq -r '(.packages[""] // .).devDependencies["@types/node"] // ""' "$dir/$f")
+    [[ "${got#^}" == "$line".* ]] || { printf '%s @types/node (%s) is not on line %s\n' "$f" "$got" "$line" >&2; return 1; }
+  done
+  for f in Dockerfile scripts/agent-cycle/Dockerfile; do
+    got=$(awk 'toupper($1) == "FROM" {
+      i = 2; while (i <= NF && $i ~ /^--/) i++
+      if ($i ~ /^node:/) { sub(/^node:/, "", $i); sub(/[.@-].*/, "", $i); print $i }
+    }' "$dir/$f" | sort -u)
+    [[ "$got" == "$line" ]] || { printf '%s Node images (%s) are not all on line %s\n' "$f" "$got" "$line" >&2; return 1; }
+  done
+}
+
 check_workflow_setup_go() {
   local wf_dir=$1 count
   count=$(find "$wf_dir" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -exec awk '
@@ -145,6 +169,7 @@ check_dockerfile_digests() {
 }
 
 check_go_version_sync "$root/go.mod" "$root/Dockerfile" "$root/README.md"
+check_node_version_sync "$root"
 check_workflow_setup_go "$root/.github/workflows"
 check_lint_floor "$root/Makefile" "$root/.github/workflows/ci.yml"
 check_dependabot_node_ignores "$root/.github/dependabot.yml"
@@ -228,6 +253,38 @@ check_dependabot_node_ignores "$tmp/contracts/dependabot.ok"
 if check_dependabot_node_ignores "$tmp/contracts/dependabot.bad" 2>/dev/null; then
   echo 'dependabot without node ignores passed' >&2; exit 1
 fi
+
+# The fixture floor is made up, so a real floor bump never edits these cases.
+write_node_tree() {
+  local dir=$1 manifest='"engines":{"node":">=26.1.0 <27"},"devDependencies":{"@types/node":"^26.1.0"}'
+  rm -rf "$dir"
+  mkdir -p "$dir/web" "$dir/website" "$dir/scripts/agent-cycle"
+  printf '26\n' | tee "$dir/.nvmrc" > "$dir/web/.node-version"
+  printf -- '- Node.js 26 LTS, 26.1.0 or newer\n' > "$dir/README.md"
+  printf '{%s}\n' "$manifest" | tee "$dir/web/package.json" > "$dir/website/package.json"
+  printf '{"packages":{"":{%s}}}\n' "$manifest" > "$dir/website/package-lock.json"
+  printf 'FROM node:26-trixie AS deps\nFROM deps AS build\n' | tee "$dir/Dockerfile" > "$dir/scripts/agent-cycle/Dockerfile"
+}
+expect_node_sync_fail() {
+  local label=$1 file=$2 content=$3 err
+  write_node_tree "$tmp/contracts/node"
+  printf '%s\n' "$content" > "$tmp/contracts/node/$file"
+  if err=$(check_node_version_sync "$tmp/contracts/node" 2>&1); then echo "$label passed" >&2; exit 1; fi
+  [[ "$err" == "$file "* ]] || { printf '%s failed for another reason: %s\n' "$label" "$err" >&2; exit 1; }
+}
+stale='"engines":{"node":">=26.0.0 <27"},"devDependencies":{"@types/node":"^26.1.0"}'
+write_node_tree "$tmp/contracts/node"
+check_node_version_sync "$tmp/contracts/node"
+expect_node_sync_fail 'stale web/.node-version' web/.node-version 24
+expect_node_sync_fail 'README without a floor' README.md '- Go 1.26.12'
+expect_node_sync_fail 'README on another line' README.md '- Node.js 24 LTS, 26.1.0 or newer'
+expect_node_sync_fail 'web engines drift' web/package.json "{$stale}"
+expect_node_sync_fail 'website engines drift' website/package.json "{$stale}"
+expect_node_sync_fail 'website lockfile engines drift' website/package-lock.json "{\"packages\":{\"\":{$stale}}}"
+expect_node_sync_fail '@types/node on another line' web/package.json '{"engines":{"node":">=26.1.0 <27"},"devDependencies":{"@types/node":"24.1.0"}}'
+expect_node_sync_fail 'agent-cycle image on another line' scripts/agent-cycle/Dockerfile 'FROM node:24-trixie-slim'
+expect_node_sync_fail 'one Node stage on another line' Dockerfile $'FROM node:26-trixie AS deps\nFROM node:24-trixie AS build'
+
 git init -q "$tmp/repo"
 cd "$tmp/repo"
 git config user.name 'CI fixture'
@@ -255,6 +312,7 @@ check_paths 'web=false go=false website=true product=false ' .github/workflows/d
 check_paths 'web=true go=true website=false product=true ' contract/openapi.json
 check_paths 'web=true go=true website=false product=true ' internal/contract/routes.go
 check_paths 'web=true go=true website=false product=true ' internal/grammar/testdata/shared_expression_cases.json
+check_paths 'web=true go=true website=false product=true ' internal/httpapi/testdata/console-wire.json
 check_paths 'web=true go=true website=true product=true ' scripts/test-e2e.sh
 check_paths 'web=true go=true website=true product=true ' .github/workflows/ci.yml
 check_paths 'web=true go=true website=true product=true ' unknown-input

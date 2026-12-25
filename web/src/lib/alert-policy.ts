@@ -13,8 +13,8 @@
  *     safe — no `z.discriminatedUnion` on the wire.
  *
  * Channels are per-destination shapes; the matching params schema is
- * required when the destination demands it (e.g., `webhook.url`,
- * `github.owner`+`repo`, `email.to`) and optional otherwise.
+ * required when the destination demands it (`webhook.url`) and optional
+ * otherwise.
  *
  * Pure, zero-I/O — safe to import from web bundle + engine + api + data.
  */
@@ -54,27 +54,6 @@ export const AlertParamsDlqEntryCreatedSchema = /* @__PURE__ */ z.strictObject({
   workflowIds: optionalStringList(120, 50),
 })
 
-export const AlertParamsFailureClusterThresholdSchema = /* @__PURE__ */ z.strictObject({
-  minFrequency: boundedInt(2, 1000),
-  windowDays: z._default(z.union([z.literal(7), z.literal(14), z.literal(30)]), 7),
-})
-
-export const AlertParamsBudgetBlockedSchema = /* @__PURE__ */ z.strictObject({
-  scope: z.optional(z.enum(['org', 'workflow'])),
-  workflowIds: optionalStringList(120, 50),
-})
-
-export const AlertParamsLimiterDegradedSchema = /* @__PURE__ */ z.strictObject({
-  buckets: optionalStringList(120, 50),
-})
-
-export const AlertParamsWorkflowSloBreachSchema = /* @__PURE__ */ z.strictObject({
-  workflowIds: optionalStringList(120, 50),
-  metricNames: z.optional(
-    z.array(z.enum(['successRate', 'p95'])).check(z.maxLength(2)),
-  ),
-})
-
 export const AlertParamsApprovalStalledSchema = /* @__PURE__ */ z.strictObject({
   stalledMinutes: boundedInt(5, 43200),
   workflowIds: optionalStringList(120, 50),
@@ -84,28 +63,6 @@ export const AlertParamsRecoveryItemCreatedSchema = /* @__PURE__ */ z.strictObje
   severities: z.optional(z.array(z.enum(['p1', 'p2', 'p3', 'p4'])).check(z.maxLength(4))),
   workflowIds: optionalStringList(120, 50),
 })
-
-export const AlertParamsRecoveryItemSlaBreachedSchema = /* @__PURE__ */ z.strictObject({
-  severities: z.optional(z.array(z.enum(['p1', 'p2', 'p3', 'p4'])).check(z.maxLength(4))),
-  workflowIds: optionalStringList(120, 50),
-})
-
-export const AlertParamsWorkflowScheduleAnomalySchema = /* @__PURE__ */ z.strictObject({
-    // Optional allowlist of workflow ids to alert on. Empty/absent → every
-    // actively-scheduled workflow. The anomaly thresholds + 90-day window are
-    // fixed in the engine (not tunable per policy in v1).
-    workflowIds: optionalStringList(120, 50),
-  })
-
-export const AlertParamsCredentialExpiringSchema = /* @__PURE__ */ z.strictObject({
-    // Fire when a credential expires within this many days. 1..365.
-    warnDays: boundedInt(1, 365),
-    // Optional allowlists. `credentialKinds` is a free string array (the
-    // credentials table intentionally keeps `kind` open — a new integration
-    // shouldn't need an alert-schema edit). Empty/absent → all kinds / names.
-    credentialKinds: optionalStringList(120, 10),
-    credentialNames: optionalStringList(120, 50),
-  })
 
 export const AlertParamsWorkflowCircuitBreakerTrippedSchema = /* @__PURE__ */ z.strictObject({
     // Optional allowlist — absent/empty means every workflow in the org.
@@ -128,18 +85,11 @@ export const AlertParamsPublishRequestCreatedSchema = /* @__PURE__ */ z.strictOb
 
 export const ALERT_PARAMS_SCHEMAS = {
   'dlq.entry_created': AlertParamsDlqEntryCreatedSchema,
-  'failure_cluster.threshold': AlertParamsFailureClusterThresholdSchema,
-  'budget.blocked': AlertParamsBudgetBlockedSchema,
-  'limiter.degraded': AlertParamsLimiterDegradedSchema,
-  'workflow.slo_breach': AlertParamsWorkflowSloBreachSchema,
   'approval.stalled': AlertParamsApprovalStalledSchema,
   'tool_approval.requested': AlertParamsToolApprovalRequestedSchema,
   'agent_gate.opened': AlertParamsAgentGateOpenedSchema,
   'publish_request.created': AlertParamsPublishRequestCreatedSchema,
   'recovery_item.created': AlertParamsRecoveryItemCreatedSchema,
-  'recovery_item.sla_breached': AlertParamsRecoveryItemSlaBreachedSchema,
-  'workflow.schedule_anomaly': AlertParamsWorkflowScheduleAnomalySchema,
-  'credential.expiring': AlertParamsCredentialExpiringSchema,
   'workflow.circuit_breaker_tripped': AlertParamsWorkflowCircuitBreakerTrippedSchema,
 } as const satisfies Record<AlertTrigger, z.ZodMiniType>
 
@@ -159,28 +109,9 @@ export const AlertChannelWebhookParamsSchema = /* @__PURE__ */ z.strictObject({
   url: z.url().check(z.maxLength(2048)),
 })
 
-const AlertEmailSchema = /* @__PURE__ */ z.email().check(z.maxLength(254))
-
-export const AlertChannelEmailParamsSchema = /* @__PURE__ */ z.strictObject({
-  to: z.union([
-    AlertEmailSchema,
-    z.array(AlertEmailSchema).check(z.minLength(1), z.maxLength(20)),
-  ]),
-  subject: z.optional(boundedString(1, 200)),
-})
-
-export const AlertChannelGithubParamsSchema = /* @__PURE__ */ z.strictObject({
-  owner: boundedString(1, 120),
-  repo: boundedString(1, 120),
-  labels: optionalStringList(60, 10),
-  assignees: optionalStringList(60, 10),
-})
-
 export const ALERT_CHANNEL_PARAMS_SCHEMAS = {
   slack: AlertChannelSlackParamsSchema,
   webhook: AlertChannelWebhookParamsSchema,
-  email: AlertChannelEmailParamsSchema,
-  github: AlertChannelGithubParamsSchema,
 } as const satisfies Record<AlertDestination, z.ZodMiniType>
 
 /**

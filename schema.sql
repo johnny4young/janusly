@@ -1238,6 +1238,7 @@ CREATE TABLE public.recovery_feedback (
     raw_confidence integer,
     comment text,
     eval_consent boolean DEFAULT false NOT NULL,
+    failure_signature text,
     created_at timestamp with time zone DEFAULT now(),
     hold_until timestamp with time zone
 );

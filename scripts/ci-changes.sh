@@ -22,7 +22,7 @@ else
       # The Changed paths job runs the agent cycle self-test on every change.
       scripts/agent-cycle/*) ;;
       web/*) web=true ;;
-      contract/*|internal/contract/*|internal/grammar/testdata/shared_expression_cases.json) web=true; go=true ;;
+      contract/*|internal/contract/*|internal/grammar/testdata/shared_expression_cases.json|internal/httpapi/testdata/console-wire.json) web=true; go=true ;;
       cmd/*|internal/*|e2e/*|go.mod|go.sum|schema.sql|sqlc.yaml|.golangci.yml) go=true ;;
       *) web=true; go=true; website=true ;;
     esac

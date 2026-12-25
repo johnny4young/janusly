@@ -188,46 +188,41 @@ function scheduleHistory(): unknown {
     dayOfWeek: number
     hour: number
     total: number
-    success: number
-    fail: number
+    succeeded: number
+    failed: number
+    inProgress: number
     anomaly: boolean
   }> = []
   let totalFires = 0
-  let totalSuccess = 0
-  let totalFail = 0
   for (let dayOfWeek = 0; dayOfWeek < 7; dayOfWeek += 1) {
     for (const hour of [2, 9, 14, 21]) {
       // Weekday mornings carry the load; Sunday 02:00 is the injected anomaly.
       const busy = hour === 9 && dayOfWeek > 0 && dayOfWeek < 6
       const total = busy ? 12 : hour === 2 ? 4 : 2
-      const fail = dayOfWeek === 0 && hour === 2 ? 3 : busy ? 1 : 0
-      cells.push({ dayOfWeek, hour, total, success: total - fail, fail, anomaly: fail >= 3 })
+      const failed = dayOfWeek === 0 && hour === 2 ? 3 : busy ? 1 : 0
+      cells.push({ dayOfWeek, hour, total, succeeded: total - failed, failed, inProgress: 0, anomaly: failed >= 3 })
       totalFires += total
-      totalSuccess += total - fail
-      totalFail += fail
     }
   }
   return {
-    workflowId: 'wf_invoice_recon',
-    windowDays: 30,
+    timezone: 'UTC',
+    windowDays: 90,
     rowCap: 5000,
     capped: false,
-    heatmap: { cells, totalFires, totalSuccess, totalFail, timezone: 'UTC' },
+    cells,
+    totalFires,
+    workflowStatus: 'active',
     schedules: [
       {
         nodeId: 'nightly_recon',
-        cronExpression: '0 2 * * *',
+        cron: '0 2 * * *',
         enabled: true,
-        lastRunAt: '2026-08-26T02:00:00.000Z',
-        lastRunId: 'run_9f21c4',
         nextFires: ['2026-08-27T02:00:00.000Z', '2026-08-28T02:00:00.000Z'],
       },
       {
         nodeId: 'weekday_sweep',
-        cronExpression: '0 9 * * 1-5',
+        cron: '0 9 * * 1-5',
         enabled: false,
-        lastRunAt: '2026-08-21T09:00:00.000Z',
-        lastRunId: 'run_2ad118',
         nextFires: [],
       },
     ],
