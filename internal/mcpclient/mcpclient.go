@@ -167,6 +167,9 @@ func (c *Client) Execute(ctx context.Context, call Call) (envelope executors.Mcp
 		return fail(fmt.Sprintf("mcp tool not found: %s", call.ToolName))
 	}
 	envelope.WriteSide = descriptor.WriteSide
+	if !descriptor.Enabled && descriptor.ReviewRequired {
+		return fail("mcp tool definition changed since it was approved; an admin must review it")
+	}
 	if !descriptor.Enabled {
 		return fail("mcp tool not enabled for this org")
 	}

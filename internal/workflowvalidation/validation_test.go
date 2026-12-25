@@ -211,3 +211,10 @@ func TestValidateRejectsCatalogInTemplatedCondition(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredOneColumnCSVLiteralKeepsStarting(t *testing.T) {
+	workflow := parseWorkflow(t, `{"nodes":[{"id":"call","type":"tool","config":{"tool":"csv.parse","input":{"value":"a;b\n1;2"}}}],"edges":[]}`)
+	if stored := ValidateStored(workflow); !stored.Valid {
+		t.Fatalf("stored workflow stopped starting: %+v", stored.Issues)
+	}
+}

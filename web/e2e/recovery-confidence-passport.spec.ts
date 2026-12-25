@@ -231,6 +231,10 @@ test('recovery passport requires sandbox success and a separate apply decision',
   const applyReplayResponsePromise = page.waitForResponse((response) => (
     new URL(response.url()).pathname === '/dlq/replay' && response.request().method() === 'POST'
   ))
+  const feedbackRequestPromise = page.waitForRequest((outgoing) => new URL(outgoing.url()).pathname === '/recovery/feedback')
+  const evalConsent = page.getByRole('checkbox', { name: /for experiments/i })
+  await expect(evalConsent).not.toBeChecked()
+  await evalConsent.check()
   await page.getByRole('button', { name: /Apply validated fix/i }).click()
   const applySaveResponse = await applySaveResponsePromise
   if (!applySaveResponse.ok()) {
@@ -243,6 +247,13 @@ test('recovery passport requires sandbox success and a separate apply decision',
   }
   await expect(page.getByText('Patch applied.', { exact: true })).toBeVisible({ timeout: 30_000 })
   expect(saveRequests).toBe(1)
+  expect((await feedbackRequestPromise).postDataJSON()).toMatchObject({ accepted: true, evalConsent: true })
+  const consentedDataset = await request.post(`${API_URL}/eval/datasets`, {
+    headers,
+    data: { name: `Consented ${workflowId}`, workflowId },
+  })
+  expect(consentedDataset.ok(), await consentedDataset.text()).toBe(true)
+  await expect(consentedDataset.json()).resolves.toMatchObject({ dataset: { exampleCount: 1 } })
 
   // Only the model proposal is stubbed above; health evidence comes from the
   // real executable after the sandbox/save/replay sequence.

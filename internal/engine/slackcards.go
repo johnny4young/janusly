@@ -172,7 +172,7 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		}
 		return prefix + " · Publish request", strings.Join(lines, "\n"), actions
 
-	case "recovery_item.created", "recovery_item.sla_breached":
+	case "recovery_item.created":
 		itemID := payloadText(payload, "recoveryItemId")
 		lines := []string{"*Trigger:* " + slackCode(trigger)}
 		if wfID := payloadText(payload, "workflowId"); wfID != "" {

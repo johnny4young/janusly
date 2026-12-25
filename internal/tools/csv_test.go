@@ -57,12 +57,12 @@ func TestParseCsvGrammar(t *testing.T) {
 // split across chunks and a CRLF split across chunks.
 func TestFeedCsvChunkBoundaries(t *testing.T) {
 	full := "a,b\r\n\"say \"\"hi\"\"\",2\r\n"
-	want, err := parseCsvRowsStrict(full)
+	want, err := parseCsvRowsStrict(full, ',')
 	if err != nil {
 		t.Fatalf("parse expected rows: %v", err)
 	}
 	for cut := 1; cut < len(full); cut++ {
-		state := NewCsvParseState()
+		state := NewCsvParseState(',')
 		rows := state.FeedCsvChunk(full[:cut])
 		rows = append(rows, state.FeedCsvChunk(full[cut:])...)
 		rows = append(rows, state.FinalizeCsvParse()...)
@@ -91,7 +91,7 @@ func TestCSVStrictGrammarRejectsAmbiguousInput(t *testing.T) {
 		})
 	}
 
-	rows, err := parseCsvRowsStrict(`""`)
+	rows, err := parseCsvRowsStrict(`""`, ',')
 	if err != nil || !reflect.DeepEqual(rows, [][]string{{""}}) {
 		t.Fatalf("quoted empty cell must remain a real cell: rows=%#v err=%v", rows, err)
 	}
@@ -176,5 +176,81 @@ func TestCSVStringifyAndFilterUseBoundedUniformRows(t *testing.T) {
 		map[string]any{"status": map[string]any{"value": "open"}})
 	if len(filtered) != 1 {
 		t.Fatalf("deep comparison should be deterministic: %+v", filtered)
+	}
+}
+
+func TestCSVDelimiterReadsQuotedCellsAcrossEveryCut(t *testing.T) {
+	for _, delimiter := range []string{",", ";", "|", "\t"} {
+		full := strings.ReplaceAll("\uFEFFid~año\r\n1~\"a~b \"\"c\"\"\"\r\n\"2\"~\"10,5\"\r\n", "~", delimiter)
+		want := [][]string{{"id", "año"}, {"1", "a" + delimiter + `b "c"`}, {"2", "10,5"}}
+		for cut := len(csvBOM); cut < len(full); cut++ {
+			state := NewCsvParseState(delimiter[0])
+			rows := state.FeedCsvChunk(full[:cut])
+			rows = append(rows, state.FeedCsvChunk(full[cut:])...)
+			rows = append(rows, state.FinalizeCsvParse()...)
+			if state.Error() != "" || !reflect.DeepEqual(rows, want) {
+				t.Fatalf("delimiter %q cut %d: %q %+v", delimiter, cut, state.Error(), rows)
+			}
+		}
+	}
+}
+
+func TestCSVParseNamesTheSeparatorWhenTheCommaWasAssumed(t *testing.T) {
+	registry := NewRegistry()
+	for _, test := range []struct{ name, value, want string }{
+		{"plain", "secretname;total\n42;10", `set delimiter to ";"`},
+		{"decimal commas", "secretname;total\n42;10,5", `set delimiter to ";"`},
+		{"quoted cell", "secretname;total\n42;\"Ana\"", `set delimiter to ";"`},
+		{"column limit after the header", "secretname;total\n" + strings.Repeat("1,", csvMaxColumns), `set delimiter to ";"`},
+		{"wide header", strings.Repeat("secretname;", 20) + "x\n1", `set delimiter to ";"`},
+		{"tab", "secretname\ttotal\n42\t10", `set delimiter to "\t"`},
+		{"most frequent candidate", "secretname\ta;b\tc\n1\t2\t3", `set delimiter to "\t"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := registry.Execute(context.Background(), "csv.parse", map[string]any{"value": test.value})
+			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "secretname") {
+				t.Fatalf("separator hint: %v", err)
+			}
+		})
+	}
+	for name, input := range map[string]map[string]any{
+		"explicit comma": {"value": "a;b\n1;2", "delimiter": ","},
+		"semicolon":      {"value": "a;b\n1;2,5", "delimiter": ";"},
+		"typed tab":      {"value": "a\tb\n1\t2", "delimiter": `\t`},
+		"no header":      {"value": "a;b\n1;2", "hasHeader": false},
+		"pipe unchanged": {"value": "a|b\n1|2"},
+	} {
+		if _, err := registry.Execute(context.Background(), "csv.parse", input); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCSVDelimiterAuthoringContract(t *testing.T) {
+	registry := NewRegistry()
+	for _, delimiter := range []string{"", ";;", "a", "semicolon", "\n", `"`} {
+		input := map[string]any{"value": "{{context.x.output}}", "delimiter": delimiter}
+		if err := registry.ValidateInput("csv.parse", input); err == nil || !strings.Contains(err.Error(), "delimiter must be one of") {
+			t.Errorf("delimiter %q with a template value: %v", delimiter, err)
+		}
+		delete(input, "value")
+		if err := registry.ValidatePartialInput("csv.parse", input); err == nil {
+			t.Errorf("delimiter %q was accepted in a partial draft", delimiter)
+		}
+	}
+	deferred := map[string]any{"value": "a;b\n1;2,5", "delimiter": "{{context.x.output.sep}}"}
+	if err := registry.ValidateInput("csv.parse", deferred); err != nil {
+		t.Fatalf("deferred delimiter: %v", err)
+	}
+	if err := registry.ValidateResolvedInput("csv.parse", deferred); err == nil {
+		t.Fatal("an unresolved delimiter reached execution")
+	}
+	// A stored one-column file keeps starting; only its own node reports it.
+	stored := map[string]any{"value": "a;b\n1;2"}
+	if err := registry.ValidateInput("csv.parse", stored); err != nil {
+		t.Fatalf("stored workflow: %v", err)
+	}
+	if err := registry.ValidateResolvedInput("csv.parse", stored); err == nil {
+		t.Fatal("rendered input skipped the separator check")
 	}
 }

@@ -12,15 +12,22 @@ package mcpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/johnny4young/janusly/internal/aiguidance"
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -39,8 +46,21 @@ const MaxExposedDescriptionBytes = 20_000
 type DiscoveryResult struct {
 	OK    bool
 	Tools int
-	Error string
+	// ReviewRequired counts the approved tools whose definition changed: they
+	// are off until an admin reviews them.
+	ReviewRequired int
+	Error          string
 }
+
+// ToolDefinitionChangedAction records an approved tool that discovery turned
+// off because the server changed its definition.
+const ToolDefinitionChangedAction audit.Action = "mcp.tool.definition_changed"
+
+func init() { audit.RegisterRuntimeAction(ToolDefinitionChangedAction) }
+
+// discoveryActor names discovery in audit rows; the connection's own created
+// or rediscovered row says who ran it.
+const discoveryActor = "mcp-discovery"
 
 // RunDiscovery lists the connection's tools and caches their descriptors.
 // Never panics; the connection status records the outcome either way.
@@ -83,26 +103,151 @@ func (c *Client) RunDiscovery(ctx context.Context, orgID, alias string) Discover
 	if len(tools) > MaxDiscoveryTools {
 		tools = tools[:MaxDiscoveryTools]
 	}
+	reviewRequired, err := c.storeDiscoveredTools(ctx, connection, tools)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DiscoveryResult{OK: false, Error: fmt.Sprintf("mcp connection not found: %s", alias)}
+	}
+	if err != nil {
+		reason := "discovered tools could not be saved"
+		c.setStatus(ctx, connection, "failed", reason)
+		return DiscoveryResult{OK: false, Error: reason}
+	}
+	c.setStatus(ctx, connection, "active", "")
+	return DiscoveryResult{OK: true, Tools: len(tools), ReviewRequired: reviewRequired}
+}
+
+// storeDiscoveredTools caches the listed definitions in one transaction, with
+// an audit row for each approved tool whose definition changed. It returns how
+// many those were, or pgx.ErrNoRows when the connection was deleted meanwhile.
+func (c *Client) storeDiscoveredTools(ctx context.Context, connection store.McpConnection, tools []*mcp.Tool) (int, error) {
+	tx, err := c.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := store.New(tx)
+	// The connection row first, as deletion takes it, so the two can't deadlock
+	// and discoveries of one connection run one after the other.
+	locked, err := q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams{
+		OrgID: connection.OrgID, Alias: connection.Alias,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if locked.ID != connection.ID {
+		return 0, pgx.ErrNoRows
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	rows, err := q.ListMcpToolDescriptorsByNamesForUpdate(ctx, store.ListMcpToolDescriptorsByNamesForUpdateParams{
+		ConnectionID: connection.ID, Names: names,
+	})
+	if err != nil {
+		return 0, err
+	}
+	stored := make(map[string]store.McpToolDescriptor, len(rows))
+	for _, row := range rows {
+		stored[row.Name] = row
+	}
+
+	reviewRequired := 0
 	for _, tool := range tools {
 		var schemaJSON []byte
 		if tool.InputSchema != nil {
-			schemaJSON, _ = json.Marshal(tool.InputSchema)
+			if schemaJSON, err = json.Marshal(tool.InputSchema); err != nil {
+				return 0, err
+			}
 		}
-		description := pgtype.Text{}
-		if tool.Description != "" {
-			description = pgtype.Text{String: tool.Description, Valid: true}
+		definition, err := definitionSHA256(tool)
+		if err != nil {
+			return 0, err
 		}
+		description := pgtype.Text{String: tool.Description, Valid: tool.Description != ""}
 		// write_side defaults TRUE (fail-safe) and enabled defaults FALSE:
 		// a freshly discovered tool cannot run or reach a prompt until an
-		// admin opts it in. The upsert only refreshes prose + schema.
-		_ = q.UpsertMcpToolDescriptor(ctx, store.UpsertMcpToolDescriptorParams{
+		// admin opts it in, and one whose definition changed goes back there.
+		if err := q.UpsertMcpToolDescriptor(ctx, store.UpsertMcpToolDescriptorParams{
 			ID: uuid.NewString(), ConnectionID: connection.ID, Name: tool.Name,
 			Description: description, InputSchema: schemaJSON,
-			WriteSide: true, Enabled: false,
-		})
+			DefinitionSha256: pgtype.Text{String: definition, Valid: true},
+			WriteSide:        true, Enabled: false,
+		}); err != nil {
+			return 0, err
+		}
+		before, known := stored[tool.Name]
+		approved := before.Enabled || before.ExposeToAi || !before.WriteSide
+		if !known || !approved || before.DefinitionSha256.String == definition {
+			continue
+		}
+		// A server may list a name twice; the first one already turned it off.
+		delete(stored, tool.Name)
+		reviewRequired++
+		if err := c.audit.SystemWriteInTx(ctx, tx, connection.OrgID, discoveryActor, ToolDefinitionChangedAction, audit.Options{
+			TargetType: "mcp_tool", TargetID: before.ID,
+			// Names of what changed and hashes, never the server's own prose.
+			Metadata: map[string]any{
+				"alias": connection.Alias, "toolName": tool.Name,
+				"changed":        changedDefinitionParts(before, description, schemaJSON),
+				"previousSha256": textOrNil(before.DefinitionSha256), "sha256": definition,
+				"wasEnabled": before.Enabled, "wasWriteSide": before.WriteSide, "wasExposedToAi": before.ExposeToAi,
+			},
+		}); err != nil {
+			return 0, err
+		}
 	}
-	c.setStatus(ctx, connection, "active", "")
-	return DiscoveryResult{OK: true, Tools: len(tools)}
+	return reviewRequired, tx.Commit(ctx)
+}
+
+// definitionSHA256 hashes everything a server says about a tool that an admin
+// or the model relies on. Schemas arrive as decoded JSON, so key order and
+// spacing don't count as a change.
+func definitionSHA256(tool *mcp.Tool) (string, error) {
+	canonical, err := json.Marshal(struct {
+		Title        string               `json:"title"`
+		Description  string               `json:"description"`
+		InputSchema  any                  `json:"inputSchema"`
+		OutputSchema any                  `json:"outputSchema"`
+		Annotations  *mcp.ToolAnnotations `json:"annotations"`
+	}{tool.Title, tool.Description, tool.InputSchema, tool.OutputSchema, tool.Annotations})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// changedDefinitionParts names what differs from the stored row. The title,
+// output schema and annotations are only kept inside the hash, so a change in
+// those alone reads as "metadata".
+func changedDefinitionParts(before store.McpToolDescriptor, description pgtype.Text, inputSchema []byte) []string {
+	changed := []string{}
+	if before.Description != description {
+		changed = append(changed, "description")
+	}
+	if !sameJSON(before.InputSchema, inputSchema) {
+		changed = append(changed, "inputSchema")
+	}
+	if len(changed) == 0 {
+		changed = append(changed, "metadata")
+	}
+	return changed
+}
+
+func sameJSON(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	var left, right any
+	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
+}
+
+func textOrNil(value pgtype.Text) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
 }
 
 func (c *Client) setStatus(ctx context.Context, connection store.McpConnection, status, reason string) {

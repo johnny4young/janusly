@@ -39,7 +39,7 @@ export const es: Dictionary = {
     titleAfter: ' para tus workflows de negocio.',
     lede:
       'Janusly convierte la intención en un workflow revisable, detiene las escrituras sensibles en una bandeja de decisiones, gobierna agentes externos por Remote MCP y lleva los fallos a recuperación con la evidencia adjunta.',
-    note: 'Un solo binario en Go o imagen Docker. PostgreSQL 18. Consola clara y oscura. Sin plano de control que alquilar.',
+    note: 'Un solo binario en Go o imagen Docker. PostgreSQL 18. Supabase Auth para iniciar sesión en producción. Consola clara y oscura.',
     statusBadge: '1 decisión · 2 abiertos',
     screenshotAlt:
       'Bandeja de decisiones en el Inicio de Janusly: una aprobación de herramienta pendiente con el payload exacto, reloj límite y regla de segunda persona junto a los fallos por recuperar',
@@ -204,11 +204,11 @@ export const es: Dictionary = {
     items: [
       {
         q: '¿Necesito Kubernetes?',
-        a: 'No. Un ejecutable sirve la API, la app web, los workers y los bucles de mantenimiento, y PostgreSQL 18 es la única dependencia. Cada release incluye la construcción de una imagen de contenedor.',
+        a: 'No. Un ejecutable sirve la API, la app web, los workers y los bucles de mantenimiento. Necesita PostgreSQL 18 y, en producción, un proyecto de Supabase Auth para el inicio de sesión; WorkOS SSO es opcional y no lo reemplaza. Cada release incluye la construcción de una imagen de contenedor.',
       },
       {
         q: '¿Dónde viven mis datos?',
-        a: 'El estado y la evidencia de los workflows viven en tu PostgreSQL. Las integraciones y proveedores de IA configurados reciben los datos necesarios para sus llamadas. Las credenciales se cifran en reposo y se excluyen de listados, logs y errores; se usan en llamadas autorizadas al proveedor.',
+        a: 'El estado y la evidencia de los workflows viven en tu PostgreSQL, junto con los correos y roles de los miembros. Las cuentas con correo y contraseña viven en tu proyecto de Supabase Auth. Las integraciones y proveedores de IA configurados reciben los datos necesarios para sus llamadas. Las credenciales se cifran en reposo y se excluyen de listados, logs y errores; se usan en llamadas autorizadas al proveedor.',
       },
       {
         q: '¿Cómo gobierna Janusly agentes externos como Claude Code, Codex o Cursor?',
@@ -315,7 +315,7 @@ export const es: Dictionary = {
         {
           area: 'Huella de despliegue',
           n8n: 'Despliegue basado en Docker (sin npm/npx; Helm chart 2.0 para Kubernetes).',
-          janusly: 'Un ejecutable en Go o imagen Docker que sirve API, consola React, workers y mantenimiento.',
+          janusly: 'Un ejecutable en Go o imagen Docker que sirve API, consola React, workers y mantenimiento. En producción, el inicio de sesión necesita Supabase Auth.',
         },
         {
           area: 'Cola durable y estado',
