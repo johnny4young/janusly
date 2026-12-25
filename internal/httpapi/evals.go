@@ -9,6 +9,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,13 +26,11 @@ import (
 	"github.com/johnny4young/janusly/internal/ai"
 	"github.com/johnny4young/janusly/internal/aibudget"
 	"github.com/johnny4young/janusly/internal/aiconfig"
-	"github.com/johnny4young/janusly/internal/aiguidance"
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/experiment"
 	"github.com/johnny4young/janusly/internal/prompts"
 	"github.com/johnny4young/janusly/internal/ratelimit"
-	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -127,14 +126,26 @@ func evalExportFilename(name string, exampleCount int, format string) string {
 	return fmt.Sprintf("evals-%s-examples-%d.%s", datasetSlug, exampleCount, format)
 }
 
+// evalExampleInput composes what a run sends to the provider for one example.
+func evalExampleInput(failureSignature, comment string) string {
+	parts := make([]string, 0, 2)
+	if text := scrubEvidenceText(failureSignature); text != "" {
+		parts = append(parts, "Failure: "+text)
+	}
+	if text := strings.TrimSpace(scrubEvidenceText(comment)); text != "" {
+		parts = append(parts, "Operator comment: "+text)
+	}
+	return strings.Join(parts, "\n")
+}
+
 // evalExampleView re-scrubs at read time — defense in depth over the
 // write-time scrub.
 func evalExampleView(row store.EvalExample) map[string]any {
 	return map[string]any{
 		"id": row.ID, "workflowId": textOrNull(row.WorkflowID),
 		"deadLetterId":          textOrNull(row.DeadLetterID),
-		"failureSignature":      row.FailureSignature,
-		"inputContext":          aiguidance.ScrubGuidanceSecrets(row.InputContext),
+		"failureSignature":      scrubEvidenceText(row.FailureSignature),
+		"inputContext":          scrubEvidenceText(row.InputContext),
 		"expectedApproachLabel": row.ExpectedApproachLabel,
 		"accepted":              row.Accepted, "suggestionMode": row.SuggestionMode,
 	}
@@ -272,6 +283,35 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	datasetID := s.newID()
+	// Rows arrive newest first, so a repeated failure keeps its latest consented
+	// fix. A comment only tells failures apart when the signature cannot.
+	noCause := feedbackFailureSignature("", nil, nil)
+	seen := map[string]bool{"": true}
+	examples := make([]store.InsertEvalExampleParams, 0, len(eligible))
+	for _, row := range eligible {
+		comment := ""
+		if row.Comment.Valid {
+			comment = strings.TrimSpace(scrubEvidenceText(row.Comment.String))
+			comment, _ = aiconfig.TruncatePrompt(comment, 4000)
+		}
+		failure := row.FailureSignature.String
+		if failure == "" || failure == noCause {
+			failure = cmp.Or(comment, failure)
+		}
+		if seen[failure] {
+			continue
+		}
+		seen[failure] = true
+		examples = append(examples, store.InsertEvalExampleParams{
+			ID: s.newID(), OrgID: rc.orgID, DatasetID: datasetID,
+			SourceFeedbackID: row.FeedbackID,
+			WorkflowID:       pgtype.Text{String: row.WorkflowID, Valid: row.WorkflowID != ""},
+			DeadLetterID:     pgtype.Text{String: row.DeadLetterID, Valid: row.DeadLetterID != ""},
+			FailureSignature: row.FailureSignature.String, InputContext: comment,
+			ExpectedApproachLabel: row.ApproachLabel, Accepted: true,
+			SuggestionMode: row.SuggestionMode, CreatedAt: row.AcceptedAt,
+		})
+	}
 	tx, err := s.pool.Begin(r.Context())
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
@@ -282,34 +322,14 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 		ID: datasetID, OrgID: rc.orgID, Name: body.Name,
 		Description:   body.Description,
 		WorkflowID:    pgtype.Text{String: body.WorkflowID, Valid: body.WorkflowID != ""},
-		ExampleCount:  int32(len(eligible)),
+		ExampleCount:  int32(len(examples)),
 		RetentionDays: pgtype.Int4{Int32: int32(body.RetentionDays), Valid: body.RetentionDays > 0},
 		CreatedBy:     pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 	}); err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	for _, row := range eligible {
-		// The failure signature derives from the dead letter's error;
-		// the operator comment is the captured input context — scrubbed
-		// at write time.
-		failureSignature := ""
-		if len(row.ErrorJson) > 0 {
-			failureSignature = signature.NormalizeJSON(row.ErrorJson, signature.Context{}).Signature
-		}
-		comment := ""
-		if row.Comment.Valid {
-			comment = aiguidance.ScrubGuidanceSecrets(row.Comment.String)
-			comment, _ = aiconfig.TruncatePrompt(comment, 4000)
-		}
-		if err := txq.InsertEvalExample(r.Context(), store.InsertEvalExampleParams{
-			ID: s.newID(), OrgID: rc.orgID, DatasetID: datasetID,
-			SourceFeedbackID: row.FeedbackID,
-			WorkflowID:       pgtype.Text{String: row.WorkflowID, Valid: row.WorkflowID != ""},
-			DeadLetterID:     pgtype.Text{String: row.DeadLetterID, Valid: row.DeadLetterID != ""},
-			FailureSignature: failureSignature, InputContext: comment,
-			ExpectedApproachLabel: row.ApproachLabel, Accepted: true,
-			SuggestionMode: row.SuggestionMode,
-		}); err != nil {
+	for _, example := range examples {
+		if err := txq.InsertEvalExample(r.Context(), example); err != nil {
 			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 		}
 	}
@@ -322,7 +342,7 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 	}
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "eval.dataset.created", audit.Options{
 		TargetType: "eval-dataset", TargetID: datasetID,
-		Metadata: map[string]any{"name": body.Name, "workflowId": body.WorkflowID, "exampleCount": len(eligible)},
+		Metadata: map[string]any{"name": body.Name, "workflowId": body.WorkflowID, "exampleCount": len(examples)},
 	})
 	return opResult{status: http.StatusCreated, data: map[string]any{"dataset": evalDatasetView(dataset)}}
 
@@ -439,25 +459,20 @@ func (s *V1Server) postExperimentsRunCore(r *http.Request, rc v1Request) opResul
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	if len(rows) == 0 {
-		return opError(http.StatusUnprocessableEntity, "experiment_dataset_empty",
-			"The evaluation dataset has no examples", nil)
-	}
-	providerCallEstimate := experiment.EstimateProviderCalls(len(rows), body.ScorerKind)
-	if providerCallEstimate > experiment.MaxProviderCallsPerRun {
-		return opError(http.StatusUnprocessableEntity, "experiment_call_limit_exceeded",
-			"The experiment plan exceeds the provider call limit", map[string]any{
-				"providerCallEstimate": providerCallEstimate,
-				"maxProviderCalls":     experiment.MaxProviderCallsPerRun,
-			})
-	}
+	// Rows arrive newest first and hold no repeats.
+	rows = rows[:min(len(rows), experiment.MaxExamplesForPlan(body.ScorerKind))]
 	examples := make([]experiment.Example, 0, len(rows))
 	for _, row := range rows {
 		examples = append(examples, experiment.Example{
-			Input:    aiguidance.ScrubGuidanceSecrets(row.InputContext),
-			Expected: row.ExpectedApproachLabel,
+			Input:    evalExampleInput(row.FailureSignature, row.InputContext),
+			Expected: row.ExpectedApproachLabel, AllowedAnswers: feedbackApproachLabels,
 		})
 	}
+	if len(examples) == 0 {
+		return opError(http.StatusUnprocessableEntity, "experiment_dataset_empty",
+			"The evaluation dataset has no examples", nil)
+	}
+	providerCallEstimate := experiment.EstimateProviderCalls(len(examples), body.ScorerKind)
 	client, settings := aiconfig.ResolveForEvaluation(ctx, s.pool, rc.orgID)
 
 	// kind=model: refs are model hints. kind=prompt: refs resolve through
@@ -520,6 +535,7 @@ func (s *V1Server) postExperimentsRunCore(r *http.Request, rc v1Request) opResul
 		TargetType: "experiment", TargetID: experimentID,
 		Metadata: map[string]any{
 			"kind": body.Kind, "scorerKind": body.ScorerKind, "exampleCount": len(examples),
+			"datasetExampleCount":  dataset.ExampleCount,
 			"providerCallEstimate": providerCallEstimate,
 			"maxProviderCalls":     experiment.MaxProviderCallsPerRun,
 		},
@@ -576,6 +592,8 @@ func (s *V1Server) postExperimentsRunCore(r *http.Request, rc v1Request) opResul
 		"experiment":   experimentView(completed),
 		"summary":      summary,
 		"plan": map[string]any{
+			"exampleCount":         len(examples),
+			"datasetExampleCount":  dataset.ExampleCount,
 			"providerCallEstimate": providerCallEstimate,
 			"maxProviderCalls":     experiment.MaxProviderCallsPerRun,
 			"maxArmOutputUnits":    experiment.MaxArmOutputUnits,

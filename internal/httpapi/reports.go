@@ -23,9 +23,9 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
-	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/recovery"
+	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -148,6 +148,10 @@ func (s *V1Server) resolveRunExplain(ctx context.Context, orgID, runID string) (
 		}
 		_ = json.Unmarshal(row.StateJson, &state)
 		node.NodeType = state.NodeType
+		if row.Status == "failed" && len(row.ErrorJson) > 0 {
+			node.SafeErrorJSON = scrubFailureText(row.ErrorJson)
+			node.SafeSignature = safeFailureSignature(row.ErrorJson, signature.Context{NodeID: node.NodeID, NodeType: node.NodeType})
+		}
 		nodes = append(nodes, node)
 	}
 	farFuture := timeFarFuture()
@@ -468,6 +472,9 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 	incident := recoveryItemView(item)
 	incident["comments"] = scrubEvidenceMetadata(item.Comments)
 	incident["resolutionReason"] = scrubEvidenceValue(incident["resolutionReason"])
+	if item.ErrorSignature.Valid {
+		incident["errorSignature"] = scrubStoredSignature(item.ErrorSignature.String)
+	}
 	targets := []string{id, item.DeadLetterID}
 
 	var deadLetterBlock map[string]any
@@ -490,7 +497,7 @@ func (s *V1Server) recoveryEvidenceHandler(w http.ResponseWriter, r *http.Reques
 			"id": deadLetter.ID, "runId": deadLetter.RunID, "nodeId": deadLetter.NodeID,
 			"attempt": deadLetter.Attempt, "status": deadLetter.Status,
 			"errorSummary": scrubEvidenceText(payload.Message),
-			"signature":    engine.DeadLetterSignature(deadLetter),
+			"signature":    safeFailureSignature(deadLetter.ErrorJson, failureContext(deadLetter.NodeID, deadLetter.NodeJson)),
 			"createdAt":    timeOrNull(deadLetter.CreatedAt),
 		}
 	}

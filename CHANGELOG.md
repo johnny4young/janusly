@@ -9,6 +9,94 @@
   credentials, and require `https://` for non-loopback hosts at registration and
   at runtime with `envRefs` unless `ALLOW_PRIVATE_HTTP_TARGETS=true` is set.
 
+- **Alert policies only accept settings that can alert.** Seven triggers that
+  nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
+  `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
+  `workflow.schedule_anomaly`, `credential.expiring`), the `email` and `github`
+  destinations, Slack channels without `params.credential`, and webhook URLs that
+  could never be called (user info, a fragment, no host, an impossible port, a
+  template in the host or port, spaces around them) now return
+  `422 alert_policy_invalid`. Saved policies are kept; the ones that cannot
+  alert are marked unsupported (`GET /alerts/policies` adds `supported`) and
+  cannot be turned back on.
+
+- An alert that was refused, by an error status or a failed connection, no longer
+  silences its key for the whole cooldown: it holds for one minute, then the next
+  event tries again. An alert that may have arrived, such as one whose receiver
+  timed out, still holds the whole cooldown.
+
+- An alert policy's error signature pattern works as a glob, so
+  `Missing secret: *` now matches. The `matches` operator in workflow conditions
+  uses the same matcher and no longer misses a value that contains `*`.
+
+- Known limit: a `recovery_item.created` alert goes out when a dead letter is
+  replayed, not when its recovery item opens, and always with severity `p3`.
+
+- The recent alerts card shows deliveries again, with the policy, the trigger
+  and each channel's result; `GET /alerts/recent` adds `policyName` and
+  `trigger`. Failed webhook deliveries report a fixed code instead of the raw
+  error, which could contain the webhook URL. Editing an alert policy keeps the
+  filters the form does not show and no longer drops a channel that is missing a
+  value: the save is refused until it is completed or removed.
+
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  experiments can use fixes accepted in the console. The recovery dialog offers
+  an unticked box, before Apply, that saves the failure signature and fix type
+  for experiments, and says so if they were not saved. Runs now send that
+  signature and the valid fix types to the AI provider; before, the model
+  received an empty input. This also applies to feedback sent to the API with
+  `evalConsent: true`. The signature is stored in
+  `recovery_feedback.failure_signature`, so the example no longer disappears
+  with its dead letter.
+
+- A dataset that needs more than 20 provider calls now runs on its newest
+  examples, counting a repeated failure once. `POST /experiments/run` no longer
+  returns `422 experiment_call_limit_exceeded`, so a client that relied on that
+  rejection now pays for up to 20 calls. `plan.exampleCount` and
+  `plan.datasetExampleCount` say how many examples ran and how many exist.
+
+- An experiment picks an arm on its score only when the difference is unlikely to
+  be chance. Recommending the candidate takes at least 5 clear wins, more if it
+  also loses some. Otherwise the result is inconclusive with the reason
+  `insufficient_sample`. Scores compare only the examples both arms answered, and
+  a call that Janusly stopped at the rate limit no longer counts as a candidate
+  failure. With no such example the panel shows the score as unknown, not 0%.
+
+- `POST /recovery/feedback` stores a repeated identical decision once, so a retry
+  after a lost response no longer counts twice in confidence calibration.
+
+- Evaluation examples, and the error text, comments and audit metadata of incident
+  evidence, now hide credentials in URLs of any scheme, and what follows a name
+  such as `password`, `token`, `api_key`, `cookie` or `authorization` and a `:`,
+  `=` or `>`: a quoted JSON value, or else the rest of the text. The same applies
+  to name and value pairs (`{"name":"x-api-key","value":"..."}`) and, in a text, to
+  quoted list items. Status words such as `password: required` stay, and so do the
+  names a message lists, as in `required properties 'password', 'username'`. In a
+  signature that was already shortened, an ellipsis replaces the word at the cut.
+  A credential without a known format or name is not detected, nor one after a
+  name and only a space; `docs/ai.md` lists the limits. Failure signatures are
+  scrubbed before they are shortened, where part of a credential could escape. The
+  run explain report hides the same, also when it is delivered or sent to the AI
+  provider.
+  Recovery memory and the evidence rows beside an AI answer do not.
+
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  an MCP server can no longer rewrite a tool an admin already approved. When
+  re-discovery finds a different description, schema or annotations for a tool
+  that was enabled, exposed to AI or marked read-only, the tool turns off, goes
+  back to write-side and waits for review in the MCP connections panel. Workflow
+  steps that call it fail until an admin enables it again. The change is audited
+  as `mcp.tool.definition_changed`, and
+  `POST /mcp/connections/{alias}/tools/{toolName}` accepts the `definitionSha256`
+  being approved, with `409 mcp_tool_definition_changed` if it is out of date.
+
+- **`sheet.append` keeps accepting array rows sent without `header`.** When the
+  row that created the sheet had a repeated, empty, untrimmed, multi-line or
+  very long cell, every later append failed with "existing sheet header is
+  invalid". Array rows are now placed by position, and sheets already in that
+  state work again. Object rows still need column names, and the error says so.
+  Blank rows in a one-column sheet are no longer dropped.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
@@ -39,6 +127,11 @@
   shows no status until its first poll. `POST /workflows/{id}/resume` and
   `workflows.resume` report `discarded`, the failed events that will never be
   retried.
+
+- **An exhausted monthly AI budget stays exhausted until the month ends.** With
+  `retention.usageEventsDays` at 30, the sweep deleted day-1 usage on day 31, so
+  the counted spend dropped and blocked AI calls could resume. It now always
+  keeps usage events of the current month.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `for_each` loops now persist a checkpoint per external write in
@@ -124,6 +217,28 @@
   `!context.input.v` was always taken and now is not. An output of
   `{{context.input.v}}` was empty and is now `a`. Review edges and outputs that
   mention `context.input` before upgrading.
+
+- **Saved workflows that use the database tools will see different values.**
+  `db.query.read`, `db.query.write` and `db.query.transaction` now return a
+  `uuid` with its hyphens, a `date` as `2026-12-22` instead of
+  `2026-12-22T00:00:00Z`, and `time` and `interval` as text such as
+  `10:30:00` and `1 day 02:00:00`, also inside arrays. `.Microseconds`, `.Days`
+  and `.Months` no longer exist on them, infinite dates and timestamps are
+  `infinity` or `-infinity` instead of `1` or `-1`, and `timestamptz[]` elements
+  are in UTC. Values stored in the old form no longer compare equal to the new
+  one, though PostgreSQL still accepts old uuids and dates as parameters.
+  A result that repeats a column name, such as `select o.*, c.*` or
+  `select sum(a), sum(b)`, used to keep only the last value and is now refused
+  until each column has its own alias; a write refused this way changes nothing.
+  `rowCount` of a write is the number of rows changed, even when `returning`
+  gives back fewer. A number sent to a `text`, `varchar` or `char` parameter is
+  still refused, and the error now names the parameter and asks for a string or
+  a cast. As before, a number is sent as text without an error to a type
+  such as `citext`, an enum or a domain column being written, and with
+  `default_query_exec_mode=exec` or `simple_protocol`. Also as before, a number
+  above 2^53 may already be rounded when it reaches the tool, so pass long
+  identifiers as strings for every type, including `bigint` and `numeric`.
+  Review queries and the steps that read their results before upgrading.
 
 - Expressions and templates can read the organization catalog inline with
   `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A
@@ -470,8 +585,9 @@
   its exact parameters, and decide the request the dialog showed. If the
   request changed while it was open, nothing is decided: the map refreshes and
   the dialog shows the new request.
-- The JavaScript toolchain requires Node.js 26 LTS (26.13.1 or newer). Node 26
-  no longer bundles corepack, so install it before `corepack enable`.
+- The JavaScript toolchain requires Node.js 26 LTS (26.15.1 or newer, which
+  fixes the critical `JSON.parse()` flaw CVE-2026-143945). Node 26 no longer
+  bundles corepack, so install it before `corepack enable`.
 - Agent access is tighter. The "needs you" feed (`GET /needs-you`,
   `GET /v1/needs-you`) lists approval, form and tool-approval steps only to
   people who also hold `runs.read`, so a custom role with only `runs.start` no
@@ -905,6 +1021,17 @@
 
 - Contextual authoring prefills release obsolete compilation/proposal loading
   and restore input focus without interrupting an in-flight Apply.
+
+- **CSV files that do not use commas.** `csv.parse` and `csv.fetch` accept an
+  optional `delimiter`: `,` (default), `;`, `|`, or a tab, written `\t`. Two
+  answers change for saved workflows, and both now fail `require_ok` steps and
+  `for_each` items. A file with a header row that reads as one column and
+  contains `;` or a tab is an error that names the option, in both tools; set
+  `delimiter: ","` if it really has one column. `csv.fetch` answers `ok: false`
+  when no data row has the header's number of columns, which includes an empty
+  export that ends in a line such as `No records found`.
+- The Builder keeps a saved tool input as it is when its field is focused and
+  left without an edit. A tab or a line break used to be lost there.
 
 ## New baseline — 2026-08-03
 

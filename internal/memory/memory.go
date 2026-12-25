@@ -96,8 +96,8 @@ type RecallEntry struct {
 	Metadata   map[string]any `json:"metadata,omitempty"`
 }
 
-// Enabled evaluates only the two master consent flags. Route callers use it
-// before scheduling asynchronous commits so a memory-disabled organization
+// Enabled evaluates only the two master consent flags. Callers check it
+// before they commit, so a memory-disabled organization
 // observes no usage rows, audit noise, or embedding work at all.
 func Enabled(ctx context.Context, pool *pgxpool.Pool, orgID string) bool {
 	if os.Getenv("JANUSLY_MEMORY_ENABLED") != "true" {

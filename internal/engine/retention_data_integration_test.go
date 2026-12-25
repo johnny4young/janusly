@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/johnny4young/janusly/internal/aibudget"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -612,5 +615,122 @@ func TestDataRetentionSweepIsolatesPerOrgErrors(t *testing.T) {
 	cancel()
 	if _, err := eng.ProcessDataRetentionSweep(canceledCtx, 3, 10); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled sweep must return context.Canceled, got %v", err)
+	}
+}
+
+// The monthly AI budget sums usage_events, so a 30-day window must not reach
+// into the current month on day 31. Only the cutoff follows the engine clock;
+// the month start comes from the database session, as it does for the budget.
+func TestDataRetentionSweepKeepsCurrentMonthBudget(t *testing.T) {
+	dsn := os.Getenv("JANUSLY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("JANUSLY_DATABASE_URL not set")
+	}
+	const day = 24 * time.Hour
+	for _, zone := range []string{"UTC", "Pacific/Kiritimati", "Pacific/Pago_Pago"} {
+		t.Run(zone, func(t *testing.T) {
+			ctx := context.Background()
+			cfg, err := pgxpool.ParseConfig(dsn)
+			if err != nil {
+				t.Fatalf("parse dsn: %v", err)
+			}
+			cfg.ConnConfig.RuntimeParams["timezone"] = zone
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatalf("pool: %v", err)
+			}
+			t.Cleanup(pool.Close)
+			eng := New(pool)
+
+			org := fmt.Sprintf("org-ret-budget-%d", time.Now().UnixNano())
+			t.Cleanup(func() {
+				for _, table := range []string{"usage_events", "workflow_budgets", "org_configs"} {
+					if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE org_id = $1", org); err != nil {
+						t.Errorf("cleanup %s: %v", table, err)
+					}
+				}
+			})
+			seed := func(query string, args ...any) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, query, args...); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+			}
+			for key, value := range map[string]string{"ai.budgetMonthlyUsd": "10", "ai.budgetExceededPolicy": `"block"`} {
+				seed(`INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
+					VALUES ($1, $2, $3, $4, 'ai', '', 'x')`, org+key, org, key, value)
+			}
+			seed(`INSERT INTO workflow_budgets (id, org_id, workflow_id, monthly_usd, warn_percent, policy)
+				VALUES ($1, $1, 'wf', 10, 80, 'block')`, org)
+
+			var month time.Time
+			if err := pool.QueryRow(ctx, `SELECT date_trunc('month', now())`).Scan(&month); err != nil {
+				t.Fatalf("month start: %v", err)
+			}
+			held := time.Now().Add(365 * day)
+			for _, row := range []struct {
+				id     string
+				offset time.Duration
+				hold   *time.Time
+			}{
+				{"month-start", 0, nil},
+				{"just-before", -time.Microsecond, nil},
+				{"29d-before", -29 * day, nil},
+				{"31d-before", -31 * day, nil},
+				{"held", -45 * day, &held},
+			} {
+				seed(`INSERT INTO usage_events (id, org_id, metric, quantity, metadata, created_at, hold_until)
+					VALUES ($1, $2, 'llm.completion', 1, '{"costUsd":10,"workflowId":"wf"}', $3, $4)`,
+					org+"/"+row.id, org, month.Add(row.offset), row.hold)
+			}
+
+			assertState := func(when string, want ...string) {
+				t.Helper()
+				rows, err := pool.Query(ctx, `SELECT split_part(id, '/', 2) FROM usage_events WHERE org_id = $1`, org)
+				if err != nil {
+					t.Fatalf("%s: list events: %v", when, err)
+				}
+				got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("%s: list events: %v", when, err)
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("%s: events left = %v, want %v", when, got, want)
+				}
+				if b := aibudget.Check(ctx, pool, org); b.Allowed || b.MonthlyUsdSpent != 10 {
+					t.Errorf("%s: org budget allowed=%v spent=%v, want blocked at 10", when, b.Allowed, b.MonthlyUsdSpent)
+				}
+				b := aibudget.CheckScoped(ctx, pool, org, "wf")
+				if b.ResolvedScope == nil || *b.ResolvedScope != "workflow" {
+					t.Fatalf("%s: workflow budget did not resolve: %+v", when, b)
+				}
+				if b.Allowed || b.MonthlyUsdSpent != 10 {
+					t.Errorf("%s: workflow budget allowed=%v spent=%v, want blocked at 10", when, b.Allowed, b.MonthlyUsdSpent)
+				}
+			}
+			// Sweeps this org only: a clock ahead of the database would purge
+			// other organizations' rows in a shared database.
+			sweep := func(when string, at time.Duration, wantDeleted int) {
+				t.Helper()
+				eng.now = func() time.Time { return month.Add(at) }
+				results := map[string]PurgeResult{}
+				if _, err := eng.sweepOrgDataRetention(ctx, store.New(pool), org,
+					map[string]json.RawMessage{"retention.usageEventsDays": json.RawMessage("30")},
+					retentionBatchSizeDefault, retentionMaxBatchesDefault, results); err != nil {
+					t.Fatalf("%s: sweep: %v", when, err)
+				}
+				if r := results[org+"/usage_events"]; r.RowsDeleted != wantDeleted || r.Error != "" {
+					t.Errorf("%s: usage_events result %+v, want %d deleted", when, r, wantDeleted)
+				}
+			}
+
+			assertState("before", "month-start", "just-before", "29d-before", "31d-before", "held")
+			sweep("day 1", time.Hour, 1)
+			assertState("day 1", "month-start", "just-before", "29d-before", "held")
+			sweep("day 31", 30*day+time.Hour, 2)
+			assertState("day 31", "month-start", "held")
+		})
 	}
 }
