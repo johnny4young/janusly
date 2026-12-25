@@ -3,6 +3,7 @@
 `internal/auth` resolves one `AuthContext` for each request. Human identity may
 come from Supabase or a WorkOS browser session; automation may use a service
 token; local development may use explicit headers when policy allows it.
+Production startup requires Supabase; WorkOS is added per organization.
 
 The organization hint selects a candidate scope. Authority comes from the
 resolved `org_members` grant. Every handler scopes reads and writes by the
