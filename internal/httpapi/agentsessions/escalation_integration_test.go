@@ -162,10 +162,12 @@ func TestUnansweredGateMovesToTheSecondPerson(t *testing.T) {
 	if opened["sessionId"] != e.session || escalated["sessionId"] != e.session || opened["dedupeKey"] == escalated["dedupeKey"] || opened["expiresAt"] != escalated["expiresAt"] {
 		t.Fatalf("the two notices name different calls: %v then %v", opened, escalated)
 	}
-	for i, want := range []string{"<@UFIRST>", "<@USECOND>"} {
+	for i := range sent {
+		if raw, _ := json.Marshal(sent[i].payload); strings.Contains(string(raw), "UFIRST") || strings.Contains(string(raw), "USECOND") {
+			t.Fatalf("the shared payload carries a Slack id: %s", raw)
+		}
 		card := fmt.Sprint(engine.BuildSlackAlertPayload(sent[i].trigger, "Ops", sent[i].payload))
-		if !strings.Contains(card, "*Assigned to:* "+want) || strings.Contains(card, "escalated.") != (i == 1) ||
-			!strings.Contains(card, engine.SlackActionAgentGateApprove) {
+		if strings.Contains(card, "escalated.") != (i == 1) || !strings.Contains(card, engine.SlackActionAgentGateApprove) {
 			t.Fatalf("card %d: %s", i, card)
 		}
 	}
@@ -267,7 +269,7 @@ func TestGateIsNotEscalatedOnceSettledOrByAnotherClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, won, err := escalateGate(t.Context(), IngestDeps{Pool: e.h.pool}, principal,
-				agentsession.Gate{Reply: hookwire.GateReply{GateID: e.gateID}}, e.clock.now())
+				agentsession.Gate{Reply: hookwire.GateReply{GateID: e.gateID}, EscalateTo: e.second}, e.clock.now())
 			if won || err != nil {
 				t.Fatalf("a settled gate escalated: %v %v", won, err)
 			}
@@ -317,54 +319,81 @@ func TestFailedEscalationRollsBackAndStillAnswers(t *testing.T) {
 	}
 }
 
-func TestOnlyOneCurrentSlackIdentityIsMentioned(t *testing.T) {
-	h := newIngestHarness(t, false)
-	type connection struct {
-		org      string
-		mappings string
-		disabled bool
-	}
-	cases := []struct {
-		name        string
-		connections []connection
-		removed     bool
-		want        string
-	}{
-		{name: "one mapping", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"},{"slackUserId":"U9","userId":"ben"}]`}}, want: "<@U1>"},
-		{name: "same id in two workspaces", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`}, {mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: "<@U1>"},
-		{name: "a connection without mappings", connections: []connection{{mappings: `null`}, {mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, want: "<@U1>"},
-		{name: "two ids", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"},{"slackUserId":"U2","userId":"ana"}]`}}},
-		{name: "disabled", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`, disabled: true}}},
-		{name: "another organization", connections: []connection{{org: "elsewhere", mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}},
-		{name: "former member", connections: []connection{{mappings: `[{"slackUserId":"U1","userId":"ana"}]`}}, removed: true},
-		{name: "malformed id", connections: []connection{{mappings: `[{"slackUserId":"U1> <!channel","userId":"ana"}]`}}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			tn := seedTenant(t, h.pool, "mention")
-			if !tc.removed {
-				if _, err := h.pool.Exec(t.Context(), `INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, 'ana', 'editor')`, uuid.NewString(), tn.org); err != nil {
+func TestEscalationSkipsSomeoneWhoCanNoLongerDecide(t *testing.T) {
+	for name, change := range map[string]string{
+		"demoted": `UPDATE org_members SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+		"removed": `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEscalation(t)
+			e.exec(t, change, e.tn.org, e.second)
+			e.clock.advance(31 * time.Second)
+			if res := e.h.gateCall(t, e.token, "GET", e.poll, nil); res.body["decision"] != "pending" {
+				t.Fatalf("poll: %s", res.raw)
+			}
+			if assignee, escalated, audits := e.stored(t); assignee != e.first || escalated || audits != 0 {
+				t.Fatalf("stored: %s %v %d", assignee, escalated, audits)
+			}
+
+			// A new gate opens without that person, and without the first one
+			// once they cannot decide either.
+			open := func(call string) (assignee, escalateTo string) {
+				t.Helper()
+				e.h.requested(t, e.token, e.session, call, "Bash")
+				opened := e.h.gateCall(t, e.token, "POST", hookwire.GatesPath, gateBody(e.session, call, "Bash", nil))
+				if err := e.h.pool.QueryRow(t.Context(), `SELECT coalesce(assignee, ''), coalesce(escalate_to, '') FROM agent_session_gates WHERE id = $1`,
+					opened.body["gateId"]).Scan(&assignee, &escalateTo); err != nil {
 					t.Fatal(err)
 				}
+				return assignee, escalateTo
 			}
-			for i, c := range tc.connections {
-				if _, err := h.pool.Exec(t.Context(), `INSERT INTO slack_interaction_connections (id, org_id, name, team_id, signing_credential_name, user_mappings, enabled, created_by)
-					VALUES ($1, $2, $3, $3, 'sig', $4::jsonb, $5, 'x')`, uuid.NewString(), tn.org+c.org, fmt.Sprint("T", i), c.mappings, !c.disabled); err != nil {
-					t.Fatal(err)
-				}
+			if assignee, escalateTo := open("t2"); assignee != e.first || escalateTo != "" {
+				t.Fatalf("opened for %q then %q", assignee, escalateTo)
 			}
-			logs, alerts := &lockedLog{}, &alertLog{}
-			deps := IngestDeps{Pool: h.pool, Logger: slog.New(slog.NewTextHandler(logs, nil))}
-			alerts.install(&deps)
-			notifyGate(t.Context(), deps, &agentclient.Principal{OrgID: tn.org}, agentsession.Gate{Assignee: "ana"}, false)
-			raw, _ := json.Marshal(alerts.sent[0].payload)
-			card := fmt.Sprint(engine.BuildSlackAlertPayload(alerts.sent[0].trigger, "Ops", alerts.sent[0].payload))
-			if strings.Contains(card, "*Assigned to:* "+tc.want) != (tc.want != "") || strings.Contains(card, "<!") || logs.count("failed") != 0 {
-				t.Fatalf("payload %s\ncard %s", raw, card)
+			e.exec(t, change, e.tn.org, e.first)
+			if assignee, escalateTo := open("t3"); assignee != "" || escalateTo != "" {
+				t.Fatalf("opened for %q then %q", assignee, escalateTo)
 			}
-			if tc.want == "" && strings.Contains(card, "Assigned to") {
-				t.Fatalf("mentioned nobody in particular: %s", card)
+			if sent := e.alerts.settled(e.h); len(sent) != 3 {
+				t.Fatalf("%d alerts, want one per open", len(sent))
 			}
 		})
+	}
+	t.Run("first person", func(t *testing.T) {
+		e := newEscalation(t)
+		e.exec(t, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, e.tn.org, e.first)
+		e.h.requested(t, e.token, e.session, "t2", "Bash")
+		opened := e.h.gateCall(t, e.token, "POST", hookwire.GatesPath, gateBody(e.session, "t2", "Bash", nil))
+		var assignee string
+		var escalates bool
+		if err := e.h.pool.QueryRow(t.Context(), `SELECT assignee, escalate_at IS NOT NULL FROM agent_session_gates WHERE id = $1`,
+			opened.body["gateId"]).Scan(&assignee, &escalates); err != nil || assignee != e.second || escalates {
+			t.Fatalf("assignee %q, escalates %v, %v", assignee, escalates, err)
+		}
+	})
+}
+
+// The waiting poll ends with the gate: a later decision is refused, so nobody
+// is told they approved a call the agent stopped waiting for.
+func TestGateClosesForTheAgentAndTheDeciderTogether(t *testing.T) {
+	// With notifications on, a poll reads again only every few seconds.
+	hub := NewGateHub()
+	hub.listening.Store(true)
+	h := newIngestHarness(t, false, func(deps *IngestDeps) { deps.GateHub = hub })
+	tn := seedTenant(t, h.pool, "close")
+	client := issueGated(t, h, tn, false, "Bash")
+	session := "gate-" + uuid.NewString()
+	h.requested(t, client.Token, session, "t1", "Bash")
+	body, _ := json.Marshal(hookwire.GateRequest{SessionID: session, ToolUseID: "t1", Tool: "Bash", WaitSeconds: 20})
+	opened := h.gateCall(t, client.Token, "POST", hookwire.GatesPath, body)
+	gateID, _ := opened.body["gateId"].(string)
+	started := time.Now()
+	res := h.gateCall(t, client.Token, "GET", hookwire.GatesPath+"/"+gateID+"/decision?wait=4", nil)
+	if took := time.Since(started); res.body["decision"] != "ask" || took > 3*time.Second {
+		t.Fatalf("poll answered %s after %s", res.raw, took)
+	}
+	late := DecideGateByActor(t.Context(), h.pool, audit.NewWriter(grammar.Persister{}), nil, nil, tn.org, "someone", gateID, "approve", "", nil)
+	if late.Status != http.StatusConflict {
+		t.Fatalf("a late decision answered %d", late.Status)
 	}
 }

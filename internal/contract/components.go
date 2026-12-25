@@ -57,6 +57,7 @@ var Components = []Component{
 	{"RunMapNode", runMapNode},
 	{"RunMapLane", runMapLane},
 	{"RunMap", runMap},
+	{"AgentClient", agentClient},
 	{"AgentSession", agentSession},
 	{"AgentSessionMap", agentSessionMap},
 	{"DecisionActor", decisionActor},

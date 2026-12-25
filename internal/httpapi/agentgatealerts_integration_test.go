@@ -5,11 +5,14 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	"github.com/johnny4young/janusly/internal/hookwire"
 	"github.com/johnny4young/janusly/internal/httpapi/agentsessions"
 	"github.com/johnny4young/janusly/internal/mcpserver"
+	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -128,5 +132,58 @@ func TestGateAlertIsDeliveredAfterTheAgentHasItsAnswer(t *testing.T) {
 	var outcome string
 	if err := pool.QueryRow(t.Context(), `SELECT outcome FROM alert_dispatches WHERE org_id = $1`, org).Scan(&outcome); err != nil || outcome != "delivered" {
 		t.Fatalf("dispatch after the client left: %q %v", outcome, err)
+	}
+}
+
+// The Slack mapping is for its administrators: the card mentions the assignee,
+// while other channels and the readable alert history never get the Slack id.
+func TestGateAssigneeSlackIdentityStaysInTheCard(t *testing.T) {
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	secretstore.ResetForTests()
+	t.Cleanup(secretstore.ResetForTests)
+	t.Setenv("JANUSLY_CREDENTIAL_MASTER_KEY", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	var card, webhook atomic.Value
+	receive := func(into *atomic.Value) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			into.Store(string(raw))
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	if res := h.call("POST", "/credentials", map[string]any{"name": "ops-hook", "kind": "slack_webhook", "secretValue": receive(&card).URL}, ""); res.status != 200 {
+		t.Fatalf("credential: %d %+v", res.status, res.body)
+	}
+	if res := h.call("POST", "/alerts/policies", map[string]any{
+		"name": "gates", "trigger": "agent_gate.opened", "cooldownSeconds": 60,
+		"channels": []any{
+			map[string]any{"type": "slack", "params": map[string]any{"credential": "ops-hook"}},
+			map[string]any{"type": "webhook", "params": map[string]any{"url": receive(&webhook).URL}},
+		},
+	}, ""); res.status != 200 {
+		t.Fatalf("policy: %d %+v", res.status, res.body)
+	}
+	seedMemberRow(t, pool, h.org, "gate-ana", "ana@example.test", "editor")
+	seedMemberRow(t, pool, h.org, "gate-viewer", "viewer@example.test", "viewer")
+	if _, err := pool.Exec(t.Context(), `INSERT INTO slack_interaction_connections (id, org_id, name, team_id, signing_credential_name, user_mappings, created_by)
+		VALUES ($1, $2, 'ops', 'T1', 'sig', '[{"slackUserId":"UANASLACK","userId":"gate-ana"}]', 'x')`, uuid.NewString(), h.org); err != nil {
+		t.Fatal(err)
+	}
+	engine.New(pool).DispatchAlert(t.Context(), h.org, "agent_gate.opened", map[string]any{
+		"dedupeKey": "agent_gate:g1", "gateId": "g1", "tool": "Bash", "assigneeUserId": "gate-ana", "escalated": false,
+	})
+	if got, _ := card.Load().(string); !strings.Contains(got, "@UANASLACK") {
+		t.Fatalf("card without its mention: %s", got)
+	}
+	recent := h.callWithHeaders("GET", "/alerts/recent", nil, "", map[string]string{"x-user-id": "gate-viewer"})
+	history, _ := json.Marshal(recent.body)
+	sent, _ := webhook.Load().(string)
+	for name, body := range map[string]string{"webhook": sent, "history": string(history)} {
+		if !strings.Contains(body, "gate-ana") || strings.Contains(body, "UANASLACK") {
+			t.Errorf("%s: %s", name, body)
+		}
 	}
 }

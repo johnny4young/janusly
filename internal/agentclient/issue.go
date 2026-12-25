@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -238,24 +237,24 @@ func gateAssignment(ctx context.Context, q *store.Queries, in IssueInput, gated 
 	case escalateTo == "" && after != 0:
 		return refuse("invalid_gate_assignment", "escalateAfterSeconds", "escalateAfterSeconds needs gateEscalateTo")
 	case escalateTo != "" && (after < MinEscalateAfterSeconds || after > MaxEscalateAfterSeconds):
-		return refuse("invalid_escalation_delay", "escalateAfterSeconds", "escalateAfterSeconds must be between 10 and 270")
+		return refuse("invalid_gate_assignment", "escalateAfterSeconds", "escalateAfterSeconds must be between 10 and 270")
 	case assignee == "":
 		return assignment{}, nil
 	}
-	creatorExcluded := orgconfig.AgentCreatorExcluded(ctx, q, in.OrgID)
+	deciders := newGateDeciders(ctx, q, in.OrgID, in.CreatedBy)
 	for _, person := range []struct{ field, userID string }{{"gateAssignee", assignee}, {"gateEscalateTo", escalateTo}} {
 		if person.userID == "" {
 			continue
 		}
-		able, err := CanDecideGates(ctx, q, in.OrgID, person.userID)
+		refusal, err := deciders.refusal(ctx, person.userID)
 		if err != nil {
 			return assignment{}, err
 		}
-		if !able {
-			return refuse("gate_person_ineligible", person.field, person.field+" must be a member who can decide gates")
-		}
-		if creatorExcluded && person.userID == in.CreatedBy {
-			return refuse("gate_creator_excluded", person.field,
+		switch refusal {
+		case refusalIneligible:
+			return refuse(refusal, person.field, person.field+" must be a signed-in member who can decide gates")
+		case refusalCreator:
+			return refuse(refusal, person.field,
 				"this organization requires someone other than the agent client's creator to decide")
 		}
 	}

@@ -37,8 +37,9 @@ func init() {
 	audit.RegisterRuntimeAction(gateEscalatedAction)
 }
 
-// GateAlertTimeout bounds a delivery that outlives its answer. It stays under
-// the server's shutdown grace, so the delivery ends before the pools close.
+// GateAlertTimeout bounds a delivery that outlives its answer. With
+// engine.AlertSettleTimeout it stays under the server's shutdown grace, so the
+// delivery and its record end before the pools close.
 const GateAlertTimeout = 8 * time.Second
 
 const (
@@ -209,29 +210,24 @@ func notifyGate(ctx context.Context, deps IngestDeps, principal *agentclient.Pri
 	}
 	if gate.Assignee != "" {
 		payload["assigneeUserId"], payload["escalated"] = gate.Assignee, escalated
-		// Two different Slack ids name nobody in particular.
-		ids, err := store.New(deps.Pool).ListSlackUserIDsForMember(ctx, store.ListSlackUserIDsForMemberParams{
-			OrgID: principal.OrgID, UserID: gate.Assignee,
-		})
-		if err != nil {
-			logGateError(deps, "agent gate mention lookup failed", err)
-		} else if len(ids) == 1 {
-			payload["assigneeSlackId"] = ids[0]
-		}
 	}
 	deps.DispatchAlert(ctx, principal.OrgID, gateOpenedTrigger, payload)
 }
 
 // escalateGate hands a due gate to its second person, with the audit row in
-// the same transaction. It reports false when another poll escalated it first
-// or a person decided meanwhile.
+// the same transaction. It reports false when another poll escalated it first,
+// a person decided meanwhile, or the second person can no longer decide.
 func escalateGate(ctx context.Context, deps IngestDeps, principal *agentclient.Principal, gate agentsession.Gate, at time.Time) (agentsession.Gate, bool, error) {
 	tx, err := deps.Pool.Begin(ctx)
 	if err != nil {
 		return gate, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	row, err := store.New(tx).EscalateAgentGate(ctx, store.EscalateAgentGateParams{
+	q := store.New(tx)
+	if able, err := principal.CanDecideGates(ctx, q, gate.EscalateTo); err != nil || !able {
+		return gate, false, err
+	}
+	row, err := q.EscalateAgentGate(ctx, store.EscalateAgentGateParams{
 		OrgID: principal.OrgID, AgentClientID: principal.ClientID, ID: gate.Reply.GateID, Now: at.UTC(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -334,6 +330,8 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			if remaining < interval {
 				interval = remaining
 			}
+			// Answer "ask" when the gate closes instead of at the next read.
+			interval = min(interval, gate.ExpiresAt.Sub(at))
 			if mayEscalate && gate.EscalateAt != nil {
 				interval = min(interval, gate.EscalateAt.Sub(at))
 			}

@@ -307,8 +307,10 @@ credential (`params.credential`) deliver Block Kit cards carrying interactive
 buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
 `publish_request.created`, and recovery triggers. An `agent_gate.opened` card
 mentions the gate's assignee when the enabled Slack connections map that member
-to exactly one Slack id; the mention reaches them only if the webhook posts to
-the workspace of that connection. `approval` nodes also accept
+to exactly one Slack id, and otherwise shows their email; the mention reaches
+them only if the webhook posts to the workspace of that connection. The Slack id
+is added to the card alone, never to the stored alert or other channels.
+`approval` nodes also accept
 optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
 `approval_nudge` wakeups that emit `approval.nudged` events and dispatch
 `approval.stalled` alerts before falling through to the approval deadline.

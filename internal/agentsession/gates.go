@@ -19,11 +19,10 @@ import (
 const (
 	// MaxOpenGatesPerClient bounds pending gates; past it the call goes back to the runtime's own prompt.
 	MaxOpenGatesPerClient = 20
-	// A gate lives as long as its bridge waits, within these bounds: nobody
-	// should decide a call no hook is holding any more.
-	minGateTTL     = 30 * time.Second
-	defaultGateTTL = 2 * time.Minute
-	maxGateTTL     = 10 * time.Minute
+	// defaultGateWait is how long a bridge that sends no wait holds a call.
+	defaultGateWait = 2 * time.Minute
+	minGateTTL      = time.Second
+	maxGateTTL      = 10 * time.Minute
 	// approvalWindow is how long an approval answers "allow" after it is given.
 	approvalWindow = 2 * time.Minute
 	// GateContentRetention is how long captured input outlives its gate.
@@ -133,8 +132,12 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 			content = nil
 		}
 	}
+	assignee, escalateTo, err := principal.GatePeople(ctx, q)
+	if err != nil {
+		return Gate{}, err
+	}
 	var escalateAt *time.Time
-	if principal.GateEscalateTo != "" {
+	if escalateTo != "" {
 		at := now.Add(escalationDelay(principal.GateEscalateAfter, request.WaitSeconds))
 		escalateAt = &at
 	}
@@ -142,7 +145,7 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 		ID: newID(), OrgID: principal.OrgID, AgentClientID: principal.ClientID, SessionID: sessionID,
 		ToolUseID: request.ToolUseID, Tool: request.Tool, McpServer: text(request.MCPServer), AgentID: text(request.AgentID),
 		Content: content, ExpiresAt: now.Add(gateTTL(request.WaitSeconds)),
-		Assignee: text(principal.GateAssignee), EscalateTo: text(principal.GateEscalateTo), EscalateAt: escalateAt,
+		Assignee: text(assignee), EscalateTo: text(escalateTo), EscalateAt: escalateAt,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The same call raced in; answer with its gate.
@@ -161,21 +164,24 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 	}, tx.Commit(ctx)
 }
 
-func gateTTL(waitSeconds int) time.Duration {
+// bridgeWait is how long the bridge really holds the call.
+func bridgeWait(waitSeconds int) time.Duration {
 	if waitSeconds <= 0 {
-		return defaultGateTTL
+		return defaultGateWait
 	}
-	return min(max(time.Duration(waitSeconds)*time.Second, minGateTTL), maxGateTTL)
+	return time.Duration(waitSeconds)*time.Second - hookwire.GateWaitSlack
+}
+
+// gateTTL ends a gate just before its bridge gives up, so a decision is either
+// accepted and read by the agent, or refused as too late.
+func gateTTL(waitSeconds int) time.Duration {
+	return min(max(bridgeWait(waitSeconds)-hookwire.GateCloseMargin, minGateTTL), maxGateTTL)
 }
 
 // escalationDelay keeps the escalation inside the first half of the bridge's
-// real wait, so the second person has at least as long as the first.
+// real wait, so the second person has about as long as the first.
 func escalationDelay(after time.Duration, waitSeconds int) time.Duration {
-	wait := defaultGateTTL
-	if waitSeconds > 0 {
-		wait = time.Duration(waitSeconds)*time.Second - hookwire.GateWaitSlack
-	}
-	return max(min(after, wait/2), time.Second)
+	return max(min(after, bridgeWait(waitSeconds)/2), time.Second)
 }
 
 func gateReply(gate store.AgentSessionGate, now time.Time) hookwire.GateReply {

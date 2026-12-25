@@ -107,9 +107,9 @@ function Ask({ item, userId }: { item: NeedsYouItem; userId: string | null }) {
           {item.assignee && (
             <>{' '}
               <span className="we-pill" data-tone={item.assignee.id === userId ? 'info' : 'neutral'} data-testid="home-detail-assignee">
-                {item.assignee.id === userId
-                  ? t('home.detail.ask.assignedToYou')
-                  : t('home.detail.ask.assignedTo', { name: shortActorName(actorFromView(item.assignee, userId, t), t) })}
+                {t(item.assignee.id === userId ? 'home.detail.ask.assignedToYou' : 'home.detail.ask.assignedTo', {
+                  name: shortActorName(actorFromView(item.assignee, userId, t), t),
+                })}
               </span>
             </>
           )}

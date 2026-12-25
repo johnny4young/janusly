@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/johnny4young/janusly/internal/buildinfo"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/httpapi/agentsessions"
 )
 
@@ -34,8 +35,8 @@ func TestNewHTTPServerUsesBoundedListenerPolicy(t *testing.T) {
 }
 
 func TestGateAlertsEndWithinTheShutdownGrace(t *testing.T) {
-	if agentsessions.GateAlertTimeout >= shutdownGrace {
-		t.Fatalf("a gate alert may run %s, past the %s shutdown grace", agentsessions.GateAlertTimeout, shutdownGrace)
+	if longest := agentsessions.GateAlertTimeout + engine.AlertSettleTimeout; longest >= shutdownGrace {
+		t.Fatalf("a gate alert may run %s, past the %s shutdown grace", longest, shutdownGrace)
 	}
 }
 

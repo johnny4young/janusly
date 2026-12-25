@@ -174,14 +174,3 @@ func CreatorPermissions(ctx context.Context, q *store.Queries, orgID, userID str
 	}
 	return auth.EffectivePermissions(ctx, q, orgID, role)
 }
-
-// CanDecideGates reports whether a person's live grant passes the gate
-// decision route: editor rank and agents.write in this organization.
-func CanDecideGates(ctx context.Context, q *store.Queries, orgID, userID string) (bool, error) {
-	role, err := auth.ResolveMemberRole(ctx, q, orgID, userID, auth.ModeSupabase)
-	if err != nil || role == nil || auth.Rank[role.InheritsFrom] < auth.Rank[auth.RoleEditor] {
-		return false, err
-	}
-	permissions, err := auth.EffectivePermissions(ctx, q, orgID, role)
-	return permissions["agents.write"], err
-}

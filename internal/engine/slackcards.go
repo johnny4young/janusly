@@ -137,6 +137,8 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		// Mappings are stored unchecked, so only a real id becomes a mention.
 		if id := payloadText(payload, "assigneeSlackId"); slackUserID.MatchString(id) {
 			lines = append(lines, "*Assigned to:* <@"+id+">")
+		} else if name := payloadText(payload, "assigneeName"); name != "" {
+			lines = append(lines, "*Assigned to:* "+slackEscape(name))
 		}
 		if tool != "" {
 			lines = append(lines, "*Tool:* "+slackCode(tool))

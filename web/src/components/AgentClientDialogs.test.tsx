@@ -16,6 +16,7 @@ const catalog = {
     { name: 'operate' as const, grantable: true, missingPermissions: [], writes: true },
     { name: 'report' as const, grantable: true, missingPermissions: [], writes: false },
   ],
+  gateDeciders: [],
   limits: {
     defaultExpiryDays: 30,
     maxExpiryDays: 365,

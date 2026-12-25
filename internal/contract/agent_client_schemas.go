@@ -32,13 +32,15 @@ var agentClientList = closedObj(map[string]any{
 		// writes: the capability reaches a business write, behind every MCP write key.
 		"name": agentCapability, "grantable": boolT(), "writes": boolT(), "missingPermissions": arr(str()),
 	}, "name", "grantable", "writes", "missingPermissions")),
+	// Members this viewer can assign a new client's held calls to.
+	"gateDeciders": arr(closedObj(map[string]any{"id": str(), "name": str()}, "id", "name")),
 	"limits": closedObj(map[string]any{
 		"defaultExpiryDays": intT(), "maxExpiryDays": intT(),
 		"defaultRateLimitPerMinute": intT(), "maxRateLimitPerMinute": intT(),
 		"defaultEscalateAfterSeconds": intT(), "minEscalateAfterSeconds": intT(), "maxEscalateAfterSeconds": intT(),
 	}, "defaultExpiryDays", "maxExpiryDays", "defaultRateLimitPerMinute", "maxRateLimitPerMinute",
 		"defaultEscalateAfterSeconds", "minEscalateAfterSeconds", "maxEscalateAfterSeconds"),
-}, "clients", "nextCursor", "capabilities", "limits")
+}, "clients", "nextCursor", "capabilities", "gateDeciders", "limits")
 
 var agentClientDetail = closedObj(map[string]any{
 	"client": agentClient,

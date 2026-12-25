@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "artifactGzipKiB": 778.9,
+  "artifactGzipKiB": 778.5,
   "singleLocale": {
     "locales": {
       "en": [
@@ -88,7 +88,7 @@
     "ActivityWorkspace.css": 1.15,
     "ActivityWorkspace.js": 4.14,
     "agent-actors.js": 0.54,
-    "AgentClientDialogs.js": 3.94,
+    "AgentClientDialogs.js": 3.47,
     "AgentsAccessPanel.css": 2.47,
     "AgentsAccessPanel.js": 11.03,
     "AiGuidanceSettingsPanel.js": 1.31,

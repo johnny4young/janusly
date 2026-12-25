@@ -3,6 +3,7 @@
 package agentclients
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -155,8 +156,20 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"writes": len(writeTools(agentclient.CeilingTools([]agentclient.Capability{capability}))) > 0,
 		})
 	}
+	// Who a new client could assign its held calls to, for someone who can
+	// create one and read members.
+	deciders := []map[string]any{}
+	if held["agents.write"] && held["members.read"] {
+		members, err := agentclient.GateDeciders(r.Context(), q, rc.OrgID, rc.UserID)
+		if err != nil {
+			return internalError()
+		}
+		for _, member := range members {
+			deciders = append(deciders, map[string]any{"id": member.UserID, "name": cmp.Or(member.Email.String, member.UserID)})
+		}
+	}
 	return httpkit.OK(map[string]any{
-		"clients": clients, "nextCursor": next, "capabilities": capabilities,
+		"clients": clients, "nextCursor": next, "capabilities": capabilities, "gateDeciders": deciders,
 		"limits": map[string]any{
 			"defaultExpiryDays": agentclient.DefaultExpiryDays, "maxExpiryDays": agentclient.MaxExpiryDays,
 			"defaultRateLimitPerMinute": agentclient.DefaultRatePerMinute, "maxRateLimitPerMinute": agentclient.MaxRatePerMinute,

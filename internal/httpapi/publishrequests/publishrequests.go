@@ -24,6 +24,7 @@ import (
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/publishgate"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -33,10 +34,6 @@ func init() {
 		audit.RegisterRuntimeAction(action)
 	}
 }
-
-// SecondPersonKey makes an organization require someone other than the
-// agent's creator to approve its publications.
-const SecondPersonKey = "agents.publishRequiresSecondPerson"
 
 const (
 	maxBodyBytes    = 4 << 10
@@ -395,7 +392,7 @@ func (s *service) settle(ctx context.Context, rc httpkit.Request, request store.
 // of the requesting and the drafting agents, when the organization asks for
 // a second person. An unreadable setting refuses too.
 func (s *service) secondPerson(ctx context.Context, rc httpkit.Request, request store.PublishRequest) *httpkit.Result {
-	required, err := s.secondPersonRequired(ctx, rc.OrgID)
+	required, err := orgconfig.LoadAgentsRequireSecondPerson(ctx, store.New(s.pool), rc.OrgID)
 	if err != nil {
 		result := httpkit.Error(http.StatusServiceUnavailable, "publish_request_policy_unavailable",
 			"the approval policy cannot be read; try again", nil)
@@ -428,23 +425,6 @@ func (s *service) secondPerson(ctx context.Context, rc httpkit.Request, request 
 	return nil
 }
 
-// secondPersonRequired reads the policy; a value that is not a boolean is an
-// error, so the caller fails closed.
-func (s *service) secondPersonRequired(ctx context.Context, orgID string) (bool, error) {
-	raw, err := store.New(s.pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: SecondPersonKey})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var required bool
-	if err := json.Unmarshal(raw, &required); err != nil {
-		return false, err
-	}
-	return required, nil
-}
-
 // viewer answers, per request, whether the caller may decide it now and the
 // refusal the decide route would give, so the screen offers nothing the API
 // denies. The route still checks on its own.
@@ -474,7 +454,7 @@ func (s *service) newViewer(ctx context.Context, rc httpkit.Request, rows []stor
 		}
 	}
 	if v.permitted {
-		required, err := s.secondPersonRequired(ctx, rc.OrgID)
+		required, err := orgconfig.LoadAgentsRequireSecondPerson(ctx, q, rc.OrgID)
 		v.secondPerson, v.policyError = required, err != nil
 	}
 	requestIDs := make([]string, 0, len(rows))

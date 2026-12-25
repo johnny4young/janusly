@@ -30,3 +30,15 @@ func TestEscalationLeavesTheSecondPersonHalfOfTheBridgesWait(t *testing.T) {
 		}
 	}
 }
+
+func TestGateClosesBeforeItsBridgeGivesUp(t *testing.T) {
+	for waitSeconds, want := range map[int]time.Duration{
+		0: 117 * time.Second, 25: 7 * time.Second, 135: 117 * time.Second, 555: 537 * time.Second,
+		// Too short to wait at all, and past the longest gate.
+		1: time.Second, 16: time.Second, 3600: 10 * time.Minute,
+	} {
+		if got := gateTTL(waitSeconds); got != want {
+			t.Errorf("waitSeconds %d lives %s, want %s", waitSeconds, got, want)
+		}
+	}
+}

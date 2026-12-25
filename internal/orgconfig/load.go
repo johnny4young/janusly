@@ -165,13 +165,26 @@ func LoadApprovalsRequireSecondPersonFromQueries(ctx context.Context, q *store.Q
 	return *required, nil
 }
 
-// AgentCreatorExcluded reads whether an agent client's creator may not decide
-// what their own agent asks for. An unreadable value excludes them.
-func AgentCreatorExcluded(ctx context.Context, q *store.Queries, orgID string) bool {
+// LoadAgentsRequireSecondPerson reads whether an agent client's creator may not
+// decide what their own agent asks for. An unreadable value requires it.
+func LoadAgentsRequireSecondPerson(ctx context.Context, q *store.Queries, orgID string) (bool, error) {
 	raw, err := q.GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: AgentsRequireSecondPersonKey})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return !errors.Is(err, pgx.ErrNoRows)
+		return true, err
 	}
 	var required bool
-	return json.Unmarshal(raw, &required) != nil || required
+	if err := json.Unmarshal(raw, &required); err != nil {
+		return true, err
+	}
+	return required, nil
+}
+
+// AgentCreatorExcluded is LoadAgentsRequireSecondPerson for callers that only
+// need the fail-closed answer.
+func AgentCreatorExcluded(ctx context.Context, q *store.Queries, orgID string) bool {
+	required, _ := LoadAgentsRequireSecondPerson(ctx, q, orgID)
+	return required
 }

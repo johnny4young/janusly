@@ -44,6 +44,7 @@ function listPayload(clients = [client(), PEER]) {
       { name: 'operate', grantable: false, writes: true, missingPermissions: ['dlq.replay', 'recovery.write'] },
       { name: 'report', grantable: true, writes: false, missingPermissions: [] },
     ],
+    gateDeciders: [{ id: 'u-ana', name: 'ana@example.com' }, { id: 'u-ben', name: 'ben@example.com' }],
     limits: { defaultExpiryDays: 30, maxExpiryDays: 90, defaultRateLimitPerMinute: 120, maxRateLimitPerMinute: 600,
       defaultEscalateAfterSeconds: 60, minEscalateAfterSeconds: 10, maxEscalateAfterSeconds: 270 },
   }
@@ -566,10 +567,7 @@ describe('<AgentsAccessPanel />', () => {
       'GET /v1/agent-clients': () => listPayload(posted.length > 0 ? [created] : []),
       'GET /v1/agent-clients/c-new': (path) => detailPayload(path, { client: created }),
       'GET /workflows': () => [],
-      'GET /members': () => [
-        { userId: 'u-ana', email: 'ana@example.com', role: 'editor' }, { userId: 'u-ben', email: 'ben@example.com', role: 'admin' },
-        { userId: 'u-vic', email: 'vic@example.com', role: 'viewer' }, { userId: 42 },
-      ],
+      'GET /members': () => [{ userId: 'u-ana', email: 'ana@example.com' }, { userId: 'u-ben', email: 'ben@example.com' }],
       'POST /v1/agent-clients': (_path, init) => {
         posted.push(JSON.parse(String(init?.body)))
         return { client: created, token: TOKEN }

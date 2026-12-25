@@ -606,6 +606,37 @@ func (q *Queries) GetSlackInteractionConnectionForCallback(ctx context.Context, 
 	return i, err
 }
 
+const getSlackMember = `-- name: GetSlackMember :one
+SELECT coalesce(nullif(o.email, ''), o.user_id)::text AS name, ARRAY(
+  SELECT DISTINCT m.value->>'slackUserId'
+  FROM slack_interaction_connections c
+  CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
+  WHERE c.org_id = o.org_id AND c.enabled AND m.value->>'userId' = o.user_id
+    AND m.value->>'slackUserId' IS NOT NULL
+)::text[] AS slack_user_ids
+FROM org_members o
+WHERE o.org_id = $1 AND o.user_id = $2
+`
+
+type GetSlackMemberParams struct {
+	OrgID  string
+	UserID string
+}
+
+type GetSlackMemberRow struct {
+	Name         string
+	SlackUserIds []string
+}
+
+// A mapping outlives the membership, so only a current member is named.
+// The path yields nothing for a connection saved without mappings (JSON null).
+func (q *Queries) GetSlackMember(ctx context.Context, arg GetSlackMemberParams) (GetSlackMemberRow, error) {
+	row := q.db.QueryRow(ctx, getSlackMember, arg.OrgID, arg.UserID)
+	var i GetSlackMemberRow
+	err := row.Scan(&i.Name, &i.SlackUserIds)
+	return i, err
+}
+
 const getTriggerEvent = `-- name: GetTriggerEvent :one
 SELECT id, org_id, trigger_type, workflow_id, workflow_version_id, node_id,
        status, run_id, dedupe_key, payload_json, skipped_reason, created_at
@@ -1484,42 +1515,6 @@ func (q *Queries) ListSlackInteractionConnections(ctx context.Context, orgID str
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSlackUserIDsForMember = `-- name: ListSlackUserIDsForMember :many
-SELECT DISTINCT (m.value->>'slackUserId')::text AS slack_user_id
-FROM slack_interaction_connections c
-CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
-JOIN org_members o ON o.org_id = c.org_id AND o.user_id = m.value->>'userId'
-WHERE c.org_id = $1 AND c.enabled AND o.user_id = $2
-LIMIT 2
-`
-
-type ListSlackUserIDsForMemberParams struct {
-	OrgID  string
-	UserID string
-}
-
-// A mapping outlives the membership, so only a current member has a Slack id.
-// The path yields nothing for a connection saved without mappings (JSON null).
-func (q *Queries) ListSlackUserIDsForMember(ctx context.Context, arg ListSlackUserIDsForMemberParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listSlackUserIDsForMember, arg.OrgID, arg.UserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var slack_user_id string
-		if err := rows.Scan(&slack_user_id); err != nil {
-			return nil, err
-		}
-		items = append(items, slack_user_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

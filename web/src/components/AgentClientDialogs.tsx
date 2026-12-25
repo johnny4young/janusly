@@ -1,13 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Bot, Check, Copy, KeyRound, X } from 'lucide-react'
 
-import { api, contractApi, publicApiUrl } from '../api'
+import { contractApi, publicApiUrl } from '../api'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { tApiError, useT } from '../i18n'
 import type { ApiResponse } from '../lib/api-types.generated'
 import { isPostAgentClientsResponse } from '../lib/api-guards/operations/PostAgentClients'
 import { readSavedWorkflowPage } from '../lib/list-contract'
-import { parseMembers, type Member } from '../lib/members'
 import type { SavedWorkflow } from '../types'
 import { Button } from './ui/Button'
 import { FormField, TextInput } from './ui/Form'
@@ -20,8 +19,57 @@ function parseTags(value: string): string[] {
   return [...new Set(value.split(',').map((tag) => tag.trim()).filter(Boolean))]
 }
 
-function MemberOptions({ members }: { members: Member[] }) {
-  return members.map((member) => <option key={member.userId} value={member.userId}>{member.email || member.userId}</option>)
+function within(value: string, min: number, max: number): boolean {
+  const number = Number(value)
+  return Number.isInteger(number) && number >= min && number <= max
+}
+
+function NumberField({ id, label, min = 1, max, value, onChange, disabled }: {
+  id: string
+  label: string
+  min?: number
+  max: number
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+}) {
+  const { t } = useT()
+  return (
+    <FormField id={id} label={label} error={within(value, min, max) ? undefined : t('agentClients.field.range', { min, max })}>
+      {(controlProps) => (
+        <input
+          {...controlProps}
+          type="number"
+          inputMode="numeric"
+          min={min}
+          max={max}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          disabled={disabled}
+        />
+      )}
+    </FormField>
+  )
+}
+
+function PersonField({ id, label, nobody, people, value, onChange }: {
+  id: string
+  label: string
+  nobody: string
+  people: AgentClientList['gateDeciders']
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <FormField id={id} label={label}>
+      {(controlProps) => (
+        <select {...controlProps} value={value} onChange={(event) => onChange(event.target.value)}>
+          <option value="">{nobody}</option>
+          {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+        </select>
+      )}
+    </FormField>
+  )
 }
 
 export function CreateAgentClientDialog({
@@ -29,7 +77,7 @@ export function CreateAgentClientDialog({
   onClose,
   onCreated,
 }: {
-  catalog: Pick<AgentClientList, 'capabilities' | 'limits'>
+  catalog: Pick<AgentClientList, 'capabilities' | 'gateDeciders' | 'limits'>
   onClose: () => void
   onCreated: (issued: IssuedAgentClient) => void
 }) {
@@ -45,7 +93,6 @@ export function CreateAgentClientDialog({
   const [rateLimit, setRateLimit] = useState(String(catalog.limits.defaultRateLimitPerMinute))
   const [gateTools, setGateTools] = useState('')
   const [captureContent, setCaptureContent] = useState(false)
-  const [members, setMembers] = useState<Member[]>([])
   const [assignee, setAssignee] = useState('')
   const [escalateTo, setEscalateTo] = useState('')
   const [escalateAfter, setEscalateAfter] = useState(String(catalog.limits.defaultEscalateAfterSeconds))
@@ -60,30 +107,21 @@ export function CreateAgentClientDialog({
     readSavedWorkflowPage()
       .then((rows) => { if (!cancelled) setWorkflows(rows) })
       .catch(() => { if (!cancelled) setWorkflows('failed') })
-    // A person who cannot read members creates the client without an assignee.
-    // Viewers never decide; the server checks everyone else.
-    api('/members')
-      .then((rows) => { if (!cancelled) setMembers(parseMembers(rows).filter((member) => member.role !== 'viewer')) })
-      .catch(() => undefined)
     return () => { cancelled = true }
   }, [])
 
-  const expiry = Number(expiresInDays)
-  const rate = Number(rateLimit)
-  const expiryValid = Number.isInteger(expiry) && expiry >= 1 && expiry <= catalog.limits.maxExpiryDays
-  const rateValid = Number.isInteger(rate) && rate >= 1 && rate <= catalog.limits.maxRateLimitPerMinute
+  const { gateDeciders, limits } = catalog
+  const grantableNames = new Set(catalog.capabilities.filter((item) => item.grantable).map((item) => item.name))
   // The server always adds read, so a person who cannot grant it cannot create.
-  const readGrantable = catalog.capabilities.find((capability) => capability.name === 'read')?.grantable ?? false
+  const readGrantable = grantableNames.has('read')
   const scopeTags = parseTags(tags)
   // Gates and their content only apply to a client that reports its sessions.
   const reports = capabilities.has('report')
   const gates = reports ? parseTags(gateTools) : []
   const gateAssignee = gates.length > 0 ? assignee : ''
   const gateEscalateTo = gateAssignee !== '' && escalateTo !== gateAssignee ? escalateTo : ''
-  const { minEscalateAfterSeconds: minDelay, maxEscalateAfterSeconds: maxDelay } = catalog.limits
-  const delay = Number(escalateAfter)
-  const delayValid = gateEscalateTo === '' || (Number.isInteger(delay) && delay >= minDelay && delay <= maxDelay)
-  const canSubmit = name.trim().length > 0 && expiryValid && rateValid && delayValid && readGrantable && !submitting
+  const canSubmit = name.trim().length > 0 && within(expiresInDays, 1, limits.maxExpiryDays) && within(rateLimit, 1, limits.maxRateLimitPerMinute)
+    && (gateEscalateTo === '' || within(escalateAfter, limits.minEscalateAfterSeconds, limits.maxEscalateAfterSeconds)) && readGrantable && !submitting
 
   const toggle = <Value,>(set: ReadonlySet<Value>, value: Value, on: boolean): ReadonlySet<Value> => {
     const next = new Set(set)
@@ -92,7 +130,6 @@ export function CreateAgentClientDialog({
     return next
   }
 
-  const grantableNames = new Set(catalog.capabilities.filter((item) => item.grantable).map((item) => item.name))
   const applyPreset = (wanted: readonly AgentCapability[]) => {
     const next = new Set<AgentCapability>(['read'])
     for (const capability of wanted) {
@@ -114,12 +151,12 @@ export function CreateAgentClientDialog({
         name: name.trim(),
         capabilities: [...capabilities],
         scope: { workflowIds: [...workflowIds], tags: scopeTags },
-        expiresInDays: expiry,
-        rateLimitPerMinute: rate,
+        expiresInDays: Number(expiresInDays),
+        rateLimitPerMinute: Number(rateLimit),
         gateTools: gates,
         captureContent: gates.length > 0 && captureContent,
         ...(gateAssignee !== '' && { gateAssignee }),
-        ...(gateEscalateTo !== '' && { gateEscalateTo, escalateAfterSeconds: delay }),
+        ...(gateEscalateTo !== '' && { gateEscalateTo, escalateAfterSeconds: Number(escalateAfter) }),
       }, { guard: isPostAgentClientsResponse, signal: new AbortController().signal })
       onCreated(issued)
     } catch (createError) {
@@ -311,44 +348,35 @@ export function CreateAgentClientDialog({
                     <span className="we-agent-dialog__option-name">{t('agentClients.field.captureContent')}</span>
                   </label>
                 </div>
-                {gates.length > 0 && members.length > 0 && (
-                  <FormField id={`${formId}-assignee`} label={t('agentClients.field.assignee')}>
-                    {(controlProps) => (
-                      <select {...controlProps} value={assignee} onChange={(event) => setAssignee(event.target.value)}>
-                        <option value="">{t('agentClients.field.assigneeAnyone')}</option>
-                        <MemberOptions members={members} />
-                      </select>
-                    )}
-                  </FormField>
+                {gates.length > 0 && gateDeciders.length > 0 && (
+                  <PersonField
+                    id={`${formId}-assignee`}
+                    label={t('agentClients.field.assignee')}
+                    nobody={t('agentClients.field.assigneeAnyone')}
+                    people={gateDeciders}
+                    value={assignee}
+                    onChange={setAssignee}
+                  />
                 )}
                 {gateAssignee !== '' && (
                   <div className="we-agent-dialog__limits">
-                    <FormField id={`${formId}-escalate-to`} label={t('agentClients.field.escalateTo')}>
-                      {(controlProps) => (
-                        <select {...controlProps} value={gateEscalateTo} onChange={(event) => setEscalateTo(event.target.value)}>
-                          <option value="">{t('agentClients.field.escalateNobody')}</option>
-                          <MemberOptions members={members.filter((member) => member.userId !== gateAssignee)} />
-                        </select>
-                      )}
-                    </FormField>
+                    <PersonField
+                      id={`${formId}-escalate-to`}
+                      label={t('agentClients.field.escalateTo')}
+                      nobody={t('agentClients.field.escalateNobody')}
+                      people={gateDeciders.filter((person) => person.id !== gateAssignee)}
+                      value={gateEscalateTo}
+                      onChange={setEscalateTo}
+                    />
                     {gateEscalateTo !== '' && (
-                      <FormField
+                      <NumberField
                         id={`${formId}-escalate-after`}
                         label={t('agentClients.field.escalateAfter')}
-                        error={delayValid ? undefined : t('agentClients.field.range', { min: minDelay, max: maxDelay })}
-                      >
-                        {(controlProps) => (
-                          <input
-                            {...controlProps}
-                            type="number"
-                            inputMode="numeric"
-                            min={minDelay}
-                            max={maxDelay}
-                            value={escalateAfter}
-                            onChange={(event) => setEscalateAfter(event.target.value)}
-                          />
-                        )}
-                      </FormField>
+                        min={limits.minEscalateAfterSeconds}
+                        max={limits.maxEscalateAfterSeconds}
+                        value={escalateAfter}
+                        onChange={setEscalateAfter}
+                      />
                     )}
                   </div>
                 )}
@@ -356,42 +384,22 @@ export function CreateAgentClientDialog({
             )}
 
             <div className="we-agent-dialog__limits">
-              <FormField
+              <NumberField
                 id={`${formId}-expiry`}
                 label={t('agentClients.field.expiry')}
-                error={expiryValid ? undefined : t('agentClients.field.range', { min: 1, max: catalog.limits.maxExpiryDays })}
-              >
-                {(controlProps) => (
-                  <input
-                    {...controlProps}
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={catalog.limits.maxExpiryDays}
-                    value={expiresInDays}
-                    onChange={(event) => setExpiresInDays(event.target.value)}
-                    disabled={submitting}
-                  />
-                )}
-              </FormField>
-              <FormField
+                max={limits.maxExpiryDays}
+                value={expiresInDays}
+                onChange={setExpiresInDays}
+                disabled={submitting}
+              />
+              <NumberField
                 id={`${formId}-rate`}
                 label={t('agentClients.field.rateLimit')}
-                error={rateValid ? undefined : t('agentClients.field.range', { min: 1, max: catalog.limits.maxRateLimitPerMinute })}
-              >
-                {(controlProps) => (
-                  <input
-                    {...controlProps}
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={catalog.limits.maxRateLimitPerMinute}
-                    value={rateLimit}
-                    onChange={(event) => setRateLimit(event.target.value)}
-                    disabled={submitting}
-                  />
-                )}
-              </FormField>
+                max={limits.maxRateLimitPerMinute}
+                value={rateLimit}
+                onChange={setRateLimit}
+                disabled={submitting}
+              />
             </div>
           </div>
           <footer className="run-input-dialog__footer">

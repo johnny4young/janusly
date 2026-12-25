@@ -3,6 +3,7 @@
 
 import type * as Api from "../../api-types.generated"
 import { arrayOf, isBoolean, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
+import { isAgentClient } from "../components/AgentClient"
 
 /** GET /agent-clients */
 export function isGetAgentClientsResponse(value: unknown): value is Api.ApiResponses["GET /agent-clients"] {
@@ -13,33 +14,10 @@ export function isGetAgentClientsResponse(value: unknown): value is Api.ApiRespo
       name: literal("read", "propose", "test", "publish", "operate", "report"),
       writes: isBoolean,
     })),
-    clients: arrayOf(shape({
-      capabilities: arrayOf(literal("read", "propose", "test", "publish", "operate", "report")),
-      captureContent: isBoolean,
-      createdAt: isString,
-      createdBy: isString,
-      creatorAccess: shape({
-        missingPermissions: arrayOf(isString),
-        state: literal("member", "reduced", "removed", "unknown"),
-      }),
-      escalateAfterSeconds: nullable(isInteger),
-      expiresAt: isString,
-      gateAssignee: nullable(isString),
-      gateEscalateTo: nullable(isString),
-      gateTools: arrayOf(isString),
+    clients: arrayOf(isAgentClient),
+    gateDeciders: arrayOf(shape({
       id: isString,
-      lastUsedAt: nullable(isString),
       name: isString,
-      origin: literal("static", "oauth"),
-      rateLimitPerMinute: isInteger,
-      revokedAt: nullable(isString),
-      scope: shape({
-        tags: arrayOf(isString),
-        workflowIds: arrayOf(isString),
-      }),
-      status: literal("active", "revoked", "expired"),
-      tokenIssuedAt: isString,
-      tokenLast4: isString,
     })),
     limits: shape({
       defaultEscalateAfterSeconds: isInteger,

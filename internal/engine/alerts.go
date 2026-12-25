@@ -15,11 +15,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/secretstore"
@@ -43,6 +47,13 @@ var AlertTriggers = map[string]bool{
 	"credential.expiring":              true,
 	"workflow.circuit_breaker_tripped": true,
 }
+
+const (
+	// AlertSettleTimeout bounds recording a dispatch after its deliveries end.
+	AlertSettleTimeout = time.Second
+	// maxAlertDeliveries bounds the channels one alert calls at a time.
+	maxAlertDeliveries = 32
+)
 
 // alertHTTPDeliver posts one JSON payload through the http-node
 // chokepoint (SSRF validation + pinned dial + bounded body inherited).
@@ -107,8 +118,9 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 }
 
 // DispatchAlert evaluates every enabled policy for (org, trigger) and
-// records one alert_dispatches row per fired policy. Never returns an
-// error — alerting must not break the producer.
+// records one alert_dispatches row per fired policy. Channels are called in
+// parallel, so a slow one delays no other. Never returns an error — alerting
+// must not break the producer.
 func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, payload map[string]any) {
 	if !AlertTriggers[trigger] {
 		return
@@ -129,6 +141,9 @@ func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, paylo
 	if err != nil {
 		return
 	}
+	slots := make(chan struct{}, maxAlertDeliveries)
+	var deliveries sync.WaitGroup
+	defer deliveries.Wait()
 	for _, policy := range policies {
 		var params map[string]any
 		_ = json.Unmarshal(policy.Parameters, &params)
@@ -143,72 +158,112 @@ func (e *Engine) DispatchAlert(ctx context.Context, orgID, trigger string, paylo
 		if !e.claimAlertDispatch(ctx, dispatchID, orgID, policy.ID, dedupeKey, since, payloadJSON) {
 			continue
 		}
-		var channels []map[string]any
-		_ = json.Unmarshal(policy.Channels, &channels)
-		results := make([]map[string]any, 0, len(channels))
-		delivered := 0
-		for _, channel := range channels {
-			channelType, _ := channel["type"].(string)
-			switch channelType {
-			case "webhook":
-				channelParams, _ := channel["params"].(map[string]any)
-				hookURL, _ := channelParams["url"].(string)
-				err := alertHTTPDeliver(ctx, hookURL, map[string]any{
-					"trigger": trigger, "policy": policy.Name, "payload": payload,
-				})
-				if err != nil {
-					results = append(results, map[string]any{
-						"type": channelType, "status": "failed", "error": err.Error(),
-					})
-					continue
-				}
-				delivered++
-				results = append(results, map[string]any{"type": channelType, "status": "delivered"})
-			case "slack":
-				channelParams, _ := channel["params"].(map[string]any)
-				credName := strings.TrimSpace(payloadText(channelParams, "credential"))
-				if credName == "" {
-					results = append(results, map[string]any{
-						"type": channelType, "status": "failed", "error": "dispatcher_unavailable",
-					})
-					continue
-				}
-				hookURL, errCode := resolveSlackAlertWebhook(ctx, q, orgID, credName)
-				if errCode != "" {
-					results = append(results, map[string]any{
-						"type": channelType, "status": "failed", "error": errCode,
-					})
-					continue
-				}
-				card := BuildSlackAlertPayload(trigger, policy.Name, payload)
-				if err := alertHTTPDeliver(ctx, hookURL, card); err != nil {
-					results = append(results, map[string]any{
-						"type": channelType, "status": "failed", "error": slackDeliveryError(err),
-					})
-					continue
-				}
-				delivered++
-				results = append(results, map[string]any{"type": channelType, "status": "delivered"})
-			default:
-				// Email/github delivery needs the integrations wave —
-				// the durable record stays honest (same posture as the
-				// recovery-item handoff).
-				results = append(results, map[string]any{
-					"type": channelType, "status": "failed", "error": "dispatcher_unavailable",
-				})
-			}
-		}
-		outcome := "failed"
-		if delivered > 0 {
-			outcome = "delivered"
-		}
-		resultsJSON, _ := json.Marshal(results)
-		if err := q.SettleAlertDispatch(ctx, store.SettleAlertDispatchParams{
-			ID: dispatchID, Outcome: outcome, ChannelResults: resultsJSON,
-		}); err != nil {
-			slog.Warn("[alerts] dispatch record failed", "policyId", policy.ID, "error", err)
-		}
+		deliveries.Go(func() { e.deliverAlert(ctx, dispatchID, orgID, trigger, policy, payload, slots) })
 	}
+}
+
+// deliverAlert sends one claimed dispatch to its policy's channels, each with
+// its own time, and records what happened.
+func (e *Engine) deliverAlert(
+	ctx context.Context, dispatchID, orgID, trigger string, policy store.AlertPolicy,
+	payload map[string]any, slots chan struct{},
+) {
+	var channels []map[string]any
+	_ = json.Unmarshal(policy.Channels, &channels)
+	q := store.New(e.pool)
+	results := make([]map[string]any, len(channels))
+	var sending sync.WaitGroup
+	for i, channel := range channels {
+		channelType, _ := channel["type"].(string)
+		results[i] = map[string]any{"type": channelType, "status": "failed", "error": "delivery_failed"}
+		sending.Go(func() {
+			// Outside the caller's goroutine nothing else stops a panic.
+			defer func() {
+				if cause := recover(); cause != nil {
+					slog.Error("[alerts] delivery panicked", "policyId", policy.ID, "panic", cause)
+				}
+			}()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if failure := deliverAlertChannel(ctx, q, orgID, trigger, policy.Name, channelType, channel, payload); failure != "" {
+				results[i]["error"] = failure
+				return
+			}
+			results[i] = map[string]any{"type": channelType, "status": "delivered"}
+		})
+	}
+	sending.Wait()
+	outcome := "failed"
+	if slices.ContainsFunc(results, func(result map[string]any) bool { return result["status"] == "delivered" }) {
+		outcome = "delivered"
+	}
+	resultsJSON, _ := json.Marshal(results)
+	// A delivery that used all of ctx is still recorded.
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AlertSettleTimeout)
+	defer cancel()
+	if err := q.SettleAlertDispatch(settleCtx, store.SettleAlertDispatchParams{
+		ID: dispatchID, Outcome: outcome, ChannelResults: resultsJSON,
+	}); err != nil {
+		slog.Warn("[alerts] dispatch record failed", "policyId", policy.ID, "error", err)
+	}
+}
+
+// deliverAlertChannel returns why the channel failed, or "" once delivered.
+func deliverAlertChannel(
+	ctx context.Context, q *store.Queries, orgID, trigger, policyName, channelType string,
+	channel, payload map[string]any,
+) string {
+	params, _ := channel["params"].(map[string]any)
+	switch channelType {
+	case "webhook":
+		hookURL, _ := params["url"].(string)
+		if err := alertHTTPDeliver(ctx, hookURL, map[string]any{
+			"trigger": trigger, "policy": policyName, "payload": payload,
+		}); err != nil {
+			return err.Error()
+		}
+		return ""
+	case "slack":
+		credName := strings.TrimSpace(payloadText(params, "credential"))
+		if credName == "" {
+			return "dispatcher_unavailable"
+		}
+		hookURL, errCode := resolveSlackAlertWebhook(ctx, q, orgID, credName)
+		if errCode != "" {
+			return errCode
+		}
+		card := BuildSlackAlertPayload(trigger, policyName, withSlackAssignee(ctx, q, orgID, payload))
+		if err := alertHTTPDeliver(ctx, hookURL, card); err != nil {
+			return slackDeliveryError(err)
+		}
+		return ""
+	}
+	// Email/github delivery needs the integrations wave — the durable record
+	// stays honest (same posture as the recovery-item handoff).
+	return "dispatcher_unavailable"
+}
+
+// withSlackAssignee names a gate's assignee for a card only: the Slack mapping
+// never reaches the stored payload or another channel.
+func withSlackAssignee(ctx context.Context, q *store.Queries, orgID string, payload map[string]any) map[string]any {
+	userID := payloadText(payload, "assigneeUserId")
+	if userID == "" {
+		return payload
+	}
+	member, err := q.GetSlackMember(ctx, store.GetSlackMemberParams{OrgID: orgID, UserID: userID})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("[alerts] assignee lookup failed", "error", err)
+		}
+		return payload
+	}
+	card := maps.Clone(payload)
+	card["assigneeName"] = member.Name
+	// Two different Slack ids name nobody in particular.
+	if len(member.SlackUserIds) == 1 {
+		card["assigneeSlackId"] = member.SlackUserIds[0]
+	}
+	return card
 }
 
 // claimAlertDispatch takes the (org, policy, dedupe key) advisory lock and
