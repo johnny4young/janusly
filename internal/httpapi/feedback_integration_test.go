@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func seedFeedbackDeadLetter(t *testing.T, orgID, workflowID, suffix string, saved bool) string {
@@ -653,5 +656,84 @@ func TestSlowMemoryCheckKeepsTheFeedbackMemory(t *testing.T) {
 	}
 	if memories != 1 {
 		t.Fatalf("memories=%d, want 1", memories)
+	}
+}
+
+func TestAcceptedRecoveryFeedbackMemoryHidesNamedCredentials(t *testing.T) {
+	var mu sync.Mutex
+	var embedded []string
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		embedded = append(embedded, string(body))
+		mu.Unlock()
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+
+	h := newAPIHarness(t)
+	pool := testPool(t)
+	ctx := t.Context()
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	workflowID := "wf-feedback-scrub-" + suffix
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+		(id, org_id, key, value_json, category, description, value_type)
+		VALUES
+		($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+		($3, $2, 'memory.allowedKinds', to_jsonb($4::text), 'memory', 'test', 'string')`,
+		"cfg-scrub-on-"+suffix, h.org, "cfg-scrub-kinds-"+suffix,
+		"recovery_rationale,patch_rationale"); err != nil {
+		t.Fatalf("enable memory: %v", err)
+	}
+
+	for index, message := range []string{
+		"login rejected for password=dummy-signature-value",
+		// The signature is cut inside the password, before the closing "@".
+		"the receiver rejected the signed delivery at https://deploy:dummy-userinfo-value-that-runs-long@example.test/hook",
+	} {
+		deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, fmt.Sprintf("%s-%d", suffix, index), true)
+		errorJSON, _ := json.Marshal(map[string]any{"message": message})
+		if _, err := pool.Exec(ctx, `UPDATE dead_letters SET error_json = $2::jsonb WHERE id = $1`,
+			deadLetterID, string(errorJSON)); err != nil {
+			t.Fatalf("set feedback error: %v", err)
+		}
+		res := h.call("POST", "/recovery/feedback", map[string]any{
+			"deadLetterId": deadLetterID, "suggestionMode": "ai",
+			"approachLabel": "add_retry", "accepted": true,
+			"comment":   "set api_key=dummy-comment-value",
+			"rationale": "post to https://example.test/hook?token=dummy-rationale-value",
+		}, "")
+		if res.status != http.StatusOK {
+			t.Fatalf("accepted feedback: %d %+v", res.status, res.body)
+		}
+	}
+
+	var contents []string
+	deadline := time.Now().Add(5 * time.Second)
+	for len(contents) < 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("background memory commits did not converge: %q", contents)
+		}
+		time.Sleep(20 * time.Millisecond)
+		rows, err := pool.Query(ctx, `SELECT content FROM memory_entries
+			WHERE org_id = $1 AND workflow_id = $2`, h.org, workflowID)
+		if err != nil {
+			t.Fatalf("read memories: %v", err)
+		}
+		if contents, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("scan memories: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, text := range append(contents, embedded...) {
+		if strings.Contains(text, "dummy-") || !strings.Contains(text, "[redacted]") {
+			t.Errorf("credential reached the memory or the embedding provider: %q", text)
+		}
 	}
 }

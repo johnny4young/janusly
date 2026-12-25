@@ -141,18 +141,18 @@ func truncateMemoryText(value string, maxRunes int) string {
 }
 
 func composeRecoveryMemoryContent(approachLabel, comment, failureSignature string) string {
-	safeSignature := truncateMemoryText(signature.ScrubSecretShapes(failureSignature), recoveryMemorySignatureMaxRunes)
+	safeSignature := truncateMemoryText(scrubEvidenceText(failureSignature), recoveryMemorySignatureMaxRunes)
 	comment = strings.TrimSpace(comment)
 	commentSegment := "(none)"
 	if comment != "" {
-		commentSegment = truncateMemoryText(signature.ScrubSecretShapes(comment), recoveryMemoryCommentMaxRunes)
+		commentSegment = truncateMemoryText(scrubEvidenceText(comment), recoveryMemoryCommentMaxRunes)
 	}
 	return "approachLabel=" + approachLabel + " — operator accepted. Failure signature: " +
 		safeSignature + ". Comment: " + commentSegment
 }
 
 func composePatchMemoryContent(approachLabel, rationale string) string {
-	safe := truncateMemoryText(signature.ScrubSecretShapes(strings.TrimSpace(rationale)), patchMemoryRationaleMaxRunes)
+	safe := truncateMemoryText(scrubEvidenceText(strings.TrimSpace(rationale)), patchMemoryRationaleMaxRunes)
 	return "approachLabel=" + approachLabel + ". Rationale: " + safe
 }
 
@@ -228,7 +228,7 @@ func (s *V1Server) scheduleFeedbackMemory(
 	if !body.Accepted.Value || s.feedbackMemory == nil {
 		return
 	}
-	failureSignature := feedbackFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
+	failureSignature := safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
 	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, safeComment, failureSignature)
 	patchContent := ""
 	if body.Rationale.Present && body.Rationale.Value != "" {
