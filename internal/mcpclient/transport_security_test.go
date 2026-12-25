@@ -43,9 +43,11 @@ func TestValidateTransportURL(t *testing.T) {
 	}
 }
 
+var secretHeader = map[string]string{"X-Api-Key": "secret"}
+
 // Tool calls and discovery both dial through dialSession, so it is the one
 // place where credentials and tool input can leave the configured server.
-func dialWithSecret(t *testing.T, transport, rawURL string, allowPrivate bool) error {
+func dial(t *testing.T, transport, rawURL string, headers map[string]string, allowPrivate bool) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -53,7 +55,7 @@ func dialWithSecret(t *testing.T, transport, rawURL string, allowPrivate bool) e
 	client.SetHTTPOptions(executors.HTTPOptions{AllowPrivate: func() bool { return allowPrivate }})
 	session, _, err := client.dialSession(ctx, store.McpConnection{
 		Transport: transport, Url: pgtype.Text{String: rawURL, Valid: true},
-	}, map[string]string{"X-Api-Key": "secret"})
+	}, headers)
 	if session != nil {
 		_ = session.Close()
 	}
@@ -87,15 +89,19 @@ func TestDialSessionNeverLeavesTheConfiguredEndpoint(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	for _, tc := range []struct{ name, transport, path string }{
-		{name: "cross-origin redirect", transport: "http", path: "/cross-origin"},
-		{name: "same-origin redirect", transport: "http", path: "/same-origin"},
-		{name: "off-origin SSE message endpoint", transport: "sse", path: "/sse"},
+	for _, tc := range []struct {
+		name, transport, path string
+		headers               map[string]string
+	}{
+		{name: "cross-origin redirect", transport: "http", path: "/cross-origin", headers: secretHeader},
+		{name: "same-origin redirect", transport: "http", path: "/same-origin", headers: secretHeader},
+		{name: "off-origin SSE message endpoint", transport: "sse", path: "/sse", headers: secretHeader},
+		{name: "off-origin SSE message endpoint without credentials", transport: "sse", path: "/sse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits.Store(0)
 			leaks.Store(0)
-			err := dialWithSecret(t, tc.transport, server.URL+tc.path, true)
+			err := dial(t, tc.transport, server.URL+tc.path, tc.headers, true)
 			if err == nil || hits.Load() != 0 {
 				t.Fatalf("err=%v, requests elsewhere=%d, with the credential=%d", err, hits.Load(), leaks.Load())
 			}
@@ -115,7 +121,7 @@ func TestDialSessionSendsCredentialsToTheConfiguredServer(t *testing.T) {
 	}))
 	defer fixture.Close()
 
-	if err := dialWithSecret(t, "sse", fixture.URL, true); err != nil {
+	if err := dial(t, "sse", fixture.URL, secretHeader, true); err != nil {
 		t.Fatalf("same-origin SSE session: %v", err)
 	}
 	if missing.Load() != 0 {
@@ -133,7 +139,7 @@ func TestDialSessionRechecksStoredURLsThatCarryCredentials(t *testing.T) {
 		{name: "userinfo with private targets", rawURL: "http://user:pass@127.0.0.1:9/mcp", want: "must not embed credentials", allowPrivate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := dialWithSecret(t, "http", tc.rawURL, tc.allowPrivate)
+			err := dial(t, "http", tc.rawURL, secretHeader, tc.allowPrivate)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
