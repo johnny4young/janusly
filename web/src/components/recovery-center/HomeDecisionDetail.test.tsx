@@ -179,7 +179,7 @@ describe('<HomeDecisionDetail /> for other kinds', () => {
   it('approves an agent gate through its session decision', async () => {
     vi.mocked(api).mockResolvedValue({ gate: { id: 'g1', status: 'approved' } })
     const gate: NeedsYouItem = {
-      kind: 'agent_gate', id: 'g1', sessionId: 's1', tool: 'Bash', agentClientName: 'ops-claude', title: 'Bash',
+      kind: 'agent_gate', id: 'g1', sessionId: 's1', tool: 'Bash', agentClientName: 'ops-claude', title: 'Bash', assignee: null,
       workflowName: null, requester: { kind: 'agent', id: 'agent:a2', name: 'ops-claude' },
       since: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 9 * 60_000).toISOString(), onTimeout: 'expire',
     }

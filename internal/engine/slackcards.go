@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,6 +28,8 @@ const (
 )
 
 const slackBlockTextMax = 1500
+
+var slackUserID = regexp.MustCompile(`^[A-Z0-9]+$`)
 
 // BuildSlackAlertPayload formats an alert into a Slack Block Kit message.
 // Human-decision triggers include interactive buttons bound to the exact
@@ -128,6 +131,13 @@ func slackCardParts(trigger, policyName string, payload map[string]any) (string,
 		tool := payloadText(payload, "tool")
 		sessionID := payloadText(payload, "sessionId")
 		lines := []string{"An external coding agent is paused on a gated tool call."}
+		if escalated, _ := payload["escalated"].(bool); escalated {
+			lines = append(lines, "Nobody answered in time; escalated.")
+		}
+		// Mappings are stored unchecked, so only a real id becomes a mention.
+		if id := payloadText(payload, "assigneeSlackId"); slackUserID.MatchString(id) {
+			lines = append(lines, "*Assigned to:* <@"+id+">")
+		}
 		if tool != "" {
 			lines = append(lines, "*Tool:* "+slackCode(tool))
 		}

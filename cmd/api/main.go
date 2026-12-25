@@ -360,7 +360,7 @@ func run() error {
 		})
 		hookAuth := mcpserver.Deps{Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Transport: "hooks", Logger: logger}
 		hookDeps := agentsessions.IngestDeps{
-			Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
+			Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
 			ShutdownCtx: streamCtx, GateHub: gateHub,
 			DispatchAlert: eng.DispatchAlert,
 		}

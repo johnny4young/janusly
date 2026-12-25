@@ -61,6 +61,8 @@ type inboxEntry struct {
 	onTimeout    string
 	// askedBy is who asked for a handoff's draft.
 	askedBy string
+	// assignee is who a gate waits on; anyone who may decide still can.
+	assignee string
 }
 
 func (e inboxEntry) render(names actornames.Names) map[string]any {
@@ -73,6 +75,9 @@ func (e inboxEntry) render(names actornames.Names) map[string]any {
 	view["onTimeout"] = optionalString(e.onTimeout)
 	if e.askedBy != "" {
 		view["askedBy"] = names.Actor(e.askedBy)
+	}
+	if e.assignee != "" {
+		view["assignee"] = names.Actor(e.assignee)
 	}
 	return view
 }
@@ -117,7 +122,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	requesters := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		requesters = append(requesters, entry.requester, entry.askedBy)
+		requesters = append(requesters, entry.requester, entry.askedBy, entry.assignee)
 	}
 	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
@@ -311,9 +316,9 @@ func (s *service) gateDecisions(r *http.Request, rc httpkit.Request, scope inbox
 	for _, gate := range gates {
 		entries = append(entries, inboxEntry{
 			fields: map[string]any{"kind": "agent_gate", "id": gate.ID, "sessionId": gate.SessionID, "tool": gate.Tool,
-				"agentClientName": gate.AgentClientName},
+				"agentClientName": gate.AgentClientName, "assignee": nil},
 			title: gate.Tool, requester: "agent:" + gate.AgentClientID,
-			since: &gate.CreatedAt, expiresAt: &gate.ExpiresAt, onTimeout: "expire",
+			since: &gate.CreatedAt, expiresAt: &gate.ExpiresAt, onTimeout: "expire", assignee: gate.Assignee.String,
 		})
 	}
 	return entries, nil

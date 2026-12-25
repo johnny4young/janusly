@@ -22,8 +22,9 @@ func conformanceAgentClients(t *testing.T, h *apiHarness, rec *conformanceRecord
 		}
 	}
 	editor, viewer := "conformance-agent-editor-"+h.org, "conformance-agent-viewer-"+h.org
-	exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'editor'), ($4, $2, $5, 'viewer')`,
-		"m-"+editor, h.org, editor, "m-"+viewer, viewer)
+	second := "conformance-agent-second-" + h.org
+	exec(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'editor'), ($4, $2, $5, 'viewer'), ($6, $2, $7, 'editor')`,
+		"m-"+editor, h.org, editor, "m-"+viewer, viewer, "m-"+second, second)
 	as := map[string]string{"x-user-id": editor}
 
 	issued := rec.record("POST /v1/agent-clients", h.callWithHeaders("POST", "/v1/agent-clients", map[string]any{
@@ -33,10 +34,17 @@ func conformanceAgentClients(t *testing.T, h *apiHarness, rec *conformanceRecord
 	clientID := issued["client"].(map[string]any)["id"].(string)
 	gated := rec.record("POST /v1/agent-clients", h.callWithHeaders("POST", "/v1/agent-clients", map[string]any{
 		"name": "Conformance hooks", "capabilities": []string{"report"}, "gateTools": []string{"Bash", "mcp__github__*"},
-		"captureContent": true,
+		"captureContent": true, "gateAssignee": editor, "gateEscalateTo": second,
 	}, "", as), http.StatusCreated)
 	if client := gated["client"].(map[string]any); fmt.Sprint(client["gateTools"]) != "[Bash mcp__github__*]" || client["captureContent"] != true {
 		t.Fatalf("a reporting client must keep its gates: %+v", client)
+	} else if client["gateAssignee"] != editor || client["gateEscalateTo"] != second || client["escalateAfterSeconds"] != float64(60) {
+		t.Fatalf("a gated client must keep its assignment: %+v", client)
+	}
+	if refused := h.callWithHeaders("POST", "/agent-clients", map[string]any{
+		"name": "Viewer decides", "capabilities": []string{"report"}, "gateTools": []string{"Bash"}, "gateAssignee": viewer,
+	}, "", as); refused.status != http.StatusBadRequest || refused.body["code"] != "gate_person_ineligible" {
+		t.Fatalf("a viewer was assigned: %d %+v", refused.status, refused.body)
 	}
 	rec.record("POST /v1/agent-clients/{id}/rotate", h.callWithHeaders("POST", "/v1/agent-clients/"+clientID+"/rotate",
 		map[string]any{"expiresInDays": 3}, "", as), http.StatusOK)

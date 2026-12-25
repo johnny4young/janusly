@@ -20,7 +20,8 @@ import {
 const client = (overrides: Partial<AgentClient> = {}) => ({
   id: 'c1', name: 'ops', status: 'active', capabilities: ['read', 'operate'], scope: { workflowIds: [], tags: [] },
   rateLimitPerMinute: 60, tokenLast4: 'abcd', createdBy: 'me', createdAt: '', tokenIssuedAt: '', expiresAt: '2099-01-01T00:00:00Z',
-  revokedAt: null, lastUsedAt: null, gateTools: [], captureContent: false, origin: 'static',
+  revokedAt: null, lastUsedAt: null, gateTools: [], captureContent: false,
+  gateAssignee: null, gateEscalateTo: null, escalateAfterSeconds: null, origin: 'static',
   creatorAccess: { state: 'member', missingPermissions: [] }, ...overrides,
 }) as AgentClient
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/agentclient"
@@ -159,6 +160,8 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 		"limits": map[string]any{
 			"defaultExpiryDays": agentclient.DefaultExpiryDays, "maxExpiryDays": agentclient.MaxExpiryDays,
 			"defaultRateLimitPerMinute": agentclient.DefaultRatePerMinute, "maxRateLimitPerMinute": agentclient.MaxRatePerMinute,
+			"defaultEscalateAfterSeconds": agentclient.DefaultEscalateAfterSeconds,
+			"minEscalateAfterSeconds":     agentclient.MinEscalateAfterSeconds, "maxEscalateAfterSeconds": agentclient.MaxEscalateAfterSeconds,
 		},
 	})
 }
@@ -347,10 +350,13 @@ type createBody struct {
 		WorkflowIDs []string `json:"workflowIds"`
 		Tags        []string `json:"tags"`
 	} `json:"scope"`
-	ExpiresInDays      int      `json:"expiresInDays"`
-	RateLimitPerMinute int      `json:"rateLimitPerMinute"`
-	GateTools          []string `json:"gateTools"`
-	CaptureContent     bool     `json:"captureContent"`
+	ExpiresInDays        int      `json:"expiresInDays"`
+	RateLimitPerMinute   int      `json:"rateLimitPerMinute"`
+	GateTools            []string `json:"gateTools"`
+	CaptureContent       bool     `json:"captureContent"`
+	GateAssignee         string   `json:"gateAssignee"`
+	GateEscalateTo       string   `json:"gateEscalateTo"`
+	EscalateAfterSeconds int      `json:"escalateAfterSeconds"`
 }
 
 func (s *service) create(r *http.Request, rc httpkit.Request) httpkit.Result {
@@ -376,6 +382,7 @@ func (s *service) create(r *http.Request, rc httpkit.Request) httpkit.Result {
 		ScopeWorkflowIDs: body.Scope.WorkflowIDs, ScopeTags: body.Scope.Tags,
 		ExpiresInDays: body.ExpiresInDays, RateLimitPerMinute: body.RateLimitPerMinute,
 		GateTools: body.GateTools, CaptureContent: body.CaptureContent,
+		GateAssignee: body.GateAssignee, GateEscalateTo: body.GateEscalateTo, EscalateAfterSeconds: body.EscalateAfterSeconds,
 	}, held)
 	if result, failed := inputFailure(err); failed {
 		return result
@@ -387,6 +394,8 @@ func (s *service) create(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"scope":        map[string]any{"workflowIds": issued.Client.ScopeWorkflowIds, "tags": issued.Client.ScopeTags},
 			"expiresAt":    issued.Client.ExpiresAt.UTC().Format(time.RFC3339),
 			"gateTools":    issued.Client.GateTools, "captureContent": issued.Client.CaptureContent,
+			"gateAssignee": optionalText(issued.Client.GateAssignee), "gateEscalateTo": optionalText(issued.Client.GateEscalateTo),
+			"escalateAfterSeconds": optionalInt(issued.Client.GateEscalateAfterSeconds),
 		},
 	})
 	return httpkit.Result{Status: http.StatusCreated, Data: map[string]any{
@@ -525,14 +534,16 @@ func view(row store.AgentClient, now time.Time) map[string]any {
 		"scope":              map[string]any{"workflowIds": nonNil(row.ScopeWorkflowIds), "tags": nonNil(row.ScopeTags)},
 		"rateLimitPerMinute": row.RateLimitPerMinute,
 		"gateTools":          nonNil(row.GateTools), "captureContent": row.CaptureContent,
-		"origin":        map[bool]string{true: "oauth", false: "static"}[row.OauthClientID.Valid],
-		"tokenLast4":    row.TokenLast4,
-		"createdBy":     row.CreatedBy,
-		"createdAt":     row.CreatedAt.UTC().Format(time.RFC3339),
-		"tokenIssuedAt": row.TokenIssuedAt.UTC().Format(time.RFC3339),
-		"expiresAt":     row.ExpiresAt.UTC().Format(time.RFC3339),
-		"revokedAt":     optionalTime(row.RevokedAt),
-		"lastUsedAt":    optionalTime(row.LastUsedAt),
+		"gateAssignee": optionalText(row.GateAssignee), "gateEscalateTo": optionalText(row.GateEscalateTo),
+		"escalateAfterSeconds": optionalInt(row.GateEscalateAfterSeconds),
+		"origin":               map[bool]string{true: "oauth", false: "static"}[row.OauthClientID.Valid],
+		"tokenLast4":           row.TokenLast4,
+		"createdBy":            row.CreatedBy,
+		"createdAt":            row.CreatedAt.UTC().Format(time.RFC3339),
+		"tokenIssuedAt":        row.TokenIssuedAt.UTC().Format(time.RFC3339),
+		"expiresAt":            row.ExpiresAt.UTC().Format(time.RFC3339),
+		"revokedAt":            optionalTime(row.RevokedAt),
+		"lastUsedAt":           optionalTime(row.LastUsedAt),
 	}
 }
 
@@ -541,6 +552,20 @@ func optionalTime(at *time.Time) any {
 		return nil
 	}
 	return at.UTC().Format(time.RFC3339)
+}
+
+func optionalText(value pgtype.Text) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
+}
+
+func optionalInt(value pgtype.Int4) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int32
 }
 
 func nonNil(values []string) []string {

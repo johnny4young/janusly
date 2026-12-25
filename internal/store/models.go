@@ -12,27 +12,30 @@ import (
 )
 
 type AgentClient struct {
-	ID                 string
-	OrgID              string
-	Name               string
-	Capabilities       []string
-	ScopeWorkflowIds   []string
-	ScopeTags          []string
-	TokenDigest        []byte
-	TokenLast4         string
-	RateLimitPerMinute int32
-	CreatedBy          string
-	CreatedAt          time.Time
-	TokenIssuedAt      time.Time
-	ExpiresAt          time.Time
-	RevokedAt          *time.Time
-	RevokedBy          pgtype.Text
-	LastUsedAt         *time.Time
-	GateTools          []string
-	CaptureContent     bool
-	OauthClientID      pgtype.Text
-	AccessExpiresAt    *time.Time
-	RefreshDigest      []byte
+	ID                       string
+	OrgID                    string
+	Name                     string
+	Capabilities             []string
+	ScopeWorkflowIds         []string
+	ScopeTags                []string
+	TokenDigest              []byte
+	TokenLast4               string
+	RateLimitPerMinute       int32
+	CreatedBy                string
+	CreatedAt                time.Time
+	TokenIssuedAt            time.Time
+	ExpiresAt                time.Time
+	RevokedAt                *time.Time
+	RevokedBy                pgtype.Text
+	LastUsedAt               *time.Time
+	GateTools                []string
+	CaptureContent           bool
+	OauthClientID            pgtype.Text
+	AccessExpiresAt          *time.Time
+	RefreshDigest            []byte
+	GateAssignee             pgtype.Text
+	GateEscalateTo           pgtype.Text
+	GateEscalateAfterSeconds pgtype.Int4
 }
 
 type AgentSession struct {
@@ -94,6 +97,10 @@ type AgentSessionGate struct {
 	Reason        pgtype.Text
 	ExpiresAt     time.Time
 	CreatedAt     time.Time
+	Assignee      pgtype.Text
+	EscalateTo    pgtype.Text
+	EscalateAt    *time.Time
+	EscalatedAt   *time.Time
 }
 
 type AlertDispatch struct {

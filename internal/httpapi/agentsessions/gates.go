@@ -23,16 +23,19 @@ import (
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/hookwire"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
-const gateDecidedAction = "agent_gate.decided"
+const (
+	gateDecidedAction   = "agent_gate.decided"
+	gateEscalatedAction = "agent_gate.escalated"
+)
 
-func init() { audit.RegisterRuntimeAction(gateDecidedAction) }
-
-// SecondPersonKey is the organization switch that also stops an agent
-// client's creator from deciding its gates.
-const SecondPersonKey = "agents.publishRequiresSecondPerson"
+func init() {
+	audit.RegisterRuntimeAction(gateDecidedAction)
+	audit.RegisterRuntimeAction(gateEscalatedAction)
+}
 
 // GateAlertTimeout bounds a delivery that outlives its answer. It stays under
 // the server's shutdown grace, so the delivery ends before the pools close.
@@ -179,21 +182,78 @@ func OpenGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			return
 		}
 		opened, err := agentsession.OpenGate(r.Context(), deps.Pool, principal, request, at, deps.NewID)
-		if err != nil || !opened.Created || deps.DispatchAlert == nil {
+		if err != nil || !opened.Created {
 			writeGate(w, deps, opened.Reply, err)
 			return
 		}
-		answerThen(w, r, opened.Reply, func(ctx context.Context) {
-			deps.DispatchAlert(ctx, principal.OrgID, gateOpenedTrigger, map[string]any{
-				"dedupeKey":     "agent_gate:" + opened.Reply.GateID,
-				"gateId":        opened.Reply.GateID,
-				"tool":          request.Tool,
-				"sessionId":     request.SessionID,
-				"agentClientId": principal.ClientID,
-				"expiresAt":     opened.ExpiresAt.UTC().Format(time.RFC3339),
-			})
-		})
+		answerThen(w, r, opened.Reply, func(ctx context.Context) { notifyGate(ctx, deps, principal, opened, false) })
 	}
+}
+
+// notifyGate alerts that a gate waits on a person: when it opens, and again
+// when it escalates, through the same policies under another dedupe key.
+func notifyGate(ctx context.Context, deps IngestDeps, principal *agentclient.Principal, gate agentsession.Gate, escalated bool) {
+	if deps.DispatchAlert == nil {
+		return
+	}
+	payload := map[string]any{
+		"dedupeKey":     "agent_gate:" + gate.Reply.GateID,
+		"gateId":        gate.Reply.GateID,
+		"tool":          gate.Tool,
+		"sessionId":     gate.ExternalSessionID,
+		"agentClientId": principal.ClientID,
+		"expiresAt":     gate.ExpiresAt.UTC().Format(time.RFC3339),
+	}
+	if escalated {
+		payload["dedupeKey"] = "agent_gate:" + gate.Reply.GateID + ":escalated"
+	}
+	if gate.Assignee != "" {
+		payload["assigneeUserId"], payload["escalated"] = gate.Assignee, escalated
+		// Two different Slack ids name nobody in particular.
+		ids, err := store.New(deps.Pool).ListSlackUserIDsForMember(ctx, store.ListSlackUserIDsForMemberParams{
+			OrgID: principal.OrgID, UserID: gate.Assignee,
+		})
+		if err != nil {
+			logGateError(deps, "agent gate mention lookup failed", err)
+		} else if len(ids) == 1 {
+			payload["assigneeSlackId"] = ids[0]
+		}
+	}
+	deps.DispatchAlert(ctx, principal.OrgID, gateOpenedTrigger, payload)
+}
+
+// escalateGate hands a due gate to its second person, with the audit row in
+// the same transaction. It reports false when another poll escalated it first
+// or a person decided meanwhile.
+func escalateGate(ctx context.Context, deps IngestDeps, principal *agentclient.Principal, gate agentsession.Gate, at time.Time) (agentsession.Gate, bool, error) {
+	tx, err := deps.Pool.Begin(ctx)
+	if err != nil {
+		return gate, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := store.New(tx).EscalateAgentGate(ctx, store.EscalateAgentGateParams{
+		OrgID: principal.OrgID, AgentClientID: principal.ClientID, ID: gate.Reply.GateID, Now: at.UTC(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gate, false, nil
+	}
+	if err != nil {
+		return gate, false, err
+	}
+	if err := deps.Audit.SystemWriteInTx(ctx, tx, principal.OrgID, "system", gateEscalatedAction, audit.Options{
+		TargetType: "agent_gate", TargetID: row.ID,
+		Metadata: map[string]any{
+			"tool": row.Tool, "sessionId": row.SessionID, "agentClientId": row.AgentClientID,
+			"from": gate.Assignee, "to": row.Assignee.String,
+		},
+	}); err != nil {
+		return gate, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return gate, false, err
+	}
+	gate.Assignee, gate.EscalateAt = row.Assignee.String, nil
+	return gate, true, nil
 }
 
 // answerThen sends the reply and then runs deliver inside the same request: a
@@ -225,8 +285,10 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 		wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 		wait = min(max(wait, 0), hookwire.MaxGateWaitSeconds)
 		// Past the cap the poll answers at once instead of waiting.
+		release := func() {}
 		if wait > 0 && slots.take(principal.ClientID) {
-			defer slots.release(principal.ClientID)
+			release = sync.OnceFunc(func() { slots.release(principal.ClientID) })
+			defer release()
 		} else {
 			wait = 0
 		}
@@ -242,11 +304,27 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			shutdownDone = deps.ShutdownCtx.Done()
 		}
 		deadline := time.Now().Add(time.Duration(wait) * time.Second)
+		// One try per poll: a failing write waits for the next poll.
+		mayEscalate := true
 		for {
-			reply, err := agentsession.ReadGate(r.Context(), deps.Pool, principal, gateID, now())
+			at := now()
+			gate, err := agentsession.ReadGate(r.Context(), deps.Pool, principal, gateID, at)
+			if err == nil && mayEscalate && gate.EscalationDue(at) {
+				mayEscalate = false
+				escalated, won, err := escalateGate(r.Context(), deps, principal, gate, at)
+				if won {
+					release()
+					answerThen(w, r, escalated.Reply, func(ctx context.Context) { notifyGate(ctx, deps, principal, escalated, true) })
+					return
+				}
+				if err == nil {
+					continue
+				}
+				logGateError(deps, "agent gate escalation failed", err)
+			}
 			remaining := time.Until(deadline)
-			if err != nil || reply.Decision != hookwire.DecisionPending || remaining <= 0 {
-				writeGate(w, deps, reply, err)
+			if err != nil || gate.Reply.Decision != hookwire.DecisionPending || remaining <= 0 {
+				writeGate(w, deps, gate.Reply, err)
 				return
 			}
 			interval := gatePollInterval
@@ -256,6 +334,9 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			if remaining < interval {
 				interval = remaining
 			}
+			if mayEscalate && gate.EscalateAt != nil {
+				interval = min(interval, gate.EscalateAt.Sub(at))
+			}
 			timer := time.NewTimer(interval)
 			select {
 			case <-r.Context().Done():
@@ -264,7 +345,7 @@ func PollGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			case <-shutdownDone:
 				timer.Stop()
 				// Return pending immediately so the bridge re-polls cleanly without holding shutdown.
-				writeGate(w, deps, reply, nil)
+				writeGate(w, deps, gate.Reply, nil)
 				return
 			case <-wake:
 				timer.Stop()
@@ -281,6 +362,12 @@ func clock(now func() time.Time) func() time.Time {
 	return now
 }
 
+func logGateError(deps IngestDeps, message string, err error) {
+	if deps.Logger != nil {
+		deps.Logger.Error(message, "error", err)
+	}
+}
+
 func writeGate(w http.ResponseWriter, deps IngestDeps, reply hookwire.GateReply, err error) {
 	switch {
 	case errors.Is(err, agentsession.ErrNotGated):
@@ -290,9 +377,7 @@ func writeGate(w http.ResponseWriter, deps IngestDeps, reply hookwire.GateReply,
 	case errors.Is(err, agentsession.ErrGateSession), errors.Is(err, agentsession.ErrGateNotFound):
 		httpkit.WriteUnversioned(w, httpkit.Error(http.StatusNotFound, "agent_gate_not_found", "gate or session not found", nil))
 	case err != nil:
-		if deps.Logger != nil {
-			deps.Logger.Error("agent gate failed", "error", err)
-		}
+		logGateError(deps, "agent gate failed", err)
 		httpkit.WriteUnversioned(w, httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil))
 	default:
 		httpkit.WriteUnversioned(w, httpkit.OK(reply))
@@ -345,7 +430,7 @@ func DecideGateByActor(
 	if err != nil {
 		return internalError()
 	}
-	if gate.ClientCreatedBy == userID && secondPersonRequired(ctx, pool, orgID) {
+	if gate.ClientCreatedBy == userID && orgconfig.AgentCreatorExcluded(ctx, q, orgID) {
 		return httpkit.Error(http.StatusForbidden, "agent_gate_self_decision",
 			"this organization requires someone other than the agent client's creator to decide", nil)
 	}
@@ -377,22 +462,12 @@ func DecideGateByActor(
 	return httpkit.OK(map[string]any{"gate": map[string]any{"id": decided.ID, "status": decided.Status}})
 }
 
-func secondPersonRequired(ctx context.Context, pool *pgxpool.Pool, orgID string) bool {
-	raw, err := store.New(pool).GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: SecondPersonKey})
-	if err != nil {
-		// Unreadable policy is the strict one.
-		return !errors.Is(err, pgx.ErrNoRows)
-	}
-	var required bool
-	return json.Unmarshal(raw, &required) != nil || required
-}
-
 func gateNotFound() httpkit.Result {
 	return httpkit.Error(http.StatusNotFound, "agent_gate_not_found", "gate not found", nil)
 }
 
 func (s *service) secondPerson(r *http.Request, rc httpkit.Request) bool {
-	return secondPersonRequired(r.Context(), s.pool, rc.OrgID)
+	return orgconfig.AgentCreatorExcluded(r.Context(), store.New(s.pool), rc.OrgID)
 }
 
 // pendingGates lists the session's open gates; canDecide says whether this

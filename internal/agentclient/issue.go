@@ -10,6 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -20,6 +23,11 @@ const (
 	MaxRatePerMinute     = 600
 	maxScopeWorkflowIDs  = 100
 	maxScopeTags         = 20
+	// An escalation past half of the longest bridge wait would leave the
+	// second person less time than the first.
+	DefaultEscalateAfterSeconds = 60
+	MinEscalateAfterSeconds     = 10
+	MaxEscalateAfterSeconds     = 270
 )
 
 // InputError names the field a person must change.
@@ -48,6 +56,11 @@ type IssueInput struct {
 	GateTools []string
 	// CaptureContent keeps the input of gated tool calls for the decider.
 	CaptureContent bool
+	// GateAssignee and GateEscalateTo are user ids of members who can decide
+	// a gate; zero EscalateAfterSeconds takes the default.
+	GateAssignee         string
+	GateEscalateTo       string
+	EscalateAfterSeconds int
 }
 
 // Issued carries the only copy of the plaintext token.
@@ -105,12 +118,17 @@ func Issue(ctx context.Context, q *store.Queries, id string, now time.Time, in I
 		return Issued{}, &InputError{Code: "capture_requires_gate", Field: "captureContent",
 			Message: "captureContent applies only to gateTools; list at least one"}
 	}
+	assignment, err := gateAssignment(ctx, q, in, len(gateTools) > 0)
+	if err != nil {
+		return Issued{}, err
+	}
 	token, digest, last4, err := NewToken()
 	if err != nil {
 		return Issued{}, err
 	}
 	row, err := q.CreateAgentClient(ctx, store.CreateAgentClientParams{
 		GateTools: gateTools, CaptureContent: in.CaptureContent,
+		GateAssignee: assignment.assignee, GateEscalateTo: assignment.escalateTo, GateEscalateAfterSeconds: assignment.after,
 		ID: id, OrgID: in.OrgID, Name: name, Capabilities: Strings(capabilities),
 		ScopeWorkflowIds: workflowIDs, ScopeTags: tags,
 		TokenDigest: digest, TokenLast4: last4, RateLimitPerMinute: int32(rate),
@@ -195,6 +213,57 @@ func gatePatterns(values []string) ([]string, error) {
 		return nil, &InputError{Code: "invalid_gate_tools", Field: "gateTools", Message: "at most 20 gate tools"}
 	}
 	return out, nil
+}
+
+type assignment struct {
+	assignee, escalateTo pgtype.Text
+	after                pgtype.Int4
+}
+
+// gateAssignment checks who answers this client's gates. Both people must be
+// able to decide one today; the assignment itself grants nothing.
+func gateAssignment(ctx context.Context, q *store.Queries, in IssueInput, gated bool) (assignment, error) {
+	refuse := func(code, field, message string) (assignment, error) {
+		return assignment{}, &InputError{Code: code, Field: field, Message: message}
+	}
+	assignee, escalateTo, after := strings.TrimSpace(in.GateAssignee), strings.TrimSpace(in.GateEscalateTo), in.EscalateAfterSeconds
+	if escalateTo != "" && after == 0 {
+		after = DefaultEscalateAfterSeconds
+	}
+	switch {
+	case assignee != "" && !gated:
+		return refuse("invalid_gate_assignment", "gateAssignee", "gateAssignee applies only to gateTools; list at least one")
+	case escalateTo != "" && (assignee == "" || escalateTo == assignee):
+		return refuse("invalid_gate_assignment", "gateEscalateTo", "gateEscalateTo needs a different gateAssignee")
+	case escalateTo == "" && after != 0:
+		return refuse("invalid_gate_assignment", "escalateAfterSeconds", "escalateAfterSeconds needs gateEscalateTo")
+	case escalateTo != "" && (after < MinEscalateAfterSeconds || after > MaxEscalateAfterSeconds):
+		return refuse("invalid_escalation_delay", "escalateAfterSeconds", "escalateAfterSeconds must be between 10 and 270")
+	case assignee == "":
+		return assignment{}, nil
+	}
+	creatorExcluded := orgconfig.AgentCreatorExcluded(ctx, q, in.OrgID)
+	for _, person := range []struct{ field, userID string }{{"gateAssignee", assignee}, {"gateEscalateTo", escalateTo}} {
+		if person.userID == "" {
+			continue
+		}
+		able, err := CanDecideGates(ctx, q, in.OrgID, person.userID)
+		if err != nil {
+			return assignment{}, err
+		}
+		if !able {
+			return refuse("gate_person_ineligible", person.field, person.field+" must be a member who can decide gates")
+		}
+		if creatorExcluded && person.userID == in.CreatedBy {
+			return refuse("gate_creator_excluded", person.field,
+				"this organization requires someone other than the agent client's creator to decide")
+		}
+	}
+	return assignment{
+		assignee:   pgtype.Text{String: assignee, Valid: true},
+		escalateTo: pgtype.Text{String: escalateTo, Valid: escalateTo != ""},
+		after:      pgtype.Int4{Int32: int32(after), Valid: escalateTo != ""},
+	}, nil
 }
 
 // GateMatches reports whether tool matches an exact pattern or a "prefix*".

@@ -309,6 +309,9 @@ const (
 	MaxGateBodyBytes = 64_000
 	// MaxGateWaitSeconds is one long-poll window.
 	MaxGateWaitSeconds = 25
+	// GateWaitSlack is what waitSeconds and the hook timeout add over the
+	// bridge's real wait.
+	GateWaitSlack = 15 * time.Second
 
 	DecisionPending = "pending"
 	DecisionAllow   = "allow"
@@ -330,7 +333,8 @@ type GateRequest struct {
 	MCPServer string       `json:"mcpServer,omitempty"`
 	AgentID   string       `json:"agentId,omitempty"`
 	Content   *GateContent `json:"content,omitempty"`
-	// WaitSeconds is how long the bridge will wait; the gate lives that long.
+	// WaitSeconds is how long the bridge will wait plus GateWaitSlack; the
+	// gate lives that long.
 	WaitSeconds int `json:"waitSeconds,omitempty"`
 }
 

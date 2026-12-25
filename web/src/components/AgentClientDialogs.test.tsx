@@ -22,6 +22,9 @@ const catalog = {
     defaultRateLimitPerMinute: 120,
     maxRateLimitPerMinute: 600,
     maxActiveClients: 50,
+    defaultEscalateAfterSeconds: 60,
+    minEscalateAfterSeconds: 10,
+    maxEscalateAfterSeconds: 270,
   },
 }
 

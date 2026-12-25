@@ -44,6 +44,7 @@ export function isNeedsYouItem(value: unknown): value is Api.NeedsYouItem {
     workflowName: nullable(isString),
   }), shape({
     agentClientName: isString,
+    assignee: nullable(isDecisionActor),
     expiresAt: isString,
     id: isString,
     kind: literal("agent_gate"),

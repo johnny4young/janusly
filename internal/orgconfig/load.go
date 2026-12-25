@@ -164,3 +164,14 @@ func LoadApprovalsRequireSecondPersonFromQueries(ctx context.Context, q *store.Q
 	}
 	return *required, nil
 }
+
+// AgentCreatorExcluded reads whether an agent client's creator may not decide
+// what their own agent asks for. An unreadable value excludes them.
+func AgentCreatorExcluded(ctx context.Context, q *store.Queries, orgID string) bool {
+	raw, err := q.GetOrgConfigValue(ctx, store.GetOrgConfigValueParams{OrgID: orgID, Key: AgentsRequireSecondPersonKey})
+	if err != nil {
+		return !errors.Is(err, pgx.ErrNoRows)
+	}
+	var required bool
+	return json.Unmarshal(raw, &required) != nil || required
+}

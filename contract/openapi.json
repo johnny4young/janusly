@@ -2789,6 +2789,16 @@
               "agentClientName": {
                 "type": "string"
               },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionActor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "expiresAt": {
                 "type": "string"
               },
@@ -2831,6 +2841,7 @@
               "sessionId",
               "tool",
               "agentClientName",
+              "assignee",
               "kind",
               "title",
               "workflowName",
@@ -9199,8 +9210,30 @@
                                     ],
                                     "type": "object"
                                   },
+                                  "escalateAfterSeconds": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
                                   "expiresAt": {
                                     "type": "string"
+                                  },
+                                  "gateAssignee": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "gateEscalateTo": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   },
                                   "gateTools": {
                                     "items": {
@@ -9290,6 +9323,9 @@
                                   "lastUsedAt",
                                   "gateTools",
                                   "captureContent",
+                                  "gateAssignee",
+                                  "gateEscalateTo",
+                                  "escalateAfterSeconds",
                                   "origin",
                                   "creatorAccess"
                                 ],
@@ -9300,10 +9336,16 @@
                             "limits": {
                               "additionalProperties": false,
                               "properties": {
+                                "defaultEscalateAfterSeconds": {
+                                  "type": "integer"
+                                },
                                 "defaultExpiryDays": {
                                   "type": "integer"
                                 },
                                 "defaultRateLimitPerMinute": {
+                                  "type": "integer"
+                                },
+                                "maxEscalateAfterSeconds": {
                                   "type": "integer"
                                 },
                                 "maxExpiryDays": {
@@ -9311,13 +9353,19 @@
                                 },
                                 "maxRateLimitPerMinute": {
                                   "type": "integer"
+                                },
+                                "minEscalateAfterSeconds": {
+                                  "type": "integer"
                                 }
                               },
                               "required": [
                                 "defaultExpiryDays",
                                 "maxExpiryDays",
                                 "defaultRateLimitPerMinute",
-                                "maxRateLimitPerMinute"
+                                "maxRateLimitPerMinute",
+                                "defaultEscalateAfterSeconds",
+                                "minEscalateAfterSeconds",
+                                "maxEscalateAfterSeconds"
                               ],
                               "type": "object"
                             },
@@ -9383,8 +9431,17 @@
                   "captureContent": {
                     "type": "boolean"
                   },
+                  "escalateAfterSeconds": {
+                    "type": "integer"
+                  },
                   "expiresInDays": {
                     "type": "integer"
+                  },
+                  "gateAssignee": {
+                    "type": "string"
+                  },
+                  "gateEscalateTo": {
+                    "type": "string"
                   },
                   "gateTools": {
                     "items": {
@@ -9491,8 +9548,30 @@
                                   ],
                                   "type": "object"
                                 },
+                                "escalateAfterSeconds": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "expiresAt": {
                                   "type": "string"
+                                },
+                                "gateAssignee": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "gateEscalateTo": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "gateTools": {
                                   "items": {
@@ -9582,6 +9661,9 @@
                                 "lastUsedAt",
                                 "gateTools",
                                 "captureContent",
+                                "gateAssignee",
+                                "gateEscalateTo",
+                                "escalateAfterSeconds",
                                 "origin",
                                 "creatorAccess"
                               ],
@@ -9732,8 +9814,30 @@
                                   ],
                                   "type": "object"
                                 },
+                                "escalateAfterSeconds": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "expiresAt": {
                                   "type": "string"
+                                },
+                                "gateAssignee": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "gateEscalateTo": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "gateTools": {
                                   "items": {
@@ -9823,6 +9927,9 @@
                                 "lastUsedAt",
                                 "gateTools",
                                 "captureContent",
+                                "gateAssignee",
+                                "gateEscalateTo",
+                                "escalateAfterSeconds",
                                 "origin",
                                 "creatorAccess"
                               ],
@@ -10002,8 +10109,30 @@
                                   ],
                                   "type": "object"
                                 },
+                                "escalateAfterSeconds": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "expiresAt": {
                                   "type": "string"
+                                },
+                                "gateAssignee": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "gateEscalateTo": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "gateTools": {
                                   "items": {
@@ -10093,6 +10222,9 @@
                                 "lastUsedAt",
                                 "gateTools",
                                 "captureContent",
+                                "gateAssignee",
+                                "gateEscalateTo",
+                                "escalateAfterSeconds",
                                 "origin",
                                 "creatorAccess"
                               ],
@@ -10211,8 +10343,30 @@
                                   ],
                                   "type": "object"
                                 },
+                                "escalateAfterSeconds": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "expiresAt": {
                                   "type": "string"
+                                },
+                                "gateAssignee": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "gateEscalateTo": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "gateTools": {
                                   "items": {
@@ -10302,6 +10456,9 @@
                                 "lastUsedAt",
                                 "gateTools",
                                 "captureContent",
+                                "gateAssignee",
+                                "gateEscalateTo",
+                                "escalateAfterSeconds",
                                 "origin",
                                 "creatorAccess"
                               ],

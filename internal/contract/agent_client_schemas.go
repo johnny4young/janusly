@@ -14,13 +14,16 @@ var agentClient = closedObj(map[string]any{
 	"tokenLast4":         str(), "createdBy": str(), "createdAt": str(), "tokenIssuedAt": str(), "expiresAt": str(),
 	"revokedAt": nullableString(), "lastUsedAt": nullableString(),
 	"gateTools": arr(str()), "captureContent": boolT(),
+	// Who answers a held call first, and who it moves to when they do not.
+	"gateAssignee": nullableString(), "gateEscalateTo": nullableString(), "escalateAfterSeconds": nullable(intT()),
 	"origin": strEnum([]string{"static", "oauth"}),
 	"creatorAccess": closedObj(map[string]any{
 		"state":              strEnum([]string{"member", "reduced", "removed", "unknown"}),
 		"missingPermissions": arr(str()),
 	}, "state", "missingPermissions"),
 }, "id", "name", "status", "capabilities", "scope", "rateLimitPerMinute", "tokenLast4", "createdBy",
-	"createdAt", "tokenIssuedAt", "expiresAt", "revokedAt", "lastUsedAt", "gateTools", "captureContent", "origin", "creatorAccess")
+	"createdAt", "tokenIssuedAt", "expiresAt", "revokedAt", "lastUsedAt", "gateTools", "captureContent",
+	"gateAssignee", "gateEscalateTo", "escalateAfterSeconds", "origin", "creatorAccess")
 
 var agentClientList = closedObj(map[string]any{
 	"clients":    arr(agentClient),
@@ -32,7 +35,9 @@ var agentClientList = closedObj(map[string]any{
 	"limits": closedObj(map[string]any{
 		"defaultExpiryDays": intT(), "maxExpiryDays": intT(),
 		"defaultRateLimitPerMinute": intT(), "maxRateLimitPerMinute": intT(),
-	}, "defaultExpiryDays", "maxExpiryDays", "defaultRateLimitPerMinute", "maxRateLimitPerMinute"),
+		"defaultEscalateAfterSeconds": intT(), "minEscalateAfterSeconds": intT(), "maxEscalateAfterSeconds": intT(),
+	}, "defaultExpiryDays", "maxExpiryDays", "defaultRateLimitPerMinute", "maxRateLimitPerMinute",
+		"defaultEscalateAfterSeconds", "minEscalateAfterSeconds", "maxEscalateAfterSeconds"),
 }, "clients", "nextCursor", "capabilities", "limits")
 
 var agentClientDetail = closedObj(map[string]any{
@@ -58,4 +63,5 @@ var agentClientCreate = closedObj(map[string]any{
 	}),
 	"expiresInDays": intT(), "rateLimitPerMinute": intT(),
 	"gateTools": arr(str()), "captureContent": boolT(),
+	"gateAssignee": str(), "gateEscalateTo": str(), "escalateAfterSeconds": intT(),
 }, "name")

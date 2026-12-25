@@ -297,6 +297,16 @@ SELECT * FROM slack_interaction_connections WHERE org_id = $1 ORDER BY name LIMI
 -- name: GetSlackInteractionConnection :one
 SELECT * FROM slack_interaction_connections WHERE org_id = $1 AND id = $2;
 
+-- A mapping outlives the membership, so only a current member has a Slack id.
+-- The path yields nothing for a connection saved without mappings (JSON null).
+-- name: ListSlackUserIDsForMember :many
+SELECT DISTINCT (m.value->>'slackUserId')::text AS slack_user_id
+FROM slack_interaction_connections c
+CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
+JOIN org_members o ON o.org_id = c.org_id AND o.user_id = m.value->>'userId'
+WHERE c.org_id = sqlc.arg(org_id) AND c.enabled AND o.user_id = sqlc.arg(user_id)
+LIMIT 2;
+
 -- name: GetSlackInteractionConnectionForCallback :one
 SELECT * FROM slack_interaction_connections WHERE id = $1;
 

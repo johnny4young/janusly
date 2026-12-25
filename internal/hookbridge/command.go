@@ -237,7 +237,7 @@ func printConfig(stdout, stderr io.Writer, cfg Config) int {
 				timeout = 3
 			case "preToolUse":
 				if cfg.Gated {
-					timeout, command, failClosed = int((cfg.GateWait + gateTimeoutSlack).Seconds()), command+" --gate", true
+					timeout, command, failClosed = int((cfg.GateWait + hookwire.GateWaitSlack).Seconds()), command+" --gate", true
 				}
 			}
 			entry := map[string]any{"command": command, "timeout": timeout}
@@ -260,7 +260,7 @@ func printConfig(stdout, stderr io.Writer, cfg Config) int {
 			timeout = 3
 		case "PreToolUse":
 			if cfg.Gated {
-				timeout, command = int((cfg.GateWait + gateTimeoutSlack).Seconds()), command+" --gate"
+				timeout, command = int((cfg.GateWait + hookwire.GateWaitSlack).Seconds()), command+" --gate"
 				if runtime == hookwire.RuntimeClaudeCode {
 					onFailureBlock = true
 				}

@@ -3706,10 +3706,18 @@ CREATE TABLE public.agent_clients (
     oauth_client_id text,
     access_expires_at timestamp with time zone,
     refresh_digest bytea,
+    gate_assignee text,
+    gate_escalate_to text,
+    gate_escalate_after_seconds integer,
     CONSTRAINT agent_clients_oauth_check CHECK (
         (oauth_client_id IS NOT NULL OR (access_expires_at IS NULL AND refresh_digest IS NULL))
         AND (refresh_digest IS NULL OR octet_length(refresh_digest) = 32)),
     CONSTRAINT agent_clients_gate_check CHECK (cardinality(gate_tools) <= 20 AND (NOT capture_content OR cardinality(gate_tools) > 0)),
+    CONSTRAINT agent_clients_gate_assignment_check CHECK (
+        (gate_assignee IS NULL OR cardinality(gate_tools) > 0)
+        AND (gate_escalate_to IS NULL) = (gate_escalate_after_seconds IS NULL)
+        AND (gate_escalate_to IS NULL OR (gate_assignee IS NOT NULL AND gate_escalate_to <> gate_assignee))
+        AND (gate_escalate_after_seconds IS NULL OR gate_escalate_after_seconds BETWEEN 10 AND 270)),
     CONSTRAINT agent_clients_name_check CHECK (char_length(name) BETWEEN 1 AND 120),
     CONSTRAINT agent_clients_capabilities_check CHECK (
         cardinality(capabilities) BETWEEN 1 AND 6
@@ -3905,6 +3913,7 @@ CREATE UNIQUE INDEX agent_session_events_receipt_idx ON public.agent_session_eve
 CREATE UNIQUE INDEX agent_session_events_session_idx ON public.agent_session_events (session_id, seq);
 -- A tool call an agent's hook holds until a person decides it from the map.
 -- content exists only when the client captures content for gated tools.
+-- assignee is who should answer now; escalation replaces it once.
 CREATE TABLE public.agent_session_gates (
     id text PRIMARY KEY,
     org_id text NOT NULL,
@@ -3921,6 +3930,14 @@ CREATE TABLE public.agent_session_gates (
     reason text,
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    assignee text,
+    escalate_to text,
+    escalate_at timestamp with time zone,
+    escalated_at timestamp with time zone,
+    CONSTRAINT agent_session_gates_escalation_check CHECK (
+        (escalate_to IS NULL) = (escalate_at IS NULL)
+        AND (escalate_to IS NULL OR assignee IS NOT NULL)
+        AND (escalated_at IS NULL OR escalate_to IS NOT NULL)),
     CONSTRAINT agent_session_gates_status_check CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
     CONSTRAINT agent_session_gates_decision_check CHECK ((status IN ('approved', 'denied')) = (decided_by IS NOT NULL AND decided_at IS NOT NULL)),
     CONSTRAINT agent_session_gates_reason_check CHECK (reason IS NULL OR char_length(reason) <= 500)

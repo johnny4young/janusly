@@ -13,6 +13,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/agentclient"
 	"github.com/johnny4young/janusly/internal/agentsession"
+	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/hookwire"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/ratelimit"
@@ -28,6 +29,7 @@ var (
 
 // IngestDeps are what the ingest handler needs.
 type IngestDeps struct {
+	Audit       audit.Writer
 	Pool        *pgxpool.Pool
 	Limiter     *ratelimit.Limiter
 	Logger      *slog.Logger

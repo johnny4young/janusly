@@ -25,7 +25,8 @@ function client(overrides: Record<string, unknown> = {}) {
     scope: { workflowIds: [], tags: ['billing'] }, rateLimitPerMinute: 120, tokenLast4: 'abcd',
     createdBy: 'me', createdAt: '2026-11-01T10:00:00Z', tokenIssuedAt: '2026-11-01T10:00:00Z',
     expiresAt: '2099-12-01T10:00:00Z', revokedAt: null, lastUsedAt: null,
-    gateTools: [] as string[], captureContent: false, origin: 'static',
+    gateTools: [] as string[], captureContent: false,
+    gateAssignee: null, gateEscalateTo: null, escalateAfterSeconds: null, origin: 'static',
     creatorAccess: { state: 'member', missingPermissions: [] as string[] },
     ...overrides,
   }
@@ -43,7 +44,8 @@ function listPayload(clients = [client(), PEER]) {
       { name: 'operate', grantable: false, writes: true, missingPermissions: ['dlq.replay', 'recovery.write'] },
       { name: 'report', grantable: true, writes: false, missingPermissions: [] },
     ],
-    limits: { defaultExpiryDays: 30, maxExpiryDays: 90, defaultRateLimitPerMinute: 120, maxRateLimitPerMinute: 600 },
+    limits: { defaultExpiryDays: 30, maxExpiryDays: 90, defaultRateLimitPerMinute: 120, maxRateLimitPerMinute: 600,
+      defaultEscalateAfterSeconds: 60, minEscalateAfterSeconds: 10, maxEscalateAfterSeconds: 270 },
   }
 }
 

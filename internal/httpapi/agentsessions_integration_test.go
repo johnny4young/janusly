@@ -280,6 +280,28 @@ func TestAgentGateDecisionIsForPeopleWithinTheOrganization(t *testing.T) {
 		t.Fatalf("needs-you: %s", raw)
 	}
 
+	assigneeOf := func() any {
+		t.Helper()
+		items, _ := h.callWithHeaders("GET", "/needs-you", nil, "", as("gate-editor")).body["items"].([]any)
+		for _, raw := range items {
+			if item := raw.(map[string]any); item["id"] == gate {
+				return item["assignee"]
+			}
+		}
+		t.Fatalf("needs-you lost the gate: %v", items)
+		return nil
+	}
+	if got := assigneeOf(); got != nil {
+		t.Fatalf("an unassigned gate names %v", got)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_session_gates SET assignee = 'creator' WHERE id = $1`, gate); err != nil {
+		t.Fatal(err)
+	}
+	// Assigned to someone else, the gate is still offered to every decider.
+	if got, _ := assigneeOf().(map[string]any); got["id"] != "creator" {
+		t.Fatalf("assignee: %v", got)
+	}
+
 	// The creator may decide their own agent's gate by default.
 	if res := h.callWithHeaders("POST", path, map[string]any{"decision": "deny", "reason": "wrong customer"}, "", as("creator")); res.status != 200 {
 		t.Fatalf("creator decision: %d %v", res.status, res.body)

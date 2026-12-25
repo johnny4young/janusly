@@ -591,6 +591,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -610,6 +611,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -629,11 +631,13 @@ export type NeedsYouItem = {
   "runId"?: never
   "tool"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
 } | {
   "agentClientName": string
+  "assignee": DecisionActor | null
   "expiresAt": string
   "id": string
   "kind": "agent_gate"
@@ -667,6 +671,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -688,6 +693,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
 }
 
@@ -2131,7 +2137,10 @@ export interface ApiRequests {
   "POST /agent-clients": {
     "capabilities"?: ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
     "captureContent"?: boolean
+    "escalateAfterSeconds"?: number
     "expiresInDays"?: number
+    "gateAssignee"?: string
+    "gateEscalateTo"?: string
     "gateTools"?: string[]
     "name": string
     "rateLimitPerMinute"?: number
@@ -2382,7 +2391,10 @@ export interface ApiResponses {
         "missingPermissions": string[]
         "state": "member" | "reduced" | "removed" | "unknown"
       }
+      "escalateAfterSeconds": number | null
       "expiresAt": string
+      "gateAssignee": string | null
+      "gateEscalateTo": string | null
       "gateTools": string[]
       "id": string
       "lastUsedAt": string | null
@@ -2399,10 +2411,13 @@ export interface ApiResponses {
       "tokenLast4": string
     })[]
     "limits": {
+      "defaultEscalateAfterSeconds": number
       "defaultExpiryDays": number
       "defaultRateLimitPerMinute": number
+      "maxEscalateAfterSeconds": number
       "maxExpiryDays": number
       "maxRateLimitPerMinute": number
+      "minEscalateAfterSeconds": number
     }
     "nextCursor": string | null
   }
@@ -2423,7 +2438,10 @@ export interface ApiResponses {
         "missingPermissions": string[]
         "state": "member" | "reduced" | "removed" | "unknown"
       }
+      "escalateAfterSeconds": number | null
       "expiresAt": string
+      "gateAssignee": string | null
+      "gateEscalateTo": string | null
       "gateTools": string[]
       "id": string
       "lastUsedAt": string | null
@@ -2848,7 +2866,10 @@ export interface ApiResponses {
         "missingPermissions": string[]
         "state": "member" | "reduced" | "removed" | "unknown"
       }
+      "escalateAfterSeconds": number | null
       "expiresAt": string
+      "gateAssignee": string | null
+      "gateEscalateTo": string | null
       "gateTools": string[]
       "id": string
       "lastUsedAt": string | null
@@ -2877,7 +2898,10 @@ export interface ApiResponses {
         "missingPermissions": string[]
         "state": "member" | "reduced" | "removed" | "unknown"
       }
+      "escalateAfterSeconds": number | null
       "expiresAt": string
+      "gateAssignee": string | null
+      "gateEscalateTo": string | null
       "gateTools": string[]
       "id": string
       "lastUsedAt": string | null
@@ -2905,7 +2929,10 @@ export interface ApiResponses {
         "missingPermissions": string[]
         "state": "member" | "reduced" | "removed" | "unknown"
       }
+      "escalateAfterSeconds": number | null
       "expiresAt": string
+      "gateAssignee": string | null
+      "gateEscalateTo": string | null
       "gateTools": string[]
       "id": string
       "lastUsedAt": string | null

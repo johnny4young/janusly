@@ -19,8 +19,6 @@ const (
 	DefaultGateWait = 120 * time.Second
 	// MaxGateWait keeps the wait under the runtimes' hook timeout.
 	MaxGateWait = 540 * time.Second
-	// gateTimeoutSlack is what the hook timeout adds over the wait.
-	gateTimeoutSlack = 15 * time.Second
 	// maxGateInputBytes stays under what the server keeps of one captured input.
 	maxGateInputBytes = 7000
 )
@@ -52,7 +50,7 @@ func waitForDecision(ctx context.Context, cfg Config, eventsEndpoint string, eve
 	request := hookwire.GateRequest{
 		SessionID: event.Data.SessionID, ToolUseID: event.Data.ToolUseID, Tool: event.Data.Tool,
 		MCPServer: event.Data.MCPServer, AgentID: event.Data.AgentID,
-		WaitSeconds: int((cfg.GateWait + gateTimeoutSlack).Seconds()),
+		WaitSeconds: int((cfg.GateWait + hookwire.GateWaitSlack).Seconds()),
 	}
 	body, _ := json.Marshal(request)
 	if capture {
