@@ -176,13 +176,24 @@ describe('<HomeDecisionDetail /> for a tool approval', () => {
 })
 
 describe('<HomeDecisionDetail /> for other kinds', () => {
+  const gate: NeedsYouItem = {
+    kind: 'agent_gate', id: 'g1', sessionId: 's1', tool: 'Bash', agentClientName: 'ops-claude', title: 'Bash', assignee: null,
+    workflowName: null, requester: { kind: 'agent', id: 'agent:a2', name: 'ops-claude' },
+    since: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 9 * 60_000).toISOString(), onTimeout: 'expire',
+  }
+
+  it.each([
+    [null, null],
+    [{ kind: 'person' as const, id: 'viewer', name: 'me@acme.test' }, 'Assigned to you'],
+    [{ kind: 'person' as const, id: 'u-ana', name: 'ana.ruiz@acme.test' }, 'Assigned to Ana R.'],
+  ])('names who an agent gate waits on and still offers the decision (%#)', (assignee, text) => {
+    renderDetail({ item: { ...gate, assignee } })
+    expect(screen.queryByTestId('home-detail-assignee')?.textContent ?? null).toBe(text)
+    expect(screen.getByTestId('home-detail-approve')).toBeEnabled()
+  })
+
   it('approves an agent gate through its session decision', async () => {
     vi.mocked(api).mockResolvedValue({ gate: { id: 'g1', status: 'approved' } })
-    const gate: NeedsYouItem = {
-      kind: 'agent_gate', id: 'g1', sessionId: 's1', tool: 'Bash', agentClientName: 'ops-claude', title: 'Bash',
-      workflowName: null, requester: { kind: 'agent', id: 'agent:a2', name: 'ops-claude' },
-      since: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 9 * 60_000).toISOString(), onTimeout: 'expire',
-    }
     renderDetail({ item: gate })
     fireEvent.click(screen.getByTestId('home-detail-approve'))
     await waitFor(() => expect(api).toHaveBeenCalledWith('/v1/agent-sessions/gates/g1/decide', expect.objectContaining({ method: 'POST' })))

@@ -26,6 +26,7 @@ import (
 	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/httpapi/publishrequests"
 	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/orgconfig"
 )
 
 // personRoutes mounts feature routes as a signed-in person, so the test drives
@@ -249,7 +250,7 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 
 	// With a second person required, the creator cannot approve alone.
 	if _, err := pool.Exec(t.Context(), `INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type)
-		VALUES ($1, $2, $3, 'true', 'agents', 'test', 'boolean')`, uuid.NewString(), tenant.org, publishrequests.SecondPersonKey); err != nil {
+		VALUES ($1, $2, $3, 'true', 'agents', 'test', 'boolean')`, uuid.NewString(), tenant.org, orgconfig.AgentsRequireSecondPersonKey); err != nil {
 		t.Fatal(err)
 	}
 	_, fresh, _ := gateCall(t, session, "drafts.save", map[string]any{"workflow": uppercaseDraft("", true), "fixtures": shoutFixture("HI")})
@@ -263,7 +264,7 @@ func TestAgentPublishesThroughTheGate(t *testing.T) {
 	setPolicy := func(value string) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `UPDATE org_configs SET value_json = $3::jsonb WHERE org_id = $1 AND key = $2`,
-			tenant.org, publishrequests.SecondPersonKey, value); err != nil {
+			tenant.org, orgconfig.AgentsRequireSecondPersonKey, value); err != nil {
 			t.Fatal(err)
 		}
 	}

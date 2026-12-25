@@ -1,6 +1,178 @@
 {
   "components": {
     "schemas": {
+      "AgentClient": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "items": {
+              "enum": [
+                "read",
+                "propose",
+                "test",
+                "publish",
+                "operate",
+                "report"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "captureContent": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "creatorAccess": {
+            "additionalProperties": false,
+            "properties": {
+              "missingPermissions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "member",
+                  "reduced",
+                  "removed",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "missingPermissions"
+            ],
+            "type": "object"
+          },
+          "escalateAfterSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "gateAssignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gateEscalateTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gateTools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "static",
+              "oauth"
+            ],
+            "type": "string"
+          },
+          "rateLimitPerMinute": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "additionalProperties": false,
+            "properties": {
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflowIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workflowIds",
+              "tags"
+            ],
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "tokenIssuedAt": {
+            "type": "string"
+          },
+          "tokenLast4": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "capabilities",
+          "scope",
+          "rateLimitPerMinute",
+          "tokenLast4",
+          "createdBy",
+          "createdAt",
+          "tokenIssuedAt",
+          "expiresAt",
+          "revokedAt",
+          "lastUsedAt",
+          "gateTools",
+          "captureContent",
+          "gateAssignee",
+          "gateEscalateTo",
+          "escalateAfterSeconds",
+          "origin",
+          "creatorAccess"
+        ],
+        "type": "object"
+      },
       "AgentSession": {
         "additionalProperties": false,
         "properties": {
@@ -2789,6 +2961,16 @@
               "agentClientName": {
                 "type": "string"
               },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionActor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "expiresAt": {
                 "type": "string"
               },
@@ -2831,6 +3013,7 @@
               "sessionId",
               "tool",
               "agentClientName",
+              "assignee",
               "kind",
               "title",
               "workflowName",
@@ -9149,149 +9332,24 @@
                             },
                             "clients": {
                               "items": {
+                                "$ref": "#/components/schemas/AgentClient"
+                              },
+                              "type": "array"
+                            },
+                            "gateDeciders": {
+                              "items": {
                                 "additionalProperties": false,
                                 "properties": {
-                                  "capabilities": {
-                                    "items": {
-                                      "enum": [
-                                        "read",
-                                        "propose",
-                                        "test",
-                                        "publish",
-                                        "operate",
-                                        "report"
-                                      ],
-                                      "type": "string"
-                                    },
-                                    "type": "array"
-                                  },
-                                  "captureContent": {
-                                    "type": "boolean"
-                                  },
-                                  "createdAt": {
-                                    "type": "string"
-                                  },
-                                  "createdBy": {
-                                    "type": "string"
-                                  },
-                                  "creatorAccess": {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "missingPermissions": {
-                                        "items": {
-                                          "type": "string"
-                                        },
-                                        "type": "array"
-                                      },
-                                      "state": {
-                                        "enum": [
-                                          "member",
-                                          "reduced",
-                                          "removed",
-                                          "unknown"
-                                        ],
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "state",
-                                      "missingPermissions"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  "expiresAt": {
-                                    "type": "string"
-                                  },
-                                  "gateTools": {
-                                    "items": {
-                                      "type": "string"
-                                    },
-                                    "type": "array"
-                                  },
                                   "id": {
                                     "type": "string"
                                   },
-                                  "lastUsedAt": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
                                   "name": {
-                                    "type": "string"
-                                  },
-                                  "origin": {
-                                    "enum": [
-                                      "static",
-                                      "oauth"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "rateLimitPerMinute": {
-                                    "minimum": 1,
-                                    "type": "integer"
-                                  },
-                                  "revokedAt": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "scope": {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "tags": {
-                                        "items": {
-                                          "type": "string"
-                                        },
-                                        "type": "array"
-                                      },
-                                      "workflowIds": {
-                                        "items": {
-                                          "type": "string"
-                                        },
-                                        "type": "array"
-                                      }
-                                    },
-                                    "required": [
-                                      "workflowIds",
-                                      "tags"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  "status": {
-                                    "enum": [
-                                      "active",
-                                      "revoked",
-                                      "expired"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "tokenIssuedAt": {
-                                    "type": "string"
-                                  },
-                                  "tokenLast4": {
                                     "type": "string"
                                   }
                                 },
                                 "required": [
                                   "id",
-                                  "name",
-                                  "status",
-                                  "capabilities",
-                                  "scope",
-                                  "rateLimitPerMinute",
-                                  "tokenLast4",
-                                  "createdBy",
-                                  "createdAt",
-                                  "tokenIssuedAt",
-                                  "expiresAt",
-                                  "revokedAt",
-                                  "lastUsedAt",
-                                  "gateTools",
-                                  "captureContent",
-                                  "origin",
-                                  "creatorAccess"
+                                  "name"
                                 ],
                                 "type": "object"
                               },
@@ -9300,10 +9358,16 @@
                             "limits": {
                               "additionalProperties": false,
                               "properties": {
+                                "defaultEscalateAfterSeconds": {
+                                  "type": "integer"
+                                },
                                 "defaultExpiryDays": {
                                   "type": "integer"
                                 },
                                 "defaultRateLimitPerMinute": {
+                                  "type": "integer"
+                                },
+                                "maxEscalateAfterSeconds": {
                                   "type": "integer"
                                 },
                                 "maxExpiryDays": {
@@ -9311,13 +9375,19 @@
                                 },
                                 "maxRateLimitPerMinute": {
                                   "type": "integer"
+                                },
+                                "minEscalateAfterSeconds": {
+                                  "type": "integer"
                                 }
                               },
                               "required": [
                                 "defaultExpiryDays",
                                 "maxExpiryDays",
                                 "defaultRateLimitPerMinute",
-                                "maxRateLimitPerMinute"
+                                "maxRateLimitPerMinute",
+                                "defaultEscalateAfterSeconds",
+                                "minEscalateAfterSeconds",
+                                "maxEscalateAfterSeconds"
                               ],
                               "type": "object"
                             },
@@ -9332,6 +9402,7 @@
                             "clients",
                             "nextCursor",
                             "capabilities",
+                            "gateDeciders",
                             "limits"
                           ],
                           "type": "object"
@@ -9383,8 +9454,17 @@
                   "captureContent": {
                     "type": "boolean"
                   },
+                  "escalateAfterSeconds": {
+                    "type": "integer"
+                  },
                   "expiresInDays": {
                     "type": "integer"
+                  },
+                  "gateAssignee": {
+                    "type": "string"
+                  },
+                  "gateEscalateTo": {
+                    "type": "string"
                   },
                   "gateTools": {
                     "items": {
@@ -9441,151 +9521,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "client": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capabilities": {
-                                  "items": {
-                                    "enum": [
-                                      "read",
-                                      "propose",
-                                      "test",
-                                      "publish",
-                                      "operate",
-                                      "report"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "captureContent": {
-                                  "type": "boolean"
-                                },
-                                "createdAt": {
-                                  "type": "string"
-                                },
-                                "createdBy": {
-                                  "type": "string"
-                                },
-                                "creatorAccess": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "missingPermissions": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "state": {
-                                      "enum": [
-                                        "member",
-                                        "reduced",
-                                        "removed",
-                                        "unknown"
-                                      ],
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "state",
-                                    "missingPermissions"
-                                  ],
-                                  "type": "object"
-                                },
-                                "expiresAt": {
-                                  "type": "string"
-                                },
-                                "gateTools": {
-                                  "items": {
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "id": {
-                                  "type": "string"
-                                },
-                                "lastUsedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "name": {
-                                  "type": "string"
-                                },
-                                "origin": {
-                                  "enum": [
-                                    "static",
-                                    "oauth"
-                                  ],
-                                  "type": "string"
-                                },
-                                "rateLimitPerMinute": {
-                                  "minimum": 1,
-                                  "type": "integer"
-                                },
-                                "revokedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "scope": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "tags": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "workflowIds": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    }
-                                  },
-                                  "required": [
-                                    "workflowIds",
-                                    "tags"
-                                  ],
-                                  "type": "object"
-                                },
-                                "status": {
-                                  "enum": [
-                                    "active",
-                                    "revoked",
-                                    "expired"
-                                  ],
-                                  "type": "string"
-                                },
-                                "tokenIssuedAt": {
-                                  "type": "string"
-                                },
-                                "tokenLast4": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name",
-                                "status",
-                                "capabilities",
-                                "scope",
-                                "rateLimitPerMinute",
-                                "tokenLast4",
-                                "createdBy",
-                                "createdAt",
-                                "tokenIssuedAt",
-                                "expiresAt",
-                                "revokedAt",
-                                "lastUsedAt",
-                                "gateTools",
-                                "captureContent",
-                                "origin",
-                                "creatorAccess"
-                              ],
-                              "type": "object"
+                              "$ref": "#/components/schemas/AgentClient"
                             },
                             "token": {
                               "type": "string"
@@ -9682,151 +9618,7 @@
                               "type": "array"
                             },
                             "client": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capabilities": {
-                                  "items": {
-                                    "enum": [
-                                      "read",
-                                      "propose",
-                                      "test",
-                                      "publish",
-                                      "operate",
-                                      "report"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "captureContent": {
-                                  "type": "boolean"
-                                },
-                                "createdAt": {
-                                  "type": "string"
-                                },
-                                "createdBy": {
-                                  "type": "string"
-                                },
-                                "creatorAccess": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "missingPermissions": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "state": {
-                                      "enum": [
-                                        "member",
-                                        "reduced",
-                                        "removed",
-                                        "unknown"
-                                      ],
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "state",
-                                    "missingPermissions"
-                                  ],
-                                  "type": "object"
-                                },
-                                "expiresAt": {
-                                  "type": "string"
-                                },
-                                "gateTools": {
-                                  "items": {
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "id": {
-                                  "type": "string"
-                                },
-                                "lastUsedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "name": {
-                                  "type": "string"
-                                },
-                                "origin": {
-                                  "enum": [
-                                    "static",
-                                    "oauth"
-                                  ],
-                                  "type": "string"
-                                },
-                                "rateLimitPerMinute": {
-                                  "minimum": 1,
-                                  "type": "integer"
-                                },
-                                "revokedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "scope": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "tags": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "workflowIds": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    }
-                                  },
-                                  "required": [
-                                    "workflowIds",
-                                    "tags"
-                                  ],
-                                  "type": "object"
-                                },
-                                "status": {
-                                  "enum": [
-                                    "active",
-                                    "revoked",
-                                    "expired"
-                                  ],
-                                  "type": "string"
-                                },
-                                "tokenIssuedAt": {
-                                  "type": "string"
-                                },
-                                "tokenLast4": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name",
-                                "status",
-                                "capabilities",
-                                "scope",
-                                "rateLimitPerMinute",
-                                "tokenLast4",
-                                "createdBy",
-                                "createdAt",
-                                "tokenIssuedAt",
-                                "expiresAt",
-                                "revokedAt",
-                                "lastUsedAt",
-                                "gateTools",
-                                "captureContent",
-                                "origin",
-                                "creatorAccess"
-                              ],
-                              "type": "object"
+                              "$ref": "#/components/schemas/AgentClient"
                             },
                             "openRequests": {
                               "anyOf": [
@@ -9952,151 +9744,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "client": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capabilities": {
-                                  "items": {
-                                    "enum": [
-                                      "read",
-                                      "propose",
-                                      "test",
-                                      "publish",
-                                      "operate",
-                                      "report"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "captureContent": {
-                                  "type": "boolean"
-                                },
-                                "createdAt": {
-                                  "type": "string"
-                                },
-                                "createdBy": {
-                                  "type": "string"
-                                },
-                                "creatorAccess": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "missingPermissions": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "state": {
-                                      "enum": [
-                                        "member",
-                                        "reduced",
-                                        "removed",
-                                        "unknown"
-                                      ],
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "state",
-                                    "missingPermissions"
-                                  ],
-                                  "type": "object"
-                                },
-                                "expiresAt": {
-                                  "type": "string"
-                                },
-                                "gateTools": {
-                                  "items": {
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "id": {
-                                  "type": "string"
-                                },
-                                "lastUsedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "name": {
-                                  "type": "string"
-                                },
-                                "origin": {
-                                  "enum": [
-                                    "static",
-                                    "oauth"
-                                  ],
-                                  "type": "string"
-                                },
-                                "rateLimitPerMinute": {
-                                  "minimum": 1,
-                                  "type": "integer"
-                                },
-                                "revokedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "scope": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "tags": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "workflowIds": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    }
-                                  },
-                                  "required": [
-                                    "workflowIds",
-                                    "tags"
-                                  ],
-                                  "type": "object"
-                                },
-                                "status": {
-                                  "enum": [
-                                    "active",
-                                    "revoked",
-                                    "expired"
-                                  ],
-                                  "type": "string"
-                                },
-                                "tokenIssuedAt": {
-                                  "type": "string"
-                                },
-                                "tokenLast4": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name",
-                                "status",
-                                "capabilities",
-                                "scope",
-                                "rateLimitPerMinute",
-                                "tokenLast4",
-                                "createdBy",
-                                "createdAt",
-                                "tokenIssuedAt",
-                                "expiresAt",
-                                "revokedAt",
-                                "lastUsedAt",
-                                "gateTools",
-                                "captureContent",
-                                "origin",
-                                "creatorAccess"
-                              ],
-                              "type": "object"
+                              "$ref": "#/components/schemas/AgentClient"
                             }
                           },
                           "required": [
@@ -10161,151 +9809,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "client": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capabilities": {
-                                  "items": {
-                                    "enum": [
-                                      "read",
-                                      "propose",
-                                      "test",
-                                      "publish",
-                                      "operate",
-                                      "report"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "captureContent": {
-                                  "type": "boolean"
-                                },
-                                "createdAt": {
-                                  "type": "string"
-                                },
-                                "createdBy": {
-                                  "type": "string"
-                                },
-                                "creatorAccess": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "missingPermissions": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "state": {
-                                      "enum": [
-                                        "member",
-                                        "reduced",
-                                        "removed",
-                                        "unknown"
-                                      ],
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "state",
-                                    "missingPermissions"
-                                  ],
-                                  "type": "object"
-                                },
-                                "expiresAt": {
-                                  "type": "string"
-                                },
-                                "gateTools": {
-                                  "items": {
-                                    "type": "string"
-                                  },
-                                  "type": "array"
-                                },
-                                "id": {
-                                  "type": "string"
-                                },
-                                "lastUsedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "name": {
-                                  "type": "string"
-                                },
-                                "origin": {
-                                  "enum": [
-                                    "static",
-                                    "oauth"
-                                  ],
-                                  "type": "string"
-                                },
-                                "rateLimitPerMinute": {
-                                  "minimum": 1,
-                                  "type": "integer"
-                                },
-                                "revokedAt": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "scope": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "tags": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "workflowIds": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    }
-                                  },
-                                  "required": [
-                                    "workflowIds",
-                                    "tags"
-                                  ],
-                                  "type": "object"
-                                },
-                                "status": {
-                                  "enum": [
-                                    "active",
-                                    "revoked",
-                                    "expired"
-                                  ],
-                                  "type": "string"
-                                },
-                                "tokenIssuedAt": {
-                                  "type": "string"
-                                },
-                                "tokenLast4": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name",
-                                "status",
-                                "capabilities",
-                                "scope",
-                                "rateLimitPerMinute",
-                                "tokenLast4",
-                                "createdBy",
-                                "createdAt",
-                                "tokenIssuedAt",
-                                "expiresAt",
-                                "revokedAt",
-                                "lastUsedAt",
-                                "gateTools",
-                                "captureContent",
-                                "origin",
-                                "creatorAccess"
-                              ],
-                              "type": "object"
+                              "$ref": "#/components/schemas/AgentClient"
                             },
                             "token": {
                               "type": "string"

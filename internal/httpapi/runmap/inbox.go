@@ -3,15 +3,12 @@ package runmap
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/actornames"
@@ -61,6 +58,8 @@ type inboxEntry struct {
 	onTimeout    string
 	// askedBy is who asked for a handoff's draft.
 	askedBy string
+	// assignee is who a gate waits on; anyone who may decide still can.
+	assignee string
 }
 
 func (e inboxEntry) render(names actornames.Names) map[string]any {
@@ -73,6 +72,9 @@ func (e inboxEntry) render(names actornames.Names) map[string]any {
 	view["onTimeout"] = optionalString(e.onTimeout)
 	if e.askedBy != "" {
 		view["askedBy"] = names.Actor(e.askedBy)
+	}
+	if e.assignee != "" {
+		view["assignee"] = names.Actor(e.assignee)
 	}
 	return view
 }
@@ -98,7 +100,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 		scope.permissions = permissions
 	}
 	if scope.permissions["workflows.write"] || scope.permissions["agents.write"] {
-		required, err := s.secondPersonRequired(r, rc)
+		required, err := orgconfig.LoadAgentsRequireSecondPerson(r.Context(), store.New(s.pool), rc.OrgID)
 		scope.secondPerson = required || err != nil
 	}
 	if scope.permissions["runs.start"] || scope.permissions["recovery.write"] {
@@ -117,7 +119,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	requesters := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		requesters = append(requesters, entry.requester, entry.askedBy)
+		requesters = append(requesters, entry.requester, entry.askedBy, entry.assignee)
 	}
 	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
@@ -311,9 +313,9 @@ func (s *service) gateDecisions(r *http.Request, rc httpkit.Request, scope inbox
 	for _, gate := range gates {
 		entries = append(entries, inboxEntry{
 			fields: map[string]any{"kind": "agent_gate", "id": gate.ID, "sessionId": gate.SessionID, "tool": gate.Tool,
-				"agentClientName": gate.AgentClientName},
+				"agentClientName": gate.AgentClientName, "assignee": nil},
 			title: gate.Tool, requester: "agent:" + gate.AgentClientID,
-			since: &gate.CreatedAt, expiresAt: &gate.ExpiresAt, onTimeout: "expire",
+			since: &gate.CreatedAt, expiresAt: &gate.ExpiresAt, onTimeout: "expire", assignee: gate.Assignee.String,
 		})
 	}
 	return entries, nil
@@ -399,26 +401,9 @@ func (s *service) creatorsOf(ctx context.Context, orgID string, actorIDs []strin
 	return creators, err
 }
 
-// secondPersonRequired and accountableFor mirror the approval route, so the
-// inbox never offers a decision that route would refuse.
-func (s *service) secondPersonRequired(r *http.Request, rc httpkit.Request) (bool, error) {
-	raw, err := store.New(s.pool).GetOrgConfigValue(r.Context(), store.GetOrgConfigValueParams{OrgID: rc.OrgID, Key: secondPersonKey})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	// An unreadable value requires a second person, as the decide routes do.
-	var required bool
-	if err := json.Unmarshal(raw, &required); err != nil {
-		return true, err
-	}
-	return required, nil
-}
-
-// accountableFor fails closed: a drafting agent whose creator is unknown
-// counts as the viewer's.
+// accountableFor mirrors the approval route, so the inbox never offers a
+// decision that route would refuse. It fails closed: a drafting agent whose
+// creator is unknown counts as the viewer's.
 func accountableFor(viewer string, row store.PublishRequest, creators map[string]string) bool {
 	if row.OnBehalfOf == viewer || row.DraftedBy == viewer {
 		return true
@@ -429,10 +414,6 @@ func accountableFor(viewer string, row store.PublishRequest, creators map[string
 	creator, known := creators[row.DraftedBy]
 	return !known || creator == viewer
 }
-
-// secondPersonKey is publishrequests.SecondPersonKey; feature packages do not
-// import each other.
-const secondPersonKey = "agents.publishRequiresSecondPerson"
 
 func optionalString(value string) any {
 	if value == "" {

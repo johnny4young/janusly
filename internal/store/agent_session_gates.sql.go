@@ -43,7 +43,7 @@ const decideAgentGate = `-- name: DecideAgentGate :one
 UPDATE agent_session_gates
 SET status = $1, decided_by = $2, decided_at = $3, reason = $4
 WHERE org_id = $5 AND id = $6 AND status = 'pending' AND expires_at > $3
-RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at
+RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at, assignee, escalate_to, escalate_at, escalated_at
 `
 
 type DecideAgentGateParams struct {
@@ -81,8 +81,84 @@ func (q *Queries) DecideAgentGate(ctx context.Context, arg DecideAgentGateParams
 		&i.Reason,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
 	)
 	return i, err
+}
+
+const escalateAgentGate = `-- name: EscalateAgentGate :one
+UPDATE agent_session_gates SET assignee = escalate_to, escalated_at = $1::timestamptz
+WHERE org_id = $2 AND agent_client_id = $3 AND id = $4
+  AND status = 'pending' AND expires_at > $1::timestamptz
+  AND escalated_at IS NULL AND escalate_at <= $1::timestamptz
+RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at, assignee, escalate_to, escalate_at, escalated_at
+`
+
+type EscalateAgentGateParams struct {
+	Now           time.Time
+	OrgID         string
+	AgentClientID string
+	ID            string
+}
+
+// One update wins across polls and replicas, and only while a person can still decide.
+func (q *Queries) EscalateAgentGate(ctx context.Context, arg EscalateAgentGateParams) (AgentSessionGate, error) {
+	row := q.db.QueryRow(ctx, escalateAgentGate,
+		arg.Now,
+		arg.OrgID,
+		arg.AgentClientID,
+		arg.ID,
+	)
+	var i AgentSessionGate
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.AgentClientID,
+		&i.SessionID,
+		&i.ToolUseID,
+		&i.Tool,
+		&i.McpServer,
+		&i.AgentID,
+		&i.Content,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.Reason,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
+	)
+	return i, err
+}
+
+const expireAgentGate = `-- name: ExpireAgentGate :exec
+UPDATE agent_session_gates SET status = 'expired'
+WHERE org_id = $1 AND agent_client_id = $2 AND id = $3
+  AND status = 'pending' AND expires_at <= $4::timestamptz
+`
+
+type ExpireAgentGateParams struct {
+	OrgID         string
+	AgentClientID string
+	ID            string
+	Now           time.Time
+}
+
+// Takes the row lock, so it waits for a decision being saved and then leaves it alone.
+func (q *Queries) ExpireAgentGate(ctx context.Context, arg ExpireAgentGateParams) error {
+	_, err := q.db.Exec(ctx, expireAgentGate,
+		arg.OrgID,
+		arg.AgentClientID,
+		arg.ID,
+		arg.Now,
+	)
+	return err
 }
 
 const expireAgentGates = `-- name: ExpireAgentGates :execrows
@@ -114,7 +190,7 @@ func (q *Queries) ExpireAgentGatesForClient(ctx context.Context, arg ExpireAgent
 }
 
 const getAgentGate = `-- name: GetAgentGate :one
-SELECT g.id, g.org_id, g.agent_client_id, g.session_id, g.tool_use_id, g.tool, g.mcp_server, g.agent_id, g.content, g.status, g.decided_by, g.decided_at, g.reason, g.expires_at, g.created_at, c.created_by AS client_created_by, c.name AS agent_client_name
+SELECT g.id, g.org_id, g.agent_client_id, g.session_id, g.tool_use_id, g.tool, g.mcp_server, g.agent_id, g.content, g.status, g.decided_by, g.decided_at, g.reason, g.expires_at, g.created_at, g.assignee, g.escalate_to, g.escalate_at, g.escalated_at, c.created_by AS client_created_by, c.name AS agent_client_name
 FROM agent_session_gates g
 JOIN agent_clients c ON c.org_id = g.org_id AND c.id = g.agent_client_id
 WHERE g.org_id = $1 AND g.id = $2
@@ -141,6 +217,10 @@ type GetAgentGateRow struct {
 	Reason          pgtype.Text
 	ExpiresAt       time.Time
 	CreatedAt       time.Time
+	Assignee        pgtype.Text
+	EscalateTo      pgtype.Text
+	EscalateAt      *time.Time
+	EscalatedAt     *time.Time
 	ClientCreatedBy string
 	AgentClientName string
 }
@@ -164,6 +244,10 @@ func (q *Queries) GetAgentGate(ctx context.Context, arg GetAgentGateParams) (Get
 		&i.Reason,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
 		&i.ClientCreatedBy,
 		&i.AgentClientName,
 	)
@@ -171,7 +255,7 @@ func (q *Queries) GetAgentGate(ctx context.Context, arg GetAgentGateParams) (Get
 }
 
 const getAgentGateByCall = `-- name: GetAgentGateByCall :one
-SELECT id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at FROM agent_session_gates WHERE session_id = $1 AND tool_use_id = $2
+SELECT id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at, assignee, escalate_to, escalate_at, escalated_at FROM agent_session_gates WHERE session_id = $1 AND tool_use_id = $2
 `
 
 type GetAgentGateByCallParams struct {
@@ -198,13 +282,20 @@ func (q *Queries) GetAgentGateByCall(ctx context.Context, arg GetAgentGateByCall
 		&i.Reason,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
 	)
 	return i, err
 }
 
 const getAgentGateForClient = `-- name: GetAgentGateForClient :one
-SELECT id, status, reason, expires_at, decided_at FROM agent_session_gates
-WHERE org_id = $1 AND agent_client_id = $2 AND id = $3
+SELECT g.id, g.status, g.reason, g.expires_at, g.decided_at, g.tool, g.session_id, g.assignee, g.escalate_to,
+       g.escalate_at, g.escalated_at, s.external_session_id
+FROM agent_session_gates g
+JOIN agent_sessions s ON s.id = g.session_id
+WHERE g.org_id = $1 AND g.agent_client_id = $2 AND g.id = $3
 `
 
 type GetAgentGateForClientParams struct {
@@ -214,11 +305,18 @@ type GetAgentGateForClientParams struct {
 }
 
 type GetAgentGateForClientRow struct {
-	ID        string
-	Status    string
-	Reason    pgtype.Text
-	ExpiresAt time.Time
-	DecidedAt *time.Time
+	ID                string
+	Status            string
+	Reason            pgtype.Text
+	ExpiresAt         time.Time
+	DecidedAt         *time.Time
+	Tool              string
+	SessionID         string
+	Assignee          pgtype.Text
+	EscalateTo        pgtype.Text
+	EscalateAt        *time.Time
+	EscalatedAt       *time.Time
+	ExternalSessionID string
 }
 
 // The agent's own read: only its client's gates.
@@ -231,16 +329,25 @@ func (q *Queries) GetAgentGateForClient(ctx context.Context, arg GetAgentGateFor
 		&i.Reason,
 		&i.ExpiresAt,
 		&i.DecidedAt,
+		&i.Tool,
+		&i.SessionID,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
+		&i.ExternalSessionID,
 	)
 	return i, err
 }
 
 const insertAgentGate = `-- name: InsertAgentGate :one
-INSERT INTO agent_session_gates (id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, expires_at)
+INSERT INTO agent_session_gates (id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, expires_at,
+                                 assignee, escalate_to, escalate_at)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $10)
+        $6, $7, $8, $9, $10,
+        $11, $12, $13)
 ON CONFLICT (session_id, tool_use_id) DO NOTHING
-RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at
+RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, agent_id, content, status, decided_by, decided_at, reason, expires_at, created_at, assignee, escalate_to, escalate_at, escalated_at
 `
 
 type InsertAgentGateParams struct {
@@ -254,6 +361,9 @@ type InsertAgentGateParams struct {
 	AgentID       pgtype.Text
 	Content       json.RawMessage
 	ExpiresAt     time.Time
+	Assignee      pgtype.Text
+	EscalateTo    pgtype.Text
+	EscalateAt    *time.Time
 }
 
 func (q *Queries) InsertAgentGate(ctx context.Context, arg InsertAgentGateParams) (AgentSessionGate, error) {
@@ -268,6 +378,9 @@ func (q *Queries) InsertAgentGate(ctx context.Context, arg InsertAgentGateParams
 		arg.AgentID,
 		arg.Content,
 		arg.ExpiresAt,
+		arg.Assignee,
+		arg.EscalateTo,
+		arg.EscalateAt,
 	)
 	var i AgentSessionGate
 	err := row.Scan(
@@ -286,12 +399,16 @@ func (q *Queries) InsertAgentGate(ctx context.Context, arg InsertAgentGateParams
 		&i.Reason,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.Assignee,
+		&i.EscalateTo,
+		&i.EscalateAt,
+		&i.EscalatedAt,
 	)
 	return i, err
 }
 
 const listPendingAgentGatesForOrg = `-- name: ListPendingAgentGatesForOrg :many
-SELECT g.id, g.session_id, g.tool, g.expires_at, g.created_at, c.id AS agent_client_id, c.created_by AS client_created_by, c.name AS agent_client_name
+SELECT g.id, g.session_id, g.tool, g.expires_at, g.created_at, g.assignee, c.id AS agent_client_id, c.created_by AS client_created_by, c.name AS agent_client_name
 FROM agent_session_gates g
 JOIN agent_clients c ON c.org_id = g.org_id AND c.id = g.agent_client_id
 WHERE g.org_id = $1 AND g.status = 'pending' AND g.expires_at > $2::timestamptz
@@ -312,6 +429,7 @@ type ListPendingAgentGatesForOrgRow struct {
 	Tool            string
 	ExpiresAt       time.Time
 	CreatedAt       time.Time
+	Assignee        pgtype.Text
 	AgentClientID   string
 	ClientCreatedBy string
 	AgentClientName string
@@ -332,6 +450,7 @@ func (q *Queries) ListPendingAgentGatesForOrg(ctx context.Context, arg ListPendi
 			&i.Tool,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.Assignee,
 			&i.AgentClientID,
 			&i.ClientCreatedBy,
 			&i.AgentClientName,

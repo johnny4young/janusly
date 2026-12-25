@@ -66,6 +66,11 @@ type Principal struct {
 	GateTools []string
 	// CaptureContent keeps gated tool inputs for the decider.
 	CaptureContent bool
+	// GateAssignee answers a held call first; after GateEscalateAfter without
+	// an answer it moves to GateEscalateTo. Empty means nobody in particular.
+	GateAssignee      string
+	GateEscalateTo    string
+	GateEscalateAfter time.Duration
 
 	digest []byte
 }
@@ -153,7 +158,9 @@ func (r Resolver) Resolve(ctx context.Context, token string) (*Principal, error)
 		RateLimitPerMinute: int(row.RateLimitPerMinute), ExpiresAt: row.ExpiresAt,
 		Permissions: permissions, Tools: CeilingTools(capabilities),
 		GateTools: row.GateTools, CaptureContent: row.CaptureContent,
-		digest: row.TokenDigest,
+		GateAssignee: row.GateAssignee.String, GateEscalateTo: row.GateEscalateTo.String,
+		GateEscalateAfter: time.Duration(row.GateEscalateAfterSeconds.Int32) * time.Second,
+		digest:            row.TokenDigest,
 	}, nil
 }
 

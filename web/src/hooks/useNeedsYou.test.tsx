@@ -34,6 +34,15 @@ describe('useNeedsYou', () => {
     expect(contractApi).toHaveBeenCalledTimes(2)
   })
 
+  it('reads four times as often while an agent call is held', async () => {
+    vi.useFakeTimers()
+    vi.mocked(contractApi).mockResolvedValue({ ...inbox(0), items: [{ id: 'g', kind: 'agent_gate' }] } as unknown as Awaited<ReturnType<typeof contractApi<'GET /needs-you'>>>)
+    renderHook(() => useNeedsYou(true))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    expect(contractApi).toHaveBeenCalledTimes(2)
+  })
+
   it('never shows the previous workspace count after a switch', async () => {
     useWorkflowStore.setState({ orgId: 'org-a' })
     let resolveB: (value: ReturnType<typeof inbox>) => void = () => {}

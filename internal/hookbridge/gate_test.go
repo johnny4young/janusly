@@ -494,3 +494,11 @@ func TestDoctorStrictFailsOnWarnings(t *testing.T) {
 		}
 	}
 }
+
+// The server closes a gate this long before the bridge gives up, so every
+// decision it accepts still finds a poll.
+func TestGateCloseMarginCoversASlowOpenAndTheLastSecond(t *testing.T) {
+	if hookwire.GateCloseMargin < SendTimeout+time.Second {
+		t.Fatalf("margin %s", hookwire.GateCloseMargin)
+	}
+}

@@ -1546,6 +1546,42 @@ func (q *Queries) ListSlackInteractionConnections(ctx context.Context, orgID str
 	return items, nil
 }
 
+const listSlackUserIDsForMember = `-- name: ListSlackUserIDsForMember :many
+SELECT DISTINCT (m.value->>'slackUserId')::text AS slack_user_id
+FROM org_members o
+JOIN slack_interaction_connections c ON c.org_id = o.org_id AND c.enabled
+CROSS JOIN LATERAL jsonb_path_query(c.user_mappings, '$[*]') AS m(value)
+WHERE o.org_id = $1 AND o.user_id = $2
+  AND m.value->>'userId' = o.user_id AND m.value->>'slackUserId' IS NOT NULL
+`
+
+type ListSlackUserIDsForMemberParams struct {
+	OrgID  string
+	UserID string
+}
+
+// A mapping outlives the membership, so only a current member is mentioned.
+// The path yields nothing for a connection saved without mappings (JSON null).
+func (q *Queries) ListSlackUserIDsForMember(ctx context.Context, arg ListSlackUserIDsForMemberParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSlackUserIDsForMember, arg.OrgID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var slack_user_id string
+		if err := rows.Scan(&slack_user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, slack_user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTemplateSecretCredentials = `-- name: ListTemplateSecretCredentials :many
 SELECT secret_ref, expires_at FROM credentials
 WHERE org_id = $1 AND kind = $2 AND upper(name) = $3::text

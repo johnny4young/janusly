@@ -2,7 +2,8 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isBoolean, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
+import { arrayOf, isBoolean, isShape, isString, literal, nullable, shape } from "../../guards"
+import { isAgentClient } from "../components/AgentClient"
 
 /** GET /agent-clients/{id} */
 export function isGetAgentClientsIdResponse(value: unknown): value is Api.ApiResponses["GET /agent-clients/{id}"] {
@@ -13,31 +14,7 @@ export function isGetAgentClientsIdResponse(value: unknown): value is Api.ApiRes
       tools: arrayOf(isString),
       writeTools: arrayOf(isString),
     })),
-    client: shape({
-      capabilities: arrayOf(literal("read", "propose", "test", "publish", "operate", "report")),
-      captureContent: isBoolean,
-      createdAt: isString,
-      createdBy: isString,
-      creatorAccess: shape({
-        missingPermissions: arrayOf(isString),
-        state: literal("member", "reduced", "removed", "unknown"),
-      }),
-      expiresAt: isString,
-      gateTools: arrayOf(isString),
-      id: isString,
-      lastUsedAt: nullable(isString),
-      name: isString,
-      origin: literal("static", "oauth"),
-      rateLimitPerMinute: isInteger,
-      revokedAt: nullable(isString),
-      scope: shape({
-        tags: arrayOf(isString),
-        workflowIds: arrayOf(isString),
-      }),
-      status: literal("active", "revoked", "expired"),
-      tokenIssuedAt: isString,
-      tokenLast4: isString,
-    }),
+    client: isAgentClient,
     openRequests: nullable(arrayOf(shape({
       createdAt: isString,
       expiresAt: isString,

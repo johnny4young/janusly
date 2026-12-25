@@ -2,36 +2,13 @@
 // Do not edit: run `make generate` after changing the Go manifest.
 
 import type * as Api from "../../api-types.generated"
-import { arrayOf, isBoolean, isInteger, isShape, isString, literal, nullable, shape } from "../../guards"
+import { isShape, isString } from "../../guards"
+import { isAgentClient } from "../components/AgentClient"
 
 /** POST /agent-clients */
 export function isPostAgentClientsResponse(value: unknown): value is Api.ApiResponses["POST /agent-clients"] {
   return isShape(value, {
-    client: shape({
-      capabilities: arrayOf(literal("read", "propose", "test", "publish", "operate", "report")),
-      captureContent: isBoolean,
-      createdAt: isString,
-      createdBy: isString,
-      creatorAccess: shape({
-        missingPermissions: arrayOf(isString),
-        state: literal("member", "reduced", "removed", "unknown"),
-      }),
-      expiresAt: isString,
-      gateTools: arrayOf(isString),
-      id: isString,
-      lastUsedAt: nullable(isString),
-      name: isString,
-      origin: literal("static", "oauth"),
-      rateLimitPerMinute: isInteger,
-      revokedAt: nullable(isString),
-      scope: shape({
-        tags: arrayOf(isString),
-        workflowIds: arrayOf(isString),
-      }),
-      status: literal("active", "revoked", "expired"),
-      tokenIssuedAt: isString,
-      tokenLast4: isString,
-    }),
+    client: isAgentClient,
     token: isString,
   })
 }

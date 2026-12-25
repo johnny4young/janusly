@@ -183,6 +183,8 @@ func assertBaseline(ctx context.Context, db *sql.DB) error {
 		{"workflow_versions", []string{"source"}},
 		{"recovery_feedback", []string{"failure_signature"}},
 		{"workflow_rollouts", []string{"decision_reason"}},
+		{"agent_clients", []string{"gate_assignee", "gate_escalate_to", "gate_escalate_after_seconds"}},
+		{"agent_session_gates", []string{"assignee", "escalate_to", "escalate_at", "escalated_at"}},
 		{"upstream_health_sources", []string{"consecutive_failures", "failure_threshold"}},
 		{"catalog_types", []string{"id", "org_id", "slug", "name", "description", "created_at", "updated_at"}},
 		{"catalog_entries", []string{"id", "org_id", "type_id", "external_key", "name", "attributes_json", "source", "created_at", "updated_at"}},

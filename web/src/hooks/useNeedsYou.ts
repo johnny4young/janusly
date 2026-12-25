@@ -7,6 +7,8 @@ import { useWorkflowStore } from '../store'
 
 export const NEEDS_YOU_TAGS = [PLATFORM_TAG, 'runs', 'recovery', 'workflows', 'agent-clients'] as const
 const REFRESH_MS = 60_000
+// A held agent call escalates, and gives up, within minutes.
+const GATE_REFRESH_MS = 15_000
 
 export type NeedsYouRead =
   | { status: 'loading'; inbox: null }
@@ -27,13 +29,15 @@ export function useNeedsYou(enabled: boolean): NeedsYouRead {
   // Keyed by workspace so a switch never shows the previous workspace's inbox.
   const [read, setRead] = useState<{ orgId: string | null; value: NeedsYouRead } | null>(null)
 
+  const gated = read?.value.inbox?.items.some((item) => item.kind === 'agent_gate')
+
   useEffect(() => {
     if (!enabled) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh()
-    }, REFRESH_MS)
+    }, gated ? GATE_REFRESH_MS : REFRESH_MS)
     return () => window.clearInterval(timer)
-  }, [enabled, refresh])
+  }, [enabled, gated, refresh])
 
   useEffect(() => {
     // Off, the last read stays so the count does not blink when the shell shows again.

@@ -419,7 +419,7 @@ SET token_digest = $1, token_last4 = $2,
     access_expires_at = $3, refresh_digest = $4
 WHERE id = $5 AND oauth_client_id = $6 AND revoked_at IS NULL
   AND expires_at > $7::timestamptz
-RETURNING id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, token_last4, rate_limit_per_minute, created_by, created_at, token_issued_at, expires_at, revoked_at, revoked_by, last_used_at, gate_tools, capture_content, oauth_client_id, access_expires_at, refresh_digest
+RETURNING id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, token_last4, rate_limit_per_minute, created_by, created_at, token_issued_at, expires_at, revoked_at, revoked_by, last_used_at, gate_tools, capture_content, oauth_client_id, access_expires_at, refresh_digest, gate_assignee, gate_escalate_to, gate_escalate_after_seconds
 `
 
 type IssueOAuthTokensParams struct {
@@ -465,12 +465,15 @@ func (q *Queries) IssueOAuthTokens(ctx context.Context, arg IssueOAuthTokensPara
 		&i.OauthClientID,
 		&i.AccessExpiresAt,
 		&i.RefreshDigest,
+		&i.GateAssignee,
+		&i.GateEscalateTo,
+		&i.GateEscalateAfterSeconds,
 	)
 	return i, err
 }
 
 const lockAgentClientByRefresh = `-- name: LockAgentClientByRefresh :one
-SELECT id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, token_last4, rate_limit_per_minute, created_by, created_at, token_issued_at, expires_at, revoked_at, revoked_by, last_used_at, gate_tools, capture_content, oauth_client_id, access_expires_at, refresh_digest FROM agent_clients WHERE refresh_digest = $1 FOR UPDATE
+SELECT id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, token_last4, rate_limit_per_minute, created_by, created_at, token_issued_at, expires_at, revoked_at, revoked_by, last_used_at, gate_tools, capture_content, oauth_client_id, access_expires_at, refresh_digest, gate_assignee, gate_escalate_to, gate_escalate_after_seconds FROM agent_clients WHERE refresh_digest = $1 FOR UPDATE
 `
 
 func (q *Queries) LockAgentClientByRefresh(ctx context.Context, refreshDigest []byte) (AgentClient, error) {
@@ -498,6 +501,9 @@ func (q *Queries) LockAgentClientByRefresh(ctx context.Context, refreshDigest []
 		&i.OauthClientID,
 		&i.AccessExpiresAt,
 		&i.RefreshDigest,
+		&i.GateAssignee,
+		&i.GateEscalateTo,
+		&i.GateEscalateAfterSeconds,
 	)
 	return i, err
 }

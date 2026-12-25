@@ -25,7 +25,8 @@ function client(overrides: Record<string, unknown> = {}) {
     scope: { workflowIds: [], tags: ['billing'] }, rateLimitPerMinute: 120, tokenLast4: 'abcd',
     createdBy: 'me', createdAt: '2026-11-01T10:00:00Z', tokenIssuedAt: '2026-11-01T10:00:00Z',
     expiresAt: '2099-12-01T10:00:00Z', revokedAt: null, lastUsedAt: null,
-    gateTools: [] as string[], captureContent: false, origin: 'static',
+    gateTools: [] as string[], captureContent: false,
+    gateAssignee: null, gateEscalateTo: null, escalateAfterSeconds: null, origin: 'static',
     creatorAccess: { state: 'member', missingPermissions: [] as string[] },
     ...overrides,
   }
@@ -43,7 +44,9 @@ function listPayload(clients = [client(), PEER]) {
       { name: 'operate', grantable: false, writes: true, missingPermissions: ['dlq.replay', 'recovery.write'] },
       { name: 'report', grantable: true, writes: false, missingPermissions: [] },
     ],
-    limits: { defaultExpiryDays: 30, maxExpiryDays: 90, defaultRateLimitPerMinute: 120, maxRateLimitPerMinute: 600 },
+    gateDeciders: [{ id: 'u-ana', name: 'ana@example.com' }, { id: 'u-ben', name: 'ben@example.com' }],
+    limits: { defaultExpiryDays: 30, maxExpiryDays: 90, defaultRateLimitPerMinute: 120, maxRateLimitPerMinute: 600,
+      defaultEscalateAfterSeconds: 60, minEscalateAfterSeconds: 10, maxEscalateAfterSeconds: 270 },
   }
 }
 
@@ -554,6 +557,48 @@ describe('<AgentsAccessPanel />', () => {
     fireEvent.click(within(dialog).getByTestId('agent-client-create-submit'))
     await waitFor(() => expect(posted).toHaveLength(1))
     expect(posted[0]).toMatchObject({ capabilities: ['read', 'report'], gateTools: ['Bash', 'mcp__github__*'], captureContent: true })
+  })
+
+  it('assigns held tools to a member and escalates to another one', async () => {
+    const posted: Record<string, unknown>[] = []
+    const assignment = { gateTools: ['Bash'], gateAssignee: 'u-ana', gateEscalateTo: 'u-ben', escalateAfterSeconds: 90 }
+    const created = client({ id: 'c-new', name: 'Hooks', ...assignment })
+    routeApi({
+      'GET /v1/agent-clients': () => listPayload(posted.length > 0 ? [created] : []),
+      'GET /v1/agent-clients/c-new': (path) => detailPayload(path, { client: created }),
+      'GET /workflows': () => [],
+      'GET /members': () => [{ userId: 'u-ana', email: 'ana@example.com' }, { userId: 'u-ben', email: 'ben@example.com' }],
+      'POST /v1/agent-clients': (_path, init) => {
+        posted.push(JSON.parse(String(init?.body)))
+        return { client: created, token: TOKEN }
+      },
+    })
+    renderPanel({ readMembers: true })
+    fireEvent.click(await screen.findByTestId('agent-client-new'))
+    const dialog = await screen.findByRole('dialog', { name: 'New agent client' })
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: 'Hooks' } })
+    fireEvent.click(within(dialog).getByLabelText(/^Report/))
+    // Nothing is held yet, so there is nobody to assign.
+    expect(within(dialog).queryByLabelText('Assign to')).not.toBeInTheDocument()
+    fireEvent.change(within(dialog).getByLabelText('Tools held for a person'), { target: { value: 'Bash' } })
+    const assignee = await within(dialog).findByLabelText('Assign to')
+    expect(within(assignee).getAllByRole('option').map((option) => option.textContent)).toEqual(['Anyone who can decide', 'ana@example.com', 'ben@example.com'])
+    expect(within(dialog).queryByLabelText('If unanswered, escalate to')).not.toBeInTheDocument()
+    fireEvent.change(assignee, { target: { value: 'u-ana' } })
+    const second = within(dialog).getByLabelText('If unanswered, escalate to')
+    expect(within(second).queryByRole('option', { name: 'ana@example.com' })).not.toBeInTheDocument()
+    fireEvent.change(second, { target: { value: 'u-ben' } })
+    const delay = within(dialog).getByLabelText('Escalate after (seconds)')
+    expect(delay).toHaveValue(60)
+    fireEvent.change(delay, { target: { value: '271' } })
+    expect(within(dialog).getByTestId('agent-client-create-submit')).toBeDisabled()
+    expect(within(dialog).getByText('Enter a whole number from 10 to 270.')).toBeVisible()
+    fireEvent.change(delay, { target: { value: '90' } })
+    fireEvent.click(within(dialog).getByTestId('agent-client-create-submit'))
+    await waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]).toMatchObject(assignment)
+    expect(await screen.findByTestId('agent-client-gates-c-new')).toHaveTextContent(
+      'Held for a person: Bash · assigned to ana@example.com · escalates to ben@example.com after 90 s')
   })
 
   it('never offers to rotate a client connected with OAuth', async () => {

@@ -75,7 +75,9 @@ The token is shown once with paste-ready remote MCP setup for Claude Code and
 Codex; closing asks first and drops the only copy the page held, which never
 reaches the store, browser storage, the request cache or a clipboard
 fallback element. Choosing `report` reveals the tools to hold for a person
-(`gateTools`) and whether the decider sees their input (`captureContent`).
+(`gateTools`), whether the decider sees their input (`captureContent`) and,
+for someone who can read members, who they are assigned to; the server lists
+the people it would accept (`gateDeciders`).
 Rotate appears only to the creator of an active static client, never for an
 OAuth connection, which refreshes its own token; revoke appears to the
 creator or an admin, with a confirmation that names the token or the OAuth
@@ -766,8 +768,36 @@ Rules:
   agent on their machine), unless the organization sets
   `agents.publishRequiresSecondPerson`; then the route refuses them and
   `/needs-you` does not offer it.
-- **No answer is `ask`.** A gate lives as long as its bridge waits (30
-  seconds to 10 minutes). Expired, unanswered, refused, unreachable, or past
+- **Who should answer.** A client may name a `gateAssignee` and a
+  `gateEscalateTo` with `escalateAfterSeconds` (10 to 270, 60 by default). Both
+  must be members who have signed in and can decide a gate, and never its
+  creator under `agents.publishRequiresSecondPerson`. The same check runs when
+  the client is created, when a gate opens and when it escalates: a gate opens
+  for the second person when the first can no longer decide, or unassigned when
+  neither can, and stays with the first person when the second cannot take it.
+  The assignment says who is responsible, not who may decide: everyone above
+  still can. Like the rest of a client it is set at creation; changing it means
+  a new client.
+- **Escalation.** The bridge's own poll moves an unanswered gate to
+  `gateEscalateTo` once, whatever the number of polls or replicas, and writes
+  `agent_gate.escalated` (from, to) in the same transaction. It happens within
+  the first half of the bridge's real wait even when `escalateAfterSeconds` is
+  longer; with a wait of 6 seconds or less the gate closes first and never
+  escalates. A bridge that stopped polling holds no call, so its gate keeps its
+  first assignee until it expires.
+- **Alerts follow the answer.** Opening and escalating a gate each dispatch
+  `agent_gate.opened` (`dedupeKey` `agent_gate:<id>` and
+  `agent_gate:<id>:escalated`) in the same request, after the bridge has its
+  reply and for at most 8 seconds, so a slow channel never delays the agent and
+  a shutdown waits for the delivery. Channels are called in parallel, so a slow
+  one loses only its own notice. Each notice is sent at most once, a crash loses
+  it, and `/needs-you` still lists the gate.
+- **No answer is `ask`.** A gate closes 3 seconds before its bridge gives up
+  (at most 10 minutes), and that is the `expiresAt` people see. The poll or
+  repeated open that finds the gate expired closes it before answering, and
+  waits for a decision being saved at that moment. An accepted decision
+  therefore still reaches the agent, and a later one is refused with
+  `agent_gate_settled`. Expired, unanswered, refused, unreachable, or past
   20 open gates per client: the bridge prints `ask` and the person decides in
   their terminal. Nothing defaults to `allow`.
 - **A decision is for one call, briefly.** A repeated open answers with the

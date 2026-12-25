@@ -185,7 +185,8 @@ function ClientDetail({ client, catalog, keys, writeKeys, names, canWrite, viewe
   // An OAuth grant refreshes its own token; the API refuses a rotation.
   const canRotate = canWrite && own && client.status === 'active' && client.origin !== 'oauth'
   const canRevoke = canWrite && (own || viewer.isAdmin) && client.status !== 'revoked'
-  const owner = actorName(actorFromId(client.createdBy, names, t), t)
+  const person = (id: string) => actorName(actorFromId(id, names, t), t)
+  const owner = person(client.createdBy)
   const state = agentClientState(client)
   const scope = client.scope.workflowIds.length + client.scope.tags.length === 0
     ? t('agentClients.scope.organization')
@@ -240,6 +241,8 @@ function ClientDetail({ client, catalog, keys, writeKeys, names, canWrite, viewe
         <p className="we-agents__notice" data-testid={`agent-client-gates-${client.id}`}>
           {t('agentClients.detail.gates', { tools: client.gateTools.join(', ') })}
           {client.captureContent && ` · ${t('agentClients.detail.gatesContent')}`}
+          {client.gateAssignee && ` · ${t('agentClients.detail.assignee', { name: person(client.gateAssignee) })}`}
+          {client.gateEscalateTo && ` · ${t('agentClients.detail.escalation', { name: person(client.gateEscalateTo), seconds: client.escalateAfterSeconds })}`}
         </p>
       )}
       {load.kind === 'loading' && <LoadingSkeleton rows={3} label={t('common.loading')} />}

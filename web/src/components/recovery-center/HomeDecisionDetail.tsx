@@ -104,6 +104,15 @@ function Ask({ item, userId }: { item: NeedsYouItem; userId: string | null }) {
         <>
           <Who item={item} userId={userId} /> {t('home.detail.ask.wantsToRun')} <code>{item.tool}</code> {t('home.detail.ask.inSession')}{' '}
           {t('home.detail.ask.gateOnce')}
+          {item.assignee && (
+            <>{' '}
+              <span className="we-pill" data-tone={item.assignee.id === userId ? 'info' : 'neutral'} data-testid="home-detail-assignee">
+                {t(item.assignee.id === userId ? 'home.detail.ask.assignedToYou' : 'home.detail.ask.assignedTo', {
+                  name: shortActorName(actorFromView(item.assignee, userId, t), t),
+                })}
+              </span>
+            </>
+          )}
         </>
       )
     case 'approval':

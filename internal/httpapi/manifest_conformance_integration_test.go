@@ -203,9 +203,13 @@ func TestManifestConformanceAgainstLiveRoutes(t *testing.T) {
 	rec.record("GET /v1/agent-sessions", h.call("GET", "/v1/agent-sessions", nil, ""), http.StatusOK)
 	rec.record("POST /v1/agent-sessions/{sessionId}/draft", h.call("POST", "/v1/agent-sessions/"+observed.id+"/draft", nil, ""), http.StatusCreated)
 	heldGate := seedGate(t, h.org, observed, true)
+	assignedGate := seedGate(t, h.org, observed, false)
+	if _, err := testPool(t).Exec(t.Context(), `UPDATE agent_session_gates SET assignee = $2 WHERE id = $1`, assignedGate, decider); err != nil {
+		t.Fatal(err)
+	}
 	withGate := rec.record("GET /v1/agent-sessions/{sessionId}/map", h.call("GET", "/v1/agent-sessions/"+observed.id+"/map", nil, ""), http.StatusOK)
-	if gates, _ := withGate["gates"].([]any); len(gates) != 1 {
-		t.Fatalf("session map must list the pending gate: %+v", withGate["gates"])
+	if gates, _ := withGate["gates"].([]any); len(gates) != 2 {
+		t.Fatalf("session map must list the pending gates: %+v", withGate["gates"])
 	}
 	gateInbox := rec.record("GET /v1/needs-you", h.call("GET", "/v1/needs-you", nil, ""), http.StatusOK)
 	if raw, _ := json.Marshal(gateInbox); !strings.Contains(string(raw), "agent_gate") {

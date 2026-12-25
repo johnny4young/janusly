@@ -11,6 +11,35 @@ export type BrowserApiError = {
   params?: Record<string, unknown>
 }
 
+export type AgentClient = {
+  "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
+  "captureContent": boolean
+  "createdAt": string
+  "createdBy": string
+  "creatorAccess": {
+    "missingPermissions": string[]
+    "state": "member" | "reduced" | "removed" | "unknown"
+  }
+  "escalateAfterSeconds": number | null
+  "expiresAt": string
+  "gateAssignee": string | null
+  "gateEscalateTo": string | null
+  "gateTools": string[]
+  "id": string
+  "lastUsedAt": string | null
+  "name": string
+  "origin": "static" | "oauth"
+  "rateLimitPerMinute": number
+  "revokedAt": string | null
+  "scope": {
+    "tags": string[]
+    "workflowIds": string[]
+  }
+  "status": "active" | "revoked" | "expired"
+  "tokenIssuedAt": string
+  "tokenLast4": string
+}
+
 export type AgentSession = {
   "agentClientId": string
   "agentClientName": string
@@ -591,6 +620,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -610,6 +640,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -629,11 +660,13 @@ export type NeedsYouItem = {
   "runId"?: never
   "tool"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
 } | {
   "agentClientName": string
+  "assignee": DecisionActor | null
   "expiresAt": string
   "id": string
   "kind": "agent_gate"
@@ -667,6 +700,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
   "askedBy"?: never
   "handoffKind"?: never
@@ -688,6 +722,7 @@ export type NeedsYouItem = {
   "reasons"?: never
   "requestedBy"?: never
   "agentClientName"?: never
+  "assignee"?: never
   "sessionId"?: never
 }
 
@@ -2131,7 +2166,10 @@ export interface ApiRequests {
   "POST /agent-clients": {
     "capabilities"?: ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
     "captureContent"?: boolean
+    "escalateAfterSeconds"?: number
     "expiresInDays"?: number
+    "gateAssignee"?: string
+    "gateEscalateTo"?: string
     "gateTools"?: string[]
     "name": string
     "rateLimitPerMinute"?: number
@@ -2373,36 +2411,19 @@ export interface ApiResponses {
       "name": "read" | "propose" | "test" | "publish" | "operate" | "report"
       "writes": boolean
     })[]
-    "clients": ({
-      "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
-      "captureContent": boolean
-      "createdAt": string
-      "createdBy": string
-      "creatorAccess": {
-        "missingPermissions": string[]
-        "state": "member" | "reduced" | "removed" | "unknown"
-      }
-      "expiresAt": string
-      "gateTools": string[]
+    "clients": AgentClient[]
+    "gateDeciders": {
       "id": string
-      "lastUsedAt": string | null
       "name": string
-      "origin": "static" | "oauth"
-      "rateLimitPerMinute": number
-      "revokedAt": string | null
-      "scope": {
-        "tags": string[]
-        "workflowIds": string[]
-      }
-      "status": "active" | "revoked" | "expired"
-      "tokenIssuedAt": string
-      "tokenLast4": string
-    })[]
+    }[]
     "limits": {
+      "defaultEscalateAfterSeconds": number
       "defaultExpiryDays": number
       "defaultRateLimitPerMinute": number
+      "maxEscalateAfterSeconds": number
       "maxExpiryDays": number
       "maxRateLimitPerMinute": number
+      "minEscalateAfterSeconds": number
     }
     "nextCursor": string | null
   }
@@ -2414,31 +2435,7 @@ export interface ApiResponses {
       "tools": string[]
       "writeTools": string[]
     })[]
-    "client": {
-      "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
-      "captureContent": boolean
-      "createdAt": string
-      "createdBy": string
-      "creatorAccess": {
-        "missingPermissions": string[]
-        "state": "member" | "reduced" | "removed" | "unknown"
-      }
-      "expiresAt": string
-      "gateTools": string[]
-      "id": string
-      "lastUsedAt": string | null
-      "name": string
-      "origin": "static" | "oauth"
-      "rateLimitPerMinute": number
-      "revokedAt": string | null
-      "scope": {
-        "tags": string[]
-        "workflowIds": string[]
-      }
-      "status": "active" | "revoked" | "expired"
-      "tokenIssuedAt": string
-      "tokenLast4": string
-    }
+    "client": AgentClient
     "openRequests": {
       "createdAt": string
       "expiresAt": string
@@ -2839,88 +2836,16 @@ export interface ApiResponses {
   "GET /write-keys": WriteKeys
   /** Create an agent client; the response carries its token once */
   "POST /agent-clients": {
-    "client": {
-      "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
-      "captureContent": boolean
-      "createdAt": string
-      "createdBy": string
-      "creatorAccess": {
-        "missingPermissions": string[]
-        "state": "member" | "reduced" | "removed" | "unknown"
-      }
-      "expiresAt": string
-      "gateTools": string[]
-      "id": string
-      "lastUsedAt": string | null
-      "name": string
-      "origin": "static" | "oauth"
-      "rateLimitPerMinute": number
-      "revokedAt": string | null
-      "scope": {
-        "tags": string[]
-        "workflowIds": string[]
-      }
-      "status": "active" | "revoked" | "expired"
-      "tokenIssuedAt": string
-      "tokenLast4": string
-    }
+    "client": AgentClient
     "token": string
   }
   /** Revoke an agent client */
   "POST /agent-clients/{id}/revoke": {
-    "client": {
-      "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
-      "captureContent": boolean
-      "createdAt": string
-      "createdBy": string
-      "creatorAccess": {
-        "missingPermissions": string[]
-        "state": "member" | "reduced" | "removed" | "unknown"
-      }
-      "expiresAt": string
-      "gateTools": string[]
-      "id": string
-      "lastUsedAt": string | null
-      "name": string
-      "origin": "static" | "oauth"
-      "rateLimitPerMinute": number
-      "revokedAt": string | null
-      "scope": {
-        "tags": string[]
-        "workflowIds": string[]
-      }
-      "status": "active" | "revoked" | "expired"
-      "tokenIssuedAt": string
-      "tokenLast4": string
-    }
+    "client": AgentClient
   }
   /** Replace an agent client's token; the response carries the new token once */
   "POST /agent-clients/{id}/rotate": {
-    "client": {
-      "capabilities": ("read" | "propose" | "test" | "publish" | "operate" | "report")[]
-      "captureContent": boolean
-      "createdAt": string
-      "createdBy": string
-      "creatorAccess": {
-        "missingPermissions": string[]
-        "state": "member" | "reduced" | "removed" | "unknown"
-      }
-      "expiresAt": string
-      "gateTools": string[]
-      "id": string
-      "lastUsedAt": string | null
-      "name": string
-      "origin": "static" | "oauth"
-      "rateLimitPerMinute": number
-      "revokedAt": string | null
-      "scope": {
-        "tags": string[]
-        "workflowIds": string[]
-      }
-      "status": "active" | "revoked" | "expired"
-      "tokenIssuedAt": string
-      "tokenLast4": string
-    }
+    "client": AgentClient
     "token": string
   }
   /** Draft a new workflow from an observed session's MCP tool calls, with placeholders the publish gate refuses */

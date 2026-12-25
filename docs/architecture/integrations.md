@@ -449,7 +449,14 @@ required permission, and records durable replay receipts:
 Alert policies with a `slack` channel naming a non-expired `slack_webhook` vault
 credential (`params.credential`) deliver Block Kit cards carrying interactive
 buttons for `approval.stalled`, `tool_approval.requested`, `agent_gate.opened`,
-`publish_request.created`, and recovery triggers. `approval` nodes also accept
+`publish_request.created`, and recovery triggers. An `agent_gate.opened` card
+mentions the gate's assignee when the enabled Slack connections map that member
+to exactly one Slack id. Otherwise it only says that the gate has an assignee and
+that Janusly shows who: a channel can hold people who may not read the member
+list. The mention reaches the assignee only if the webhook posts to the workspace
+of that connection. The Slack id is added to the card alone, never to the stored
+alert or other channels.
+`approval` nodes also accept
 optional `nudgeEveryMs` and `maxNudges` (1–20, default 3) to schedule bounded
 `approval_nudge` wakeups that emit `approval.nudged` events and dispatch
 `approval.stalled` alerts before falling through to the approval deadline.
@@ -490,7 +497,8 @@ Alert policies accept only what can alert:
   `delivery_http_<status>`) and no channel may have received the alert. A
   delivered channel, a timeout, `delivery_http_504`, an unreadable answer, a
   channel that cannot send, or a dispatch cut short by a crash keeps the whole
-  cooldown. There is no automatic retry. Each channel gets at most 10 seconds.
+  cooldown. There is no automatic retry. Channels are called in parallel, each
+  for at most 10 seconds; an `agent_gate.opened` alert ends after 8.
 - Failed deliveries record a fixed code such as `delivery_failed` or
   `delivery_http_404`, never the webhook URL.
 

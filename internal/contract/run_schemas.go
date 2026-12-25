@@ -218,8 +218,8 @@ var needsYouItem = map[string]any{"oneOf": []any{
 	}, "id", "workflowId", "reasons", "requestedBy"),
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "agent_gate"}, "id": str(), "sessionId": str(), "tool": str(),
-		"agentClientName": str(), "expiresAt": str(), "onTimeout": strEnum([]string{"expire"}),
-	}, "id", "sessionId", "tool", "agentClientName"),
+		"agentClientName": str(), "assignee": nullable(decisionActor), "expiresAt": str(), "onTimeout": strEnum([]string{"expire"}),
+	}, "id", "sessionId", "tool", "agentClientName", "assignee"),
 	inboxItem(map[string]any{
 		"kind": map[string]any{"const": "recovery_patch"}, "id": str(), "runId": str(), "nodeId": str(),
 		"workflowId": nullableString(),

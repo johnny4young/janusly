@@ -136,6 +136,29 @@
   Blank rows in a one-column sheet are no longer dropped.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  an agent client can assign its held calls to a member (`gateAssignee`) and
+  escalate to another one (`gateEscalateTo`, `escalateAfterSeconds`, 10 to 270)
+  when nobody answers. Home names the assignee, and the Slack card mentions
+  them when they have one Slack identity; someone who can no longer decide is
+  skipped. The escalation sends a second
+  `agent_gate.opened` notice and is audited as `agent_gate.escalated`. Everyone
+  who can decide a gate still can. Webhook channels receive `assigneeUserId` and
+  `escalated` for assigned gates.
+
+- **Agent gate alerts say when the gate expires, and no longer hold the agent.**
+  The Slack card and the webhook payload now carry `expiresAt`. A slow alert
+  channel used to delay the answer past the bridge's 2 seconds, so the agent
+  asked locally and a later decision in Slack did nothing; the server now
+  answers first and delivers after. A repeated open of the same call no longer
+  alerts again. The expiry is now the moment the agent stops waiting: it used to
+  be at least 15 seconds later, so a decision in between was accepted and did
+  nothing. Bridges already installed need no update.
+
+- **Alert channels are called in parallel.** A slow channel no longer uses up
+  another channel's time, and a delivery that runs out of time is still
+  recorded.
+
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
   keeps a workflow paused until every enabled subscribed source is healthy; the

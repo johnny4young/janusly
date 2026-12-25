@@ -14,13 +14,16 @@ var agentClient = closedObj(map[string]any{
 	"tokenLast4":         str(), "createdBy": str(), "createdAt": str(), "tokenIssuedAt": str(), "expiresAt": str(),
 	"revokedAt": nullableString(), "lastUsedAt": nullableString(),
 	"gateTools": arr(str()), "captureContent": boolT(),
+	// Who answers a held call first, and who it moves to when they do not.
+	"gateAssignee": nullableString(), "gateEscalateTo": nullableString(), "escalateAfterSeconds": nullable(intT()),
 	"origin": strEnum([]string{"static", "oauth"}),
 	"creatorAccess": closedObj(map[string]any{
 		"state":              strEnum([]string{"member", "reduced", "removed", "unknown"}),
 		"missingPermissions": arr(str()),
 	}, "state", "missingPermissions"),
 }, "id", "name", "status", "capabilities", "scope", "rateLimitPerMinute", "tokenLast4", "createdBy",
-	"createdAt", "tokenIssuedAt", "expiresAt", "revokedAt", "lastUsedAt", "gateTools", "captureContent", "origin", "creatorAccess")
+	"createdAt", "tokenIssuedAt", "expiresAt", "revokedAt", "lastUsedAt", "gateTools", "captureContent",
+	"gateAssignee", "gateEscalateTo", "escalateAfterSeconds", "origin", "creatorAccess")
 
 var agentClientList = closedObj(map[string]any{
 	"clients":    arr(agentClient),
@@ -29,11 +32,15 @@ var agentClientList = closedObj(map[string]any{
 		// writes: the capability reaches a business write, behind every MCP write key.
 		"name": agentCapability, "grantable": boolT(), "writes": boolT(), "missingPermissions": arr(str()),
 	}, "name", "grantable", "writes", "missingPermissions")),
+	// Members this viewer can assign a new client's held calls to.
+	"gateDeciders": arr(closedObj(map[string]any{"id": str(), "name": str()}, "id", "name")),
 	"limits": closedObj(map[string]any{
 		"defaultExpiryDays": intT(), "maxExpiryDays": intT(),
 		"defaultRateLimitPerMinute": intT(), "maxRateLimitPerMinute": intT(),
-	}, "defaultExpiryDays", "maxExpiryDays", "defaultRateLimitPerMinute", "maxRateLimitPerMinute"),
-}, "clients", "nextCursor", "capabilities", "limits")
+		"defaultEscalateAfterSeconds": intT(), "minEscalateAfterSeconds": intT(), "maxEscalateAfterSeconds": intT(),
+	}, "defaultExpiryDays", "maxExpiryDays", "defaultRateLimitPerMinute", "maxRateLimitPerMinute",
+		"defaultEscalateAfterSeconds", "minEscalateAfterSeconds", "maxEscalateAfterSeconds"),
+}, "clients", "nextCursor", "capabilities", "gateDeciders", "limits")
 
 var agentClientDetail = closedObj(map[string]any{
 	"client": agentClient,
@@ -58,4 +65,5 @@ var agentClientCreate = closedObj(map[string]any{
 	}),
 	"expiresInDays": intT(), "rateLimitPerMinute": intT(),
 	"gateTools": arr(str()), "captureContent": boolT(),
+	"gateAssignee": str(), "gateEscalateTo": str(), "escalateAfterSeconds": intT(),
 }, "name")

@@ -16,12 +16,16 @@ const catalog = {
     { name: 'operate' as const, grantable: true, missingPermissions: [], writes: true },
     { name: 'report' as const, grantable: true, missingPermissions: [], writes: false },
   ],
+  gateDeciders: [],
   limits: {
     defaultExpiryDays: 30,
     maxExpiryDays: 365,
     defaultRateLimitPerMinute: 120,
     maxRateLimitPerMinute: 600,
     maxActiveClients: 50,
+    defaultEscalateAfterSeconds: 60,
+    minEscalateAfterSeconds: 10,
+    maxEscalateAfterSeconds: 270,
   },
 }
 

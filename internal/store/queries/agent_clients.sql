@@ -2,13 +2,14 @@
 INSERT INTO agent_clients (
   id, org_id, name, capabilities, scope_workflow_ids, scope_tags,
   token_digest, token_last4, rate_limit_per_minute, created_by, token_issued_at, expires_at,
-  gate_tools, capture_content
+  gate_tools, capture_content, gate_assignee, gate_escalate_to, gate_escalate_after_seconds
 ) VALUES (
   sqlc.arg(id), sqlc.arg(org_id), sqlc.arg(name), sqlc.arg(capabilities)::text[],
   sqlc.arg(scope_workflow_ids)::text[], sqlc.arg(scope_tags)::text[],
   sqlc.arg(token_digest), sqlc.arg(token_last4), sqlc.arg(rate_limit_per_minute),
   sqlc.arg(created_by), sqlc.arg(token_issued_at), sqlc.arg(expires_at),
-  sqlc.arg(gate_tools)::text[], sqlc.arg(capture_content)
+  sqlc.arg(gate_tools)::text[], sqlc.arg(capture_content),
+  sqlc.narg(gate_assignee), sqlc.narg(gate_escalate_to), sqlc.narg(gate_escalate_after_seconds)
 )
 RETURNING *;
 
