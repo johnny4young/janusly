@@ -288,6 +288,23 @@
   stalled. The worker waits up to five seconds for the claim to finish and then
   runs the step before it exits.
 
+- **Run retention now deletes the files of expired runs. Schema baseline change
+  (requires fresh DB / `make db-reset CONFIRM=reset` in local dev).** Email
+  attachments and generated PDFs used to stay in the object store forever after
+  `retention.runsDays` removed their run. They are now recorded in
+  `stored_objects` and deleted with it; archives and sheets are kept. S3
+  credentials need `s3:DeleteObject`, or each retention pass is reported as
+  failed. A restored or cloned database must not share its bucket or directory
+  with the original. A local folder gets a `.janusly-store-id` file; keep it, or
+  retention stops deleting the files recorded there. An email whose attachment
+  cannot be recorded now answers 500, so the relay sends it again. Files stored
+  before the new database have no record; see "Stored files and retention" in
+  `docs/architecture/integrations.md` to remove them.
+
+- Two emails without a `messageId` whose attachments had the same name and size
+  no longer overwrite each other's file, and an S3 file name with `?`, `%` or
+  `#` no longer fails to upload.
+
 - The retention sweep now deletes expired `recovery_feedback` and
   `memory_entries`, which it never did before, so the first pass after an
   upgrade may remove a large backlog. Memory goes once its per-kind deadline

@@ -117,7 +117,7 @@ func (s *V1Server) validateFixCore(r *http.Request, rc v1Request) opResult {
 	runID, err := s.engine.ReplayDeadLetterAsValidationWithPlaybook(r.Context(), rc.orgID, body.DeadLetterID, wf, rc.userID, playbookID)
 	if err != nil {
 		switch {
-		case errors.Is(err, engine.ErrDeadLetterNotFound):
+		case errors.Is(err, engine.ErrDeadLetterNotFound), errors.Is(err, engine.ErrStartSourceGone):
 			return opError(http.StatusNotFound, "dlq_not_found", "DLQ entry not found", nil)
 		case errors.Is(err, engine.ErrValidateFixFailingNodeMissing):
 			return opError(http.StatusBadRequest, "dlq_failing_node_missing",

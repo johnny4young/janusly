@@ -16,7 +16,9 @@ package objectstore
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -70,6 +72,38 @@ func sanitizeKey(key string) string {
 		return ""
 	}
 	return strings.TrimPrefix(cleaned, "/")
+}
+
+// ValidKey reports whether Put would store under exactly this key instead of a
+// normalized one, which can belong to another tenant.
+func ValidKey(key string) bool {
+	return key != "" && sanitizeKey(key) == key
+}
+
+// Location names the active store, without credentials, so a record can tell
+// whether that store holds its object. When a local folder or its identity is
+// missing, err is set and location is only the folder's prefix.
+func Location() (provider, location string, err error) { return locate(false) }
+
+// PrepareLocation is Location for a writer: the first use of a local folder
+// creates it and its identity.
+func PrepareLocation() (provider, location string, err error) { return locate(true) }
+
+func locate(create bool) (provider, location string, err error) {
+	provider = resolveProvider("")
+	switch provider {
+	case "local":
+		location, err = localLocation(create)
+	case "s3":
+		cfg, problem := loadS3Config()
+		if problem != "" {
+			return provider, "", errors.New(problem)
+		}
+		location, err = cfg.location()
+	default:
+		err = errors.New("object store not configured")
+	}
+	return provider, location, err
 }
 
 // Put stores one object. NEVER panics or errors out-of-band.
@@ -193,6 +227,71 @@ func Get(ctx context.Context, providerOverride, key string, maxBytes int64) GetR
 		return GetResult{Ok: false, Provider: "noop",
 			Error: "Object store not configured. Set JANUSLY_OBJECT_STORE_PROVIDER=local|s3 and its settings."}
 	}
+}
+
+// DeleteResult is the never-throw envelope of Delete.
+type DeleteResult struct {
+	Ok       bool
+	Provider string
+	Error    string
+}
+
+// Delete removes one object from the store that location names; one already gone
+// is a success. Errors never contain the key, because keys contain filenames.
+func Delete(ctx context.Context, location, key string) DeleteResult {
+	provider := resolveProvider("")
+	switch {
+	case provider == "noop":
+		return DeleteResult{Provider: provider, Error: "object store not configured"}
+	case !ValidKey(key):
+		return DeleteResult{Provider: provider, Error: "object store key invalid"}
+	case provider == "s3":
+		return s3Delete(ctx, key)
+	default:
+		result := localDelete(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), key)
+		// A missing file proves nothing in another folder, for example the empty
+		// one that an unmounted volume leaves behind.
+		if _, active, err := Location(); result.Ok && (err != nil || active != location) {
+			return DeleteResult{Provider: provider, Error: "object store folder is not the one that holds the object"}
+		}
+		return result
+	}
+}
+
+func localDelete(root, key string) DeleteResult {
+	fail := func(problem string) DeleteResult { return DeleteResult{Provider: "local", Error: problem} }
+	gone := DeleteResult{Ok: true, Provider: "local"}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return fail("object store root unavailable")
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fail("object store root unavailable")
+	}
+	target := filepath.Join(resolvedRoot, filepath.FromSlash(key))
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if errors.Is(err, fs.ErrNotExist) {
+		return gone
+	}
+	if err != nil {
+		return fail("object store delete failed")
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedParent) {
+		return fail("object store key escapes the root")
+	}
+	target = filepath.Join(resolvedParent, filepath.Base(target))
+	info, err := os.Lstat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return gone
+	}
+	if err != nil || info.IsDir() {
+		return fail("object store delete failed")
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail("object store delete failed")
+	}
+	return gone
 }
 
 func pathWithinRoot(root, candidate string) bool {

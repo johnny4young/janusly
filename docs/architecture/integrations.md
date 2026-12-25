@@ -279,6 +279,69 @@ spreadsheet formulas become literal text. The local object-store provider stream
 bounded reads, rejects symlink escapes, and publishes writes by same-directory
 atomic rename.
 
+### Stored files and retention
+
+The object store is chosen for the whole process, never per organization. Each
+prefix has its own lifetime:
+
+| Prefix | Content | Deleted |
+| --- | --- | --- |
+| `orgs/<org>/email/` | Attachments of inbound email | With the trigger event, under `retention.runsDays` |
+| `orgs/<org>/pdf/` | `pdf.generate` output | Once its run, the parent runs and their other children are all gone, under `retention.runsDays` |
+| `orgs/<org>/archive/run-events/` | Exported run events | Never by Janusly |
+| `orgs/<org>/sheets/` | `sheet.append` files | Never by Janusly; they belong to the organization |
+
+Janusly records each email and PDF file in `stored_objects` before it uploads
+the file. Retention deletes the database rows first and then their files, in the
+same hourly pass. A file that cannot be deleted keeps its record: the pass is
+reported as failed and the file is tried again on a later pass. An attachment
+also stays while a validation replay of its event is retained.
+
+A rerun, a replay lab run and a fix validation also keep their source run and its
+files, even when they start while retention is running. If the purge came first,
+the start is refused as not found.
+
+A copied key does not keep a file: input presets, eval examples, archived events
+and pinned draft-test outputs can name a file that retention already deleted.
+
+A bucket lifecycle rule on `email/` and `pdf/` is an optional second line. Make
+it longer than the longest `retention.runsDays` in use (at most 730 days). On a
+versioned bucket a delete only hides the file, so also expire noncurrent
+versions. Never apply such a rule to `archive/`.
+
+**Changing the store.** Files are deleted only from the store that holds them.
+After the provider, bucket, endpoint or directory changes, files of purged runs
+stay in the old store and the pass logs one warning with their number. If you
+move the files, update `provider` and `location` in `stored_objects` together.
+The warning names the active location: `<absolute directory>#<identity>` for
+`local`, `<endpoint host and port>/<bucket>` for a custom S3 endpoint, and
+`amazonaws.com/<bucket>` for AWS.
+
+**Local folder.** The first email attachment or PDF creates the folder and its
+identity, the `.janusly-store-id` file. A missing file counts as deleted only in
+the folder with the identity it was recorded under. While the folder or its
+identity is missing, for example because a volume is not mounted, a pass with
+files to delete there is reported as failed. If a later upload has created the
+folder again, it is another store: the pass logs the warning above and keeps the
+records until the volume is back. Two instances with the same path on separate
+disks are two stores as well.
+
+An empty or damaged identity file is never replaced. Restore the identity from
+the text after `#` in `stored_objects.location` for that folder. If no record
+names the folder, delete the identity file and the next upload creates one.
+
+**Unusable store.** While the identity file is empty or damaged, the folder or
+that file cannot be created or read, or the S3 endpoint is invalid (for example
+`minio:9000`, without `http://`), no file can be recorded. An email with an
+attachment is refused with a 500 so that the relay sends it again, a PDF step
+reports that its file was not stored, and the log names the cause.
+
+**Files older than the database.** A new database has no record of the files
+that an earlier one stored. Delete the objects under `orgs/*/email/` and
+`orgs/*/pdf/` whose modification time is before the new database was created, in
+the bucket or in the local directory. Leave `archive/`, `sheets/` and
+`.janusly-store-id`.
+
 ## Extensible signed inbound webhooks
 
 `POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}` is the public

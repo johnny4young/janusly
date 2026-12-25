@@ -25,16 +25,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/johnny4young/janusly/internal/domain"
-	"github.com/johnny4young/janusly/internal/objectstore"
 	"github.com/johnny4young/janusly/internal/store"
+	"github.com/johnny4young/janusly/internal/storedobject"
 )
 
 const (
@@ -196,11 +198,11 @@ func (s *V1Server) emailIngestCore(r *http.Request, rc v1Request) opResult {
 	// Idempotency pre-check BEFORE any object-store upload: a relay retry
 	// (same messageId) must not re-upload and orphan objects. A NULL
 	// messageId never dedupes — nothing to converge on.
-	dedupeKey, eventID := "", ""
+	dedupeKey, eventID := "", uuid.NewString()
 	if messageID != "" {
 		dedupeKey = "email:" + messageID
-		// Deterministic event id so retried deliveries key the SAME
-		// attachment prefix as the persisted row.
+		// Deterministic event id, so the attachments of every retried
+		// delivery belong to the persisted row.
 		eventID = "email-" + shortHash(rc.orgID+"\x00"+dedupeKey, 40)
 		if prior, err := q.FindTriggerEventByDedupe(ctx, store.FindTriggerEventByDedupeParams{
 			OrgID: rc.orgID, DedupeKey: pgtype.Text{String: dedupeKey, Valid: true},
@@ -216,7 +218,11 @@ func (s *V1Server) emailIngestCore(r *http.Request, rc v1Request) opResult {
 	if receivedAt == "" {
 		receivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	storedAttachments := offloadEmailAttachments(r.Context(), rc.orgID, eventID, body.Attachments, body.AttachmentBodies)
+	storedAttachments, err := offloadEmailAttachments(ctx, q, rc.orgID, eventID, body.Attachments, body.AttachmentBodies)
+	if err != nil {
+		slog.ErrorContext(ctx, "email refused: attachment could not be recorded", "orgId", rc.orgID, "triggerEventId", eventID, "error", err)
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
 	eventPayload := map[string]any{
 		"aliasKey": aliasKey, "from": from, "to": body.To,
 		"subject": body.Subject, "body": body.Body, "dkimPass": body.DkimPass,
@@ -240,13 +246,15 @@ func (s *V1Server) emailIngestCore(r *http.Request, rc v1Request) opResult {
 // offloadEmailAttachments uploads capped attachment bodies under the
 // per-org prefix and returns the metadata with object keys. Upload
 // failures degrade to {stored:false} — the run still starts; the operator
-// sees the attachment was dropped. eventID "" (no messageId) still gets a
-// stable per-delivery prefix from the caller-less fallback below.
+// sees the attachment was dropped. Every delivery writes under its own prefix,
+// because a deleted key must never name a live file. A file that cannot be
+// recorded fails the delivery, so the relay retries it.
 func offloadEmailAttachments(
-	ctx context.Context, orgID, eventID string,
+	ctx context.Context, q *store.Queries, orgID, eventID string,
 	attachments []emailAttachmentMeta, bodies map[string]string,
-) []any {
+) ([]any, error) {
 	out := make([]any, 0, len(attachments))
+	deliveryID := uuid.NewString()
 	for index, meta := range attachments {
 		entry := map[string]any{
 			"filename": meta.Filename, "sizeBytes": meta.SizeBytes, "stored": false,
@@ -292,19 +300,19 @@ func offloadEmailAttachments(
 		if strings.Trim(safeName, "_.") == "" {
 			safeName = "attachment"
 		}
-		prefix := eventID
-		if prefix == "" {
-			prefix = "adhoc-" + shortHash(orgID+meta.Filename+fmt.Sprint(index, len(decoded)), 16)
+		objectKey := fmt.Sprintf("orgs/%s/email/%s/%s/%d-%s", orgID, eventID, deliveryID, index, safeName)
+		result, err := storedobject.Put(ctx, q, storedobject.Owner{OrgID: orgID, TriggerEventID: eventID},
+			objectKey, decoded, meta.ContentType)
+		if err != nil {
+			return nil, err
 		}
-		objectKey := fmt.Sprintf("orgs/%s/email/%s/%d-%s", orgID, prefix, index, safeName)
-		result := objectstore.Put(ctx, "", objectKey, decoded, meta.ContentType)
 		if result.Ok {
 			entry["stored"] = true
 			entry["objectKey"] = objectKey
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, nil
 }
 
 // shortHash is the truncated-hex SHA-256 used for deterministic ids.

@@ -89,6 +89,8 @@ type Request struct {
 	// DraftTest starts a validation run with stand-in step outputs. It keeps
 	// every gate here, takes no rollout and never claims a version.
 	DraftTest *engine.DraftTest
+	// SourceTriggerEventID names the stored event a replay copies.
+	SourceTriggerEventID string
 }
 
 // Result records the exact executable authority committed for the run.
@@ -227,7 +229,7 @@ func (s Service) Start(ctx context.Context, request Request) (Result, error) {
 		OrgID: request.OrgID, Workflow: wf, Input: request.Input,
 		CreatedBy: request.CreatedBy, ServicePrincipal: request.ServicePrincipal,
 		IdempotencyKey: request.IdempotencyKey, IdempotencyRequestHash: reqHash, IdempotencyActor: actor,
-		WorkflowVersionID: binding.VersionID, Rerun: request.Rerun,
+		WorkflowVersionID: binding.VersionID, Rerun: request.Rerun, SourceTriggerEventID: request.SourceTriggerEventID,
 	}
 	if request.DraftTest != nil {
 		startInput.WorkflowVersionID, startInput.ReplayMode, startInput.DraftTest = "", "validation", request.DraftTest

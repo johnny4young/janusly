@@ -104,6 +104,9 @@ func (e *Engine) ReplayDeadLetterAsValidationWithPlaybook(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txq := store.New(e.wrapTx(tx))
+	if _, err := lockSourceRun(ctx, txq, orgID, item.RunID); err != nil {
+		return "", err
+	}
 	if err := txq.InsertRun(ctx, store.InsertRunParams{
 		ID: runID, OrgID: orgID, WorkflowVersionID: runID,
 		Status: "running", InputJson: inputJSON,

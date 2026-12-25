@@ -1814,6 +1814,30 @@ CREATE TABLE public.sso_state_nonces (
 
 
 --
+-- Name: stored_objects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stored_objects (
+    id text NOT NULL,
+    org_id text NOT NULL,
+    root_run_id text,
+    trigger_event_id text,
+    provider text NOT NULL,
+    location text NOT NULL,
+    object_key text NOT NULL,
+    stored_at timestamp with time zone DEFAULT now() NOT NULL,
+    check_after timestamp with time zone DEFAULT (now() + '1 day'::interval) NOT NULL,
+    CONSTRAINT stored_objects_key_check CHECK (((object_key !~ '(^|/)\.\.?(/|$)|//'::text) AND
+CASE
+    WHEN (root_run_id IS NOT NULL) THEN starts_with(object_key, (('orgs/'::text || org_id) || '/pdf/'::text))
+    ELSE starts_with(object_key, (('orgs/'::text || org_id) || '/email/'::text))
+END)),
+    CONSTRAINT stored_objects_owner_check CHECK (((root_run_id IS NULL) <> (trigger_event_id IS NULL))),
+    CONSTRAINT stored_objects_provider_check CHECK ((provider = ANY (ARRAY['local'::text, 's3'::text])))
+);
+
+
+--
 -- Name: tool_approval_requests; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2871,6 +2895,22 @@ ALTER TABLE ONLY public.sso_connections
 
 ALTER TABLE ONLY public.sso_state_nonces
     ADD CONSTRAINT sso_state_nonces_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stored_objects stored_objects_location_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stored_objects
+    ADD CONSTRAINT stored_objects_location_unique UNIQUE (provider, location, object_key);
+
+
+--
+-- Name: stored_objects stored_objects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stored_objects
+    ADD CONSTRAINT stored_objects_pkey PRIMARY KEY (id);
 
 
 --
@@ -4162,6 +4202,13 @@ CREATE INDEX runs_rollout_idx ON public.runs USING btree (workflow_rollout_id, c
 
 
 --
+-- Name: runs_source_trigger_event_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX runs_source_trigger_event_idx ON public.runs USING btree (org_id, "left"(((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text), 200)) WHERE ((replay_mode = 'validation'::text) AND (((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text) IS NOT NULL));
+
+
+--
 -- Name: runs_workflow_version_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4327,6 +4374,27 @@ CREATE INDEX sso_state_nonces_expires_idx ON public.sso_state_nonces USING btree
 --
 
 CREATE UNIQUE INDEX sso_state_nonces_org_nonce_idx ON public.sso_state_nonces USING btree (org_id, nonce);
+
+
+--
+-- Name: stored_objects_due_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stored_objects_due_idx ON public.stored_objects USING btree (check_after, id);
+
+
+--
+-- Name: stored_objects_event_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stored_objects_event_idx ON public.stored_objects USING btree (org_id, trigger_event_id) WHERE (trigger_event_id IS NOT NULL);
+
+
+--
+-- Name: stored_objects_run_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stored_objects_run_idx ON public.stored_objects USING btree (org_id, root_run_id) WHERE (root_run_id IS NOT NULL);
 
 
 --

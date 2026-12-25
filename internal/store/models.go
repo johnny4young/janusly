@@ -1177,6 +1177,18 @@ type SsoStateNonce struct {
 	CreatedAt *time.Time
 }
 
+type StoredObject struct {
+	ID             string
+	OrgID          string
+	RootRunID      pgtype.Text
+	TriggerEventID pgtype.Text
+	Provider       string
+	Location       string
+	ObjectKey      string
+	StoredAt       time.Time
+	CheckAfter     time.Time
+}
+
 type ToolApprovalRequest struct {
 	ID                string
 	OrgID             string

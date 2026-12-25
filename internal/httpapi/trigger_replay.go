@@ -256,6 +256,7 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 	started, err := (runstart.Service{Engine: s.engine, Pool: s.pool, NewID: s.newID}).Start(ctx, runstart.Request{
 		OrgID: rc.orgID, CreatedBy: rc.userID, ServicePrincipal: servicePrincipal(rc),
 		Workflow: wf, RequestedVersionID: workflowVersionID, DraftTest: &engine.DraftTest{},
+		SourceTriggerEventID: eventRow.ID,
 		Input: map[string]any{
 			"triggeredBy":          eventRow.TriggerType,
 			"triggerEventId":       eventRow.ID,
@@ -263,6 +264,9 @@ func (s *V1Server) replayWorkflowTriggerEventCore(r *http.Request, rc v1Request,
 			"event":                redactedEvent,
 		},
 	})
+	if errors.Is(err, engine.ErrStartSourceGone) {
+		return opError(http.StatusNotFound, "trigger_event_not_found", "Trigger event not found", nil)
+	}
 	if err != nil {
 		return runStartFailure(err)
 	}

@@ -4053,4 +4053,35 @@ CREATE TABLE public.catalog_links (
 CREATE INDEX catalog_links_from_idx ON public.catalog_links (from_entry_id);
 CREATE INDEX catalog_links_to_idx ON public.catalog_links (to_entry_id);
 
+-- Files stored for a run or an inbound event. A row outlives its owner until
+-- the retention sweep has deleted the object.
+CREATE TABLE public.stored_objects (
+    id text PRIMARY KEY,
+    org_id text NOT NULL,
+    root_run_id text,
+    trigger_event_id text,
+    provider text NOT NULL,
+    location text NOT NULL,
+    object_key text NOT NULL,
+    stored_at timestamp with time zone DEFAULT now() NOT NULL,
+    -- When to look at the row again; only the owner check decides a delete.
+    check_after timestamp with time zone DEFAULT (now() + '1 day'::interval) NOT NULL,
+    CONSTRAINT stored_objects_owner_check CHECK ((root_run_id IS NULL) <> (trigger_event_id IS NULL)),
+    CONSTRAINT stored_objects_provider_check CHECK (provider IN ('local', 's3')),
+    CONSTRAINT stored_objects_key_check CHECK (
+        object_key !~ '(^|/)\.\.?(/|$)|//'
+        AND CASE WHEN root_run_id IS NOT NULL
+            THEN starts_with(object_key, 'orgs/' || org_id || '/pdf/')
+            ELSE starts_with(object_key, 'orgs/' || org_id || '/email/') END),
+    CONSTRAINT stored_objects_location_unique UNIQUE (provider, location, object_key)
+);
+CREATE INDEX stored_objects_due_idx ON public.stored_objects (check_after, id);
+CREATE INDEX stored_objects_run_idx ON public.stored_objects (org_id, root_run_id) WHERE root_run_id IS NOT NULL;
+CREATE INDEX stored_objects_event_idx ON public.stored_objects (org_id, trigger_event_id) WHERE trigger_event_id IS NOT NULL;
+-- A validation replay names its source event only in its input. A caller can put
+-- a text of any length there, and an index entry has a size limit.
+CREATE INDEX runs_source_trigger_event_idx ON public.runs
+    (org_id, left((input_json -> 'input') ->> 'sourceTriggerEventId', 200))
+    WHERE replay_mode = 'validation' AND ((input_json -> 'input') ->> 'sourceTriggerEventId') IS NOT NULL;
+
 -- +goose StatementEnd

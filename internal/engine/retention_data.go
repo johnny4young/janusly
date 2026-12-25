@@ -11,6 +11,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/orgconfig"
@@ -81,7 +83,7 @@ var dataRetentionTables = []dataRetentionTable{
 	// enabled), dead letters, active recovery/healing work, or legal holds stay.
 	{"runs", "retention.runsDays",
 		func(ctx context.Context, q *store.Queries, org string, cutoff time.Time, batch int32, scope orgRetention) (int64, error) {
-			return q.DeleteExpiredRunsBatch(ctx, store.DeleteExpiredRunsBatchParams{
+			return deleteExpiredRuns(ctx, q, store.LockExpiredRunsBatchParams{
 				TargetOrg: org, Cutoff: cutoff, BatchSize: batch,
 				ProtectUnarchivedEvents: scope.archiveRunEvents, EventsCutoff: scope.eventsCutoff,
 			})
@@ -117,6 +119,29 @@ var dataRetentionTables = []dataRetentionTable{
 			}
 			return q.DeleteExpiredMemoryEntriesBatch(ctx, params)
 		}},
+}
+
+// deleteExpiredRuns needs a transaction: the runs it locks must stay locked
+// until they are deleted, so no other run can start from them in between. A run
+// that got a child just before its lock stays and the next ones take its place,
+// because the caller reads a short batch as the end of the backlog.
+func deleteExpiredRuns(ctx context.Context, q *store.Queries, params store.LockExpiredRunsBatchParams) (total int64, err error) {
+	for params.BatchSize > 0 {
+		ids, err := q.LockExpiredRunsBatch(ctx, params)
+		if err != nil || len(ids) == 0 {
+			return total, err
+		}
+		deleted, err := q.DeleteLockedRuns(ctx, store.DeleteLockedRunsParams{TargetOrg: params.TargetOrg, Ids: ids})
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted == 0 || len(ids) < int(params.BatchSize) {
+			break
+		}
+		params.BatchSize -= int32(deleted)
+	}
+	return total, nil
 }
 
 // resolveRetentionDays returns 0 only for a key whose range allows it, where it
@@ -272,7 +297,10 @@ func (e *Engine) sweepOrgTableRetention(
 			archivedRows, err = e.archiveExpiredRunEvents(ctx, q, orgID, cutoff, int32(batchSize))
 			deleted = int64(archivedRows)
 		} else {
-			deleted, err = table.deleteFn(ctx, q, orgID, cutoff, int32(batchSize), scope)
+			err = pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) (err error) {
+				deleted, err = table.deleteFn(ctx, store.New(e.wrapTx(tx)), orgID, cutoff, int32(batchSize), scope)
+				return err
+			})
 		}
 		if err != nil {
 			result.RuntimeMs = time.Since(startedAt).Milliseconds()

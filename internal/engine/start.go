@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -163,6 +165,9 @@ type StartInput struct {
 	// (subworkflow starts). Empty = a fresh id is stamped, so every root
 	// run gets one up front — the contract start-run posture.
 	TraceID string
+	// SourceTriggerEventID names the stored event a validation replay copies.
+	// It must still exist when the run starts, and it is not claimed.
+	SourceTriggerEventID string
 	// Rerun, when set, queues only its node, seeds the rest and links the source.
 	Rerun *RerunSeed
 	// DraftTest carries a validation run's pinned and mocked step outputs.
@@ -188,6 +193,24 @@ type TriggerEventStartConflictError struct{}
 
 func (e *TriggerEventStartConflictError) Error() string {
 	return "trigger event was already claimed by another run start"
+}
+
+// ErrStartSourceGone reports that retention removed the run or the event that a
+// new run was about to start from.
+var ErrStartSourceGone = errors.New("the source run or event no longer exists")
+
+// lockSourceRun keeps the source, and with it the files its new run shows, until
+// the start commits. A caller that also takes the source's completion lock takes
+// that one first.
+func lockSourceRun(ctx context.Context, q *store.Queries, orgID, runID string) (status string, err error) {
+	status, err = q.LockSourceRun(ctx, store.LockSourceRunParams{ID: runID, OrgID: orgID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrStartSourceGone
+	}
+	if err != nil {
+		return "", fmt.Errorf("lock source run: %w", err)
+	}
+	return status, nil
 }
 
 // StartRun resolves declared defaults, validates the payload, and commits
@@ -283,11 +306,11 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 		if err := q.AcquireRunCompletionLock(ctx, in.Rerun.SourceRunID); err != nil {
 			return "", fmt.Errorf("lock rerun source: %w", err)
 		}
-		source, err := q.GetRunHeader(ctx, in.Rerun.SourceRunID)
+		sourceStatus, err := lockSourceRun(ctx, q, in.OrgID, in.Rerun.SourceRunID)
 		if err != nil {
-			return "", fmt.Errorf("read rerun source: %w", err)
+			return "", err
 		}
-		switch source.Status {
+		switch sourceStatus {
 		case "succeeded", "failed", "cancelled", "timed_out":
 		default:
 			return "", ErrRerunSourceOpen
@@ -299,6 +322,16 @@ func (e *Engine) StartRun(ctx context.Context, in StartInput) (string, error) {
 		}
 		if rerunRowMoved(in.Rerun, selected) {
 			return "", ErrRerunSourceOpen
+		}
+	}
+
+	if in.SourceTriggerEventID != "" {
+		_, err := q.LockSourceTriggerEvent(ctx, store.LockSourceTriggerEventParams{ID: in.SourceTriggerEventID, OrgID: in.OrgID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrStartSourceGone
+		}
+		if err != nil {
+			return "", fmt.Errorf("lock source event: %w", err)
 		}
 	}
 

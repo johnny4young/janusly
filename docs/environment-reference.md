@@ -89,11 +89,11 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_SSO_CALLBACK_URL` | Process | URL string; empty; required by WorkOS SSO flows; must match provider registration | `httpapi/sso.go` |
 | `JANUSLY_WEB_BASE_URL` | Process | URL string; empty; browser-session secure-cookie fallback and SSO return origin; with remote MCP enabled it is also the OAuth issuer, and without it remote MCP takes static agent tokens only | `httpapi/sso.go; browsersession/browsersession.go` |
 | `JANUSLY_PUBLIC_APP_URL` | Process | URL string; empty; optional report-link prefix; no provider discovery or implicit deployment | `httpapi/reports.go` |
-| `JANUSLY_OBJECT_STORE_BUCKET` | Process | string; empty; required to select S3 storage | `objectstore/objectstore.go; objectstore/sigv4.go` |
+| `JANUSLY_OBJECT_STORE_BUCKET` | Process | string; empty; required to select S3 storage; the credentials need `s3:DeleteObject` for retention | `objectstore/objectstore.go; objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_REGION` | Process | string; `us-east-1`; SigV4 region | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_ENDPOINT` | Process | URL string; empty → AWS endpoint; explicit endpoint uses path-style addressing | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_PUBLIC_BASE_URL` | Process | URL string; empty → presigned GET; optional public/CDN prefix | `objectstore/sigv4.go` |
-| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped | `objectstore/objectstore.go` |
+| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped; keep the `.janusly-store-id` file in it | `objectstore/objectstore.go` |
 | `JANUSLY_OBJECT_STORE_PRESIGN_TTL_SECONDS` | Process | integer seconds; `3600`; 1–604800; invalid → default | `objectstore/sigv4.go` |
 | `JANUSLY_LOCAL_STACK` | Process | exact `true`; default false; must be paired with integration simulator gate; rejected in production | `config/config.go; tools/integration.go` |
 | `JANUSLY_LOCAL_INTEGRATION_SIMULATOR` | Process | exact `true`; default false; must be paired with LOCAL_STACK; rejected in production | `config/config.go; tools/integration.go` |
