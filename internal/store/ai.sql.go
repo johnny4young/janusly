@@ -118,7 +118,7 @@ const deleteExpiredUsageEventsBatch = `-- name: DeleteExpiredUsageEventsBatch :e
 DELETE FROM usage_events WHERE id IN (
   SELECT u.id FROM usage_events u
   WHERE u.org_id = $1::text
-    AND u.created_at < $2::timestamptz
+    AND u.created_at < least($2::timestamptz, date_trunc('month', now()))
     AND (u.hold_until IS NULL OR u.hold_until <= now())
   LIMIT $3)
 `
@@ -130,6 +130,8 @@ type DeleteExpiredUsageEventsBatchParams struct {
 }
 
 // Usage, prompts, memoria, evals, experiments, budget, routing.
+// The monthly AI budget sums these rows, so the current month outlives any
+// retention window. Keep the month expression equal to the budget reads.
 func (q *Queries) DeleteExpiredUsageEventsBatch(ctx context.Context, arg DeleteExpiredUsageEventsBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredUsageEventsBatch, arg.TargetOrg, arg.Cutoff, arg.BatchSize)
 	if err != nil {

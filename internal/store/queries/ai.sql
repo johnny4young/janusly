@@ -1,10 +1,12 @@
 -- Usage, prompts, memoria, evals, experiments, budget, routing.
 
+-- The monthly AI budget sums these rows, so the current month outlives any
+-- retention window. Keep the month expression equal to the budget reads.
 -- name: DeleteExpiredUsageEventsBatch :execrows
 DELETE FROM usage_events WHERE id IN (
   SELECT u.id FROM usage_events u
   WHERE u.org_id = sqlc.arg(target_org)::text
-    AND u.created_at < sqlc.arg(cutoff)::timestamptz
+    AND u.created_at < least(sqlc.arg(cutoff)::timestamptz, date_trunc('month', now()))
     AND (u.hold_until IS NULL OR u.hold_until <= now())
   LIMIT sqlc.arg(batch_size));
 
