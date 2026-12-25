@@ -435,7 +435,7 @@ func TestCalibrationLoop(t *testing.T) {
 		res := h.call("POST", "/recovery/feedback", map[string]any{
 			"deadLetterId": deadLetterID, "suggestionMode": "ai",
 			"approachLabel": "add_retry", "accepted": accepted,
-			"rawConfidence": confidence,
+			"rawConfidence": confidence, "rationale": fmt.Sprintf("Patch %d", i),
 		}, "")
 		if res.status != 200 {
 			t.Fatalf("feedback %d: %d %+v", i, res.status, res.body)

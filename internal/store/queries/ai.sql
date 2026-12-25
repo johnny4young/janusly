@@ -134,12 +134,12 @@ SELECT count(*)::bigint FROM deleted_datasets;
 -- name: InsertEvalExample :exec
 INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, workflow_id,
                            dead_letter_id, failure_signature, input_context,
-                           expected_approach_label, accepted, suggestion_mode)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+                           expected_approach_label, accepted, suggestion_mode, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
 
 -- name: ListEvalExamples :many
 SELECT * FROM eval_examples WHERE org_id = $1 AND dataset_id = $2
-ORDER BY created_at ASC LIMIT 500;
+ORDER BY created_at DESC, id DESC LIMIT 500;
 
 -- name: InsertExperiment :exec
 INSERT INTO experiments (id, org_id, name, kind, control_ref, candidate_ref,

@@ -33,6 +33,47 @@
   value: the save is refused until it is completed or removed.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  experiments can use fixes accepted in the console. The recovery dialog offers
+  an unticked box, before Apply, that saves the failure signature and fix type
+  for experiments, and says so if they were not saved. Runs now send that
+  signature and the valid fix types to the AI provider; before, the model
+  received an empty input. This also applies to feedback sent to the API with
+  `evalConsent: true`. The signature is stored in
+  `recovery_feedback.failure_signature`, so the example no longer disappears
+  with its dead letter.
+
+- A dataset that needs more than 20 provider calls now runs on its newest
+  examples, counting a repeated failure once. `POST /experiments/run` no longer
+  returns `422 experiment_call_limit_exceeded`, so a client that relied on that
+  rejection now pays for up to 20 calls. `plan.exampleCount` and
+  `plan.datasetExampleCount` say how many examples ran and how many exist.
+
+- An experiment picks an arm on its score only when the difference is unlikely to
+  be chance. Recommending the candidate takes at least 5 clear wins, more if it
+  also loses some. Otherwise the result is inconclusive with the reason
+  `insufficient_sample`. Scores compare only the examples both arms answered, and
+  a call that Janusly stopped at the rate limit no longer counts as a candidate
+  failure. With no such example the panel shows the score as unknown, not 0%.
+
+- `POST /recovery/feedback` stores a repeated identical decision once, so a retry
+  after a lost response no longer counts twice in confidence calibration.
+
+- Evaluation examples, and the error text, comments and audit metadata of incident
+  evidence, now hide credentials in URLs of any scheme, and what follows a name
+  such as `password`, `token`, `api_key`, `cookie` or `authorization` and a `:`,
+  `=` or `>`: a quoted JSON value, or else the rest of the text. The same applies
+  to name and value pairs (`{"name":"x-api-key","value":"..."}`) and, in a text, to
+  quoted list items. Status words such as `password: required` stay, and so do the
+  names a message lists, as in `required properties 'password', 'username'`. In a
+  signature that was already shortened, an ellipsis replaces the word at the cut.
+  A credential without a known format or name is not detected, nor one after a
+  name and only a space; `docs/ai.md` lists the limits. Failure signatures are
+  scrubbed before they are shortened, where part of a credential could escape. The
+  run explain report hides the same, also when it is delivered or sent to the AI
+  provider.
+  Recovery memory and the evidence rows beside an AI answer do not.
+
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When
   re-discovery finds a different description, schema or annotations for a tool
   that was enabled, exposed to AI or marked read-only, the tool turns off, goes

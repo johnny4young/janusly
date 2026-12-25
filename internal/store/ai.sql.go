@@ -390,8 +390,8 @@ func (q *Queries) InsertEvalDataset(ctx context.Context, arg InsertEvalDatasetPa
 const insertEvalExample = `-- name: InsertEvalExample :exec
 INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, workflow_id,
                            dead_letter_id, failure_signature, input_context,
-                           expected_approach_label, accepted, suggestion_mode)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                           expected_approach_label, accepted, suggestion_mode, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 `
 
 type InsertEvalExampleParams struct {
@@ -406,6 +406,7 @@ type InsertEvalExampleParams struct {
 	ExpectedApproachLabel string
 	Accepted              bool
 	SuggestionMode        string
+	CreatedAt             time.Time
 }
 
 func (q *Queries) InsertEvalExample(ctx context.Context, arg InsertEvalExampleParams) error {
@@ -421,6 +422,7 @@ func (q *Queries) InsertEvalExample(ctx context.Context, arg InsertEvalExamplePa
 		arg.ExpectedApproachLabel,
 		arg.Accepted,
 		arg.SuggestionMode,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -575,7 +577,7 @@ func (q *Queries) ListEvalDatasets(ctx context.Context, orgID string) ([]EvalDat
 
 const listEvalExamples = `-- name: ListEvalExamples :many
 SELECT id, org_id, dataset_id, source_feedback_id, workflow_id, dead_letter_id, failure_signature, input_context, expected_approach_label, accepted, suggestion_mode, created_at FROM eval_examples WHERE org_id = $1 AND dataset_id = $2
-ORDER BY created_at ASC LIMIT 500
+ORDER BY created_at DESC, id DESC LIMIT 500
 `
 
 type ListEvalExamplesParams struct {
