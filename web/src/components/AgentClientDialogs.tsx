@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Bot, Check, Copy, KeyRound, X } from 'lucide-react'
 
-import { contractApi, publicApiUrl } from '../api'
+import { api, contractApi, publicApiUrl } from '../api'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { tApiError, useT } from '../i18n'
 import type { ApiResponse } from '../lib/api-types.generated'
 import { isPostAgentClientsResponse } from '../lib/api-guards/operations/PostAgentClients'
 import { readSavedWorkflowPage } from '../lib/list-contract'
+import { parseMembers, type Member } from '../lib/members'
 import type { SavedWorkflow } from '../types'
 import { Button } from './ui/Button'
 import { FormField, TextInput } from './ui/Form'
@@ -17,6 +18,10 @@ type IssuedAgentClient = ApiResponse<'POST /agent-clients'>
 
 function parseTags(value: string): string[] {
   return [...new Set(value.split(',').map((tag) => tag.trim()).filter(Boolean))]
+}
+
+function MemberOptions({ members }: { members: Member[] }) {
+  return members.map((member) => <option key={member.userId} value={member.userId}>{member.email || member.userId}</option>)
 }
 
 export function CreateAgentClientDialog({
@@ -40,6 +45,10 @@ export function CreateAgentClientDialog({
   const [rateLimit, setRateLimit] = useState(String(catalog.limits.defaultRateLimitPerMinute))
   const [gateTools, setGateTools] = useState('')
   const [captureContent, setCaptureContent] = useState(false)
+  const [members, setMembers] = useState<Member[]>([])
+  const [assignee, setAssignee] = useState('')
+  const [escalateTo, setEscalateTo] = useState('')
+  const [escalateAfter, setEscalateAfter] = useState(String(catalog.limits.defaultEscalateAfterSeconds))
   const [workflows, setWorkflows] = useState<SavedWorkflow[] | null | 'failed'>(null)
   const [workflowQuery, setWorkflowQuery] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -51,6 +60,11 @@ export function CreateAgentClientDialog({
     readSavedWorkflowPage()
       .then((rows) => { if (!cancelled) setWorkflows(rows) })
       .catch(() => { if (!cancelled) setWorkflows('failed') })
+    // A person who cannot read members creates the client without an assignee.
+    // Viewers never decide; the server checks everyone else.
+    api('/members')
+      .then((rows) => { if (!cancelled) setMembers(parseMembers(rows).filter((member) => member.role !== 'viewer')) })
+      .catch(() => undefined)
     return () => { cancelled = true }
   }, [])
 
@@ -60,11 +74,16 @@ export function CreateAgentClientDialog({
   const rateValid = Number.isInteger(rate) && rate >= 1 && rate <= catalog.limits.maxRateLimitPerMinute
   // The server always adds read, so a person who cannot grant it cannot create.
   const readGrantable = catalog.capabilities.find((capability) => capability.name === 'read')?.grantable ?? false
-  const canSubmit = name.trim().length > 0 && expiryValid && rateValid && readGrantable && !submitting
   const scopeTags = parseTags(tags)
   // Gates and their content only apply to a client that reports its sessions.
   const reports = capabilities.has('report')
   const gates = reports ? parseTags(gateTools) : []
+  const gateAssignee = gates.length > 0 ? assignee : ''
+  const gateEscalateTo = gateAssignee !== '' && escalateTo !== gateAssignee ? escalateTo : ''
+  const { minEscalateAfterSeconds: minDelay, maxEscalateAfterSeconds: maxDelay } = catalog.limits
+  const delay = Number(escalateAfter)
+  const delayValid = gateEscalateTo === '' || (Number.isInteger(delay) && delay >= minDelay && delay <= maxDelay)
+  const canSubmit = name.trim().length > 0 && expiryValid && rateValid && delayValid && readGrantable && !submitting
 
   const toggle = <Value,>(set: ReadonlySet<Value>, value: Value, on: boolean): ReadonlySet<Value> => {
     const next = new Set(set)
@@ -99,6 +118,8 @@ export function CreateAgentClientDialog({
         rateLimitPerMinute: rate,
         gateTools: gates,
         captureContent: gates.length > 0 && captureContent,
+        ...(gateAssignee !== '' && { gateAssignee }),
+        ...(gateEscalateTo !== '' && { gateEscalateTo, escalateAfterSeconds: delay }),
       }, { guard: isPostAgentClientsResponse, signal: new AbortController().signal })
       onCreated(issued)
     } catch (createError) {
@@ -290,6 +311,47 @@ export function CreateAgentClientDialog({
                     <span className="we-agent-dialog__option-name">{t('agentClients.field.captureContent')}</span>
                   </label>
                 </div>
+                {gates.length > 0 && members.length > 0 && (
+                  <FormField id={`${formId}-assignee`} label={t('agentClients.field.assignee')}>
+                    {(controlProps) => (
+                      <select {...controlProps} value={assignee} onChange={(event) => setAssignee(event.target.value)}>
+                        <option value="">{t('agentClients.field.assigneeAnyone')}</option>
+                        <MemberOptions members={members} />
+                      </select>
+                    )}
+                  </FormField>
+                )}
+                {gateAssignee !== '' && (
+                  <div className="we-agent-dialog__limits">
+                    <FormField id={`${formId}-escalate-to`} label={t('agentClients.field.escalateTo')}>
+                      {(controlProps) => (
+                        <select {...controlProps} value={gateEscalateTo} onChange={(event) => setEscalateTo(event.target.value)}>
+                          <option value="">{t('agentClients.field.escalateNobody')}</option>
+                          <MemberOptions members={members.filter((member) => member.userId !== gateAssignee)} />
+                        </select>
+                      )}
+                    </FormField>
+                    {gateEscalateTo !== '' && (
+                      <FormField
+                        id={`${formId}-escalate-after`}
+                        label={t('agentClients.field.escalateAfter')}
+                        error={delayValid ? undefined : t('agentClients.field.range', { min: minDelay, max: maxDelay })}
+                      >
+                        {(controlProps) => (
+                          <input
+                            {...controlProps}
+                            type="number"
+                            inputMode="numeric"
+                            min={minDelay}
+                            max={maxDelay}
+                            value={escalateAfter}
+                            onChange={(event) => setEscalateAfter(event.target.value)}
+                          />
+                        )}
+                      </FormField>
+                    )}
+                  </div>
+                )}
               </fieldset>
             )}
 
@@ -297,7 +359,7 @@ export function CreateAgentClientDialog({
               <FormField
                 id={`${formId}-expiry`}
                 label={t('agentClients.field.expiry')}
-                error={expiryValid ? undefined : t('agentClients.field.range', { max: catalog.limits.maxExpiryDays })}
+                error={expiryValid ? undefined : t('agentClients.field.range', { min: 1, max: catalog.limits.maxExpiryDays })}
               >
                 {(controlProps) => (
                   <input
@@ -315,7 +377,7 @@ export function CreateAgentClientDialog({
               <FormField
                 id={`${formId}-rate`}
                 label={t('agentClients.field.rateLimit')}
-                error={rateValid ? undefined : t('agentClients.field.range', { max: catalog.limits.maxRateLimitPerMinute })}
+                error={rateValid ? undefined : t('agentClients.field.range', { min: 1, max: catalog.limits.maxRateLimitPerMinute })}
               >
                 {(controlProps) => (
                   <input

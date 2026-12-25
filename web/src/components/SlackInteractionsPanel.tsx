@@ -18,6 +18,7 @@ import { EmptyState } from './EmptyState'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { Button } from '@/components/ui/Button'
 import { isRecord } from '../lib/guards'
+import { parseMembers, type Member } from '../lib/members'
 import type { Credential as CredentialRecord } from '../types'
 import './SlackInteractionsPanel.css'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
@@ -39,7 +40,6 @@ type SlackConnection = {
   updatedAt: string
 }
 type Credential = Pick<CredentialRecord, 'id' | 'name' | 'kind'>
-type Member = { userId: string; email?: string | null; role?: string | null }
 type FormMapping = SlackUserMapping & { key: string }
 type ConnectionForm = {
   name: string
@@ -85,14 +85,6 @@ function parseCredentials(value: unknown): Credential[] {
     && typeof credential.id === 'string'
     && typeof credential.name === 'string'
     && credential.kind === 'slack_signing_secret')
-}
-
-function parseMembers(value: unknown): Member[] {
-  if (!Array.isArray(value)) return []
-  return value.filter((member): member is Member => isRecord(member)
-    && typeof member.userId === 'string'
-    && (member.email === undefined || member.email === null || typeof member.email === 'string')
-    && (member.role === undefined || member.role === null || typeof member.role === 'string'))
 }
 
 export function SlackInteractionsPanel() {
