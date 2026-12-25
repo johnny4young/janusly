@@ -2,12 +2,10 @@
 
 ## Unreleased
 
-- **MCP HTTP/SSE transport hardening:** HTTP and SSE MCP connections now refuse
-  all HTTP redirects (including same-origin `307` hops — configure the final
-  endpoint URL), fail closed if an SSE `endpoint` event targets a different
-  origin (even without `envRefs`), reject URLs with embedded `userinfo`
-  credentials, and require `https://` for non-loopback hosts at registration and
-  at runtime with `envRefs` unless `ALLOW_PRIVATE_HTTP_TARGETS=true` is set.
+- **Anthropic SDK OpenTelemetry disabled:** model calls no longer emit the SDK's
+  `com.anthropic.sdk.go` spans or add trace-context headers, so
+  `ANTHROPIC_OPEN_TELEMETRY*` variables cannot put prompt or response content on
+  exported spans.
 
 - **Alert policies only accept settings that can alert.** Seven triggers that
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
@@ -31,6 +29,13 @@
 
 - Known limit: a `recovery_item.created` alert goes out when a dead letter is
   replayed, not when its recovery item opens, and always with severity `p3`.
+
+- **MCP HTTP/SSE transport hardening:** HTTP and SSE MCP connections now refuse
+  all HTTP redirects (including same-origin `307` hops — configure the final
+  endpoint URL), fail closed if an SSE `endpoint` event targets a different
+  origin (even without `envRefs`), reject URLs with embedded `userinfo`
+  credentials, and require `https://` for non-loopback hosts at registration and
+  at runtime with `envRefs` unless `ALLOW_PRIVATE_HTTP_TARGETS=true` is set.
 
 - The recent alerts card shows deliveries again, with the policy, the trigger
   and each channel's result; `GET /alerts/recent` adds `policyName` and
@@ -260,6 +265,14 @@
 - Opening a workflow from the list no longer shows an empty canvas now and then.
   The steps could be fitted while the canvas was still hidden, which left them
   tiny in a corner.
+
+- `db.query.write` and `db.query.transaction` accept `INSERT … ON CONFLICT …
+  DO UPDATE` and `DO NOTHING`, so a retried step no longer fails or duplicates a
+  row. `db.query.read` accepts `WITH … SELECT`. A value such as `'release'` or
+  `'a--b'`, a quoted name, and a column named `call` or `release` no longer count
+  as SQL commands in simple statements; the integrations guide lists the limits.
+  Pass values as parameters, not as templates inside quotes: such a value can now
+  turn an insert into an overwrite. The error names the word it refuses.
 
 - Usage totals, breakdowns and the usage CSV now cover every event of the last 30
   days. They used to read at most 10,000 events in no fixed order, so totals go

@@ -80,6 +80,11 @@ requests (over one second), each with its request id.
 Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for an explicit trace endpoint and
 `OTEL_SERVICE_INSTANCE_ID` for stable instance labeling.
 
+Built-in OpenTelemetry instrumentation and trace-context propagation in
+`anthropic-sdk-go` are disabled in code (ignoring `ANTHROPIC_OPEN_TELEMETRY*`
+environment variables) so LLM telemetry stays under Janusly's own span scope
+and redaction boundaries.
+
 ## Local stack
 
 ```bash
