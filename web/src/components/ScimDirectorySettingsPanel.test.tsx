@@ -35,7 +35,7 @@ function mockApi(opts: {
     const method = init?.method ?? 'GET'
     if (path === '/org/scim/directories' && method === 'GET') return { directories: opts.directories ?? [] }
     if (path === '/org/scim/group-role-mappings' && method === 'GET') return { mappings: opts.mappings ?? [] }
-    if (path === '/org/scim/groups?limit=200' && method === 'GET') return { groups: opts.groups ?? [] }
+    if (path === '/org/scim/groups?limit=200' && method === 'GET') return { groups: opts.groups ?? [], capped: false }
     if (path === '/org/scim/directories' && method === 'POST') return { id: 'sd-new' }
     if (path.startsWith('/org/scim/directories/') && method === 'DELETE') return { ok: true }
     if (path === '/org/scim/group-role-mappings' && method === 'POST') return { id: 'm-new' }
@@ -159,7 +159,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }],
     })
     render(<ScimDirectorySettingsPanel />)
     expect(await screen.findByText('Engineering')).toBeInTheDocument()
@@ -171,7 +171,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg_stale', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg_stale', groupName: null, role: 'editor' }],
     })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(true)
     render(<ScimDirectorySettingsPanel />)
@@ -220,7 +220,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }],
     })
     render(<ScimDirectorySettingsPanel />)
     const roleSelect = await screen.findByLabelText('Role for Engineering')
@@ -244,9 +244,9 @@ describe('<ScimDirectorySettingsPanel />', () => {
       const method = init?.method ?? 'GET'
       if (path === '/org/scim/directories' && method === 'GET') return { directories: [ROW_EXAMPLE] }
       if (path === '/org/scim/group-role-mappings' && method === 'GET')
-        return { mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }] }
+        return { mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }] }
       if (path === '/org/scim/groups?limit=200' && method === 'GET')
-        return { groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }] }
+        return { groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }], capped: false }
       if (path === '/org/scim/group-role-mappings/m1' && method === 'POST')
         return new Promise((resolve) => {
           resolveUpdate = resolve
@@ -271,9 +271,9 @@ describe('<ScimDirectorySettingsPanel />', () => {
       const method = init?.method ?? 'GET'
       if (path === '/org/scim/directories' && method === 'GET') return { directories: [ROW_EXAMPLE] }
       if (path === '/org/scim/group-role-mappings' && method === 'GET')
-        return { mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }] }
+        return { mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }] }
       if (path === '/org/scim/groups?limit=200' && method === 'GET')
-        return { groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }] }
+        return { groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }], capped: false }
       if (path === '/org/scim/group-role-mappings/m1' && method === 'POST')
         throw new Error('rate limited')
       return []
@@ -296,7 +296,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }],
     })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(true)
     render(<ScimDirectorySettingsPanel />)
@@ -315,7 +315,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }],
     })
     render(<ScimDirectorySettingsPanel />)
     expect(await screen.findByRole('button', { name: /Re-sync every active member/i })).toBeInTheDocument()
@@ -336,7 +336,7 @@ describe('<ScimDirectorySettingsPanel />', () => {
     mockApi({
       directories: [ROW_EXAMPLE],
       groups: [{ id: 'g1', providerGroupId: 'dg1', name: 'Engineering' }],
-      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', role: 'editor' }],
+      mappings: [{ id: 'm1', scimDirectoryId: 'sd-1', providerGroupId: 'dg1', groupName: 'Engineering', role: 'editor' }],
     })
     render(<ScimDirectorySettingsPanel />)
     const button = await screen.findByRole('button', { name: /Re-sync every active member/i })
@@ -418,11 +418,50 @@ describe('<ScimDirectorySettingsPanel /> with the server answers', () => {
     expect(screen.getByRole('button', { name: /Connect directory/ })).toBeEnabled()
   })
 
-  it.each(['mappings', 'groups'] as const)('still lists the directory when the %s read fails', async (read) => {
+  it.each([
+    ['en', 'Only the first 200 groups by name can be mapped here.'],
+    ['es', 'Aquí solo se pueden mapear los primeros 200 grupos por nombre.'],
+  ] as const)('says when the picker leaves groups out (%s)', async (language, note) => {
+    changeAppLanguage(language)
+    const groups = Array.from({ length: 200 }, (_, i) => ({ id: `g${i}`, providerGroupId: `dg${i}`, name: `Group ${i}` }))
+    const [mapping] = wire.populated.mappings.mappings
+    serve({
+      ...wire.populated,
+      groups: { groups, capped: true },
+      // Every listed group is mapped, and so is one outside the list.
+      mappings: { mappings: [...groups, { id: 'g-out', providerGroupId: 'dg-out', name: 'Zulu' }].map((group) => (
+        { ...mapping, id: group.id, providerGroupId: group.providerGroupId, groupName: group.name })) },
+    })
+    render(<ScimDirectorySettingsPanel />)
+    expect(await screen.findByText(note)).toBeInTheDocument()
+    expect(screen.queryByText(/already has a mapping|ya tienen un mapeo/)).not.toBeInTheDocument()
+    expect(screen.getByRole('cell', { name: 'Zulu' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['en', 'Every group → role mapping is lost'],
+    ['es', 'Se pierden todos los mapeos de grupo a rol'],
+  ] as const)('warns that a disconnect loses the mappings (%s)', async (language, warning) => {
+    changeAppLanguage(language)
+    serve(wire.populated)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+    render(<ScimDirectorySettingsPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /Disconnect|Desconectar/ }))
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining(warning)))
+    expect(api).not.toHaveBeenCalledWith('/org/scim/directories/ORG-dir', { method: 'DELETE' })
+    confirmSpy.mockRestore()
+  })
+
+  it.each(['mappings', 'groups'] as const)('still lists the directory and says so when the %s read fails', async (read) => {
     serve({ ...wire.populated, [read]: new Error('Internal error') })
     render(<ScimDirectorySettingsPanel />)
     expect(await screen.findByText('ORG-directory')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Some group data could not be loaded')
+    // Nothing claims there are no mappings or groups, and no group is offered.
+    expect(screen.queryByText(/No group mappings yet|No synced groups yet|already has a mapping/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Add mapping/ })).not.toBeInTheDocument()
+    // The mapping carries its own name, so it survives a failed groups read.
+    expect(screen.queryAllByLabelText('Role for Engineering')).toHaveLength(read === 'groups' ? 1 : 0)
   })
 
   it('renders the directory and its mapping in Spanish', async () => {

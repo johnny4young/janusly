@@ -85,6 +85,7 @@ func TestConsoleWireMatchesFixture(t *testing.T) {
 		($1 || '-g1', $1, $1 || '-dir', $1 || '-dg1', 'Engineering'), ($1 || '-g2', $1, $1 || '-dir', $1 || '-dg2', 'Sales')`, h.org)
 	exec(`INSERT INTO scim_group_role_mappings (id, org_id, scim_directory_id, provider_group_id, role, created_by)
 		VALUES ($1 || '-m1', $1, $1 || '-dir', $1 || '-dg1', 'editor', 'api-tester')`, h.org)
+	exec(`INSERT INTO workflows (id, org_id, name) VALUES ($2, $1, 'Nightly')`, h.org, workflowID)
 	exec(`INSERT INTO schedule_entries (id, org_id, workflow_id, workflow_version_id, node_id, cron_expression, enabled) VALUES
 		($1 || '-s1', $1, $2, 'v', 'cron-daily', '0 9 * * *', true), ($1 || '-s2', $1, $2, 'v', 'cron-paused', '0 12 * * 1', false)`,
 		h.org, workflowID)
@@ -101,6 +102,8 @@ func TestConsoleWireMatchesFixture(t *testing.T) {
 		{2, 8, []string{"succeeded", "succeeded", "failed"}},
 		{3, 2, []string{"failed", "failed", "failed"}},
 		{4, 14, []string{"timed_out", "running"}},
+		{5, 20, []string{"succeeded", "created"}},
+		{6, 6, []string{"waiting"}},
 	} {
 		for _, status := range slot.statuses {
 			run++
@@ -111,6 +114,29 @@ func TestConsoleWireMatchesFixture(t *testing.T) {
 	}
 	expect("populated", h.org)
 	expect("empty", h.org+"-other")
+
+	exec(`UPDATE workflows SET status = 'paused_manual' WHERE id = $1`, workflowID)
+	if paused := h.call("GET", "/workflows/"+workflowID+"/schedule-history", nil, "").body; paused["workflowStatus"] != "paused_manual" {
+		t.Fatalf("paused workflow: workflowStatus=%v", paused["workflowStatus"])
+	}
+
+	// 198 more groups fill the page exactly; one more is left out, but its mapping keeps its name.
+	addGroups := func(from, to int) {
+		exec(`INSERT INTO scim_group_state (id, org_id, scim_directory_id, provider_group_id, name)
+			SELECT $1 || '-z' || n, $1, $1 || '-dir', $1 || '-dz' || n, 'Z ' || lpad(n::text, 3, '0') FROM generate_series($2::int, $3::int) n`, h.org, from, to)
+	}
+	addGroups(1, 198)
+	page := h.call("GET", "/org/scim/groups?limit=200", nil, "").body
+	if len(page["groups"].([]any)) != 200 || page["capped"] != false {
+		t.Fatalf("full page: groups=%d capped=%v", len(page["groups"].([]any)), page["capped"])
+	}
+	addGroups(199, 199)
+	exec(`UPDATE scim_group_role_mappings SET provider_group_id = $1 || '-dz199' WHERE org_id = $1`, h.org)
+	page = h.call("GET", "/org/scim/groups?limit=200", nil, "").body
+	mapping := h.call("GET", "/org/scim/group-role-mappings", nil, "").body["mappings"].([]any)[0].(map[string]any)
+	if len(page["groups"].([]any)) != 200 || page["capped"] != true || mapping["groupName"] != "Z 199" {
+		t.Fatalf("cut page: groups=%d capped=%v mapping name=%v", len(page["groups"].([]any)), page["capped"], mapping["groupName"])
+	}
 
 	exec(`INSERT INTO runs (id, org_id, workflow_version_id, workflow_id, status, input_json, trigger_kind, created_at)
 		SELECT $1 || '-cap-' || n, $1, 'v', $1 || '-capped', 'succeeded', '{}', 'schedule', now() - n * interval '1 minute'

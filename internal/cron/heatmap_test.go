@@ -48,14 +48,14 @@ func TestBuildHeatmapAndAnomaly(t *testing.T) {
 	}
 }
 
-func TestBuildHeatmapCountsOnlySucceededAndFailedOutcomes(t *testing.T) {
+func TestBuildHeatmapCountsEachOutcome(t *testing.T) {
 	at := time.Date(2026, 8, 3, 9, 0, 0, 0, time.UTC)
 	fires := []Fire{}
-	for _, status := range []string{"succeeded", "failed", "timed_out", "cancelled", "running"} {
+	for _, status := range []string{"succeeded", "failed", "timed_out", "cancelled", "created", "running", "waiting"} {
 		fires = append(fires, Fire{At: at, Status: status})
 	}
 	cells := BuildHeatmap(fires)
-	if len(cells) != 1 || cells[0].Total != 5 || cells[0].Succeeded != 1 || cells[0].Failed != 1 {
+	if len(cells) != 1 || cells[0].Total != 7 || cells[0].Succeeded != 1 || cells[0].Failed != 1 || cells[0].InProgress != 3 {
 		t.Fatalf("cells: %+v", cells)
 	}
 }

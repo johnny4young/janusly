@@ -21,12 +21,13 @@ type Fire struct {
 
 // HeatmapCell is one (dayOfWeek, hour) bucket.
 type HeatmapCell struct {
-	DayOfWeek int  `json:"dayOfWeek"`
-	Hour      int  `json:"hour"`
-	Total     int  `json:"total"`
-	Succeeded int  `json:"succeeded"`
-	Failed    int  `json:"failed"`
-	Anomaly   bool `json:"anomaly"`
+	DayOfWeek  int  `json:"dayOfWeek"`
+	Hour       int  `json:"hour"`
+	Total      int  `json:"total"`
+	Succeeded  int  `json:"succeeded"`
+	Failed     int  `json:"failed"`
+	InProgress int  `json:"inProgress"`
+	Anomaly    bool `json:"anomaly"`
 }
 
 // BuildHeatmap buckets fires (UTC) and flags cells whose failure rate
@@ -55,6 +56,8 @@ func BuildHeatmap(fires []Fire) []HeatmapCell {
 		case "failed":
 			cell.Failed++
 			overallFailed++
+		case "created", "running", "waiting":
+			cell.InProgress++
 		}
 	}
 	overallRate := 0.0

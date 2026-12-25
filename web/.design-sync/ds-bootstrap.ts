@@ -190,6 +190,7 @@ function scheduleHistory(): unknown {
     total: number
     succeeded: number
     failed: number
+    inProgress: number
     anomaly: boolean
   }> = []
   let totalFires = 0
@@ -199,7 +200,7 @@ function scheduleHistory(): unknown {
       const busy = hour === 9 && dayOfWeek > 0 && dayOfWeek < 6
       const total = busy ? 12 : hour === 2 ? 4 : 2
       const failed = dayOfWeek === 0 && hour === 2 ? 3 : busy ? 1 : 0
-      cells.push({ dayOfWeek, hour, total, succeeded: total - failed, failed, anomaly: failed >= 3 })
+      cells.push({ dayOfWeek, hour, total, succeeded: total - failed, failed, inProgress: 0, anomaly: failed >= 3 })
       totalFires += total
     }
   }
@@ -210,6 +211,7 @@ function scheduleHistory(): unknown {
     capped: false,
     cells,
     totalFires,
+    workflowStatus: 'active',
     schedules: [
       {
         nodeId: 'nightly_recon',

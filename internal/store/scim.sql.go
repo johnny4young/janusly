@@ -486,6 +486,55 @@ func (q *Queries) ListActiveScimUserState(ctx context.Context, arg ListActiveSci
 	return items, nil
 }
 
+const listNamedScimGroupRoleMappings = `-- name: ListNamedScimGroupRoleMappings :many
+SELECT m.id, m.org_id, m.scim_directory_id, m.provider_group_id, m.role, m.created_by, m.updated_by, m.created_at, m.updated_at, g.name AS group_name FROM scim_group_role_mappings m
+LEFT JOIN scim_group_state g ON g.org_id = m.org_id
+  AND g.scim_directory_id = m.scim_directory_id AND g.provider_group_id = m.provider_group_id
+WHERE m.org_id = $1 AND m.scim_directory_id = $2
+ORDER BY m.created_at ASC
+`
+
+type ListNamedScimGroupRoleMappingsParams struct {
+	OrgID           string
+	ScimDirectoryID string
+}
+
+type ListNamedScimGroupRoleMappingsRow struct {
+	ScimGroupRoleMapping ScimGroupRoleMapping
+	GroupName            pgtype.Text
+}
+
+func (q *Queries) ListNamedScimGroupRoleMappings(ctx context.Context, arg ListNamedScimGroupRoleMappingsParams) ([]ListNamedScimGroupRoleMappingsRow, error) {
+	rows, err := q.db.Query(ctx, listNamedScimGroupRoleMappings, arg.OrgID, arg.ScimDirectoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNamedScimGroupRoleMappingsRow
+	for rows.Next() {
+		var i ListNamedScimGroupRoleMappingsRow
+		if err := rows.Scan(
+			&i.ScimGroupRoleMapping.ID,
+			&i.ScimGroupRoleMapping.OrgID,
+			&i.ScimGroupRoleMapping.ScimDirectoryID,
+			&i.ScimGroupRoleMapping.ProviderGroupID,
+			&i.ScimGroupRoleMapping.Role,
+			&i.ScimGroupRoleMapping.CreatedBy,
+			&i.ScimGroupRoleMapping.UpdatedBy,
+			&i.ScimGroupRoleMapping.CreatedAt,
+			&i.ScimGroupRoleMapping.UpdatedAt,
+			&i.GroupName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScimDirectories = `-- name: ListScimDirectories :many
 SELECT id, org_id, provider_directory_id, directory_type, default_role, status, last_synced_at, created_at, updated_at FROM scim_directories WHERE org_id = $1 ORDER BY created_at ASC
 `

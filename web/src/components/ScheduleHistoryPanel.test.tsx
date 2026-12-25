@@ -72,26 +72,67 @@ describe('ScheduleHistoryPanel', () => {
       expect(container.querySelector('.we-schedule-heatmap')).not.toBeNull()
     })
     // Rollups.
-    expect(container.textContent).toContain('6 succeeded')
+    expect(container.textContent).toContain('7 succeeded')
     expect(container.textContent).toContain('4 failed')
     expect(container.textContent).toContain('Times in UTC')
-    // Mon all succeeded, Tue mixed, Wed all failed, Thu only timed out or running.
+    // Mon all succeeded, Tue mixed, Wed all failed, Thu timed out and running,
+    // Fri succeeded and running, Sat only waiting.
     const filled = Array.from(container.querySelectorAll(
       '.we-schedule-heatmap rect.we-schedule-heatmap__cell:not(.we-schedule-heatmap__cell--empty)',
     ))
     expect(filled.map((cell) => cell.classList[1]?.replace('we-schedule-heatmap__cell--', ''))).toEqual([
-      'success-3', 'mixed-3', 'fail-3', 'mixed-2',
+      'success-3', 'mixed-3', 'fail-3', 'mixed-2', 'success-2', 'active',
     ])
     // Per-cell tooltip carries the success/fail split.
-    expect(filled[0]?.querySelector('title')?.textContent).toContain('4 fires (4 ok, 0 failed)')
-    expect(filled[3]?.querySelector('title')?.textContent).toContain('2 fires (0 ok, 0 failed)')
-    // Next-fires preview: the active entry lists its fires, the paused one shows paused copy.
+    expect(filled[0]?.querySelector('title')?.textContent).toContain('4 fires (4 ok, 0 failed, 0 in progress)')
+    expect(filled[3]?.querySelector('title')?.textContent).toContain('2 fires (0 ok, 0 failed, 1 in progress)')
+    // Every tone in the grid is named in the legend.
+    for (const label of ['Not all succeeded', 'Half or more failed', 'In progress']) expect(container.textContent).toContain(label)
+    // Next-fires preview: the active entry lists its fires, the disabled one has none.
     expect(container.textContent).toContain('0 9 * * *')
     expect(container.textContent).toContain('0 12 * * 1')
     expect(container.textContent).toContain('Active')
-    expect(container.textContent).toContain('Paused')
+    expect(container.textContent).toContain('Disabled')
+    expect(container.textContent).toContain('No upcoming fires for this cron')
     const fireItems = container.querySelectorAll('.we-schedule-entry__fires li')
     expect(fireItems.length).toBe(5)
+  })
+
+  it.each([
+    { succeeded: 12, failed: 0, inProgress: 1, tone: 'success' },
+    { succeeded: 3, failed: 2, inProgress: 0, tone: 'mixed' },
+    { succeeded: 1, failed: 1, inProgress: 4, tone: 'fail' },
+    // The rest were cancelled.
+    { succeeded: 0, failed: 1, inProgress: 0, total: 6, tone: 'mixed' },
+  ])('rates finished fires only: $succeeded ok, $failed failed, $inProgress running is $tone', async ({ tone, ...counts }) => {
+    const total = counts.total ?? counts.succeeded + counts.failed + counts.inProgress
+    apiMock.mockResolvedValueOnce({
+      ...POPULATED_RESPONSE, cells: [{ dayOfWeek: 1, hour: 9, anomaly: false, ...counts, total }],
+    })
+    const { container } = render(<ScheduleHistoryPanel />)
+    await waitFor(() => {
+      expect(container.querySelector(`rect.we-schedule-heatmap__cell--${tone}-3`)).not.toBeNull()
+    })
+  })
+
+  it.each([
+    ['en', 'Paused', 'No fires until the workflow resumes'],
+    ['es', 'En pausa', 'Sin disparos hasta que se reanude el workflow'],
+  ] as const)('promises no fires while the workflow is paused (%s)', async (language, pill, note) => {
+    changeAppLanguage(language)
+    apiMock.mockResolvedValueOnce({ ...POPULATED_RESPONSE, workflowStatus: 'paused_upstream_degraded' })
+    const { container } = render(<ScheduleHistoryPanel />)
+    await waitFor(() => expect(container.textContent).toContain(note))
+    expect(Array.from(container.querySelectorAll('.we-schedule-entry .we-pill'), (node) => node.textContent)[0]).toBe(pill)
+    expect(container.querySelectorAll('.we-schedule-entry__fires li').length).toBe(0)
+  })
+
+  it('shows the next fires in the zone the panel names', async () => {
+    apiMock.mockResolvedValueOnce({ ...POPULATED_RESPONSE, timezone: 'Asia/Tokyo' })
+    const { container } = render(<ScheduleHistoryPanel />)
+    await waitFor(() => expect(container.textContent).toContain('Times in Asia/Tokyo'))
+    // 09:00Z on August 4.
+    expect(container.querySelector('.we-schedule-entry__fires li')?.textContent).toMatch(/^8\/4\/2026, 6:00:00\sPM$/)
   })
 
   it.each([

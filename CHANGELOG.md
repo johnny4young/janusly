@@ -5,10 +5,16 @@
 - **The SCIM directory and Schedule panels work again.** Both read a response
   shape the server does not send: a connected SCIM directory was never listed,
   so it could not be disconnected nor its groups mapped to roles, and the
-  Schedule panel crashed on open. A failed directory read now shows its error
-  instead of the connect form, and the group picker offers up to 200 groups.
-  `GET /workflows/{workflowId}/schedule-history` adds `succeeded` to each cell,
-  plus `rowCap` and `capped`.
+  Schedule panel crashed on open. A failed directory, mapping or group read now
+  shows an error instead of an empty answer, the group picker offers up to 200
+  groups and says when there are more, and disconnecting warns that the group
+  mappings are lost. The Schedule panel shows next fires in UTC, no longer
+  promises fires for a paused workflow, and does not count running fires against
+  a slot. `GET /workflows/{workflowId}/schedule-history` adds `succeeded` and
+  `inProgress` to each cell, plus `rowCap`, `capped` and `workflowStatus`, and
+  now answers 500 when the schedule entries cannot be read.
+  `GET /org/scim/groups` adds `capped`, and `GET /org/scim/group-role-mappings`
+  adds `groupName`.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When

@@ -1,7 +1,7 @@
 {
   "empty": {
     "directories": {"directories": []},
-    "groups": {"groups": []},
+    "groups": {"groups": [], "capped": false},
     "mappings": {"mappings": []},
     "schedule": {
       "timezone": "UTC",
@@ -10,6 +10,7 @@
       "capped": false,
       "totalFires": 0,
       "cells": [],
+      "workflowStatus": null,
       "schedules": []
     }
   },
@@ -42,7 +43,8 @@
           "name": "Sales",
           "lastSyncedAt": "2026-08-03T09:00:00Z"
         }
-      ]
+      ],
+      "capped": false
     },
     "mappings": {
       "mappings": [
@@ -50,6 +52,7 @@
           "id": "ORG-m1",
           "scimDirectoryId": "ORG-dir",
           "providerGroupId": "ORG-dg1",
+          "groupName": "Engineering",
           "role": "editor",
           "createdBy": "api-tester",
           "updatedBy": null,
@@ -63,13 +66,16 @@
       "windowDays": 90,
       "rowCap": 5000,
       "capped": false,
-      "totalFires": 12,
+      "totalFires": 15,
       "cells": [
-        {"dayOfWeek": 1, "hour": 9, "total": 4, "succeeded": 4, "failed": 0, "anomaly": false},
-        {"dayOfWeek": 2, "hour": 8, "total": 3, "succeeded": 2, "failed": 1, "anomaly": false},
-        {"dayOfWeek": 3, "hour": 2, "total": 3, "succeeded": 0, "failed": 3, "anomaly": true},
-        {"dayOfWeek": 4, "hour": 14, "total": 2, "succeeded": 0, "failed": 0, "anomaly": false}
+        {"dayOfWeek": 1, "hour": 9, "total": 4, "succeeded": 4, "failed": 0, "inProgress": 0, "anomaly": false},
+        {"dayOfWeek": 2, "hour": 8, "total": 3, "succeeded": 2, "failed": 1, "inProgress": 0, "anomaly": false},
+        {"dayOfWeek": 3, "hour": 2, "total": 3, "succeeded": 0, "failed": 3, "inProgress": 0, "anomaly": true},
+        {"dayOfWeek": 4, "hour": 14, "total": 2, "succeeded": 0, "failed": 0, "inProgress": 1, "anomaly": false},
+        {"dayOfWeek": 5, "hour": 20, "total": 2, "succeeded": 1, "failed": 0, "inProgress": 1, "anomaly": false},
+        {"dayOfWeek": 6, "hour": 6, "total": 1, "succeeded": 0, "failed": 0, "inProgress": 1, "anomaly": false}
       ],
+      "workflowStatus": "active",
       "schedules": [
         {
           "nodeId": "cron-daily",
