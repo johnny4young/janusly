@@ -8,6 +8,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -143,51 +144,33 @@ func (s *V1Server) createMcpConnectionCore(r *http.Request, rc v1Request) opResu
 }
 
 func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, toolName string) opResult {
-	ctx := r.Context()
-	q := store.New(s.pool)
-	connection, err := q.GetMcpConnectionByAlias(ctx, store.GetMcpConnectionByAliasParams{
-		OrgID: rc.orgID, Alias: alias,
-	})
-	if err != nil {
-		return opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
-	}
-	before, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
-		ConnectionID: connection.ID, Name: toolName,
-	})
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
-		}
-		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
-	}
-
 	var body map[string]json.RawMessage
 	if err := decodeBody(r, &body); err != nil {
 		return opError(http.StatusBadRequest, "mcp_body_invalid", "invalid JSON body", nil)
 	}
 	// The definition the caller looked at. Without it the flags apply to the
 	// one stored now.
+	var (
+		seen    string
+		hasSeen bool
+	)
 	if raw, present := body["definitionSha256"]; present {
-		var seen string
 		if err := json.Unmarshal(raw, &seen); err != nil {
 			return opError(http.StatusBadRequest, "mcp_field_invalid", "definitionSha256 must be a string", nil)
 		}
-		if seen != before.DefinitionSha256.String {
-			return mcpToolDefinitionChanged()
-		}
+		hasSeen = true
 	}
-	merged := before
-	touched := false
 	readBool := func(key string) (bool, bool, opResult) {
 		raw, present := body[key]
 		if !present {
 			return false, false, opResult{}
 		}
-		var value bool
-		if err := json.Unmarshal(raw, &value); err != nil {
+		// A pointer, so that null is refused instead of read as false.
+		var value *bool
+		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 			return false, false, opError(http.StatusBadRequest, "mcp_field_invalid", key+" must be a boolean", nil)
 		}
-		return value, true, opResult{}
+		return *value, true, opResult{}
 	}
 	enabled, hasEnabled, errRes := readBool("enabled")
 	if errRes.status != 0 {
@@ -201,43 +184,75 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	if errRes.status != 0 {
 		return errRes
 	}
-	if hasEnabled {
-		merged.Enabled = enabled
-		touched = true
-	}
-	if hasWriteSide {
-		merged.WriteSide = writeSide
-		touched = true
-	}
-	if hasExpose {
-		merged.ExposeToAi = exposeToAi
-		touched = true
-	}
+	var (
+		hasRateLimit bool
+		rateLimit    pgtype.Int4
+	)
 	// rateLimitPerMin: absent → keep; null → clear; int in [1,10000] → set.
 	if raw, present := body["rateLimitPerMin"]; present {
 		trimmed := strings.TrimSpace(string(raw))
-		if trimmed == "null" {
-			merged.RateLimitPerMin = pgtype.Int4{}
-		} else {
+		if trimmed != "null" {
 			var value float64
 			if err := json.Unmarshal(raw, &value); err != nil || value != float64(int(value)) ||
 				value < 1 || value > 10_000 {
 				return opError(http.StatusBadRequest, "mcp_rate_limit_invalid",
 					"rateLimitPerMin must be null or an integer in [1, 10000]", nil)
 			}
-			merged.RateLimitPerMin = pgtype.Int4{Int32: int32(value), Valid: true}
+			rateLimit = pgtype.Int4{Int32: int32(value), Valid: true}
 		}
-		touched = true
+		hasRateLimit = true
 	}
-	if !touched {
+	if !hasEnabled && !hasWriteSide && !hasExpose && !hasRateLimit {
 		return opError(http.StatusBadRequest, "mcp_no_updatable_fields", "no updatable fields provided", nil)
+	}
+
+	ctx := r.Context()
+	params := store.GetMcpConnectionByAliasParams{OrgID: rc.orgID, Alias: alias}
+	// Read before locking: a rediscovery that commits while this request waits
+	// must leave the update below matching no row.
+	read := store.New(s.pool)
+	connection, err := read.GetMcpConnectionByAlias(ctx, params)
+	started, errRes := findMcpTool(ctx, read, connection, err, toolName)
+	if errRes.status != 0 {
+		return errRes
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := store.New(tx)
+
+	// Lock the parent connection row to serialize concurrent flag updates and deletion.
+	connection, err = q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams(params))
+	before, errRes := findMcpTool(ctx, q, connection, err, toolName)
+	if errRes.status != 0 {
+		return errRes
+	}
+	if hasSeen && seen != before.DefinitionSha256.String {
+		return mcpToolDefinitionChanged()
+	}
+
+	merged := before
+	if hasEnabled {
+		merged.Enabled = enabled
+	}
+	if hasWriteSide {
+		merged.WriteSide = writeSide
+	}
+	if hasExpose {
+		merged.ExposeToAi = exposeToAi
+	}
+	if hasRateLimit {
+		merged.RateLimitPerMin = rateLimit
 	}
 
 	after, err := q.UpdateMcpToolFlags(ctx, store.UpdateMcpToolFlagsParams{
 		ConnectionID: connection.ID, Name: toolName,
 		Enabled: merged.Enabled, WriteSide: merged.WriteSide,
 		RateLimitPerMin: merged.RateLimitPerMin, ExposeToAi: merged.ExposeToAi,
-		DefinitionSha256: before.DefinitionSha256,
+		DefinitionSha256: started.DefinitionSha256,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mcpToolDefinitionChanged()
@@ -246,37 +261,77 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	// Change-only audits, mirroring the contract actions.
+	// Change-only audits committed atomically with the descriptor update.
 	if hasEnabled && before.Enabled != after.Enabled {
 		action := audit.Action("mcp.tool.disabled")
 		if after.Enabled {
 			action = audit.Action("mcp.tool.enabled")
 		}
-		s.audit.Write(ctx, s.pool, rc.authContext, action, audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, action, audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{"alias": alias, "toolName": toolName, "writeSide": after.WriteSide},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+	}
+	if hasWriteSide && before.WriteSide != after.WriteSide {
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.write_side_set", audit.Options{
+			TargetType: "mcp_tool", TargetID: before.ID,
+			Metadata: map[string]any{
+				"alias": alias, "toolName": toolName,
+				"before": before.WriteSide, "after": after.WriteSide,
+			},
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
 	}
 	if before.RateLimitPerMin != after.RateLimitPerMin {
-		s.audit.Write(ctx, s.pool, rc.authContext, "mcp.tool.rate_limit_set", audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.rate_limit_set", audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{
 				"alias": alias, "toolName": toolName,
 				"before": int4OrNull(before.RateLimitPerMin), "after": int4OrNull(after.RateLimitPerMin),
 			},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
 	}
 	if hasExpose && before.ExposeToAi != after.ExposeToAi {
-		s.audit.Write(ctx, s.pool, rc.authContext, "mcp.tool.expose_to_ai_set", audit.Options{
+		if err := s.audit.WriteInTx(ctx, tx, rc.authContext, "mcp.tool.expose_to_ai_set", audit.Options{
 			TargetType: "mcp_tool", TargetID: before.ID,
 			Metadata: map[string]any{"alias": alias, "toolName": toolName, "exposeToAi": after.ExposeToAi},
-		})
+		}); err != nil {
+			return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	return opOK(map[string]any{"tool": map[string]any{
 		"name": after.Name, "enabled": after.Enabled, "writeSide": after.WriteSide,
 		"rateLimitPerMin": int4OrNull(after.RateLimitPerMin), "exposeToAi": after.ExposeToAi,
 		"definitionSha256": textOrNull(after.DefinitionSha256), "reviewRequired": after.ReviewRequired,
 	}})
+}
+
+// findMcpTool reads a tool of the connection a lookup returned.
+func findMcpTool(ctx context.Context, q *store.Queries, connection store.McpConnection, err error, toolName string) (store.McpToolDescriptor, opResult) {
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.McpToolDescriptor{}, opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
+		}
+		return store.McpToolDescriptor{}, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	tool, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
+		ConnectionID: connection.ID, Name: toolName,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return tool, opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
+		}
+		return tool, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	return tool, opResult{}
 }
 
 func mcpToolDefinitionChanged() opResult {
