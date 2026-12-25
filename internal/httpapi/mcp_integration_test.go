@@ -157,3 +157,43 @@ func TestMcpAdminRoutes(t *testing.T) {
 		t.Fatalf("audits: %d %v", audits, err)
 	}
 }
+
+func TestMcpConnectionURLPolicy(t *testing.T) {
+	h := newAPIHarness(t)
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "false")
+
+	for _, tc := range []struct {
+		alias string
+		url   string
+	}{
+		{alias: "remote-http", url: "http://remote.example/mcp"},
+		{alias: "embedded-creds", url: "https://user:pass@remote.example/mcp"},
+	} {
+		res := h.call("POST", "/mcp/connections", map[string]any{
+			"alias": tc.alias, "transport": "http", "url": tc.url,
+		}, "")
+		if res.status != 400 || res.body["code"] != "mcp_url_invalid" {
+			t.Fatalf("%s must fail with 400 mcp_url_invalid: %d %+v", tc.alias, res.status, res.body)
+		}
+	}
+
+	for _, tc := range []struct {
+		alias string
+		url   string
+	}{
+		{alias: "loopback-http", url: "http://127.0.0.1:9/"},
+		{alias: "loopback-https", url: "https://127.0.0.1:9/"},
+	} {
+		res := h.call("POST", "/mcp/connections", map[string]any{
+			"alias": tc.alias, "transport": "http", "url": tc.url,
+		}, "")
+		if res.status != 201 {
+			t.Fatalf("%s must be accepted (201): %d %+v", tc.alias, res.status, res.body)
+		}
+		conn := res.body["connection"].(map[string]any)
+		disc := conn["discovery"].(map[string]any)
+		if disc["ok"] != false {
+			t.Fatalf("%s expected discovery.ok=false against port 9: %+v", tc.alias, disc)
+		}
+	}
+}
