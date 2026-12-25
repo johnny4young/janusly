@@ -105,7 +105,8 @@
 - Changing whether an MCP tool is write-side is now audited
   (`mcp.tool.write_side_set`, with the previous and new value). Tool flag changes
   and their audit rows are saved together, and concurrent changes no longer
-  overwrite each other.
+  overwrite each other. A `null` `enabled`, `writeSide` or `exposeToAi` now
+  returns `400 mcp_field_invalid` instead of being read as `false`.
 
 - **`sheet.append` keeps accepting array rows sent without `header`.** When the
   row that created the sheet had a repeated, empty, untrimmed, multi-line or

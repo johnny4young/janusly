@@ -12,7 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/johnny4young/janusly/internal/store"
 )
 
 // The MCP admin loop: fail-closed stdio creation, http create+discovery
@@ -160,7 +165,7 @@ func TestMcpAdminRoutes(t *testing.T) {
 	}
 }
 
-func TestMcpToolWriteSideAuditAndConcurrency(t *testing.T) {
+func TestMcpToolFlagsAuditAndConcurrency(t *testing.T) {
 	h := newAPIHarness(t)
 	pool := testPool(t)
 	ctx := t.Context()
@@ -261,46 +266,13 @@ func TestMcpToolWriteSideAuditAndConcurrency(t *testing.T) {
 		t.Fatalf("update write_side in holdTx: %v", err)
 	}
 
-	type callResult struct {
-		res apiResponse
+	got := postBehindLock(t, pool, holdTx, func() apiResponse {
+		return h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{"exposeToAi": true}, "")
+	})
+	if got.status != 200 {
+		t.Fatalf("concurrent POST failed: %d %+v", got.status, got.body)
 	}
-	done := make(chan callResult, 1)
-	go func() {
-		done <- callResult{res: h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{
-			"exposeToAi": true,
-		}, "")}
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	blocked := false
-	for time.Now().Before(deadline) {
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
-		)`, holdPID).Scan(&blocked); err != nil {
-			t.Fatalf("check pg_blocking_pids: %v", err)
-		}
-		if blocked {
-			break
-		}
-		select {
-		case got := <-done:
-			t.Fatalf("concurrent POST completed without waiting on FOR UPDATE lock: %d %+v", got.res.status, got.res.body)
-		default:
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-	if !blocked {
-		t.Fatal("timed out waiting for concurrent POST to block on FOR UPDATE lock")
-	}
-
-	if err := holdTx.Commit(ctx); err != nil {
-		t.Fatalf("commit holdTx: %v", err)
-	}
-	got := <-done
-	if got.res.status != 200 {
-		t.Fatalf("concurrent POST failed: %d %+v", got.res.status, got.res.body)
-	}
-	tool := got.res.body["tool"].(map[string]any)
+	tool := got.body["tool"].(map[string]any)
 	if tool["writeSide"] != false || tool["exposeToAi"] != true {
 		t.Fatalf("lost update after concurrent writeSide change: %+v", tool)
 	}
@@ -313,4 +285,108 @@ func TestMcpToolWriteSideAuditAndConcurrency(t *testing.T) {
 	if dbWriteSide || !dbExpose {
 		t.Fatalf("final DB state lost update: write_side=%v expose_to_ai=%v", dbWriteSide, dbExpose)
 	}
+
+	// 5. A rediscovery that commits while an unhashed approval waits must not
+	// have its new definition approved unseen.
+	rediscovery, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin rediscovery: %v", err)
+	}
+	defer func() { _ = rediscovery.Rollback(ctx) }()
+	q := store.New(rediscovery)
+	connection, err := q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams{
+		OrgID: h.org, Alias: "crm",
+	})
+	if err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+	if err := q.UpsertMcpToolDescriptor(ctx, store.UpsertMcpToolDescriptorParams{
+		ID: "unused", ConnectionID: connection.ID, Name: "records.delete",
+		DefinitionSha256: pgtype.Text{String: "changed", Valid: true}, WriteSide: true,
+	}); err != nil {
+		t.Fatalf("upsert descriptor: %v", err)
+	}
+	got = postBehindLock(t, pool, rediscovery, func() apiResponse {
+		return h.call("POST", "/mcp/connections/crm/tools/records.delete", map[string]any{"enabled": true}, "")
+	})
+	if got.status != 409 || got.body["code"] != "mcp_tool_definition_changed" {
+		t.Fatalf("approval across a rediscovery must 409: %d %+v", got.status, got.body)
+	}
+	flags := func() (out string) {
+		if err := pool.QueryRow(ctx, `SELECT concat_ws(' ', enabled, write_side, expose_to_ai, rate_limit_per_min, review_required)
+			FROM mcp_tool_descriptors WHERE connection_id = $1 AND name = 'records.delete'`, connID).Scan(&out); err != nil {
+			t.Fatalf("read flags: %v", err)
+		}
+		return out
+	}
+	unapproved := flags()
+	if unapproved != "f t f t" {
+		t.Fatalf("flags after refused approval: %s", unapproved)
+	}
+
+	// 6. null is not false: it must not turn a tool read-only.
+	for _, field := range []string{"enabled", "writeSide", "exposeToAi"} {
+		res = h.call("POST", "/mcp/connections/crm/tools/records.delete",
+			map[string]any{"rateLimitPerMin": 5, field: nil}, "")
+		if res.status != 400 || res.body["code"] != "mcp_field_invalid" {
+			t.Fatalf("null %s: %d %+v", field, res.status, res.body)
+		}
+	}
+
+	// 7. A flag change whose audit row cannot be written is not saved.
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE FUNCTION refuse_mcp_tool_audit() RETURNS trigger LANGUAGE plpgsql
+		AS $$ BEGIN RAISE EXCEPTION 'audit refused'; END $$;
+		CREATE TRIGGER refuse_mcp_tool_audit BEFORE INSERT ON audit_logs FOR EACH ROW
+		WHEN (NEW.org_id = '%s' AND NEW.action LIKE 'mcp.tool.%%')
+		EXECUTE FUNCTION refuse_mcp_tool_audit()`, h.org)); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `DROP TRIGGER refuse_mcp_tool_audit ON audit_logs;
+			DROP FUNCTION refuse_mcp_tool_audit()`); err != nil {
+			t.Errorf("drop trigger: %v", err)
+		}
+	})
+	for _, body := range []map[string]any{
+		{"enabled": true}, {"writeSide": false}, {"exposeToAi": true}, {"rateLimitPerMin": 5},
+	} {
+		res = h.call("POST", "/mcp/connections/crm/tools/records.delete", body, "")
+		if res.status != 500 || flags() != unapproved {
+			t.Fatalf("unaudited change %v: %d, flags %s", body, res.status, flags())
+		}
+	}
+}
+
+// postBehindLock sends a request while tx holds a lock it needs, commits tx
+// once the request is waiting on it, and returns the response.
+func postBehindLock(t *testing.T, pool *pgxpool.Pool, tx pgx.Tx, send func() apiResponse) apiResponse {
+	t.Helper()
+	ctx := t.Context()
+	var holder int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatalf("pg_backend_pid: %v", err)
+	}
+	done := make(chan apiResponse, 1)
+	go func() { done <- send() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for blocked := false; !blocked; time.Sleep(15 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+		)`, holder).Scan(&blocked); err != nil {
+			t.Fatalf("check pg_blocking_pids: %v", err)
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("request did not wait for the lock: %d %+v", got.status, got.body)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the request to block")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return <-done
 }

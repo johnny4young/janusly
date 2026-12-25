@@ -8,6 +8,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -165,11 +166,12 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		if !present {
 			return false, false, opResult{}
 		}
-		var value bool
-		if err := json.Unmarshal(raw, &value); err != nil {
+		// A pointer, so that null is refused instead of read as false.
+		var value *bool
+		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 			return false, false, opError(http.StatusBadRequest, "mcp_field_invalid", key+" must be a boolean", nil)
 		}
-		return value, true, opResult{}
+		return *value, true, opResult{}
 	}
 	enabled, hasEnabled, errRes := readBool("enabled")
 	if errRes.status != 0 {
@@ -206,6 +208,16 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	}
 
 	ctx := r.Context()
+	params := store.GetMcpConnectionByAliasParams{OrgID: rc.orgID, Alias: alias}
+	// Read before locking: a rediscovery that commits while this request waits
+	// must leave the update below matching no row.
+	read := store.New(s.pool)
+	connection, err := read.GetMcpConnectionByAlias(ctx, params)
+	started, errRes := findMcpTool(ctx, read, connection, err, toolName)
+	if errRes.status != 0 {
+		return errRes
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
@@ -214,23 +226,10 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	q := store.New(tx)
 
 	// Lock the parent connection row to serialize concurrent flag updates and deletion.
-	connection, err := q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams{
-		OrgID: rc.orgID, Alias: alias,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
-		}
-		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
-	}
-	before, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
-		ConnectionID: connection.ID, Name: toolName,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
-		}
-		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	connection, err = q.GetMcpConnectionByAliasForUpdate(ctx, store.GetMcpConnectionByAliasForUpdateParams(params))
+	before, errRes := findMcpTool(ctx, q, connection, err, toolName)
+	if errRes.status != 0 {
+		return errRes
 	}
 	if hasSeen && seen != before.DefinitionSha256.String {
 		return mcpToolDefinitionChanged()
@@ -254,7 +253,7 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		ConnectionID: connection.ID, Name: toolName,
 		Enabled: merged.Enabled, WriteSide: merged.WriteSide,
 		RateLimitPerMin: merged.RateLimitPerMin, ExposeToAi: merged.ExposeToAi,
-		DefinitionSha256: before.DefinitionSha256,
+		DefinitionSha256: started.DefinitionSha256,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mcpToolDefinitionChanged()
@@ -314,6 +313,26 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		"rateLimitPerMin": int4OrNull(after.RateLimitPerMin), "exposeToAi": after.ExposeToAi,
 		"definitionSha256": textOrNull(after.DefinitionSha256), "reviewRequired": after.ReviewRequired,
 	}})
+}
+
+// findMcpTool reads a tool of the connection a lookup returned.
+func findMcpTool(ctx context.Context, q *store.Queries, connection store.McpConnection, err error, toolName string) (store.McpToolDescriptor, opResult) {
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.McpToolDescriptor{}, opError(http.StatusNotFound, "mcp_connection_not_found", "connection not found", nil)
+		}
+		return store.McpToolDescriptor{}, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	tool, err := q.GetMcpToolDescriptor(ctx, store.GetMcpToolDescriptorParams{
+		ConnectionID: connection.ID, Name: toolName,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return tool, opError(http.StatusNotFound, "mcp_tool_not_found", "tool not found", nil)
+		}
+		return tool, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	return tool, opResult{}
 }
 
 func mcpToolDefinitionChanged() opResult {
