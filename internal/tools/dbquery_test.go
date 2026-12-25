@@ -47,6 +47,140 @@ func TestValidateDbSQL(t *testing.T) {
 	}
 }
 
+var dbListedWords = strings.Fields("create alter drop truncate grant revoke copy listen notify vacuum analyze call do execute prepare deallocate reset show begin commit rollback savepoint release")
+
+func TestValidateDbSQLListedWords(t *testing.T) {
+	commands := map[string]bool{"vacuum": true, "analyze": true, "begin": true, "commit": true, "rollback": true}
+	for _, word := range dbListedWords {
+		refusal := "sql verb is not allowed: " + strings.ToUpper(word)
+		for _, kind := range []string{"read", "write", "any"} {
+			if message := ValidateDbSQL(word+" x", 0, kind); !strings.HasPrefix(message, refusal) {
+				t.Errorf("%s as first word for %s: %q", word, kind, message)
+			}
+		}
+		for _, test := range []struct {
+			sql      string
+			accepted bool
+		}{
+			{`select "` + word + `" from orders`, true},
+			{"select id from orders where note = '" + word + "'", !commands[word]},
+			{"select " + word + " from orders", word == "call" || word == "release"},
+			{"select id,\n" + word + "\nfrom orders", word == "call" || word == "release"},
+			{"select id from orders where note = '" + word + " table t'", false},
+			{"select f('" + word + "')", false},
+			{"select " + word + "()", false},
+			{"select " + word + "('x')", false},
+			{`select "` + word + `"('x')`, false},
+		} {
+			message := ValidateDbSQL(test.sql, 0, "read")
+			if test.accepted && message != "" || !test.accepted && !strings.HasPrefix(message, refusal) {
+				t.Errorf("%q accepted=%v, got %q", test.sql, test.accepted, message)
+			}
+		}
+	}
+}
+
+func TestValidateDbSQLAcceptsUpsertsQuotedValuesAndReadCTEs(t *testing.T) {
+	for _, test := range []struct {
+		sql    string
+		params int
+		kinds  string
+	}{
+		{"insert into t (id, n) values ($1, $2) on conflict (id) do update set n = excluded.n", 2, "write any"},
+		{"INSERT INTO t (id) VALUES ($1) ON CONFLICT DO\n\tNOTHING RETURNING id", 1, "write any"},
+		{`insert into "s" . "t" ("id", "do", at) values ($1, 'call', now()) on conflict ("id") do update set "do" = 'release'`, 1, "write any"},
+		{"insert into t (id, n) select my_id($1), 'plain' on conflict do nothing", 1, "write any"},
+		{"select count(*), lower(name) from t where note = 'a--b' and tag in ('/* c */', 'Release') group by name", 0, "read any"},
+		{`select '$5', "$6" from t where id = $1`, 1, "read any"},
+		{`select 'it''s -- ok', 'say "hi"', "it's", call, release from t`, 0, "read any"},
+		{"with x as (select 1 as v) select v from x where v = $1", 1, "read"},
+		{`WITH RECURSIVE x(n) AS (select 1 union all select n + 1 from x) select n, "show" from x`, 0, "read"},
+		{`with x as (select 1 as "update") select "update", 'delete' from x`, 0, "read"},
+		// Accepted before the checks skipped quoted text.
+		{"select $$a$$", 0, "read any"},
+		{`select 'C:\'`, 0, "read any"},
+		{`select E'it\'s', f('insert into t values (1)')`, 0, "read any"},
+	} {
+		for kind := range strings.FieldsSeq(test.kinds) {
+			if message := ValidateDbSQL(test.sql, test.params, kind); message != "" {
+				t.Errorf("%s %q: %s", kind, test.sql, message)
+			}
+		}
+	}
+}
+
+func TestValidateDbSQLRefusals(t *testing.T) {
+	const semicolon, comment, verb = "no semicolon", "comments are not allowed", "verb is not allowed: "
+	for _, test := range []struct{ kind, sql, message string }{
+		// A second statement, whatever the quotes around it look like.
+		{"read", "select 'a'; delete from t", semicolon},
+		{"read", "select 'a; b'", semicolon},
+		{"read", `select 'x\'; delete from t; --'`, semicolon},
+		{"read", `select E'a\''; delete from t`, semicolon},
+		{"read", "select $a$ ' $a$; delete from t", semicolon},
+		{"read", "select 1 -- it's", comment},
+		{"read", "select '/*' /* x */", comment},
+		{"read", "select 'a' /* b */ from t", comment},
+		{"read", "select f('a--b')", comment},
+		// Text that a function runs, whole or built from pieces.
+		{"read", "select dblink_exec('c', 'drop table t')", verb + "DROP"},
+		{"read", `select "dblink_exec" ('c', 'vacuum')`, verb + "VACUUM"},
+		{"read", `select U&"!0064blink_exec" uescape '!' ('c', 'vacuum')`, verb + "VACUUM"},
+		{"read", `select U&"\0064blink_exec"('c', 'vacuum')`, verb + "VACUUM"},
+		{"read", "select dblink_exec('c', 'do''<<l>>truncate t''')", verb + "DO"},
+		{"read", "select é('drop')", verb + "DROP"},
+		{"read", "select s\v.\vcount\n('drop', ' table t')", verb + "DROP"},
+		{"read", "select dblink_exec('c', x) from (select 'vacuum' as x) q", verb + "VACUUM"},
+		{"any", "select run(replace('do nothing', 'nothing', 'x'))", verb + "DO"},
+		// Text joined without a function, for a table whose rows are run.
+		{"write", "insert into jobs (command) values ('drop' || ' table t')", verb + "DROP"},
+		{"write", "insert into jobs (command) values ('drop'\n' table t')", verb + "DROP"},
+		{"write", "update jobs set command = 'drop' operator(pg_catalog.||) ' table t'", verb + "DROP"},
+		{"write", "update jobs set command = 'vacuum'", verb + "VACUUM"},
+		{"write", `update jobs set command = '{"a":"drop table t"}'::json->>'a'`, verb + "DROP"},
+		// A quote that could end elsewhere hides nothing.
+		{"write", `insert into t values ('C:\') on conflict do nothing`, verb + "DO"},
+		{"read", `select E'\'', call, '\''`, verb + "CALL"},
+		{"any", "select $$'$$, run(concat(left($$'$$, 0), 'drop', ' table t'))", verb + "DROP"},
+		{"read", "select 'a, call", verb + "CALL"},
+		{"any", "do $$ begin end $$", verb + "DO"},
+		{"any", "call f()", verb + "CALL"},
+		// WITH reads only.
+		{"read", "with x as (Delete from t returning id) select id from x", "WITH contains DELETE"},
+		{"read", "with a as (with b as (insert into t values (1) returning 1) select 1) select 1", "WITH contains INSERT"},
+		{"read", "with x as (select 1) merge into t using x on true when matched then delete", "WITH contains MERGE"},
+		{"read", "with x as (select id from t for update) select id from x", "WITH contains UPDATE"},
+		{"write", "with x as (select 1) insert into t select 1", "only accepts INSERT"},
+		{"any", "with x as (select 1) select 1", "transactions accept only"},
+	} {
+		if message := ValidateDbSQL(test.sql, 0, test.kind); !strings.Contains(message, test.message) {
+			t.Errorf("%s %q: want %q, got %q", test.kind, test.sql, test.message, message)
+		}
+	}
+	for _, sql := range []string{"postgres://user:hunter2@h/db", "drop postgres://user:hunter2@h/db"} {
+		if message := ValidateDbSQL(sql, 0, "read"); message == "" || strings.Contains(message, "hunter2") {
+			t.Errorf("a pasted connection URL must be refused without echoing it: %q", message)
+		}
+	}
+}
+
+func TestDbToolInputsSkipQuotedPlaceholdersAndKeepExamplesValid(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.ValidatePartialInput("db.query.read", map[string]any{
+		"credential": "customer-postgres", "sql": "\n select '$5' where 1 = $1", "params": "{{input.params}}",
+	}); err != nil {
+		t.Fatalf("a quoted placeholder must not count: %v", err)
+	}
+	if arity := dbPlaceholderArity("select $1" + strings.Repeat(",1", dbSQLTextMax)); arity != 0 {
+		t.Fatalf("oversized sql must not be scanned: %d", arity)
+	}
+	for _, entry := range registry.CatalogEntries() {
+		if err := registry.ValidateInput(entry.Name, entry.InputExample); err != nil {
+			t.Errorf("%s example: %v", entry.Name, err)
+		}
+	}
+}
+
 func TestDbRegistrySemanticContract(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.ValidatePartialInput("db.query.read", map[string]any{

@@ -178,7 +178,20 @@ credential. They accept parameterized, single-statement SQL from a closed
 parameters, rows, statement count, and timeout. `db.schema.describe` and
 `db.query.read` additionally execute inside a PostgreSQL read-only transaction;
 the database, not the lexical classifier, is the final write-prevention
-authority. External pools are bounded per organization and process, use one
+authority. That transaction does not cover a session a function opens itself,
+such as `dblink`, so limit those with the credential's role. An `INSERT` may end
+in `ON CONFLICT … DO UPDATE` or `DO NOTHING`. `WITH` is accepted only by
+`db.query.read`, and only when nothing in it writes.
+
+Database SQL never holds `;`, even in quotes. Comments and a closed list of
+command words are refused in code. Quoted names, and string literals without a
+command word or made of one alone (`'release'`), are skipped, unless the
+statement calls a function outside a short list of built-ins, joins strings,
+or has a backslash, a dollar quote or an unclosed quote. A lone `vacuum`,
+`analyze`, `begin`, `commit` or `rollback` is a command, so it stays refused.
+Pass free text as a parameter: `$1` is never checked.
+
+External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.
 Caller leases span connection acquisition through transaction cleanup. Rotation
 retires the old pool immediately from new admission; current callers finish on
