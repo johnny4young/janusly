@@ -61,14 +61,17 @@ func (e *Engine) runStoredObjectRetention(ctx context.Context, logger *slog.Logg
 
 func (e *Engine) sweepStoredObjects(ctx context.Context, batchSize, maxBatches int) (storedObjectPass, error) {
 	var pass storedObjectPass
-	provider, location, err := objectstore.Location()
-	if err != nil && objectstore.Configured() {
-		return pass, fmt.Errorf("locate object store: %w", err)
+	provider, location, locateErr := objectstore.Location()
+	if !objectstore.Configured() {
+		locateErr = nil
+	}
+	if locateErr != nil && location == "" {
+		return pass, fmt.Errorf("locate object store: %w", locateErr)
 	}
 	limited, cancel := context.WithTimeout(ctx, storedObjectPassTimeout)
 	defer cancel()
 	for range maxBatches {
-		claimed, err := e.claimStoredObjects(limited, provider, location, batchSize)
+		claimed, err := e.claimStoredObjects(limited, provider, location, batchSize, locateErr)
 		if limited.Err() != nil {
 			break
 		}
@@ -104,8 +107,9 @@ func (e *Engine) sweepStoredObjects(ctx context.Context, batchSize, maxBatches i
 }
 
 // claimStoredObjects leases the next due rows in one short transaction, so no
-// lock is held while the store answers.
-func (e *Engine) claimStoredObjects(ctx context.Context, provider, location string, batchSize int) ([]store.ClaimStoredObjectsRow, error) {
+// lock is held while the store answers. With locateErr, location is a prefix, and
+// a file that belongs there fails the claim and stays due.
+func (e *Engine) claimStoredObjects(ctx context.Context, provider, location string, batchSize int, locateErr error) ([]store.ClaimStoredObjectsRow, error) {
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -119,6 +123,11 @@ func (e *Engine) claimStoredObjects(ctx context.Context, provider, location stri
 	claimed, err := q.ClaimStoredObjects(ctx, store.ClaimStoredObjectsParams{Provider: provider, Location: location, Ids: ids})
 	if err != nil {
 		return nil, err
+	}
+	for _, row := range claimed {
+		if locateErr != nil && row.Orphaned && strings.HasPrefix(row.Location, location) {
+			return nil, fmt.Errorf("locate object store: %w", locateErr)
+		}
 	}
 	return claimed, tx.Commit(ctx)
 }
@@ -184,7 +193,7 @@ func deleteStoredObject(ctx context.Context, row store.ClaimStoredObjectsRow) er
 	}
 	ctx, cancel := context.WithTimeout(ctx, storedObjectDeleteTimeout)
 	defer cancel()
-	if result := objectstore.Delete(ctx, row.ObjectKey); !result.Ok {
+	if result := objectstore.Delete(ctx, row.Location, row.ObjectKey); !result.Ok {
 		return errors.New(result.Error)
 	}
 	return nil

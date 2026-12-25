@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/johnny4young/janusly/internal/objectstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -14,6 +15,10 @@ func TestStoredFileSweepNeverLeavesTheOwnersFolder(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "local")
 	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", root)
+	_, location, err := objectstore.PrepareLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := pgtype.Text{String: "run", Valid: true}
 	for key, test := range map[string]struct {
 		root    pgtype.Text
@@ -34,7 +39,7 @@ func TestStoredFileSweepNeverLeavesTheOwnersFolder(t *testing.T) {
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		err := deleteStoredObject(t.Context(), store.ClaimStoredObjectsRow{OrgID: "a", RootRunID: test.root, ObjectKey: key})
+		err := deleteStoredObject(t.Context(), store.ClaimStoredObjectsRow{OrgID: "a", RootRunID: test.root, Location: location, ObjectKey: key})
 		_, statErr := os.Stat(path)
 		if (err == nil) != test.deleted || os.IsNotExist(statErr) != test.deleted {
 			t.Errorf("%s: err=%v stat=%v", key, err, statErr)

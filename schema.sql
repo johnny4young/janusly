@@ -4204,7 +4204,7 @@ CREATE INDEX runs_rollout_idx ON public.runs USING btree (workflow_rollout_id, c
 -- Name: runs_source_trigger_event_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX runs_source_trigger_event_idx ON public.runs USING btree (org_id, (((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text))) WHERE ((replay_mode = 'validation'::text) AND (((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text) IS NOT NULL));
+CREATE INDEX runs_source_trigger_event_idx ON public.runs USING btree (org_id, "left"(((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text), 200)) WHERE ((replay_mode = 'validation'::text) AND (((input_json -> 'input'::text) ->> 'sourceTriggerEventId'::text) IS NOT NULL));
 
 
 --

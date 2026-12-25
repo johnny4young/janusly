@@ -27,7 +27,7 @@ func Put(ctx context.Context, q *store.Queries, owner Owner, key string, body []
 	if !objectstore.Configured() || len(body) == 0 {
 		return objectstore.Put(ctx, "", key, body, contentType), nil
 	}
-	provider, location, err := objectstore.Location()
+	provider, location, err := objectstore.PrepareLocation()
 	if err != nil {
 		return objectstore.PutResult{Provider: provider, Error: "object store location unavailable"}, nil
 	}

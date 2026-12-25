@@ -48,6 +48,9 @@ func (e *Engine) ReplayRunAsValidation(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txq := store.New(e.wrapTx(tx))
+	if _, err := lockSourceRun(ctx, txq, orgID, sourceRunID); err != nil {
+		return "", err
+	}
 	if err := txq.InsertRun(ctx, store.InsertRunParams{
 		ID: runID, OrgID: orgID, WorkflowVersionID: runID,
 		Status: "running", InputJson: inputJSON,
@@ -127,7 +130,16 @@ func (e *Engine) ReplayRunAsValidationFork(
 	predecessors := collectRelatives(wf, forkNodeID, true)
 	downstream := collectRelatives(wf, forkNodeID, false)
 
-	sourceRows, err := store.New(e.pool).ListRunNodesByRun(ctx, sourceRunID)
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return ReplayLabForkResult{}, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	txq := store.New(e.wrapTx(tx))
+	if _, err := lockSourceRun(ctx, txq, orgID, sourceRunID); err != nil {
+		return ReplayLabForkResult{}, err
+	}
+	sourceRows, err := txq.ListRunNodesByRun(ctx, sourceRunID)
 	if err != nil {
 		return ReplayLabForkResult{}, fmt.Errorf("read source nodes: %w", err)
 	}
@@ -161,12 +173,6 @@ func (e *Engine) ReplayRunAsValidationFork(
 	if err != nil {
 		return ReplayLabForkResult{}, fmt.Errorf("marshal fork input: %w", err)
 	}
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		return ReplayLabForkResult{}, fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	txq := store.New(e.wrapTx(tx))
 	if err := txq.InsertRun(ctx, store.InsertRunParams{
 		ID: runID, OrgID: orgID, WorkflowVersionID: runID,
 		Status: "running", InputJson: inputJSON,

@@ -93,7 +93,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_OBJECT_STORE_REGION` | Process | string; `us-east-1`; SigV4 region | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_ENDPOINT` | Process | URL string; empty → AWS endpoint; explicit endpoint uses path-style addressing | `objectstore/sigv4.go` |
 | `JANUSLY_OBJECT_STORE_PUBLIC_BASE_URL` | Process | URL string; empty → presigned GET; optional public/CDN prefix | `objectstore/sigv4.go` |
-| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped; use a subdirectory of a mounted volume | `objectstore/objectstore.go` |
+| `JANUSLY_OBJECT_STORE_LOCAL_DIR` | Process | directory path; empty; local provider requires it; paths remain tenant-scoped; keep the `.janusly-store-id` file in it | `objectstore/objectstore.go` |
 | `JANUSLY_OBJECT_STORE_PRESIGN_TTL_SECONDS` | Process | integer seconds; `3600`; 1–604800; invalid → default | `objectstore/sigv4.go` |
 | `JANUSLY_LOCAL_STACK` | Process | exact `true`; default false; must be paired with integration simulator gate; rejected in production | `config/config.go; tools/integration.go` |
 | `JANUSLY_LOCAL_INTEGRATION_SIMULATOR` | Process | exact `true`; default false; must be paired with LOCAL_STACK; rejected in production | `config/config.go; tools/integration.go` |

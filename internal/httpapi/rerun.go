@@ -227,6 +227,9 @@ func (s *V1Server) rerunStartCore(r *http.Request, rc v1Request) opResult {
 	if errors.Is(err, engine.ErrRerunSourceOpen) {
 		return opError(http.StatusConflict, "rerun_source_open", "The source run changed or has not finished", nil)
 	}
+	if errors.Is(err, engine.ErrStartSourceGone) {
+		return opError(http.StatusNotFound, "not_found", "Source run not found", nil)
+	}
 	if err != nil {
 		return runStartFailure(err)
 	}

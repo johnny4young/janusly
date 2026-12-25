@@ -271,8 +271,11 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
 - Member invitations email a link through this mailer when `JANUSLY_WEB_BASE_URL` is an absolute `http(s)` URL; the email names the organization, and a delivery failure never fails the invitation
 - `JANUSLY_OBJECT_STORE_PROVIDER`
 - `JANUSLY_OBJECT_STORE_BUCKET`, region, endpoint, and public base URL
-- `JANUSLY_OBJECT_STORE_LOCAL_DIR`; use a subdirectory of the mounted volume, so
-  that an unmounted volume is an error instead of an empty store
+- `JANUSLY_OBJECT_STORE_LOCAL_DIR`; created on first use, with a
+  `.janusly-store-id` file that identifies it. Keep that file: without it,
+  retention cannot tell this folder from an unmounted volume or another disk, and
+  stops deleting the files recorded there. Several instances must share one
+  folder, not the same path on separate disks
 - standard AWS credential variables for S3-compatible storage; they need
   `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject`. Without the last one,
   retention cannot delete the files of expired runs and reports a failed pass.

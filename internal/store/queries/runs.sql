@@ -191,6 +191,14 @@ SELECT status, org_id, replay_mode FROM runs WHERE id = $1;
 -- name: GetRunHeader :one
 SELECT status, org_id, workflow_version_id, replay_mode FROM runs WHERE id = $1;
 
+-- Keeps the run that a new run starts from until that start commits. The lock
+-- only conflicts with the retention purge, never with another start.
+-- name: LockSourceRun :one
+SELECT status FROM runs WHERE id = $1 AND org_id = $2 FOR KEY SHARE;
+
+-- name: LockSourceTriggerEvent :one
+SELECT id FROM trigger_events WHERE id = $1 AND org_id = $2 FOR KEY SHARE;
+
 -- The Node outbox deadline is the same instant as Go's retry wakeup. Node's
 -- reconciler therefore cannot publish the rollback delivery before backoff.
 -- name: RequeueRunNodeForRetry :execrows
@@ -761,45 +769,52 @@ DELETE FROM run_events WHERE id = ANY(sqlc.arg(ids)::text[]);
 
 -- Batched per-org retention for terminal runs and their child history tables.
 -- Active/paused runs, runs with open dead letters or open recovery cases, and
--- runs carrying an active legal hold on run_events never age out. The files of
--- the purged rows become due in the same statement, but never within a day of
--- the upload: a redelivery stores its file before it inserts the same event.
--- name: DeleteExpiredRunsBatch :execrows
+-- runs carrying an active legal hold on run_events never age out. Locks only: a
+-- start from one of these runs holds a key-share lock, so its run is skipped.
+-- name: LockExpiredRunsBatch :many
+SELECT r.id
+FROM runs r
+WHERE r.org_id = sqlc.arg(target_org)::text
+  AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+  AND r.created_at < sqlc.arg(cutoff)::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM run_events re
+    WHERE re.run_id = r.id
+      AND (
+        sqlc.arg(protect_unarchived_events)::boolean
+        OR re.created_at >= sqlc.arg(events_cutoff)::timestamptz
+        OR (re.hold_until IS NOT NULL AND re.hold_until > now())
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM dead_letters dl
+    WHERE dl.org_id = r.org_id AND dl.run_id = r.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM recovery_cases rc
+    WHERE rc.org_id = r.org_id AND rc.run_id = r.id
+      AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM auto_healing_runs ahr
+    WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM runs child
+    WHERE child.parent_run_id = r.id
+  )
+ORDER BY r.created_at, r.id
+LIMIT sqlc.arg(batch_size)
+FOR UPDATE OF r SKIP LOCKED;
+
+-- Needs the locks above. The new snapshot shows a child that committed just
+-- before them. The files of the purged rows become due here, but never within a
+-- day of the upload: a redelivery stores its file before it inserts the event.
+-- name: DeleteLockedRuns :execrows
 WITH expired AS (
-  SELECT r.id
-  FROM runs r
-  WHERE r.org_id = sqlc.arg(target_org)::text
-    AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
-    AND r.created_at < sqlc.arg(cutoff)::timestamptz
-    AND NOT EXISTS (
-      SELECT 1 FROM run_events re
-      WHERE re.run_id = r.id
-        AND (
-          sqlc.arg(protect_unarchived_events)::boolean
-          OR re.created_at >= sqlc.arg(events_cutoff)::timestamptz
-          OR (re.hold_until IS NOT NULL AND re.hold_until > now())
-        )
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM dead_letters dl
-      WHERE dl.org_id = r.org_id AND dl.run_id = r.id
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM recovery_cases rc
-      WHERE rc.org_id = r.org_id AND rc.run_id = r.id
-        AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM auto_healing_runs ahr
-      WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM runs child
-      WHERE child.parent_run_id = r.id
-    )
-  ORDER BY r.created_at, r.id
-  LIMIT sqlc.arg(batch_size)
-  FOR UPDATE OF r SKIP LOCKED
+  SELECT r.id FROM runs r
+  WHERE r.org_id = sqlc.arg(target_org)::text AND r.id = ANY(sqlc.arg(ids)::text[])
+    AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = r.id)
 ),
 del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired) RETURNING id),
 del_loop_items AS (DELETE FROM run_loop_items WHERE run_id IN (SELECT id FROM expired)),

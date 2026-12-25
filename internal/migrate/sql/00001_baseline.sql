@@ -4077,9 +4077,10 @@ CREATE TABLE public.stored_objects (
 CREATE INDEX stored_objects_due_idx ON public.stored_objects (check_after, id);
 CREATE INDEX stored_objects_run_idx ON public.stored_objects (org_id, root_run_id) WHERE root_run_id IS NOT NULL;
 CREATE INDEX stored_objects_event_idx ON public.stored_objects (org_id, trigger_event_id) WHERE trigger_event_id IS NOT NULL;
--- A validation replay names its source event only in its input.
+-- A validation replay names its source event only in its input. A caller can put
+-- a text of any length there, and an index entry has a size limit.
 CREATE INDEX runs_source_trigger_event_idx ON public.runs
-    (org_id, ((input_json -> 'input') ->> 'sourceTriggerEventId'))
+    (org_id, left((input_json -> 'input') ->> 'sourceTriggerEventId', 200))
     WHERE replay_mode = 'validation' AND ((input_json -> 'input') ->> 'sourceTriggerEventId') IS NOT NULL;
 
 -- +goose StatementEnd

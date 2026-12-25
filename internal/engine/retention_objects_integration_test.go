@@ -47,7 +47,7 @@ func newObjectFixture(t *testing.T) *objectFixture {
 		org: fmt.Sprintf("org-objects-%d", time.Now().UnixNano())}
 	f.exec(`DELETE FROM stored_objects`)
 	t.Cleanup(func() {
-		for _, table := range []string{"stored_objects", "trigger_events", "runs"} {
+		for _, table := range []string{"stored_objects", "trigger_events", "dead_letters", "runs"} {
 			_, _ = pool.Exec(context.Background(), `DELETE FROM `+table+` WHERE org_id LIKE $1 || '%'`, f.org)
 		}
 		pool.Close()
@@ -212,7 +212,7 @@ func TestStoredFilesFollowTheirOwner(t *testing.T) {
 	f.exec(`UPDATE runs SET status = 'waiting' WHERE id = $1`, id("parent"))
 	childFile := f.runFile(f.run(id("child"), id("parent")))
 
-	// A rerun that started while its source was being purged.
+	// A child whose parent something other than the purge removed.
 	sourceFile := f.runFile(f.run(id("source"), ""))
 	f.run(id("rerun"), id("source"))
 	f.exec(`UPDATE runs SET status = 'running' WHERE id = $1`, id("rerun"))
@@ -251,7 +251,7 @@ func TestStoredFilesFollowTheirOwner(t *testing.T) {
 		{"active run", active, true},
 		{"buffered event", buffered, true},
 		{"purged subworkflow of a retained parent", childFile, true},
-		{"purged run with a surviving rerun", sourceFile, true},
+		{"removed run with a surviving child", sourceFile, true},
 		{"upload whose event is not inserted yet", freshUpload, true},
 	} {
 		f.wantFile(check.name, check.key, check.kept)
@@ -359,7 +359,7 @@ func TestStoredFileSweepStaysInItsTenant(t *testing.T) {
 func (f *objectFixture) waitForBlockedPurge() {
 	f.t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if f.count(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DeleteExpiredRunsBatch%'`) == 1 {
+		if f.count(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DeleteLockedRuns%'`) == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -368,8 +368,8 @@ func (f *objectFixture) waitForBlockedPurge() {
 	}
 }
 
-func (f *objectFixture) purgeParams() store.DeleteExpiredRunsBatchParams {
-	return store.DeleteExpiredRunsBatchParams{TargetOrg: f.org, Cutoff: time.Now().AddDate(0, 0, -180), BatchSize: 100}
+func (f *objectFixture) purgeParams() store.LockExpiredRunsBatchParams {
+	return store.LockExpiredRunsBatchParams{TargetOrg: f.org, Cutoff: time.Now().AddDate(0, 0, -180), BatchSize: 100}
 }
 
 // A claim that saw the owner alive must not postpone the file past the purge
@@ -384,7 +384,7 @@ func TestPurgeThatWaitsForAClaimStillMarksItsFiles(t *testing.T) {
 	f.eng.wrapTx = func(tx store.DBTX) store.DBTX {
 		return &statementHookTx{DBTX: tx, name: "ClaimStoredObjects", before: func() {
 			go func() {
-				rows, err := store.New(f.pool).DeleteExpiredRunsBatch(context.Background(), f.purgeParams())
+				rows, err := deleteExpiredRuns(context.Background(), store.New(f.pool), f.purgeParams())
 				if err != nil {
 					t.Error(err)
 				}
@@ -420,7 +420,7 @@ func TestClaimSkipsTheFilesOfAnOpenPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if rows, err := store.New(tx).DeleteExpiredRunsBatch(t.Context(), f.purgeParams()); err != nil || rows != 1 {
+	if rows, err := deleteExpiredRuns(t.Context(), store.New(tx), f.purgeParams()); err != nil || rows != 1 {
 		t.Fatalf("purge: %d %v", rows, err)
 	}
 	if err := f.eng.runStoredObjectRetention(t.Context(), slog.New(f.logs)); err != nil {
@@ -432,6 +432,161 @@ func TestClaimSkipsTheFilesOfAnOpenPurge(t *testing.T) {
 	}
 	f.sweep()
 	f.wantFile("committed purge", key, false)
+}
+
+const sourceDoc = `{"id":"wf-source","name":"source","nodes":[
+	{"id":"first","type":"noop","config":{}},{"id":"second","type":"noop","config":{}}
+],"edges":[{"from":"first","to":"second"}]}`
+
+// sourceStarts lists every way to start a run from a stored run or event.
+func (f *objectFixture) sourceStarts(source, event string) map[string]func(*Engine) error {
+	f.exec(`INSERT INTO run_nodes (id, run_id, org_id, node_id, status, state_json)
+		SELECT $1 || '-' || node, $1, $2, node, 'succeeded', '{"output":{}}' FROM unnest(ARRAY['first', 'second']) node`, source, f.org)
+	f.exec(`INSERT INTO dead_letters (id, org_id, run_id, node_id, workflow_json, node_json, error_json)
+		VALUES ($1, $2, $1, 'second', '{}', '{}', '{}')`, source, f.org)
+	wf := mustParse(f.t, sourceDoc)
+	return map[string]func(*Engine) error{
+		"rerun": func(e *Engine) error {
+			rows, err := store.New(f.pool).ListRunNodesByRunForOrg(f.t.Context(), store.ListRunNodesByRunForOrgParams{RunID: source, OrgID: f.org})
+			if err != nil {
+				return err
+			}
+			plan, refused := PlanRerun(source, wf, rows, "second")
+			if refused != nil {
+				return fmt.Errorf("plan: %+v", refused)
+			}
+			_, err = e.StartRun(f.t.Context(), StartInput{OrgID: f.org, Workflow: wf, Rerun: plan.Seed})
+			return err
+		},
+		"replay lab": func(e *Engine) error {
+			_, err := e.ReplayRunAsValidation(f.t.Context(), f.org, source, wf, nil, "user", false)
+			return err
+		},
+		"replay lab fork": func(e *Engine) error {
+			_, err := e.ReplayRunAsValidationFork(f.t.Context(), f.org, source, wf, "second", nil, nil, "user")
+			return err
+		},
+		"validate fix": func(e *Engine) error {
+			_, err := e.ReplayDeadLetterAsValidation(f.t.Context(), f.org, source, wf, "user")
+			return err
+		},
+		"event replay": func(e *Engine) error {
+			_, err := e.StartRun(f.t.Context(), StartInput{OrgID: f.org, Workflow: wf, DraftTest: &DraftTest{},
+				ReplayMode: "validation", SourceTriggerEventID: event, Input: map[string]any{"sourceTriggerEventId": event}})
+			return err
+		},
+	}
+}
+
+var sourceStartNames = []string{"rerun", "replay lab", "replay lab fork", "validate fix", "event replay"}
+
+// A start that is open during a whole retention pass keeps the files it shows.
+func TestAnOpenStartKeepsTheFilesOfItsSource(t *testing.T) {
+	for _, name := range sourceStartNames {
+		t.Run(name, func(t *testing.T) {
+			f := newObjectFixture(t)
+			source := f.run(f.org+"-source", "")
+			event := f.event(f.org+"-event", source)
+			keys := []string{f.runFile(source), f.eventFile(event)}
+			start := f.sourceStarts(source, event)[name]
+			f.ageFiles()
+			purged := make(chan error, 1)
+			starter := New(f.pool)
+			starter.wrapTx = func(tx store.DBTX) store.DBTX {
+				return &statementHookTx{DBTX: tx, name: "InsertRun", before: func() {
+					f.exec(`DELETE FROM dead_letters WHERE run_id = $1`, source)
+					go func() {
+						_, err := f.eng.ProcessDataRetentionSweep(context.Background(), 0, 0)
+						purged <- err
+					}()
+					if name == "event replay" {
+						f.waitForBlockedPurge()
+						return
+					}
+					if err := <-purged; err != nil {
+						t.Error(err)
+					}
+					purged <- nil
+				}}
+			}
+			if err := start(starter); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-purged; err != nil {
+				t.Fatal(err)
+			}
+			f.sweep()
+			// An event replay copies the event, not the run that it started.
+			f.wantFile("source run", keys[0], name != "event replay")
+			f.wantFile("source event", keys[1], true)
+		})
+	}
+}
+
+func TestAStartFromAPurgedSourceIsRefused(t *testing.T) {
+	for _, name := range sourceStartNames {
+		t.Run(name, func(t *testing.T) {
+			f := newObjectFixture(t)
+			source := f.run(f.org+"-source", "")
+			event := f.event(f.org+"-event", source)
+			start := f.sourceStarts(source, event)[name]
+			statement := "LockSourceRun"
+			if name == "event replay" {
+				statement = "LockSourceTriggerEvent"
+			}
+			starter := New(f.pool)
+			starter.wrapTx = func(tx store.DBTX) store.DBTX {
+				return &statementHookTx{DBTX: tx, name: statement, before: func() {
+					f.exec(`DELETE FROM dead_letters WHERE run_id = $1`, source)
+					f.sweep()
+				}}
+			}
+			if err := start(starter); !errors.Is(err, ErrStartSourceGone) {
+				t.Fatalf("start: %v", err)
+			}
+			if runs := f.count(`SELECT count(*) FROM runs WHERE org_id = $1`, f.org); runs != 0 {
+				t.Errorf("%d runs left", runs)
+			}
+		})
+	}
+}
+
+// A start can commit after the purge chose its runs and before it locked them.
+func TestPurgeReadsChildrenAfterItsLocks(t *testing.T) {
+	f := newObjectFixture(t)
+	root := f.run(f.org+"-root", "")
+	source := f.run(f.org+"-source", root)
+	key := f.runFile(source)
+	f.ageFiles()
+	f.eng.wrapTx = func(tx store.DBTX) store.DBTX {
+		return &statementHookTx{DBTX: tx, name: "DeleteLockedRuns", before: func() {
+			if f.count(`SELECT count(*) FROM runs WHERE id = $1`, f.org+"-rerun") == 0 {
+				f.run(f.org+"-rerun", source)
+				f.exec(`UPDATE runs SET status = 'running' WHERE id = $1`, f.org+"-rerun")
+			}
+		}}
+	}
+	f.sweep()
+	f.sweep()
+	f.wantFile("file of a source with a new rerun", key, true)
+	if left := f.count(`SELECT count(*) FROM runs WHERE org_id = $1`, f.org); left != 3 {
+		t.Errorf("%d of 3 runs left", left)
+	}
+}
+
+// The held check reads a shortened id; a long one must still find its replay.
+func TestAReplayHoldsItsEventWhateverTheLengthOfItsID(t *testing.T) {
+	f := newObjectFixture(t)
+	replayed := f.org + strings.Repeat("-long", 41)
+	held, other := f.eventFile(replayed), f.eventFile(f.org+"-other")
+	f.exec(`INSERT INTO runs (id, org_id, status, workflow_version_id, replay_mode, input_json)
+		VALUES ($1, $1, 'running', 'wv', 'validation', jsonb_build_object('input', jsonb_build_object('sourceTriggerEventId', $2::text)))`,
+		f.org, replayed)
+	f.ageFiles()
+	f.due(held, other)
+	f.sweep()
+	f.wantFile("replayed event", held, true)
+	f.wantFile("event without a replay", other, false)
 }
 
 func TestClaimReadsOwnersAfterItsLocks(t *testing.T) {
@@ -461,7 +616,7 @@ func TestAClaimLeasesItsFiles(t *testing.T) {
 	}
 	claim := func() int {
 		t.Helper()
-		rows, err := f.eng.claimStoredObjects(t.Context(), provider, location, 100)
+		rows, err := f.eng.claimStoredObjects(t.Context(), provider, location, 100, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -755,6 +910,69 @@ func TestFilesOfAnotherStoreKeepTheirRows(t *testing.T) {
 				t.Errorf("one warning without the key, got %v", warnings)
 			}
 		})
+	}
+}
+
+// The folder is a subdirectory of the mount, as the documentation advises.
+func TestAnUnmountedVolumeKeepsItsRowsUntilItReturns(t *testing.T) {
+	f := newObjectFixture(t)
+	mount := filepath.Join(t.TempDir(), "data")
+	f.root = filepath.Join(mount, "files")
+	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", f.root)
+	keys := f.orphans(2)
+	volume := mount + "-volume"
+	if err := os.Rename(mount, volume); err != nil {
+		t.Fatal(err)
+	}
+	stillDue := func(when string) {
+		t.Helper()
+		if err := f.eng.runStoredObjectRetention(t.Context(), slog.New(f.logs)); err == nil {
+			t.Errorf("%s: the pass must fail", when)
+		}
+		if due := f.count(`SELECT count(*) FROM stored_objects WHERE check_after <= now()`); due != 2 {
+			t.Errorf("%s: %d of 2 files still due", when, due)
+		}
+	}
+	stillDue("unmounted")
+	// The archive step of the same pass can write first and create the folder.
+	if result := objectstore.Put(t.Context(), "", "orgs/"+f.org+"/archive/a.jsonl", []byte("x"), ""); !result.Ok {
+		t.Fatal(result)
+	}
+	stillDue("folder created again")
+
+	written := f.eventFile(f.org + "-while-unmounted")
+	f.sweep()
+	if !f.recorded(keys[0]) || !f.recorded(keys[1]) || len(f.logged(slog.LevelWarn)) != 1 {
+		t.Errorf("another disk at the same path must keep the rows and warn once: %v", f.logged(slog.LevelWarn))
+	}
+
+	if err := os.Rename(mount, mount+"-container"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(volume, mount); err != nil {
+		t.Fatal(err)
+	}
+	f.due(keys...)
+	f.due(written)
+	f.sweep()
+	f.wantFile("mounted again", keys[0], false)
+	f.wantFile("mounted again", keys[1], false)
+	if !f.recorded(written) {
+		t.Error("the file written to the other disk must keep its row")
+	}
+}
+
+func TestANewLocalStoreHasNothingToReport(t *testing.T) {
+	f := newObjectFixture(t)
+	f.orphans(1)
+	f.root = filepath.Join(t.TempDir(), "never-used")
+	t.Setenv("JANUSLY_OBJECT_STORE_LOCAL_DIR", f.root)
+	f.sweep()
+	if warnings := f.logged(slog.LevelWarn); len(warnings) != 1 {
+		t.Errorf("only the file of the previous store: %v", warnings)
+	}
+	if _, err := os.Stat(f.root); !os.IsNotExist(err) {
+		t.Errorf("a sweep must not create the folder: %v", err)
 	}
 }
 

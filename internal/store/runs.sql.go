@@ -448,92 +448,6 @@ func (q *Queries) DeleteExpiredRunEventsBatch(ctx context.Context, arg DeleteExp
 	return result.RowsAffected(), nil
 }
 
-const deleteExpiredRunsBatch = `-- name: DeleteExpiredRunsBatch :execrows
-WITH expired AS (
-  SELECT r.id
-  FROM runs r
-  WHERE r.org_id = $1::text
-    AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
-    AND r.created_at < $2::timestamptz
-    AND NOT EXISTS (
-      SELECT 1 FROM run_events re
-      WHERE re.run_id = r.id
-        AND (
-          $3::boolean
-          OR re.created_at >= $4::timestamptz
-          OR (re.hold_until IS NOT NULL AND re.hold_until > now())
-        )
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM dead_letters dl
-      WHERE dl.org_id = r.org_id AND dl.run_id = r.id
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM recovery_cases rc
-      WHERE rc.org_id = r.org_id AND rc.run_id = r.id
-        AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM auto_healing_runs ahr
-      WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM runs child
-      WHERE child.parent_run_id = r.id
-    )
-  ORDER BY r.created_at, r.id
-  LIMIT $5
-  FOR UPDATE OF r SKIP LOCKED
-),
-del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired) RETURNING id),
-del_loop_items AS (DELETE FROM run_loop_items WHERE run_id IN (SELECT id FROM expired)),
-del_wakeups AS (DELETE FROM run_wakeups WHERE run_node_id IN (SELECT id FROM del_nodes)),
-del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
-del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
-del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
-del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired) RETURNING id),
-due_run_objects AS (
-  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
-  WHERE org_id = $1::text AND root_run_id IS NOT NULL AND root_run_id IN (SELECT id FROM expired)
-),
-due_event_objects AS (
-  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
-  WHERE org_id = $1::text AND trigger_event_id IS NOT NULL AND trigger_event_id IN (SELECT id FROM del_triggers)
-),
-del_actors AS (DELETE FROM run_actors WHERE run_id IN (SELECT id FROM expired)),
-del_memory_jobs AS (DELETE FROM run_summary_memory_jobs WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
-del_approvals AS (DELETE FROM tool_approval_requests WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
-del_rollout_outcomes AS (DELETE FROM workflow_rollout_outcomes WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired))
-DELETE FROM runs WHERE id IN (SELECT id FROM expired)
-`
-
-type DeleteExpiredRunsBatchParams struct {
-	TargetOrg               string
-	Cutoff                  time.Time
-	ProtectUnarchivedEvents bool
-	EventsCutoff            time.Time
-	BatchSize               int32
-}
-
-// Batched per-org retention for terminal runs and their child history tables.
-// Active/paused runs, runs with open dead letters or open recovery cases, and
-// runs carrying an active legal hold on run_events never age out. The files of
-// the purged rows become due in the same statement, but never within a day of
-// the upload: a redelivery stores its file before it inserts the same event.
-func (q *Queries) DeleteExpiredRunsBatch(ctx context.Context, arg DeleteExpiredRunsBatchParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredRunsBatch,
-		arg.TargetOrg,
-		arg.Cutoff,
-		arg.ProtectUnarchivedEvents,
-		arg.EventsCutoff,
-		arg.BatchSize,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteExternalRuntimeConnection = `-- name: DeleteExternalRuntimeConnection :one
 DELETE FROM external_runtime_connections
 WHERE org_id = $1 AND id = $2
@@ -560,6 +474,50 @@ func (q *Queries) DeleteExternalRuntimeConnection(ctx context.Context, arg Delet
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const deleteLockedRuns = `-- name: DeleteLockedRuns :execrows
+WITH expired AS (
+  SELECT r.id FROM runs r
+  WHERE r.org_id = $1::text AND r.id = ANY($2::text[])
+    AND NOT EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = r.id)
+),
+del_nodes AS (DELETE FROM run_nodes WHERE run_id IN (SELECT id FROM expired) RETURNING id),
+del_loop_items AS (DELETE FROM run_loop_items WHERE run_id IN (SELECT id FROM expired)),
+del_wakeups AS (DELETE FROM run_wakeups WHERE run_node_id IN (SELECT id FROM del_nodes)),
+del_seq AS (DELETE FROM run_event_sequences WHERE run_id IN (SELECT id FROM expired)),
+del_events AS (DELETE FROM run_events WHERE run_id IN (SELECT id FROM expired)),
+del_idem AS (DELETE FROM run_start_idempotency WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_triggers AS (DELETE FROM trigger_events WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired) RETURNING id),
+due_run_objects AS (
+  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
+  WHERE org_id = $1::text AND root_run_id IS NOT NULL AND root_run_id IN (SELECT id FROM expired)
+),
+due_event_objects AS (
+  UPDATE stored_objects SET check_after = GREATEST(now(), stored_at + interval '1 day')
+  WHERE org_id = $1::text AND trigger_event_id IS NOT NULL AND trigger_event_id IN (SELECT id FROM del_triggers)
+),
+del_actors AS (DELETE FROM run_actors WHERE run_id IN (SELECT id FROM expired)),
+del_memory_jobs AS (DELETE FROM run_summary_memory_jobs WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_approvals AS (DELETE FROM tool_approval_requests WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired)),
+del_rollout_outcomes AS (DELETE FROM workflow_rollout_outcomes WHERE org_id = $1::text AND run_id IN (SELECT id FROM expired))
+DELETE FROM runs WHERE id IN (SELECT id FROM expired)
+`
+
+type DeleteLockedRunsParams struct {
+	TargetOrg string
+	Ids       []string
+}
+
+// Needs the locks above. The new snapshot shows a child that committed just
+// before them. The files of the purged rows become due here, but never within a
+// day of the upload: a redelivery stores its file before it inserts the event.
+func (q *Queries) DeleteLockedRuns(ctx context.Context, arg DeleteLockedRunsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLockedRuns, arg.TargetOrg, arg.Ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteRunEventsByID = `-- name: DeleteRunEventsByID :execrows
@@ -2805,6 +2763,115 @@ func (q *Queries) ListValidatingAutoHealingRuns(ctx context.Context) ([]ListVali
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockExpiredRunsBatch = `-- name: LockExpiredRunsBatch :many
+SELECT r.id
+FROM runs r
+WHERE r.org_id = $1::text
+  AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out')
+  AND r.created_at < $2::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM run_events re
+    WHERE re.run_id = r.id
+      AND (
+        $3::boolean
+        OR re.created_at >= $4::timestamptz
+        OR (re.hold_until IS NOT NULL AND re.hold_until > now())
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM dead_letters dl
+    WHERE dl.org_id = r.org_id AND dl.run_id = r.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM recovery_cases rc
+    WHERE rc.org_id = r.org_id AND rc.run_id = r.id
+      AND rc.state NOT IN ('verified_recovered', 'recurred', 'accepted_loss', 'abandoned')
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM auto_healing_runs ahr
+    WHERE ahr.validation_run_id = r.id AND ahr.status = 'validating'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM runs child
+    WHERE child.parent_run_id = r.id
+  )
+ORDER BY r.created_at, r.id
+LIMIT $5
+FOR UPDATE OF r SKIP LOCKED
+`
+
+type LockExpiredRunsBatchParams struct {
+	TargetOrg               string
+	Cutoff                  time.Time
+	ProtectUnarchivedEvents bool
+	EventsCutoff            time.Time
+	BatchSize               int32
+}
+
+// Batched per-org retention for terminal runs and their child history tables.
+// Active/paused runs, runs with open dead letters or open recovery cases, and
+// runs carrying an active legal hold on run_events never age out. Locks only: a
+// start from one of these runs holds a key-share lock, so its run is skipped.
+func (q *Queries) LockExpiredRunsBatch(ctx context.Context, arg LockExpiredRunsBatchParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockExpiredRunsBatch,
+		arg.TargetOrg,
+		arg.Cutoff,
+		arg.ProtectUnarchivedEvents,
+		arg.EventsCutoff,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockSourceRun = `-- name: LockSourceRun :one
+SELECT status FROM runs WHERE id = $1 AND org_id = $2 FOR KEY SHARE
+`
+
+type LockSourceRunParams struct {
+	ID    string
+	OrgID string
+}
+
+// Keeps the run that a new run starts from until that start commits. The lock
+// only conflicts with the retention purge, never with another start.
+func (q *Queries) LockSourceRun(ctx context.Context, arg LockSourceRunParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockSourceRun, arg.ID, arg.OrgID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
+const lockSourceTriggerEvent = `-- name: LockSourceTriggerEvent :one
+SELECT id FROM trigger_events WHERE id = $1 AND org_id = $2 FOR KEY SHARE
+`
+
+type LockSourceTriggerEventParams struct {
+	ID    string
+	OrgID string
+}
+
+func (q *Queries) LockSourceTriggerEvent(ctx context.Context, arg LockSourceTriggerEventParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockSourceTriggerEvent, arg.ID, arg.OrgID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const markRunLoopItemInFlight = `-- name: MarkRunLoopItemInFlight :execrows

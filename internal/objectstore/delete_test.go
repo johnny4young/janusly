@@ -43,11 +43,6 @@ func TestValidKeyAcceptsOnlyKeysStoredAsGiven(t *testing.T) {
 }
 
 func TestLocationNamesTheStoreWithoutCredentials(t *testing.T) {
-	useLocal(t, "files")
-	want, _ := filepath.Abs("files")
-	if provider, location, err := Location(); err != nil || provider != "local" || location != want {
-		t.Fatalf("local: %s %s %v", provider, location, err)
-	}
 	for endpoint, want := range map[string]string{
 		"": "amazonaws.com/bucket", "https://MinIO.example:9000/": "minio.example:9000/bucket",
 		"http://user:pass@minio.example": "minio.example/bucket",
@@ -70,6 +65,7 @@ func TestLocationNamesTheStoreWithoutCredentials(t *testing.T) {
 func TestLocalDelete(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	useLocal(t, root)
+	location := prepare(t)
 	write := func(path string) string {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -100,7 +96,7 @@ func TestLocalDelete(t *testing.T) {
 		{"symlinked folder outside the root", "escape/x.pdf", false},
 		{"symlink removes the link only", "link.pdf", true},
 	} {
-		if result := Delete(t.Context(), test.key); result.Ok != test.ok || result.Provider != "local" {
+		if result := Delete(t.Context(), location, test.key); result.Ok != test.ok || result.Provider != "local" {
 			t.Errorf("%s: %+v", test.name, result)
 		}
 	}
@@ -113,13 +109,8 @@ func TestLocalDelete(t *testing.T) {
 		}
 	}
 
-	// An unmounted volume must not read as "every file is gone".
-	useLocal(t, filepath.Join(root, "unmounted"))
-	if result := Delete(t.Context(), "orgs/a/pdf/u/x.pdf"); result.Ok {
-		t.Errorf("missing root: %+v", result)
-	}
 	t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", "noop")
-	if result := Delete(t.Context(), "orgs/a/pdf/u/x.pdf"); result.Ok {
+	if result := Delete(t.Context(), location, "orgs/a/pdf/u/x.pdf"); result.Ok {
 		t.Errorf("noop: %+v", result)
 	}
 }
@@ -155,7 +146,7 @@ func TestS3DeleteRemovesExactlyWhatPutStored(t *testing.T) {
 		if result := Put(t.Context(), "", key, []byte("x"), "application/pdf"); !result.Ok || !objects["/bucket/"+key] {
 			t.Errorf("put %q: %+v %v", name, result, objects)
 		}
-		if result := Delete(t.Context(), key); !result.Ok || len(objects) != 0 {
+		if result := Delete(t.Context(), "", key); !result.Ok || len(objects) != 0 {
 			t.Errorf("delete %q: %+v %v", name, result, objects)
 		}
 	}
@@ -190,7 +181,7 @@ func TestS3DeleteOutcomes(t *testing.T) {
 			}))
 			defer server.Close()
 			useS3(t, server.URL)
-			result := Delete(t.Context(), key)
+			result := Delete(t.Context(), "", key)
 			if result.Ok != (test.wantError == "") || !strings.Contains(result.Error, test.wantError) ||
 				strings.Contains(result.Error, "secret-name") || requests != 1 {
 				t.Fatalf("%+v after %d requests", result, requests)
@@ -205,13 +196,13 @@ func TestS3DeleteOutcomes(t *testing.T) {
 	useS3(t, hanging.URL)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if result := Delete(ctx, key); result.Error != "s3 delete failed: timeout" {
+	if result := Delete(ctx, "", key); result.Error != "s3 delete failed: timeout" {
 		t.Errorf("hanging store: %+v", result)
 	}
 	refused := httptest.NewServer(nil)
 	refused.Close()
 	useS3(t, refused.URL)
-	if result := Delete(t.Context(), key); result.Error != "s3 delete failed: connection failed" {
+	if result := Delete(t.Context(), "", key); result.Error != "s3 delete failed: connection failed" {
 		t.Errorf("refused connection: %+v", result)
 	}
 }

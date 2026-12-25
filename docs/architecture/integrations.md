@@ -216,6 +216,10 @@ same hourly pass. A file that cannot be deleted keeps its record: the pass is
 reported as failed and the file is tried again on a later pass. An attachment
 also stays while a validation replay of its event is retained.
 
+A rerun, a replay lab run and a fix validation also keep their source run and its
+files, even when they start while retention is running. If the purge came first,
+the start is refused as not found.
+
 A copied key does not keep a file: input presets, eval examples, archived events
 and pinned draft-test outputs can name a file that retention already deleted.
 
@@ -228,14 +232,24 @@ versions. Never apply such a rule to `archive/`.
 After the provider, bucket, endpoint or directory changes, files of purged runs
 stay in the old store and the pass logs one warning with their number. If you
 move the files, update `provider` and `location` in `stored_objects` together.
-The location is the absolute directory for `local`,
-`<endpoint host and port>/<bucket>` for a custom S3 endpoint, and
+The warning names the active location: `<absolute directory>#<identity>` for
+`local`, `<endpoint host and port>/<bucket>` for a custom S3 endpoint, and
 `amazonaws.com/<bucket>` for AWS.
+
+**Local folder.** The first email attachment or PDF creates the folder and its
+identity, the `.janusly-store-id` file. A missing file counts as deleted only in
+the folder with the identity it was recorded under. While the folder or its
+identity is missing, for example because a volume is not mounted, a pass with
+files to delete there is reported as failed. If a later upload has created the
+folder again, it is another store: the pass logs the warning above and keeps the
+records until the volume is back. Two instances with the same path on separate
+disks are two stores as well.
 
 **Files older than the database.** A new database has no record of the files
 that an earlier one stored. Delete the objects under `orgs/*/email/` and
 `orgs/*/pdf/` whose modification time is before the new database was created, in
-the bucket or in the local directory. Leave `archive/` and `sheets/`.
+the bucket or in the local directory. Leave `archive/`, `sheets/` and
+`.janusly-store-id`.
 
 ## Extensible signed inbound webhooks
 

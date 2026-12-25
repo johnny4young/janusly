@@ -15,17 +15,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/engine"
 )
 
-// storedFiles maps every file under root to its content.
+// storedFiles maps every stored object under root to its content.
 func storedFiles(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || entry.IsDir() || entry.Name() == ".janusly-store-id" {
 			return err
 		}
 		raw, err := os.ReadFile(path)
@@ -256,4 +258,98 @@ func TestGeneratedPDFLeavesWithItsRun(t *testing.T) {
 	}
 	ageRun(t, pool, runID)
 	retentionPass(t, pool, "the PDF is deleted", func() bool { return len(storedFiles(t, root)) == 0 })
+}
+
+// waitForLockedSource returns once a start waits for the lock of its source.
+func (s *emailSeam) waitForLockedSource(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if countMatching(t, s.pool, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`, "%LockSource%") == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the start never waited for the purge")
+		}
+	}
+}
+
+func TestStartsFromAStoredSource(t *testing.T) {
+	seam := newEmailSeam(t)
+	for _, test := range []struct {
+		name, path, notFound string
+		body                 func(runID, eventID string) map[string]any
+	}{
+		{"rerun", "/runs/rerun", "not_found", func(runID, _ string) map[string]any {
+			return map[string]any{"sourceRunId": runID, "nodeId": "shape"}
+		}},
+		{"replay lab", "/runs/replay-lab", "runs_source_run_not_found", func(runID, _ string) map[string]any {
+			return map[string]any{"sourceRunId": runID}
+		}},
+		{"replay lab fork", "/runs/replay-lab/fork", "not_found", func(runID, _ string) map[string]any {
+			return map[string]any{"sourceRunId": runID, "forkNodeId": "shape"}
+		}},
+		{"validate fix", "/dlq/validate-fix", "dlq_not_found", func(runID, _ string) map[string]any {
+			return map[string]any{"deadLetterId": runID, "suggestedWorkflow": emailWorkflow(seam.workflowID, seam.alias, nil)}
+		}},
+		{"event replay", "/workflows/" + seam.workflowID + "/replay-event", "trigger_event_not_found", func(_, eventID string) map[string]any {
+			return map[string]any{"triggerEventId": eventID}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runID, eventID := seam.deliver("", "AAAA")
+			if _, err := seam.pool.Exec(t.Context(), `INSERT INTO dead_letters (id, org_id, run_id, node_id, workflow_json, node_json, error_json)
+				VALUES ($1, $2, $1, 'shape', '{}', '{}', '{}')`, runID, seam.h.org); err != nil {
+				t.Fatal(err)
+			}
+			hold := func(statements ...string) pgx.Tx {
+				t.Helper()
+				tx, err := seam.pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				for _, statement := range statements {
+					if _, err := tx.Exec(t.Context(), statement, runID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return tx
+			}
+			start := func() apiResponse { return seam.h.call("POST", test.path, test.body(runID, eventID), "") }
+
+			// Another start from the same source is still open.
+			other := hold(`SELECT 1 FROM runs WHERE id = $1 FOR KEY SHARE`, `SELECT 1 FROM trigger_events WHERE run_id = $1 FOR KEY SHARE`)
+			if res := start(); res.status != 200 {
+				t.Fatalf("next to another start: %d %+v", res.status, res.body)
+			}
+			_ = other.Rollback(t.Context())
+
+			purge := hold(`DELETE FROM trigger_events WHERE run_id = $1`, `DELETE FROM runs WHERE id = $1`)
+			answer := make(chan apiResponse, 1)
+			go func() { answer <- start() }()
+			seam.waitForLockedSource(t)
+			if err := purge.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if res := <-answer; res.status != 404 || !strings.Contains(fmt.Sprint(res.body), test.notFound) {
+				t.Errorf("source purged during the start: %d %+v", res.status, res.body)
+			}
+		})
+	}
+}
+
+// The index over this field must not limit what a caller can send in it.
+func TestADraftTestAcceptsALongSourceEventID(t *testing.T) {
+	seam := newEmailSeam(t)
+	var long strings.Builder
+	for range 300 {
+		long.WriteString(uuid.NewString()) // random text, so it does not compress
+	}
+	res := seam.h.call("POST", "/runs/draft-test", map[string]any{
+		"workflow": emailWorkflow(seam.workflowID, seam.alias, nil),
+		"input":    map[string]any{"sourceTriggerEventId": long.String()},
+	}, "")
+	if res.status != 200 {
+		t.Fatalf("draft test: %d %.200v", res.status, res.body)
+	}
 }

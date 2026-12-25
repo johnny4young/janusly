@@ -18,14 +18,15 @@ WITH looked AS MATERIALIZED (
       THEN EXISTS (SELECT 1 FROM runs r WHERE r.id = so.root_run_id AND r.org_id = so.org_id)
       ELSE EXISTS (SELECT 1 FROM trigger_events te WHERE te.id = so.trigger_event_id AND te.org_id = so.org_id)
     END AS owned,
-    -- What can outlive the owner: a rerun that started while its source was
-    -- being purged, and a validation replay of the event.
+    -- What can outlive the owner: a validation replay of the event, and a child
+    -- of a run that something other than the purge removed.
     CASE WHEN so.root_run_id IS NOT NULL
       THEN EXISTS (SELECT 1 FROM runs child WHERE child.parent_run_id = so.root_run_id)
       ELSE EXISTS (
         SELECT 1 FROM runs replay
         WHERE replay.org_id = so.org_id AND replay.replay_mode = 'validation'
-          AND ((replay.input_json -> 'input') ->> 'sourceTriggerEventId') = so.trigger_event_id)
+          -- The index holds the first 200 characters, more than any event id has.
+          AND left((replay.input_json -> 'input') ->> 'sourceTriggerEventId', 200) = left(so.trigger_event_id, 200))
     END AS held,
     (so.provider = $1::text AND so.location = $2::text) AS reachable
   FROM stored_objects so
@@ -39,7 +40,7 @@ SET check_after = now() + CASE
 FROM looked
 WHERE so.id = looked.id
 RETURNING so.id, so.org_id, so.root_run_id, so.object_key,
-  (NOT looked.owned AND NOT looked.held)::boolean AS orphaned,
+  so.location, (NOT looked.owned AND NOT looked.held)::boolean AS orphaned,
   looked.reachable::boolean AS reachable
 `
 
@@ -54,6 +55,7 @@ type ClaimStoredObjectsRow struct {
 	OrgID     string
 	RootRunID pgtype.Text
 	ObjectKey string
+	Location  string
 	Orphaned  bool
 	Reachable bool
 }
@@ -74,6 +76,7 @@ func (q *Queries) ClaimStoredObjects(ctx context.Context, arg ClaimStoredObjects
 			&i.OrgID,
 			&i.RootRunID,
 			&i.ObjectKey,
+			&i.Location,
 			&i.Orphaned,
 			&i.Reachable,
 		); err != nil {

@@ -468,14 +468,14 @@ func TestForEachDryRunWritesNoLoopItemsAndRetentionPurgesExpiredRows(t *testing.
 	if _, err := pool.Exec(ctx, `UPDATE run_events SET created_at = $2 WHERE run_id = $1`, prodRunID, old); err != nil {
 		t.Fatalf("backdate events: %v", err)
 	}
-	deleted, err := q.DeleteExpiredRunsBatch(ctx, store.DeleteExpiredRunsBatchParams{
+	deleted, err := deleteExpiredRuns(ctx, q, store.LockExpiredRunsBatchParams{
 		TargetOrg:    org,
 		Cutoff:       time.Now().UTC().Add(-180 * 24 * time.Hour),
 		EventsCutoff: time.Now().UTC().Add(-90 * 24 * time.Hour),
 		BatchSize:    50,
 	})
 	if err != nil || deleted != 1 {
-		t.Fatalf("DeleteExpiredRunsBatch = (%d, %v), want (1, nil)", deleted, err)
+		t.Fatalf("deleteExpiredRuns = (%d, %v), want (1, nil)", deleted, err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM run_loop_items WHERE run_id = $1`, prodRunID).Scan(&prodCount); err != nil {
 		t.Fatalf("count post-purge loop items: %v", err)

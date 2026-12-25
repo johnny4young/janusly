@@ -80,13 +80,20 @@ func ValidKey(key string) bool {
 	return key != "" && sanitizeKey(key) == key
 }
 
-// Location names the active store, so a record of an object can tell whether
-// it is still the store that holds it. It never contains credentials.
-func Location() (provider, location string, err error) {
+// Location names the active store, without credentials, so a record can tell
+// whether that store holds its object. When a local folder or its identity is
+// missing, err is set and location is only the folder's prefix.
+func Location() (provider, location string, err error) { return locate(false) }
+
+// PrepareLocation is Location for a writer: the first use of a local folder
+// creates it and its identity.
+func PrepareLocation() (provider, location string, err error) { return locate(true) }
+
+func locate(create bool) (provider, location string, err error) {
 	provider = resolveProvider("")
 	switch provider {
 	case "local":
-		location, err = filepath.Abs(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"))
+		location, err = localLocation(create)
 	case "s3":
 		cfg, problem := loadS3Config()
 		if problem != "" {
@@ -229,9 +236,9 @@ type DeleteResult struct {
 	Error    string
 }
 
-// Delete removes one object; one that is already gone is a success. Errors
-// never contain the key, because keys contain filenames.
-func Delete(ctx context.Context, key string) DeleteResult {
+// Delete removes one object from the store that location names; one already gone
+// is a success. Errors never contain the key, because keys contain filenames.
+func Delete(ctx context.Context, location, key string) DeleteResult {
 	provider := resolveProvider("")
 	switch {
 	case provider == "noop":
@@ -241,7 +248,13 @@ func Delete(ctx context.Context, key string) DeleteResult {
 	case provider == "s3":
 		return s3Delete(ctx, key)
 	default:
-		return localDelete(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), key)
+		result := localDelete(os.Getenv("JANUSLY_OBJECT_STORE_LOCAL_DIR"), key)
+		// A missing file proves nothing in another folder, for example the empty
+		// one that an unmounted volume leaves behind.
+		if _, active, err := Location(); result.Ok && (err != nil || active != location) {
+			return DeleteResult{Provider: provider, Error: "object store folder is not the one that holds the object"}
+		}
+		return result
 	}
 }
 
@@ -252,8 +265,6 @@ func localDelete(root, key string) DeleteResult {
 	if err != nil {
 		return fail("object store root unavailable")
 	}
-	// The root comes first: when it is missing, for example an unmounted
-	// volume, a missing file proves nothing.
 	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
 	if err != nil {
 		return fail("object store root unavailable")

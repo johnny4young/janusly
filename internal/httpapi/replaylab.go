@@ -7,6 +7,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/domain"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -138,6 +140,9 @@ func (s *V1Server) replayLabCore(r *http.Request, rc v1Request) opResult {
 	}
 
 	replayRunID, err := s.engine.ReplayRunAsValidation(r.Context(), rc.orgID, body.SourceRunID, wf, triggerInput, rc.userID, hasPatch)
+	if errors.Is(err, engine.ErrStartSourceGone) {
+		return opError(http.StatusNotFound, "runs_source_run_not_found", "Source run not found", nil)
+	}
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
@@ -185,6 +190,9 @@ func (s *V1Server) replayLabForkCore(r *http.Request, rc v1Request) opResult {
 		return *failed
 	}
 	result, err := s.engine.ReplayRunAsValidationFork(r.Context(), rc.orgID, body.SourceRunID, wf, body.ForkNodeID, override, triggerInput, rc.userID)
+	if errors.Is(err, engine.ErrStartSourceGone) {
+		return opError(http.StatusNotFound, "not_found", "Source run not found", nil)
+	}
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
