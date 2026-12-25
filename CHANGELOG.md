@@ -2,12 +2,10 @@
 
 ## Unreleased
 
-- **Anthropic SDK OpenTelemetry disabled by default:** `internal/ai` now
-  configures `anthropic-sdk-go` with `option.WithoutOpenTelemetry()` and
-  `option.WithOpenTelemetryPropagation(false)` (ignoring
-  `ANTHROPIC_OPEN_TELEMETRY*` environment variables), preventing undocumented
-  `com.anthropic.sdk.go` spans, outbound `traceparent` headers, and unredacted
-  prompt/response content export.
+- **Anthropic SDK OpenTelemetry disabled:** model calls no longer emit the SDK's
+  `com.anthropic.sdk.go` spans or add trace-context headers, so
+  `ANTHROPIC_OPEN_TELEMETRY*` variables cannot put prompt or response content on
+  exported spans.
 
 - **Alert policies only accept settings that can alert.** Seven triggers that
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
