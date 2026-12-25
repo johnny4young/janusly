@@ -578,3 +578,80 @@ func TestSlowFeedbackKeepsItsAuditAndMemory(t *testing.T) {
 		})
 	}
 }
+
+// The memory check may be slow; the answer does not wait for it and the memory
+// is still kept.
+func TestSlowMemoryCheckKeepsTheFeedbackMemory(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	h := newAPIHarnessWithoutWorkers(t)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	workflowID := "wf-feedback-check-" + suffix
+	deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+	if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+		(id, org_id, key, value_json, category, description, value_type)
+		VALUES
+		($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+		($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+		"cfg-check-on-"+suffix, h.org, "cfg-check-kinds-"+suffix); err != nil {
+		t.Fatal(err)
+	}
+	lock := func(table, mode string) func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		t.Cleanup(release)
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+table+" IN "+mode+" MODE"); err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	// The request reads its settings first, so the store holds it until they are locked.
+	storeDecision := lock("recovery_feedback_health", "SHARE")
+	answered := make(chan time.Time, 1)
+	go func() {
+		res := h.call("POST", "/recovery/feedback", map[string]any{
+			"deadLetterId": deadLetterID, "suggestionMode": "ai", "approachLabel": "add_retry", "accepted": true,
+		}, "")
+		if res.status != http.StatusOK {
+			t.Errorf("feedback: %d %+v", res.status, res.body)
+		}
+		answered <- time.Now()
+	}()
+	waiting := false
+	for deadline := time.Now().Add(4 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'recovery_feedback_health'::regclass)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !waiting {
+		t.Fatal("the request never reached the store")
+	}
+	readSettings := lock("org_configs", "ACCESS EXCLUSIVE")
+	storeDecision()
+	time.Sleep(3 * time.Second)
+	released := time.Now()
+	readSettings()
+	if at := <-answered; at.After(released) {
+		t.Errorf("the answer waited for the memory check")
+	}
+	memories := 0
+	for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM memory_entries WHERE workflow_id = $1`, workflowID).Scan(&memories); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if memories != 1 {
+		t.Fatalf("memories=%d, want 1", memories)
+	}
+}

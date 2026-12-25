@@ -487,6 +487,12 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		`missing "token", try again`,
 		`Post "https://auth.example.com:8443/oauth/token": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
 		"dial https://[redacted]@db.example.com: connection refused",
+		`Get "https://a.example.com/users/42": HTTP target is private and blocked: intranet.example.com`,
+		`Get "https://a.example.com:8443/users/42": HTTP target is private and blocked: fd00:ec2::254`,
+		`Get "https://a.example.com/": Pinned HTTP target IP is private and blocked: fe80::1%eth0`,
+		`Get "https://a.example.com/token/list": HTTP target is private and blocked: intranet.example.com`,
+		`Get "https://a.example.com/users/42": HTTP redirect limit exceeded; last hop https://a.example.com/a -> https://b.example.com/b`,
+		`Get "https://a.example.com/users/42": http: server closed idle connection (attempt 3)`,
 		`Post "https://a.example.com/oauth/token": http2: client connection lost`,
 		`Post "https://a.example.com/oauth/token": http: server closed idle connection`,
 		`Post "https://a.example.com/oauth/token": Pinned HTTP target IP is private and blocked: 10.0.0.1`,
@@ -516,7 +522,15 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		// A fixed cause stays, never what follows it.
 		`Get "https://a.example.com/token": HTTP redirect limit exceeded; last hop https://a.example.com -> https://b.example.com/abc123`: `Get "https://a.example.com/token": HTTP redirect limit exceeded[redacted]`,
 		`Get "https://a.example.com/token": HTTP target is private and blocked: abc123.example.com`:                                       `Get "https://a.example.com/token": HTTP target is private and blocked[redacted]`,
-		`Get "https://a.example.com/token": http2: client connection lost: abc123`:                                                        `Get "https://a.example.com/token": http2: client connection lost[redacted]`,
+		`Get "https://a.example.com/token": HTTP target is private and blocked: fd00:ec2::254`:                                            `Get "https://a.example.com/token": HTTP target is private and blocked[redacted]`,
+		`Get "https://a.example.com/token(1)": HTTP target is private and blocked: abc123`:                                                `Get "https://a.example.com/token(1)": [redacted]`,
+		`Get "https://a.example.com/users/42": HTTP target is private and blocked: token: abc123`:                                         `Get "https://a.example.com/users/42": HTTP target is private and blocked: token: [redacted]`,
+		// The end of the text may cut a cause, but nothing else may follow it.
+		`Get "https://a.example.com/token": http2: client conn`:                    `Get "https://a.example.com/token": http2: client conn`,
+		`Get "https://a.example.com/token": http2: client conn abc123`:             `Get "https://a.example.com/token": [redacted]`,
+		`Get "https://a.example.com/token": http2: abc123`:                         `Get "https://a.example.com/token": [redacted]`,
+		`token: http2: client conn`:                                                `token: [redacted]`,
+		`Get "https://a.example.com/token": http2: client connection lost: abc123`: `Get "https://a.example.com/token": http2: client connection lost[redacted]`,
 
 		// Only the names of an announced list stay, never what follows them.
 		`expected "api_key", "oauth" or "basic": got "abc123"`:                                              `expected "api_key", "oauth" or "basic"[redacted]`,
@@ -562,6 +576,15 @@ func TestScrubEvidenceMetadataHidesNamedPairs(t *testing.T) {
 		`{"name":"inputTokens","value":1200}`:                 `{"name":"inputTokens","value":1200}`,
 		`{"key":"tokenRevoked","value":true}`:                 `{"key":"tokenRevoked","value":true}`,
 		`{"key":"ai.anthropic.model","value":"a-model"}`:      `{"key":"ai.anthropic.model","value":"a-model"}`,
+		`{"key":"email.credential","value":"smtp-main"}`:      `{"key":"email.credential","value":"smtp-main"}`,
+		`{"name":"passwd","value":"abc123"}`:                  `{"name":"passwd","value":"[redacted]"}`,
+		`{"name":"pwd","value":123456}`:                       `{"name":"pwd","value":"[redacted]"}`,
+		`{"name":"jwt","value":"abc123"}`:                     `{"name":"jwt","value":"[redacted]"}`,
+		`{"name":"X-Auth-Key","value":["abc123"]}`:            `{"name":"X-Auth-Key","value":"[redacted]"}`,
+		`{"key":"access key","value":"abc123"}`:               `{"key":"access key","value":"[redacted]"}`,
+		`{"key":"database_url","value":"abc123"}`:             `{"key":"database_url","value":"[redacted]"}`,
+		`{"name":"promptTokenCount","value":12}`:              `{"name":"promptTokenCount","value":12}`,
+		`{"name":"jwt","value":null}`:                         `{"name":"jwt","value":null}`,
 		`{"label":"token","value":"a-model"}`:                 `{"label":"token","value":"a-model"}`,
 	} {
 		got, err := json.Marshal(scrubEvidenceMetadata(json.RawMessage(raw)))

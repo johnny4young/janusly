@@ -36,9 +36,9 @@ const (
 	recoveryMemorySignatureMaxRunes = 120
 	patchMemoryRationaleMaxRunes    = 1200
 	feedbackRecordTimeout           = 5 * time.Second
-	// The audit row and the memory each get this after the decision is stored, so
-	// neither spends the other's time. All three fit in the shutdown grace.
-	feedbackFollowUpTimeout = 2 * time.Second
+	// The audit row gets its own time, so a slow store does not spend it. Both fit
+	// in the shutdown grace.
+	feedbackAuditTimeout = 2 * time.Second
 )
 
 var errFeedbackMemoryCommitFailed = errors.New("feedback memory commit failed")
@@ -220,13 +220,12 @@ func feedbackDecisionID(rc v1Request, body recoveryFeedbackBody) string {
 }
 
 func (s *V1Server) scheduleFeedbackMemory(
-	ctx context.Context,
 	rc v1Request,
 	dlq store.GetDeadLetterRow,
 	body recoveryFeedbackBody,
 	workflowID, safeComment string,
 ) {
-	if !body.Accepted.Value || !memory.Enabled(ctx, s.pool, rc.orgID) {
+	if !body.Accepted.Value || s.feedbackMemory == nil {
 		return
 	}
 	failureSignature := feedbackFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
@@ -235,10 +234,11 @@ func (s *V1Server) scheduleFeedbackMemory(
 	if body.Rationale.Present && body.Rationale.Value != "" {
 		patchContent = composePatchMemoryContent(body.ApproachLabel, body.Rationale.Value)
 	}
-	if s.feedbackMemory == nil {
-		return
-	}
 	s.feedbackMemory.enqueue(func(background context.Context) error {
+		// Checked here, where the pool logs a check that runs out of time.
+		if !memory.Enabled(background, s.pool, rc.orgID) {
+			return nil
+		}
 		failed := false
 		if result := memory.Commit(background, s.pool, memory.CommitInput{
 			OrgID: rc.orgID, WorkflowID: workflowID, RunID: dlq.RunID,
@@ -315,7 +315,7 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		failureSignature = safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
 	}
 	// A retry finds the stored row and skips the memory, so a client that leaves
-	// must not stop what follows. Shutdown waits for this request.
+	// must not stop what follows. Shutdown waits for this request within its grace.
 	ctx = context.WithoutCancel(ctx)
 	recordCtx, cancel := context.WithTimeout(ctx, feedbackRecordTimeout)
 	defer cancel()
@@ -333,7 +333,7 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	auditCtx, cancel := context.WithTimeout(ctx, feedbackFollowUpTimeout)
+	auditCtx, cancel := context.WithTimeout(ctx, feedbackAuditTimeout)
 	defer cancel()
 	s.audit.Write(auditCtx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
 		TargetType: "dead_letter", TargetID: body.DeadLetterID,
@@ -343,9 +343,7 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		},
 	})
 	if recorded {
-		memoryCtx, cancel := context.WithTimeout(ctx, feedbackFollowUpTimeout)
-		defer cancel()
-		s.scheduleFeedbackMemory(memoryCtx, rc, dlq, body, workflowID, safeComment)
+		s.scheduleFeedbackMemory(rc, dlq, body, workflowID, safeComment)
 	}
 	return opOK(map[string]any{"ok": true})
 }

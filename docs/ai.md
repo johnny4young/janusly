@@ -120,7 +120,8 @@ Text after such a name stays when it holds nothing but status words
 follows a tokenizer, an error class, a missing secret or an expression token. It
 also stays after the URL of a failed request (`Post "https://.../token": dial tcp`)
 when that URL has no query and a connection, TLS or timeout error follows. For a
-closed connection, a blocked address or the redirect limit, only the cause stays.
+closed connection, a blocked address or the redirect limit, only the cause stays,
+with the blocked address if it is IPv4.
 
 A list stays when the message announces it as names: after `missing` or
 `required` with a word such as `fields` or `properties`, after `expected one of`

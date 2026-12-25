@@ -605,9 +605,14 @@ func TestNetworkFailuresOnATokenURLStayApart(t *testing.T) {
 		message := `Post "https://auth.example.com/oauth/token": ` + failure.cause
 		bed.accept(bed.deadLetter(name, bed.h.org, message), map[string]any{"evalConsent": true, "approachLabel": failure.fix})
 	}
+	// The length cut falls inside these two causes.
+	for name, cause := range map[string]string{"lost": "http2: client connection lost", "idle": "http: server closed idle connection"} {
+		message := `Post "https://login.example.com/common/tenant/oauth2/v2.0/token": ` + cause
+		bed.accept(bed.deadLetter(name, bed.h.org, message), map[string]any{"evalConsent": true, "approachLabel": "add_retry"})
+	}
 	dataset, count := bed.dataset("token-url")
-	if count != 3 {
-		t.Fatalf("three different failures must give three examples: %d", count)
+	if count != 5 {
+		t.Fatalf("five different failures must give five examples: %d", count)
 	}
 	fixes := map[string]string{}
 	for _, item := range bed.h.call("GET", "/eval/datasets/"+dataset, nil, "").body["examples"].([]any) {
@@ -617,11 +622,13 @@ func TestNetworkFailuresOnATokenURLStayApart(t *testing.T) {
 	want := map[string]string{
 		"Network timeout on http node": "add_retry", "DNS lookup failed on http node": "fix_url",
 		`Post "https://auth.example.com/oauth/token": tls: failed to verify certificate:`: "other",
+		`Post "https://login.example.com/common/tenant/oauth2/v2.0/token": http2: client`: "add_retry",
+		`Post "https://login.example.com/common/tenant/oauth2/v2.0/token": http: server`:  "add_retry",
 	}
 	if !maps.Equal(fixes, want) {
 		t.Fatalf("examples = %v, want %v", fixes, want)
 	}
-	if _, prompts := bed.run(dataset, "string_equality"); len(prompts) != 3 {
+	if _, prompts := bed.run(dataset, "string_equality"); len(prompts) != 5 {
 		t.Fatalf("each cause must reach the provider: %v", prompts)
 	}
 }

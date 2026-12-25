@@ -78,7 +78,9 @@ minute per page. In production the browser header set also carries
 Recovery feedback is the durable primary operation. Its optional memory side
 effect is owned by `V1Server`, not by request goroutines: a fixed worker pool
 (four by default) reads a bounded process queue (256 by default), and every task
-has a 15-second deadline. A full or closed queue drops only that optional side
+has a 15-second deadline. The task itself checks that memory is enabled, so a
+slow check never delays the response, and one that times out counts as a failed
+task. A full or closed queue drops only that optional side
 effect; the durable feedback row and successful response remain intact. Logs
 contain a closed reason and sampled aggregate count, never tenant, operator,
 panic, provider, or memory content. The executable supplies validated process

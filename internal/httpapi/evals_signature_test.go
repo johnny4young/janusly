@@ -103,3 +103,27 @@ func TestFixedFailureLabelsHoldNoErrorText(t *testing.T) {
 		}
 	}
 }
+
+// A signature is scrubbed again when it is read, which must not undo what
+// tells two causes apart where the length cut falls inside them.
+func TestShortenedCausesStayApart(t *testing.T) {
+	causes := []string{
+		"http2: client connection lost", "http: server closed idle connection", "remote error: tls: bad certificate",
+		"stopped after 10 redirects", "context canceled", "write tcp 10.0.0.1:1->10.0.0.2:443: use of closed network connection",
+	}
+	const cutAt = 79
+	for pad := range 60 {
+		url := `Post "https://a.example.com/` + strings.Repeat("a", pad) + `/oauth/token": `
+		seen := map[string]string{}
+		for _, cause := range causes {
+			got := signatureOf(t, map[string]any{"message": url + cause})
+			if again := scrubEvidenceText(got); again != got {
+				t.Errorf("not stable: %q then %q", got, again)
+			}
+			if other, merged := seen[got]; merged && cutAt-len(url) >= 5 {
+				t.Errorf("%q and %q are both %q", cause, other, got)
+			}
+			seen[got] = cause
+		}
+	}
+}
