@@ -314,8 +314,26 @@ draft and suggested-fix replays) reject `nudgeEveryMs` below 60000; stored
 versions with a shorter interval still start, trigger, and replay, and remind
 every 60000 ms. A
 policy's `stalledMinutes` still applies: a nudge pages only once the approval has
-waited that long. Failed Slack deliveries record a fixed code such as
-`delivery_failed` or `delivery_http_404`, never the webhook URL.
+waited that long.
+
+Alert policies accept only what can alert:
+
+- **Triggers** (`engine.AlertTriggers`): the ones production code dispatches,
+  namely the four above plus `dlq.entry_created`, `recovery_item.created`, and
+  `workflow.circuit_breaker_tripped`. A test compares the catalog with every
+  `DispatchAlert` call.
+- **Destinations:** `slack` with `params.credential` and `webhook` with
+  `params.url`. Anything else is a 422 `alert_policy_invalid`.
+- **Saved policies** with a retired trigger, or with no channel that can
+  deliver, stay listed with `supported: false`. They can be renamed, disabled,
+  and deleted, but not turned back on while unsupported.
+- **`errorSignaturePattern`** is a glob (`*`, `?`) matched anywhere in the error
+  signature; patterns over the matcher's limit are compared as plain text.
+- **Cooldown:** a delivered alert holds its dedupe key for the policy's
+  cooldown. A failed one holds it for one minute, then the next event tries
+  again; there is no automatic retry.
+- Failed deliveries record a fixed code such as `delivery_failed` or
+  `delivery_http_404`, never the webhook URL.
 
 ## Organization context catalog
 

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Alert policies only accept settings that can alert.** Seven triggers that
+  nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
+  `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
+  `workflow.schedule_anomaly`, `credential.expiring`), the `email` and `github`
+  destinations, and Slack channels without `params.credential` now return
+  `422 alert_policy_invalid`. Saved policies are kept; the ones that cannot
+  alert are marked unsupported (`GET /alerts/policies` adds `supported`) and
+  cannot be turned back on.
+
+- A failed alert delivery no longer silences its key for the whole cooldown: it
+  holds for one minute, then the next event tries again. An error signature
+  pattern works as a glob, so `Missing secret: *` now matches.
+
+- The recent alerts card shows deliveries again, with the policy, the trigger
+  and each channel's result; `GET /alerts/recent` adds `policyName` and
+  `trigger`. Failed webhook deliveries report a fixed code instead of the raw
+  error, which could contain the webhook URL. Editing an alert policy keeps the
+  filters the form does not show.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When
   re-discovery finds a different description, schema or annotations for a tool

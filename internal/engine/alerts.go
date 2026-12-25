@@ -3,10 +3,10 @@
 // their per-trigger parameters against the event payload, a cooldown
 // dedupe (policy + dedupe key) suppresses repeat noise, and delivery
 // runs through the SAME SSRF-guarded HTTP chokepoint the `http` node
-// uses (webhook channels deliver for real; slack/email/github record an
-// honest delivery_failed until the integrations wave). Producers NEVER
-// break their primary flow: DispatchAlert swallows every error and is
-// called strictly AFTER the producing transaction commits.
+// uses (webhook and Slack channels; any other saved channel type records
+// dispatcher_unavailable). Producers NEVER break their primary flow:
+// DispatchAlert swallows every error and is called strictly AFTER the
+// producing transaction commits.
 package engine
 
 import (
@@ -22,25 +22,20 @@ import (
 	"time"
 
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/grammar"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
-// AlertTriggers is the closed trigger catalog (reference ALERT_TRIGGERS).
+// AlertTriggers is the closed trigger catalog: exactly the triggers some
+// producer dispatches.
 var AlertTriggers = map[string]bool{
 	"dlq.entry_created":                true,
-	"failure_cluster.threshold":        true,
-	"budget.blocked":                   true,
-	"limiter.degraded":                 true,
-	"workflow.slo_breach":              true,
 	"approval.stalled":                 true,
 	"tool_approval.requested":          true,
 	"agent_gate.opened":                true,
 	"publish_request.created":          true,
 	"recovery_item.created":            true,
-	"recovery_item.sla_breached":       true,
-	"workflow.schedule_anomaly":        true,
-	"credential.expiring":              true,
 	"workflow.circuit_breaker_tripped": true,
 }
 
@@ -51,8 +46,18 @@ var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]
 	_, err := execute(ctx, executors.Input{Config: map[string]any{
 		"url": url, "method": "POST", "body": payload, "timeoutMs": 5000,
 	}})
-	return err
+	if err != nil {
+		return alertDeliveryError{err}
+	}
+	return nil
 }
+
+// alertDeliveryError reads as a fixed code: the transport error embeds the
+// URL, which often holds a token.
+type alertDeliveryError struct{ cause error }
+
+func (e alertDeliveryError) Error() string { return slackDeliveryError(e.cause) }
+func (e alertDeliveryError) Unwrap() error { return e.cause }
 
 func alertStringList(params map[string]any, key string) []string {
 	raw, _ := params[key].([]any)
@@ -72,6 +77,17 @@ func alertListAllows(list []string, value string) bool {
 	return slices.Contains(list, value)
 }
 
+// alertPatternMatches treats the pattern as a glob found anywhere in the
+// signature. Past the matcher's length limit it is plain text, because saved
+// patterns were never bounded.
+func alertPatternMatches(signature, pattern string) bool {
+	matched, err := grammar.MatchesGlob(signature, "*"+pattern+"*")
+	if err != nil {
+		return strings.Contains(signature, pattern)
+	}
+	return matched
+}
+
 // alertPolicyMatches evaluates the runtime-supported per-trigger parameter
 // filters against the payload; an unknown parameter never blocks (the
 // policy write validated shape, matching stays permissive-by-default).
@@ -84,7 +100,7 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 	case "dlq.entry_created":
 		if pattern, ok := params["errorSignaturePattern"].(string); ok && pattern != "" {
 			sig, _ := payload["errorSignature"].(string)
-			if !strings.Contains(sig, pattern) {
+			if !alertPatternMatches(sig, pattern) {
 				return false
 			}
 		}
@@ -97,7 +113,7 @@ func alertPolicyMatches(trigger string, params map[string]any, payload map[strin
 				return false
 			}
 		}
-	case "recovery_item.created", "recovery_item.sla_breached":
+	case "recovery_item.created":
 		severity, _ := payload["severity"].(string)
 		if !alertListAllows(alertStringList(params, "severities"), severity) {
 			return false

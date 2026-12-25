@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../api'
-import { useWorkflowStore } from '../store'
+import { ALERT_DESTINATIONS, ALERT_TRIGGERS } from '../lib/alert-policy-values'
+import wire from '../test/alerts-wire.json'
 import { AlertPoliciesPanel } from './AlertPoliciesPanel'
 import { RecentAlertsCard } from './RecentAlertsCard'
 
@@ -12,9 +13,30 @@ vi.mock('../api', () => ({
 
 const slackInteractionId = 'f36c0018-ae36-4d96-96c2-c7ed81669e9e'
 
+/** Serves saved policies and records every write. */
+function mockPolicies(policies: unknown[]): Array<{ path: string; body: Record<string, unknown> }> {
+  const writes: Array<{ path: string; body: Record<string, unknown> }> = []
+  vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      writes.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+      return { policy: {} }
+    }
+    if (path === '/alerts/policies') return { policies }
+    if (path === '/credentials') return [{ id: 'c1', name: 'ops-slack-hook', kind: 'slack_webhook' }]
+    return null
+  })
+  return writes
+}
+
+const optionValues = (select: HTMLElement): string[] =>
+  within(select).getAllByRole('option').map((option) => (option as HTMLOptionElement).value)
+
+const saveChanges = (): void => {
+  fireEvent.click(within(screen.getByTestId('alert-policy-form')).getByRole('button', { name: /Save changes/i }))
+}
+
 beforeEach(() => {
   vi.mocked(api).mockReset()
-  useWorkflowStore.setState({ orgId: 'default' })
 })
 
 describe('<AlertPoliciesPanel />', () => {
@@ -64,41 +86,66 @@ describe('<AlertPoliciesPanel />', () => {
     expect(screen.getByText(/Cooldown 600s/)).toBeInTheDocument()
   })
 
-  it('hides the system-only rate limiter trigger for tenant orgs', async () => {
-    vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path === '/alerts/policies') return { policies: [] }
-      if (path === '/credentials') return []
-      return null
-    })
-
+  it('offers only the triggers and destinations that work', async () => {
+    mockPolicies([])
     render(<AlertPoliciesPanel />)
 
     fireEvent.click(await screen.findByRole('button', { name: /New policy/i }))
-    const triggerSelect = screen.getByLabelText('Trigger')
 
-    expect(
-      within(triggerSelect).queryByRole('option', { name: /Rate limiter degraded/i }),
-    ).not.toBeInTheDocument()
+    expect(optionValues(screen.getByLabelText('Trigger'))).toEqual([...ALERT_TRIGGERS])
+    expect(optionValues(screen.getByLabelText('Destination'))).toEqual([...ALERT_DESTINATIONS])
+    expect(ALERT_TRIGGERS).toHaveLength(7)
+    expect(ALERT_DESTINATIONS).toEqual(['slack', 'webhook'])
   })
 
-  it('exposes the schedule-anomaly trigger with a workflow-ids filter input', async () => {
-    vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path === '/alerts/policies') return { policies: [] }
-      if (path === '/credentials') return []
-      return null
-    })
-
+  it('marks a saved policy that cannot alert and still lets it be deleted', async () => {
+    mockPolicies([...wire.policies, { ...wire.policies[1], id: 'policy-off', enabled: false }])
     render(<AlertPoliciesPanel />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /New policy/i }))
-    const triggerSelect = screen.getByLabelText('Trigger')
-    expect(
-      within(triggerSelect).getByRole('option', { name: 'Schedule anomaly' }),
-    ).toBeInTheDocument()
+    const [live, dead, off] = (await screen.findAllByTestId('alert-policy-row')).map((row) => within(row))
+    expect(live.queryByText('Unsupported')).not.toBeInTheDocument()
+    expect(live.getByRole('button', { name: 'Edit' })).toBeEnabled()
 
-    // Selecting it reveals the workflow-ids allowlist input.
-    fireEvent.change(triggerSelect, { target: { value: 'workflow.schedule_anomaly' } })
-    expect(screen.getByLabelText(/Workflow ids/i)).toBeInTheDocument()
+    expect(dead.getByText('Unsupported')).toBeInTheDocument()
+    expect(dead.getByText('Credential expiring')).toBeInTheDocument()
+    expect(dead.getByRole('button', { name: 'Edit' })).toBeDisabled()
+    expect(dead.getByRole('button', { name: 'Disable' })).toBeEnabled()
+    expect(dead.getByRole('button', { name: 'Delete' })).toBeEnabled()
+
+    expect(off.getByRole('button', { name: 'Enable' })).toBeDisabled()
+  })
+
+  it('keeps the saved filters the form has no field for', async () => {
+    const writes = mockPolicies([{
+      ...wire.policies[0], trigger: 'recovery_item.created', parameters: { severities: ['p1'] },
+    }])
+    render(<AlertPoliciesPanel />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    expect(screen.getByLabelText('Trigger')).toBeDisabled()
+    saveChanges()
+
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0].path).toBe('/alerts/policies/policy-live')
+    expect(writes[0].body).not.toHaveProperty('parameters')
+  })
+
+  it('shows and sends a saved destination the form no longer offers', async () => {
+    const email = { type: 'email', params: { to: 'ops@example.com' } }
+    const writes = mockPolicies([{ ...wire.policies[0], channels: [...wire.policies[0].channels, email] }])
+    render(<AlertPoliciesPanel />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const destination = screen.getAllByLabelText('Destination')[1]
+    expect(destination).toHaveValue('email')
+    expect(within(destination).getByRole('option', { name: 'Email' })).toBeDisabled()
+    saveChanges()
+
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0].body.channels).toEqual([
+      expect.objectContaining({ type: 'slack' }),
+      expect.objectContaining(email),
+    ])
   })
 
   it('flags an out-of-range cooldown inline and gates save', async () => {
@@ -315,78 +362,31 @@ describe('<AlertPoliciesPanel />', () => {
 
 describe('<RecentAlertsCard />', () => {
   it('renders the empty state when no dispatches exist', async () => {
-    vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path.startsWith('/alerts/recent')) return { items: [], cursor: null, hasMore: false }
-      return null
-    })
+    vi.mocked(api).mockResolvedValue({ dispatches: [] })
 
     render(<RecentAlertsCard />)
 
-    await waitFor(() => {
-      expect(screen.getByTestId('recent-alerts-empty')).toBeInTheDocument()
-    })
+    expect(await screen.findByTestId('recent-alerts-empty')).toBeInTheDocument()
   })
 
-  it('renders delivered + delivery_failed rows with distinct severity classes', async () => {
-    vi.mocked(api).mockImplementation(async (path: string) => {
-      if (path.startsWith('/alerts/recent')) {
-        return {
-          items: [
-            {
-              id: 'd1',
-              policyId: 'p1',
-              policyName: 'DLQ alarm',
-              trigger: 'dlq.entry_created',
-              outcome: 'delivered',
-              dispatchedAt: new Date().toISOString(),
-              channelResults: [
-                {
-                  destination: 'slack',
-                  credentialName: 'Ops Slack',
-                  ok: true,
-                  statusCode: 200,
-                  latencyMs: 120,
-                },
-              ],
-              triggerPayload: { runId: 'r_1' },
-            },
-            {
-              id: 'd2',
-              policyId: 'p1',
-              policyName: 'DLQ alarm',
-              trigger: 'dlq.entry_created',
-              outcome: 'delivery_failed',
-              dispatchedAt: new Date().toISOString(),
-              channelResults: [
-                {
-                  destination: 'webhook',
-                  credentialName: 'self webhook',
-                  ok: false,
-                  statusCode: 500,
-                  error: 'upstream timeout',
-                  latencyMs: 5_000,
-                },
-              ],
-              triggerPayload: { runId: 'r_2' },
-            },
-          ],
-          cursor: null,
-          hasMore: false,
-        }
-      }
-      return null
-    })
+  it('renders what the API sends: policy, outcome and per-channel results', async () => {
+    vi.mocked(api).mockResolvedValue({ dispatches: wire.dispatches })
 
     render(<RecentAlertsCard />)
 
-    await waitFor(() => {
-      const rows = screen.getAllByTestId('recent-alert-row')
-      expect(rows).toHaveLength(2)
-      expect(rows[0]).toHaveAttribute('data-outcome', 'delivered')
-      expect(rows[1]).toHaveAttribute('data-outcome', 'delivery_failed')
-    })
-    expect(screen.getAllByText('DLQ alarm')).toHaveLength(2)
-    expect(screen.getByText('Delivered')).toBeInTheDocument()
-    expect(screen.getByText('Delivery failed')).toBeInTheDocument()
+    const rows = await screen.findAllByTestId('recent-alert-row')
+    expect(rows.map((row) => row.dataset.outcome)).toEqual(['delivered', 'failed', 'failed', 'failed'])
+    const [delivered, failed, orphan] = rows.map((row) => within(row))
+
+    expect(delivered.getByText('Payment failures')).toBeInTheDocument()
+    expect(delivered.getByText('DLQ entry created')).toBeInTheDocument()
+    expect(delivered.getByText('Delivered')).toBeInTheDocument()
+    expect(delivered.getByText('Slack')).toBeInTheDocument()
+
+    expect(failed.getByText('Delivery failed')).toBeInTheDocument()
+    expect(failed.getByText('credential_not_found')).toBeInTheDocument()
+
+    expect(orphan.getByText('Deleted policy')).toBeInTheDocument()
+    expect(orphan.queryByText('Channel results')).not.toBeInTheDocument()
   })
 })

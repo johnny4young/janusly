@@ -22,7 +22,9 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 // both observe an empty window and both page. The advisory lock
 // serializes the (org, policy, dedupe key) triple for the claim
 // transaction; the row lands with the fail-safe outcome and is settled
-// after delivery, so a crash mid-delivery reads as undelivered.
+// after delivery, so a crash mid-delivery reads as undelivered. Only a
+// delivered alert holds its key for the whole cooldown; a failed or pending
+// one holds it for a minute, which outlasts the slowest delivery.
 func (q *Queries) AcquireAlertDedupeLock(ctx context.Context, dollar_1 string) error {
 	_, err := q.db.Exec(ctx, acquireAlertDedupeLock, dollar_1)
 	return err
@@ -65,7 +67,8 @@ WHERE NOT EXISTS (
   SELECT 1 FROM alert_dispatches recent
   WHERE recent.org_id = $2 AND recent.policy_id = $3
     AND recent.dedupe_key = $4
-    AND recent.dispatched_at >= $6)
+    AND recent.dispatched_at >= $6
+    AND (recent.outcome = 'delivered' OR recent.dispatched_at >= now() - interval '1 minute'))
 `
 
 type ClaimAlertDispatchParams struct {
@@ -1102,9 +1105,10 @@ func (q *Queries) ListOrgsWithRetainableData(ctx context.Context) ([]string, err
 }
 
 const listRecentAlertDispatches = `-- name: ListRecentAlertDispatches :many
-SELECT id, org_id, policy_id, dedupe_key, dispatched_at, outcome, channel_results, trigger_payload FROM alert_dispatches
-WHERE org_id = $1 AND ($2::timestamptz IS NULL OR dispatched_at < $2)
-ORDER BY dispatched_at DESC, id DESC
+SELECT d.id, d.org_id, d.policy_id, d.dedupe_key, d.dispatched_at, d.outcome, d.channel_results, d.trigger_payload, p.name AS policy_name, p.trigger FROM alert_dispatches d
+LEFT JOIN alert_policies p ON p.org_id = d.org_id AND p.id = d.policy_id
+WHERE d.org_id = $1 AND ($2::timestamptz IS NULL OR d.dispatched_at < $2)
+ORDER BY d.dispatched_at DESC, d.id DESC
 LIMIT $3
 `
 
@@ -1114,15 +1118,28 @@ type ListRecentAlertDispatchesParams struct {
 	PageLimit int32
 }
 
-func (q *Queries) ListRecentAlertDispatches(ctx context.Context, arg ListRecentAlertDispatchesParams) ([]AlertDispatch, error) {
+type ListRecentAlertDispatchesRow struct {
+	ID             string
+	OrgID          string
+	PolicyID       string
+	DedupeKey      string
+	DispatchedAt   time.Time
+	Outcome        string
+	ChannelResults json.RawMessage
+	TriggerPayload json.RawMessage
+	PolicyName     pgtype.Text
+	Trigger        pgtype.Text
+}
+
+func (q *Queries) ListRecentAlertDispatches(ctx context.Context, arg ListRecentAlertDispatchesParams) ([]ListRecentAlertDispatchesRow, error) {
 	rows, err := q.db.Query(ctx, listRecentAlertDispatches, arg.OrgID, arg.Cursor, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AlertDispatch
+	var items []ListRecentAlertDispatchesRow
 	for rows.Next() {
-		var i AlertDispatch
+		var i ListRecentAlertDispatchesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrgID,
@@ -1132,6 +1149,8 @@ func (q *Queries) ListRecentAlertDispatches(ctx context.Context, arg ListRecentA
 			&i.Outcome,
 			&i.ChannelResults,
 			&i.TriggerPayload,
+			&i.PolicyName,
+			&i.Trigger,
 		); err != nil {
 			return nil, err
 		}

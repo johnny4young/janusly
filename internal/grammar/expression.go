@@ -588,7 +588,7 @@ func matchesValue(left, right any, validateOnly bool) (any, error) {
 		}
 		return false, nil
 	}
-	return matchesGlob(l, r)
+	return MatchesGlob(l, r)
 }
 
 func isValueIn(left, right any, validateOnly bool) (any, error) {
@@ -615,9 +615,9 @@ func isValueIn(left, right any, validateOnly bool) (any, error) {
 	return false, nil
 }
 
-// matchesGlob is the bounded whole-string glob matcher (`*` any run, `?`
+// MatchesGlob is the bounded whole-string glob matcher (`*` any run, `?`
 // one character), linear via the classic backtracking-pointer walk.
-func matchesGlob(value, pattern string) (bool, error) {
+func MatchesGlob(value, pattern string) (bool, error) {
 	if len(pattern) > maxGlobPatternChars {
 		return false, fmt.Errorf("matches pattern exceeds %d characters", maxGlobPatternChars)
 	}

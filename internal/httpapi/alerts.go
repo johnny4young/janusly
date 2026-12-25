@@ -1,15 +1,17 @@
 // Recovery alerting policy CRUD + recent-dispatch feed (the contract's
 // alerts-routes): create/list/update/delete under admin + alerts.write,
 // reads under viewer + alerts.read. Body validation enforces the closed
-// trigger catalog, 1..5 channels from the closed destination set (webhook
-// requires an https url; slack/email/github accept their params but
-// deliver with the integrations wave), cooldown 60..86400 (default 900).
-// 422 carries the structured error list like the contract.
+// trigger catalog, 1..5 channels that can deliver (webhook needs a url,
+// slack a credential), cooldown 60..86400 (default 900). 422 carries the
+// structured error list. Saved policies outside those rules stay listed and
+// manageable with supported=false.
 package httpapi
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +33,7 @@ const (
 	recentDispatchesMax         = 200
 )
 
-var alertDestinations = map[string]bool{"slack": true, "webhook": true, "email": true, "github": true}
+var alertDestinations = map[string]bool{"slack": true, "webhook": true}
 
 type alertPolicyBody struct {
 	Name            string           `json:"name"`
@@ -40,6 +42,47 @@ type alertPolicyBody struct {
 	Channels        []map[string]any `json:"channels"`
 	CooldownSeconds *int             `json:"cooldownSeconds"`
 	Enabled         *bool            `json:"enabled"`
+}
+
+func alertTriggerProblem(trigger string) string {
+	if engine.AlertTriggers[trigger] {
+		return ""
+	}
+	return "trigger must be one of: " + strings.Join(slices.Sorted(maps.Keys(engine.AlertTriggers)), ", ")
+}
+
+// alertChannelProblem says why a channel can never deliver. A named Slack
+// credential may still be missing: it can be created later.
+func alertChannelProblem(channel map[string]any) string {
+	channelType, _ := channel["type"].(string)
+	if !alertDestinations[channelType] {
+		return "channel type must be one of: " + strings.Join(slices.Sorted(maps.Keys(alertDestinations)), ", ")
+	}
+	params, _ := channel["params"].(map[string]any)
+	switch channelType {
+	case "webhook":
+		url, _ := params["url"].(string)
+		if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+			return "webhook channel requires a url"
+		}
+	case "slack":
+		credential, _ := params["credential"].(string)
+		if strings.TrimSpace(credential) == "" {
+			return "slack channel requires a credential"
+		}
+	}
+	return ""
+}
+
+// alertPolicySupported reports whether a saved policy can ever deliver.
+func alertPolicySupported(trigger string, channelsJSON []byte) bool {
+	var channels []map[string]any
+	if json.Unmarshal(channelsJSON, &channels) != nil {
+		return false
+	}
+	return alertTriggerProblem(trigger) == "" && slices.ContainsFunc(channels, func(channel map[string]any) bool {
+		return alertChannelProblem(channel) == ""
+	})
 }
 
 // validateAlertPolicyBody returns the structured error list (empty = valid).
@@ -51,26 +94,16 @@ func validateAlertPolicyBody(body alertPolicyBody) []map[string]any {
 	if body.Name == "" || len(body.Name) > alertPolicyNameMax {
 		addProblem("name", "name must be 1..120 characters")
 	}
-	if !engine.AlertTriggers[body.Trigger] {
-		addProblem("trigger", "trigger must be one of the closed catalog")
+	if problem := alertTriggerProblem(body.Trigger); problem != "" {
+		addProblem("trigger", problem)
 	}
 	if len(body.Channels) == 0 || len(body.Channels) > alertPolicyChannelsMax {
 		addProblem("channels", "channels must have 1..5 entries")
 	}
-	for index, channel := range body.Channels {
-		channelType, _ := channel["type"].(string)
-		if !alertDestinations[channelType] {
-			addProblem("channels", "channel type must be slack, webhook, email, or github")
-			continue
+	for _, channel := range body.Channels {
+		if problem := alertChannelProblem(channel); problem != "" {
+			addProblem("channels", problem)
 		}
-		params, _ := channel["params"].(map[string]any)
-		if channelType == "webhook" {
-			url, _ := params["url"].(string)
-			if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
-				addProblem("channels", "webhook channel requires a url")
-			}
-		}
-		_ = index
 	}
 	if body.CooldownSeconds != nil &&
 		(*body.CooldownSeconds < alertCooldownSecondsMin || *body.CooldownSeconds > alertCooldownSecondsMax) {
@@ -84,6 +117,7 @@ func alertPolicyView(row store.AlertPolicy) map[string]any {
 		"id": row.ID, "name": row.Name, "trigger": row.Trigger,
 		"parameters": json.RawMessage(row.Parameters), "channels": json.RawMessage(row.Channels),
 		"cooldownSeconds": row.CooldownSeconds, "enabled": row.Enabled,
+		"supported": alertPolicySupported(row.Trigger, row.Channels),
 		"createdBy": textOrNull(row.CreatedBy), "createdAt": row.CreatedAt, "updatedAt": row.UpdatedAt,
 	}
 }
@@ -151,7 +185,8 @@ func (s *V1Server) updateAlertPolicyCore(r *http.Request, rc v1Request, id strin
 		return opError(http.StatusBadRequest, "invalid_input", "Invalid request body", nil)
 	}
 	q := store.New(s.pool)
-	if _, err := q.GetAlertPolicy(r.Context(), store.GetAlertPolicyParams{OrgID: rc.orgID, ID: id}); err != nil {
+	saved, err := q.GetAlertPolicy(r.Context(), store.GetAlertPolicyParams{OrgID: rc.orgID, ID: id})
+	if err != nil {
 		return opError(http.StatusNotFound, "alert_policy_not_found", "Alert policy not found", nil)
 	}
 	// Partial update: only supplied fields change; supplied fields are
@@ -192,6 +227,15 @@ func (s *V1Server) updateAlertPolicyCore(r *http.Request, rc v1Request, id strin
 		params.NewCooldownSeconds = pgtype.Int4{Int32: int32(*body.CooldownSeconds), Valid: true}
 	}
 	if body.Enabled != nil {
+		channels := saved.Channels
+		if params.NewChannels != nil {
+			channels = params.NewChannels
+		}
+		if *body.Enabled && !saved.Enabled && !alertPolicySupported(saved.Trigger, channels) {
+			return opError(http.StatusUnprocessableEntity, "alert_policy_invalid",
+				"Alert policy failed validation", map[string]any{"errors": []map[string]any{
+					{"path": "enabled", "message": "this policy uses a trigger or destination that cannot deliver alerts"}}})
+		}
 		params.NewEnabled = pgtype.Bool{Bool: *body.Enabled, Valid: true}
 	}
 	if _, err := q.UpdateAlertPolicy(r.Context(), params); err != nil {
@@ -224,6 +268,26 @@ func (s *V1Server) deleteAlertPolicyCore(r *http.Request, rc v1Request, id strin
 	return opOK(map[string]any{"ok": true})
 }
 
+// alertDispatchView names the policy while it exists. Older rows can hold a
+// raw transport error, which embeds the webhook URL.
+func alertDispatchView(row store.ListRecentAlertDispatchesRow) map[string]any {
+	var results []map[string]any
+	if json.Unmarshal(row.ChannelResults, &results) != nil || results == nil {
+		results = []map[string]any{}
+	}
+	for _, result := range results {
+		if text, _ := result["error"].(string); strings.Contains(text, "://") {
+			result["error"] = "delivery_failed"
+		}
+	}
+	return map[string]any{
+		"id": row.ID, "policyId": row.PolicyID, "dedupeKey": row.DedupeKey,
+		"policyName": textOrNull(row.PolicyName), "trigger": textOrNull(row.Trigger),
+		"dispatchedAt": row.DispatchedAt, "outcome": row.Outcome,
+		"channelResults": results, "triggerPayload": row.TriggerPayload,
+	}
+}
+
 func (s *V1Server) recentAlertDispatchesCore(r *http.Request, rc v1Request) opResult {
 	limit := recentDispatchesDefault
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -245,12 +309,7 @@ func (s *V1Server) recentAlertDispatchesCore(r *http.Request, rc v1Request) opRe
 	}
 	dispatches := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		dispatches = append(dispatches, map[string]any{
-			"id": row.ID, "policyId": row.PolicyID, "dedupeKey": row.DedupeKey,
-			"dispatchedAt": row.DispatchedAt, "outcome": row.Outcome,
-			"channelResults": json.RawMessage(row.ChannelResults),
-			"triggerPayload": json.RawMessage(row.TriggerPayload),
-		})
+		dispatches = append(dispatches, alertDispatchView(row))
 	}
 	return opOK(map[string]any{"dispatches": dispatches})
 }

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,16 +116,19 @@ func TestTruncateSlackTextKeepsValidUTF8(t *testing.T) {
 	}
 }
 
-func TestSlackDeliveryErrorHidesWebhookURL(t *testing.T) {
+func TestAlertDeliveryErrorHidesWebhookURL(t *testing.T) {
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	closed := httptest.NewServer(http.NotFoundHandler())
 	hookURL := closed.URL + "/services/T000/B000/secret-token"
 	closed.Close()
 	err := alertHTTPDeliver(t.Context(), hookURL, map[string]any{"text": "x"})
-	if err == nil || !strings.Contains(err.Error(), "secret-token") {
-		t.Fatalf("premise: transport error should embed the URL, got %v", err)
+	if err == nil || err.Error() != "delivery_failed" {
+		t.Fatalf("a delivery error must read as a fixed code, got %v", err)
 	}
-	if code := slackDeliveryError(err); strings.Contains(code, "secret-token") || code != "delivery_failed" {
+	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "secret-token") {
+		t.Fatalf("premise: transport error should embed the URL, got %v", cause)
+	}
+	if code := slackDeliveryError(err); code != "delivery_failed" {
 		t.Fatalf("slack delivery error must be a fixed code, got %q", code)
 	}
 	if code := slackDeliveryError(&executors.ExecErrorShape{StatusCode: 404, Message: hookURL}); code != "delivery_http_404" {
