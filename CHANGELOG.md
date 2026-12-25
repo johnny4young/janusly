@@ -32,12 +32,15 @@
   evidence, now hide credentials in URLs of any scheme, and what follows a name
   such as `password`, `token`, `api_key`, `cookie` or `authorization` and a `:`,
   `=` or `>`: a quoted JSON value, or else the rest of the text. The same applies
-  to name and value pairs (`{"name":"x-api-key","value":"..."}`) and to quoted
-  list items. Status words such as `password: required` stay. A credential without
-  a known format or name is not detected, nor one after a name and only a space;
-  `docs/ai.md` lists the limits. Failure signatures are scrubbed before they are
-  shortened, where part of a credential could escape. The run explain
-  report hides the same, also when it is delivered or sent to the AI provider.
+  to name and value pairs (`{"name":"x-api-key","value":"..."}`) and, in a text, to
+  quoted list items. Status words such as `password: required` stay, and so do the
+  names a message lists, as in `required properties 'password', 'username'`. In a
+  signature that was already shortened, an ellipsis replaces the word at the cut.
+  A credential without a known format or name is not detected, nor one after a
+  name and only a space; `docs/ai.md` lists the limits. Failure signatures are
+  scrubbed before they are shortened, where part of a credential could escape. The
+  run explain report hides the same, also when it is delivered or sent to the AI
+  provider.
   Recovery memory and the evidence rows beside an AI answer do not.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**

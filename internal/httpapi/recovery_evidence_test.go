@@ -487,6 +487,14 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		`missing "token", try again`,
 		`Post "https://auth.example.com:8443/oauth/token": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
 		"dial https://[redacted]@db.example.com: connection refused",
+		`Post "https://a.example.com/oauth/token": http2: client connection lost`,
+		`Post "https://a.example.com/oauth/token": http: server closed idle connection`,
+		`Post "https://a.example.com/oauth/token": Pinned HTTP target IP is private and blocked: 10.0.0.1`,
+		"required properties 'password', 'username' are missing",
+		"missing 3 fields; missing required fields: 'token', 'user.name', and 'region'",
+		`body: missing required keyword-only arguments: \"api_key\", \"region\"`,
+		`auth must be one of "basic", "api_key", "oauth"`,
+		`Unsupported auth type, expected "api_key", "oauth" or "basic": field is empty`,
 	} {
 		if got := scrubEvidenceText(text); got != text {
 			t.Errorf("%q must stay readable: %q", text, got)
@@ -504,9 +512,61 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		`{"name":"Authorization","value":"ApiKey abc123","code":"declined"}`: `{"name":"Authorization","value":"[redacted]","code":"declined"}`,
 		"GET https://a.example.com/?token=abc123&page=2 returned 502":        "GET https://a.example.com/?token=[redacted]&page=2 returned 502",
 		"GET https://a.example.com/?code=404123 returned 502":                "GET https://a.example.com/?code=[redacted] returned 502",
+
+		// A fixed cause stays, never what follows it.
+		`Get "https://a.example.com/token": HTTP redirect limit exceeded; last hop https://a.example.com -> https://b.example.com/abc123`: `Get "https://a.example.com/token": HTTP redirect limit exceeded[redacted]`,
+		`Get "https://a.example.com/token": HTTP target is private and blocked: abc123.example.com`:                                       `Get "https://a.example.com/token": HTTP target is private and blocked[redacted]`,
+		`Get "https://a.example.com/token": http2: client connection lost: abc123`:                                                        `Get "https://a.example.com/token": http2: client connection lost[redacted]`,
+
+		// Only the names of an announced list stay, never what follows them.
+		`expected "api_key", "oauth" or "basic": got "abc123"`:                                              `expected "api_key", "oauth" or "basic"[redacted]`,
+		`required fields 'password', 'username', 'abc123'`:                                                  `required fields 'password', 'username'[redacted]`,
+		`required fields 'password', 'username' are invalid: abc123, bob`:                                   `required fields 'password', 'username'[redacted]`,
+		`required fields 'user', 'password', 'token': 'abc123', "a"`:                                        `required fields 'user', 'password', 'token': '[redacted]`,
+		`required fields 'password', 'abc123'`:                                                              `required fields 'password', '[redacted]'`,
+		`required fields ['password', 'swordfish']`:                                                         `required fields ['password', '[redacted]']`,
+		`invalid header fields 'x-api-key', 'swordfish'`:                                                    `invalid header fields 'x-api-key', '[redacted]'`,
+		`called with arguments 'password', 'swordfish'`:                                                     `called with arguments 'password', '[redacted]'`,
+		`expected 'password', 'swordfish'`:                                                                  `expected 'password', '[redacted]'`,
+		`rawHeaders: ['Host', 'a', 'X-Api-Key', 'swordfish', 'Accept', 'b']`:                                `rawHeaders: ['Host', 'a', 'X-Api-Key', '[redacted]`,
+		`Post "https://a.example.com/token": http: server closed idle connection"token", 'https://a/abc123`: `Post "https://a.example.com/token": http: server closed idle connection"[redacted]`,
+		`tried one of 'password', 'swordfish'`:                                                              `tried one of 'password', '[redacted]'`,
+		`password: required fields 'password', 'swordfish'`:                                                 `password: [redacted]`,
 	} {
 		if got := scrubEvidenceText(text); got != want {
 			t.Errorf("%q = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestScrubStoredSignatureEndsInAnEllipsis(t *testing.T) {
+	for text, want := range map[string]string{
+		"the ledger was closed by the bill…":  "the ledger was closed by the …",
+		"login rejected for https://svc:hun…": "login rejected for …",
+		`rejected {"token":"abc 123 a…`:       `rejected {"token":"[redacted]`,
+		"rejected password: required abc…":    "rejected password: [redacted]",
+		"hunt…":                               "…",
+		"the ledger was closed":               "the ledger was closed",
+	} {
+		if got := scrubStoredSignature(text); got != want {
+			t.Errorf("%q = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestScrubEvidenceMetadataHidesNamedPairs(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"headers":[{"name":"x-api-key","value":"abc123"}]}`: `{"headers":[{"name":"x-api-key","value":"[redacted]"}]}`,
+		`{"Value":["abc123"],"Key":"Authorization"}`:          `{"Key":"Authorization","Value":"[redacted]"}`,
+		`{"name":"password","value":123456}`:                  `{"name":"password","value":"[redacted]"}`,
+		`{"name":"inputTokens","value":1200}`:                 `{"name":"inputTokens","value":1200}`,
+		`{"key":"tokenRevoked","value":true}`:                 `{"key":"tokenRevoked","value":true}`,
+		`{"key":"ai.anthropic.model","value":"a-model"}`:      `{"key":"ai.anthropic.model","value":"a-model"}`,
+		`{"label":"token","value":"a-model"}`:                 `{"label":"token","value":"a-model"}`,
+	} {
+		got, err := json.Marshal(scrubEvidenceMetadata(json.RawMessage(raw)))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %s, want %s (%v)", raw, got, want, err)
 		}
 	}
 }

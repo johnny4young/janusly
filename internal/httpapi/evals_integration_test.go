@@ -625,3 +625,26 @@ func TestNetworkFailuresOnATokenURLStayApart(t *testing.T) {
 		t.Fatalf("each cause must reach the provider: %v", prompts)
 	}
 }
+
+// Messages that list field names must not merge because one of them is a password.
+func TestFailuresThatListNamesStayApart(t *testing.T) {
+	bed := newEvalBed(t)
+	want := map[string]bool{}
+	for index, failure := range []struct{ message, signature string }{
+		{`required properties 'password', 'username' are missing`, `required properties 'password', 'username' are missing`},
+		{`required properties 'password', 'region' are missing`, `required properties 'password', 'region' are missing`},
+		{`Unsupported auth type, expected "api_key", "oauth" or "basic": field is empty`, `Unsupported auth type, expected "api_key", "oauth" or "basic": field is empty`},
+		{`Unsupported auth type, expected "api_key", "oauth" or "basic": got "saml"`, `Unsupported auth type, expected "api_key", "oauth" or "basic"[redacted]`},
+	} {
+		want[failure.signature] = true
+		bed.accept(bed.deadLetter(fmt.Sprint("list", index), bed.h.org, failure.message), map[string]any{"evalConsent": true})
+	}
+	dataset, _ := bed.dataset("lists")
+	got := map[string]bool{}
+	for _, item := range bed.h.call("GET", "/eval/datasets/"+dataset, nil, "").body["examples"].([]any) {
+		got[item.(map[string]any)["failureSignature"].(string)] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("examples = %v, want %v", got, want)
+	}
+}

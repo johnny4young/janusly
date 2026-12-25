@@ -36,6 +36,9 @@ const (
 	recoveryMemorySignatureMaxRunes = 120
 	patchMemoryRationaleMaxRunes    = 1200
 	feedbackRecordTimeout           = 5 * time.Second
+	// The audit row and the memory each get this after the decision is stored, so
+	// neither spends the other's time. All three fit in the shutdown grace.
+	feedbackFollowUpTimeout = 2 * time.Second
 )
 
 var errFeedbackMemoryCommitFailed = errors.New("feedback memory commit failed")
@@ -313,9 +316,10 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 	}
 	// A retry finds the stored row and skips the memory, so a client that leaves
 	// must not stop what follows. Shutdown waits for this request.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), feedbackRecordTimeout)
+	ctx = context.WithoutCancel(ctx)
+	recordCtx, cancel := context.WithTimeout(ctx, feedbackRecordTimeout)
 	defer cancel()
-	recorded, err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
+	recorded, err := q.RecordRecoveryFeedback(recordCtx, store.RecordRecoveryFeedbackParams{
 		ID: feedbackDecisionID(rc, body), HealthID: s.newID(), OrgID: rc.orgID,
 		UserID:       pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 		DeadLetterID: body.DeadLetterID, WorkflowID: workflowID,
@@ -329,7 +333,9 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	s.audit.Write(ctx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
+	auditCtx, cancel := context.WithTimeout(ctx, feedbackFollowUpTimeout)
+	defer cancel()
+	s.audit.Write(auditCtx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
 		TargetType: "dead_letter", TargetID: body.DeadLetterID,
 		Metadata: map[string]any{
 			"approachLabel": body.ApproachLabel, "suggestionMode": body.SuggestionMode,
@@ -337,7 +343,9 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		},
 	})
 	if recorded {
-		s.scheduleFeedbackMemory(ctx, rc, dlq, body, workflowID, safeComment)
+		memoryCtx, cancel := context.WithTimeout(ctx, feedbackFollowUpTimeout)
+		defer cancel()
+		s.scheduleFeedbackMemory(memoryCtx, rc, dlq, body, workflowID, safeComment)
 	}
 	return opOK(map[string]any{"ok": true})
 }

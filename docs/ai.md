@@ -119,7 +119,14 @@ Text after such a name stays when it holds nothing but status words
 (`password: required`), is empty, `null`, `true` or `false`, is a token count, or
 follows a tokenizer, an error class, a missing secret or an expression token. It
 also stays after the URL of a failed request (`Post "https://.../token": dial tcp`)
-when that URL has no query and a connection, TLS or timeout error follows.
+when that URL has no query and a connection, TLS or timeout error follows. For a
+closed connection, a blocked address or the redirect limit, only the cause stays.
+
+A list stays when the message announces it as names: after `missing` or
+`required` with a word such as `fields` or `properties`, after `expected one of`
+or `be one of`, or after `expected` when it ends in `or`. Each item must be quoted
+and hold only letters, `_`, `-` or `.`, without brackets around the list. What
+follows the list is hidden unless it is only status words.
 
 The scrub does not find a credential without a known format or such a name. It
 also misses one that only a space separates from its name

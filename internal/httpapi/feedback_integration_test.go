@@ -506,3 +506,75 @@ func TestFeedbackOutlivesItsClient(t *testing.T) {
 		})
 	}
 }
+
+// A slow step must not spend the time of the next one: a retry finds the stored
+// row, so a memory skipped here never comes back.
+func TestSlowFeedbackKeepsItsAuditAndMemory(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	for name, tc := range map[string]struct {
+		storeHeld, auditHeld time.Duration
+		audits               int
+	}{
+		"slow store and audit": {4 * time.Second, 5500 * time.Millisecond, 1},
+		"audit never answers":  {0, 20 * time.Second, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAPIHarnessWithoutWorkers(t)
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			workflowID := "wf-feedback-slow-" + suffix
+			deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+			if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+				(id, org_id, key, value_json, category, description, value_type)
+				VALUES
+				($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+				($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+				"cfg-slow-on-"+suffix, h.org, "cfg-slow-kinds-"+suffix); err != nil {
+				t.Fatal(err)
+			}
+			for table, held := range map[string]time.Duration{"recovery_feedback_health": tc.storeHeld, "audit_logs": tc.auditHeld} {
+				if held == 0 {
+					continue
+				}
+				lock, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := lock.Exec(ctx, "LOCK TABLE "+table+" IN SHARE MODE"); err != nil {
+					t.Fatal(err)
+				}
+				release := sync.OnceFunc(func() { _ = lock.Rollback(context.WithoutCancel(ctx)) })
+				timer := time.AfterFunc(held, release)
+				defer func() { timer.Stop(); release() }()
+			}
+			started := time.Now()
+			res := h.call("POST", "/recovery/feedback", map[string]any{
+				"deadLetterId": deadLetterID, "suggestionMode": "ai", "approachLabel": "add_retry", "accepted": true,
+			}, "")
+			if res.status != http.StatusOK || time.Since(started) > 10*time.Second {
+				t.Fatalf("feedback: %d %+v after %s", res.status, res.body, time.Since(started))
+			}
+			var decisions, audits, memories int
+			for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT
+					(SELECT count(*) FROM recovery_feedback WHERE dead_letter_id = $1),
+					(SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'recovery.feedback'),
+					(SELECT count(*) FROM memory_entries WHERE workflow_id = $2)`,
+					deadLetterID, workflowID).Scan(&decisions, &audits, &memories); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if decisions != 1 || audits != tc.audits || memories != 1 {
+				t.Fatalf("decisions=%d audits=%d memories=%d, want 1, %d and 1", decisions, audits, memories, tc.audits)
+			}
+		})
+	}
+}

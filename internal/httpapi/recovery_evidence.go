@@ -127,12 +127,17 @@ const (
 	urlRedaction = "\x00"
 	// Go quotes the URL of a failed request before the cause. Only a URL without a
 	// separator and these causes count, because none of them repeats a credential.
-	goNetworkError = `\b(?:get|head|post|put|patch|delete|options) "https?://[^\s"%:=>?#]+(?::[0-9]+)?/[^\s"%:=>?#]*": ` +
+	goRequestURL   = `\b(?:get|head|post|put|patch|delete|options) "https?://[^\s"%:=>?#]+(?::[0-9]+)?/[^\s"%:=>?#]*": `
+	goNetworkError = goRequestURL +
 		`(?:(?:dial|read|write) tcp|(?:remote error: )?tls: |(?:unexpected )?EOF|context |stopped after |http: server gave HTTP|net/http: (?:TLS|request|timeout))`
+	// These causes are whole, so what follows, such as a redirect address, stays hidden.
+	goFixedError = goRequestURL + `(?:http2: client connection lost|http: server closed idle connection|HTTP redirect limit exceeded|` +
+		`(?:Pinned )?HTTP target (?:IP )?is private and blocked(?:: [0-9]{1,3}(?:\.[0-9]{1,3}){3})?)[\\"']*`
 	// Quotes, brackets and an index that may follow a name, also when encoded.
 	nameWrapping = `(?:[\\"'*()\[\]\x600-9]|&#?\w+;|%\w\w|\\u\w{4})*`
 	// A quoted value ends for certain only before the next key or a closing bracket.
 	credentialEnd = `\s*(?:$|[}\]]|,\s*\\*["']?[\w.-]+\\*["']?\s*:)`
+	quotedWord    = `\\*(?:"[a-z_.-]{1,32}\\*"|'[a-z_.-]{1,32}\\*')`
 )
 
 // Credentials a message shows by their place or name. Fixed token shapes are in
@@ -157,9 +162,16 @@ var (
 			`[\w.-]*tokens["']?\s*[:=]\s*[0-9]+(?:[\s,;)}\]]|$)|` +
 			goNetworkError + `|` +
 			credentialName + urlParamEqual + urlRedaction + `|(` + credentialName + nameWrapping +
-			`\s*(?:[:=>]|->|%(?:25)*3[AD])(?:[\s:=>]|%(?:25)*3[AD])*)|` +
+			`\s*(?:[:=>]|->|%(?:25)*3[AD])(?:[\s:=>]|%(?:25)*3[AD])*|` + goFixedError + `)|` +
 			`(` + credentialName + nameWrapping + `\\*["'][\s,]*\\*["']?value\\*["']?\s*[:=]\s*)|` +
 			`(` + credentialName + nameWrapping + `\\*["']\s*,\s*)`)
+	// A list that a message announces as names, such as missing fields or allowed
+	// options, holds no value. Anything unclear is not matched and stays hidden.
+	nameListPattern = regexp.MustCompile(
+		`(?i)\b(?:(?:(?:missing|required)\s+(?:(?:required|positional|keyword-only)\s+)*` +
+			`(?:properties|fields|columns|parameters|arguments|attributes|variables|keys)|(?:expected|be)\s+one\s+of)\s*:?\s*` +
+			quotedWord + `(?:\s*,\s*` + quotedWord + `)+(?:\s*,?\s+(?:or|and)\s+` + quotedWord + `)?|` +
+			`expected\s*:?\s*` + quotedWord + `(?:\s*,\s*` + quotedWord + `)+\s*,?\s+or\s+` + quotedWord + `)`)
 	quotedKeyPattern     = regexp.MustCompile(`^\\*["'][\w.-]+\\*["']\s*:`)
 	openQuotePattern     = regexp.MustCompile(`^\\*["']`)
 	credentialEndPattern = regexp.MustCompile(`^` + credentialEnd)
@@ -182,6 +194,7 @@ func scrubEvidenceText(value string) string {
 	})
 	var out strings.Builder
 	done, wider := 0, false
+	nameLists := nameListPattern.FindAllStringIndex(value, -1)
 	for _, match := range namedSecretPattern.FindAllStringSubmatchIndex(value, -1) {
 		start, rest := match[1], value[match[1]:]
 		pair, listItem := match[4] >= 0, match[6] >= 0
@@ -190,7 +203,18 @@ func scrubEvidenceText(value string) string {
 			continue
 		}
 		from, to := credentialSpan(rest)
+		for len(nameLists) > 0 && nameLists[0][1] <= match[0] {
+			nameLists = nameLists[1:]
+		}
+		inNames := listItem && match[0] >= done && len(nameLists) > 0 && nameLists[0][0] <= match[0] && start < nameLists[0][1]
+		if inNames {
+			// The names stay; what follows the list is hidden as before.
+			from, to = nameLists[0][1]-start, len(rest)
+		}
 		if plainWordsPattern.MatchString(rest[from:to]) {
+			if inNames {
+				break // Nothing but status words follows the names.
+			}
 			continue
 		}
 		if match[0] < done {
@@ -212,7 +236,7 @@ func scrubEvidenceText(value string) string {
 // half a credential matches no pattern.
 func scrubStoredSignature(value string) string {
 	if cut, shortened := strings.CutSuffix(value, "…"); shortened {
-		value = cut[:strings.LastIndexAny(cut, " \t\r\n")+1] + "[redacted]"
+		value = cut[:strings.LastIndexAny(cut, " \t\r\n")+1] + "…"
 	}
 	return scrubEvidenceText(value)
 }
@@ -254,6 +278,18 @@ func redactEvidenceField(key string, value any) bool {
 	return true
 }
 
+// namesCredential reports a {"name":"x-api-key","value":"..."} object, whose
+// value is as secret as one stored under that name.
+func namesCredential(pair map[string]any, value any) bool {
+	for key, name := range pair {
+		text, ok := name.(string)
+		if ok && (strings.EqualFold(key, "name") || strings.EqualFold(key, "key")) && redactEvidenceField(text, value) {
+			return true
+		}
+	}
+	return false
+}
+
 func scrubEvidenceMetadata(raw json.RawMessage) any {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
@@ -281,7 +317,7 @@ func scrubEvidenceValue(value any) any {
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
 			cleanKey := scrubEvidenceText(key)
-			if redactEvidenceField(key, item) {
+			if redactEvidenceField(key, item) || strings.EqualFold(key, "value") && namesCredential(typed, item) {
 				out[cleanKey] = "[redacted]"
 				continue
 			}
