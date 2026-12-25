@@ -22,14 +22,15 @@ type Owner struct {
 
 // Put records the object and then uploads it. The key must be new on every
 // call: a repeated one fails here instead of sharing a file between owners. An
-// error means that nothing was uploaded.
+// error means that the file could not be recorded, so nothing was uploaded.
 func Put(ctx context.Context, q *store.Queries, owner Owner, key string, body []byte, contentType string) (objectstore.PutResult, error) {
 	if !objectstore.Configured() || len(body) == 0 {
 		return objectstore.Put(ctx, "", key, body, contentType), nil
 	}
 	provider, location, err := objectstore.PrepareLocation()
 	if err != nil {
-		return objectstore.PutResult{Provider: provider, Error: "object store location unavailable"}, nil
+		return objectstore.PutResult{Provider: provider, Error: "object store location unavailable"},
+			fmt.Errorf("prepare object store: %w", err)
 	}
 	if !objectstore.ValidKey(key) {
 		return objectstore.PutResult{Provider: provider, Error: "object store key invalid"}, nil

@@ -274,7 +274,8 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
 - `JANUSLY_OBJECT_STORE_LOCAL_DIR`; created on first use, with a
   `.janusly-store-id` file that identifies it. Keep that file: without it,
   retention cannot tell this folder from an unmounted volume or another disk, and
-  stops deleting the files recorded there. Several instances must share one
+  stops deleting the files recorded there. While it is empty or damaged, emails
+  with attachments are refused with a 500. Several instances must share one
   folder, not the same path on separate disks
 - standard AWS credential variables for S3-compatible storage; they need
   `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject`. Without the last one,

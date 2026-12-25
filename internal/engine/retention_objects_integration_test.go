@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -572,6 +574,53 @@ func TestPurgeReadsChildrenAfterItsLocks(t *testing.T) {
 	if left := f.count(`SELECT count(*) FROM runs WHERE org_id = $1`, f.org); left != 3 {
 		t.Errorf("%d of 3 runs left", left)
 	}
+}
+
+// A start can take a run out of a full batch; the rest of the backlog must not
+// wait for the next hour.
+func TestAPurgeRefillsABatchThatLostRuns(t *testing.T) {
+	for _, test := range []struct{ lost, left, locks int }{
+		{lost: 1, left: 2, locks: 4},
+		// Nothing was deleted, so the pass ends.
+		{lost: 2, left: 7, locks: 1},
+	} {
+		t.Run(fmt.Sprintf("%d lost", test.lost), func(t *testing.T) {
+			f := newObjectFixture(t)
+			for i := range 5 {
+				f.run(fmt.Sprintf("%s-run-%d", f.org, i), "")
+				f.exec(`UPDATE runs SET created_at = created_at + $2 * interval '1 hour' WHERE id = $1`, fmt.Sprintf("%s-run-%d", f.org, i), i)
+			}
+			locks, started := 0, false
+			f.eng.wrapTx = func(tx store.DBTX) store.DBTX {
+				return &lockCountTx{org: f.org, locks: &locks, DBTX: &statementHookTx{DBTX: tx, name: "DeleteLockedRuns", before: func() {
+					for i := 0; !started && i < test.lost; i++ {
+						child := f.run(fmt.Sprintf("%s-child-%d", f.org, i), fmt.Sprintf("%s-run-%d", f.org, i))
+						f.exec(`UPDATE runs SET status = 'running' WHERE id = $1`, child)
+					}
+					started = true
+				}}}
+			}
+			if _, err := f.eng.ProcessDataRetentionSweep(t.Context(), 2, 10); err != nil {
+				t.Fatal(err)
+			}
+			if left := f.count(`SELECT count(*) FROM runs WHERE org_id = $1`, f.org); left != test.left || locks != test.locks {
+				t.Errorf("%d runs left after %d locks, want %d after %d", left, locks, test.left, test.locks)
+			}
+		})
+	}
+}
+
+type lockCountTx struct {
+	store.DBTX
+	org   string
+	locks *int
+}
+
+func (c *lockCountTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "-- name: LockExpiredRunsBatch ") && slices.Contains(args, any(c.org)) {
+		*c.locks++
+	}
+	return c.DBTX.Query(ctx, sql, args...)
 }
 
 // The held check reads a shortened id; a long one must still find its replay.

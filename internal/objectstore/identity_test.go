@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func prepare(t *testing.T) string {
@@ -51,32 +53,80 @@ func TestALocalStoreGetsItsIdentityOnFirstUse(t *testing.T) {
 }
 
 func TestInstancesAgreeOnTheIdentityOfANewStore(t *testing.T) {
-	useLocal(t, filepath.Join(t.TempDir(), "files"))
-	locations := make([]string, 32)
-	var wg sync.WaitGroup
-	for i := range locations {
-		wg.Go(func() { _, locations[i], _ = PrepareLocation() })
-	}
-	wg.Wait()
-	want := prepare(t)
-	for _, location := range locations {
-		if location != want {
-			t.Fatalf("%q, but the store is %q", location, want)
+	agree := func(t *testing.T) {
+		useLocal(t, filepath.Join(t.TempDir(), "files"))
+		locations := make([]string, 32)
+		var wg sync.WaitGroup
+		for i := range locations {
+			wg.Go(func() { _, locations[i], _ = PrepareLocation() })
 		}
+		wg.Wait()
+		want := prepare(t)
+		for _, location := range locations {
+			if location != want {
+				t.Fatalf("%q, but the store is %q", location, want)
+			}
+		}
+	}
+	t.Run("hard links", agree)
+	t.Run("no hard links", func(t *testing.T) {
+		withoutHardLinks(t)
+		for range 20 {
+			agree(t)
+		}
+	})
+}
+
+func withoutHardLinks(t *testing.T) {
+	t.Helper()
+	original := linkFile
+	linkFile = func(string, string) error { return syscall.ENOTSUP }
+	t.Cleanup(func() { linkFile = original })
+}
+
+func TestAReaderWaitsForAnIdentityThatIsBeingWritten(t *testing.T) {
+	const id = "7d0c1f0e-3f0a-4a53-9b1f-0c8f6f1b2a11"
+	withoutHardLinks(t)
+	root := t.TempDir()
+	useLocal(t, root)
+	file, err := os.Create(filepath.Join(root, identityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := make(chan error, 1)
+	go func() {
+		time.Sleep(identityWait)
+		_, first := file.WriteString(id[:20])
+		time.Sleep(identityWait)
+		_, rest := file.WriteString(id[20:])
+		_ = file.Close()
+		if first == nil {
+			first = rest
+		}
+		filled <- first
+	}()
+	if location := prepare(t); location != root+"#"+id {
+		t.Errorf("location %q", location)
+	}
+	if err := <-filled; err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestAnUnusableIdentityIsNeverReplaced(t *testing.T) {
 	root := t.TempDir()
 	useLocal(t, root)
-	if err := os.WriteFile(filepath.Join(root, identityFile), []byte("damaged"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := PrepareLocation(); err == nil {
-		t.Error("a damaged identity was accepted")
-	}
-	if raw, _ := os.ReadFile(filepath.Join(root, identityFile)); string(raw) != "damaged" {
-		t.Errorf("a damaged identity was replaced: %q", raw)
+	// The empty file is also what a writer that died before filling it leaves.
+	for _, content := range []string{"", "damaged"} {
+		if err := os.WriteFile(filepath.Join(root, identityFile), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := PrepareLocation(); err == nil || !strings.Contains(err.Error(), identityFile+" is empty or damaged") {
+			t.Errorf("identity %q: %v", content, err)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(root, identityFile)); string(raw) != content {
+			t.Errorf("identity %q was replaced: %q", content, raw)
+		}
 	}
 
 	if os.Geteuid() == 0 {

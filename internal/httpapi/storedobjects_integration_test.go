@@ -3,10 +3,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -204,6 +206,74 @@ func TestEmailWithAnUnrecordableAttachmentIsRefused(t *testing.T) {
 	}
 	if rows := countMatching(t, seam.pool, `SELECT count(*) FROM trigger_events WHERE org_id = $1`, seam.h.org); rows != 0 {
 		t.Fatalf("the delivery must stay retryable, got %d events", rows)
+	}
+}
+
+func TestEmailIngestWithADamagedStoreIdentity(t *testing.T) {
+	seam := newEmailSeam(t)
+	identity := filepath.Join(seam.root, ".janusly-store-id")
+	if err := os.WriteFile(identity, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	messageID := "msg-" + seam.h.org
+	for range 2 {
+		if res := seam.send(messageID, "AAAA"); res.status != 500 || strings.Contains(fmt.Sprint(res.body), seam.root) {
+			t.Fatalf("the relay must be told to retry: %d %+v", res.status, res.body)
+		}
+	}
+	slog.SetDefault(previous)
+	if !strings.Contains(logs.String(), ".janusly-store-id is empty or damaged") {
+		t.Errorf("the operator cannot tell what to repair: %s", logs.String())
+	}
+	// Runs, events and files of the refused deliveries.
+	left := func() []int {
+		return []int{
+			countMatching(t, seam.pool, `SELECT count(*) FROM runs WHERE org_id = $1`, seam.h.org),
+			countMatching(t, seam.pool, `SELECT count(*) FROM trigger_events WHERE org_id = $1`, seam.h.org),
+			len(storedFiles(t, seam.root)),
+		}
+	}
+	if got := left(); !slices.Equal(got, []int{0, 0, 0}) {
+		t.Fatalf("a refused delivery left %v", got)
+	}
+
+	res := seam.h.call("POST", "/v1/triggers/email/ingest", map[string]any{
+		"aliasKey": seam.alias, "from": "billing@partner.example", "subject": "s", "body": "b", "dkimPass": true,
+	}, "")
+	if res.status != 200 {
+		t.Fatalf("an email without attachments needs no store: %d %+v", res.status, res.body)
+	}
+
+	if err := os.Remove(identity); err != nil {
+		t.Fatal(err)
+	}
+	runID, _ := seam.deliver(messageID, "AAAA")
+	again := seam.send(messageID, "AAAA")
+	if data, _ := again.body["data"].(map[string]any); again.status != 200 || data["runId"] != runID {
+		t.Fatalf("a repeated delivery must converge: %d %+v", again.status, again.body)
+	}
+	if got := left(); !slices.Equal(got, []int{2, 2, 1}) {
+		t.Fatalf("runs, events and files after the repair: %v", got)
+	}
+}
+
+func TestEmailIngestWithoutAnObjectStore(t *testing.T) {
+	seam := newEmailSeam(t)
+	for provider, env := range map[string]string{"noop": "", "s3": "JANUSLY_OBJECT_STORE_BUCKET"} {
+		t.Setenv("JANUSLY_OBJECT_STORE_PROVIDER", provider)
+		t.Setenv("AWS_ACCESS_KEY_ID", "")
+		if env != "" {
+			t.Setenv(env, "bucket")
+		}
+		_, eventID := seam.deliver("", "AAAA")
+		if dropped := countMatching(t, seam.pool, `SELECT count(*) FROM trigger_events
+			WHERE id = $1 AND payload_json #>> '{event,attachments,0,stored}' = 'false'`, eventID); dropped != 1 {
+			t.Errorf("%s: the event must say that the attachment was not stored", provider)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -14,6 +15,14 @@ import (
 // identityFile holds the random id of a local store. The path alone cannot
 // tell two disks apart, nor a mounted volume from its empty mount point.
 const identityFile = ".janusly-store-id"
+
+// How long a reader waits for another instance that is still writing the file.
+const (
+	identityReads = 10
+	identityWait  = 50 * time.Millisecond
+)
+
+var linkFile = os.Link // test seam
 
 // localLocation is "<absolute folder>#<identity>".
 func localLocation(create bool) (string, error) {
@@ -35,15 +44,20 @@ func localLocation(create bool) (string, error) {
 }
 
 func readIdentity(root string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(root, identityFile))
-	if err != nil {
-		return "", err
+	for read := 1; ; read++ {
+		raw, err := os.ReadFile(filepath.Join(root, identityFile))
+		if err != nil {
+			return "", err
+		}
+		id, err := uuid.Parse(strings.TrimSpace(string(raw)))
+		if err == nil {
+			return id.String(), nil
+		}
+		if read == identityReads {
+			return "", fmt.Errorf("%s is empty or damaged and must be repaired: %w", identityFile, err)
+		}
+		time.Sleep(identityWait)
 	}
-	id, err := uuid.Parse(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", identityFile, err)
-	}
-	return id.String(), nil
 }
 
 // createIdentity never replaces an identity that another instance created
@@ -59,10 +73,26 @@ func createIdentity(root string) error {
 	}
 	defer func() { _ = os.Remove(temporary) }()
 	identity := filepath.Join(root, identityFile)
-	err := os.Link(temporary, identity)
+	err := linkFile(temporary, identity)
 	if err == nil || errors.Is(err, fs.ErrExist) {
 		return nil
 	}
-	// Some mounted filesystems have no hard links.
-	return os.Rename(temporary, identity)
+	return writeIdentity(identity, candidate)
+}
+
+// writeIdentity is for mounted filesystems without hard links. Its file can be
+// seen before it is complete, so readIdentity waits.
+func writeIdentity(identity, id string) error {
+	file, err := os.OpenFile(identity, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(id); err != nil {
+		// Still incomplete, so no reader has accepted it.
+		return errors.Join(err, file.Close(), os.Remove(identity))
+	}
+	return errors.Join(file.Sync(), file.Close())
 }

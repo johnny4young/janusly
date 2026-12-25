@@ -159,7 +159,7 @@ func TestPutKeepsNoRecordWithoutAnUpload(t *testing.T) {
 	t.Setenv("JANUSLY_OBJECT_STORE_ENDPOINT", "host-without-a-scheme")
 	t.Setenv("AWS_ACCESS_KEY_ID", "k")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
-	if result, err := Put(t.Context(), store.New(f.pool), owner, key, []byte("x"), ""); err != nil || result.Ok || f.rows(key) != 0 {
+	if result, err := Put(t.Context(), store.New(f.pool), owner, key, []byte("x"), ""); err == nil || result.Ok || f.rows(key) != 0 {
 		t.Errorf("unusable endpoint: %+v %v", result, err)
 	}
 }

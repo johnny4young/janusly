@@ -122,13 +122,26 @@ var dataRetentionTables = []dataRetentionTable{
 }
 
 // deleteExpiredRuns needs a transaction: the runs it locks must stay locked
-// until they are deleted, so no other run can start from them in between.
-func deleteExpiredRuns(ctx context.Context, q *store.Queries, params store.LockExpiredRunsBatchParams) (int64, error) {
-	ids, err := q.LockExpiredRunsBatch(ctx, params)
-	if err != nil || len(ids) == 0 {
-		return 0, err
+// until they are deleted, so no other run can start from them in between. A run
+// that got a child just before its lock stays and the next ones take its place,
+// because the caller reads a short batch as the end of the backlog.
+func deleteExpiredRuns(ctx context.Context, q *store.Queries, params store.LockExpiredRunsBatchParams) (total int64, err error) {
+	for params.BatchSize > 0 {
+		ids, err := q.LockExpiredRunsBatch(ctx, params)
+		if err != nil || len(ids) == 0 {
+			return total, err
+		}
+		deleted, err := q.DeleteLockedRuns(ctx, store.DeleteLockedRunsParams{TargetOrg: params.TargetOrg, Ids: ids})
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted == 0 || len(ids) < int(params.BatchSize) {
+			break
+		}
+		params.BatchSize -= int32(deleted)
 	}
-	return q.DeleteLockedRuns(ctx, store.DeleteLockedRunsParams{TargetOrg: params.TargetOrg, Ids: ids})
+	return total, nil
 }
 
 // resolveRetentionDays returns 0 only for a key whose range allows it, where it

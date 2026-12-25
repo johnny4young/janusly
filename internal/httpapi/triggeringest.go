@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -219,6 +220,7 @@ func (s *V1Server) emailIngestCore(r *http.Request, rc v1Request) opResult {
 	}
 	storedAttachments, err := offloadEmailAttachments(ctx, q, rc.orgID, eventID, body.Attachments, body.AttachmentBodies)
 	if err != nil {
+		slog.ErrorContext(ctx, "email refused: attachment could not be recorded", "orgId", rc.orgID, "triggerEventId", eventID, "error", err)
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	eventPayload := map[string]any{

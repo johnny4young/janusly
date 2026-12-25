@@ -10,8 +10,9 @@
   credentials need `s3:DeleteObject`, or each retention pass is reported as
   failed. A restored or cloned database must not share its bucket or directory
   with the original. A local folder gets a `.janusly-store-id` file; keep it, or
-  retention stops deleting the files recorded there. Files stored before the new
-  database have no record; see "Stored files and retention" in
+  retention stops deleting the files recorded there. An email whose attachment
+  cannot be recorded now answers 500, so the relay sends it again. Files stored
+  before the new database have no record; see "Stored files and retention" in
   `docs/architecture/integrations.md` to remove them.
 
 - Two emails without a `messageId` whose attachments had the same name and size
