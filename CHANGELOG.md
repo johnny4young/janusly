@@ -58,6 +58,12 @@
   filters the form does not show and no longer drops a channel that is missing a
   value: the save is refused until it is completed or removed.
 
+- Recovery memory from accepted feedback hides the same credentials as incident
+  evidence, including values after a name such as `password` or `api_key`, in
+  URLs and in form bodies, before the text reaches the embedding provider. In the
+  comment and the rationale, the text after a credential name can be hidden to
+  the end. Entries stored earlier are not rewritten.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   experiments can use fixes accepted in the console. The recovery dialog offers
   an unticked box, before Apply, that saves the failure signature and fix type
