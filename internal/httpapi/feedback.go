@@ -35,6 +35,7 @@ const (
 	recoveryMemoryCommentMaxRunes   = 60
 	recoveryMemorySignatureMaxRunes = 120
 	patchMemoryRationaleMaxRunes    = 1200
+	feedbackRecordTimeout           = 5 * time.Second
 )
 
 var errFeedbackMemoryCommitFailed = errors.New("feedback memory commit failed")
@@ -164,32 +165,43 @@ func feedbackNodeContext(raw json.RawMessage) (nodeType, toolName string) {
 }
 
 func feedbackFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage) string {
-	nodeType, toolName := feedbackNodeContext(nodeJSON)
-	return signature.NormalizeJSON(errorJSON, signature.Context{
-		NodeID: nodeID, NodeType: nodeType, ToolName: toolName,
-	}).Signature
+	return signature.NormalizeJSON(errorJSON, failureContext(nodeID, nodeJSON)).Signature
 }
 
-// consentedFailureSignature scrubs the message before the signature shortens it:
-// no pattern recognizes a credential that was cut in half.
-func consentedFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage) string {
+func failureContext(nodeID string, nodeJSON json.RawMessage) signature.Context {
+	nodeType, toolName := feedbackNodeContext(nodeJSON)
+	return signature.Context{NodeID: nodeID, NodeType: nodeType, ToolName: toolName}
+}
+
+// safeFailureSignature takes a fixed label from the original error. A signature
+// that quotes the error is built from scrubbed text instead, before it is cut:
+// no pattern recognizes half a credential.
+func safeFailureSignature(errorJSON json.RawMessage, node signature.Context) string {
+	result := signature.NormalizeJSON(errorJSON, node)
+	switch result.Category {
+	case "http_error", "network_timeout", "ai_provider", "parse_error":
+	default:
+		result = signature.NormalizeJSON(scrubFailureText(errorJSON), node)
+	}
+	return scrubEvidenceText(strings.TrimRight(result.Signature, "…"))
+}
+
+// scrubFailureText scrubs the fields of an error that a signature or a report quotes.
+func scrubFailureText(errorJSON json.RawMessage) json.RawMessage {
 	var failure any
 	_ = json.Unmarshal(errorJSON, &failure)
 	switch typed := failure.(type) {
 	case string:
 		failure = scrubEvidenceText(typed)
 	case map[string]any:
-		for _, key := range []string{"message", "error"} {
+		for _, key := range []string{"message", "error", "code"} {
 			if text, ok := typed[key].(string); ok {
 				typed[key] = scrubEvidenceText(text)
 			}
 		}
 	}
-	scrubbed, err := json.Marshal(failure)
-	if err != nil {
-		return ""
-	}
-	return scrubEvidenceText(strings.TrimRight(feedbackFailureSignature(nodeID, nodeJSON, scrubbed), "…"))
+	scrubbed, _ := json.Marshal(failure)
+	return scrubbed
 }
 
 // feedbackDecisionID gives a user's repeated decision the same id, so a retry
@@ -297,8 +309,12 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 	evalConsent := body.EvalConsent.Present && body.EvalConsent.Value
 	failureSignature := ""
 	if evalConsent && body.Accepted.Value {
-		failureSignature = consentedFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
+		failureSignature = safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
 	}
+	// A retry finds the stored row and skips the memory, so a client that leaves
+	// must not stop what follows. Shutdown waits for this request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), feedbackRecordTimeout)
+	defer cancel()
 	recorded, err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
 		ID: feedbackDecisionID(rc, body), HealthID: s.newID(), OrgID: rc.orgID,
 		UserID:       pgtype.Text{String: rc.userID, Valid: rc.userID != ""},

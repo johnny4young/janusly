@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -406,5 +407,102 @@ func TestFeedbackMemorySaturationKeepsPrimaryFeedbackAccepted(t *testing.T) {
 				memoryRows, embeddingCalls.Load())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A client that leaves early must not cost the decision its memory: a retry
+// finds the stored row and skips it. Shutdown waits for that work.
+func TestFeedbackOutlivesItsClient(t *testing.T) {
+	embedding := make([]float64, 1024)
+	embedding[0] = 1
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"embedding": embedding})
+	}))
+	defer embeddingServer.Close()
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	t.Setenv("OLLAMA_BASE_URL", embeddingServer.URL)
+	pool := testPool(t)
+	ctx := t.Context()
+	// Each lock holds the request at one step: storing the decision, then its audit.
+	for _, table := range []string{"recovery_feedback_health", "audit_logs"} {
+		t.Run(table, func(t *testing.T) {
+			h := newAPIHarnessWithoutWorkers(t)
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			workflowID := "wf-feedback-left-" + suffix
+			deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, suffix, true)
+			if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+				(id, org_id, key, value_json, category, description, value_type)
+				VALUES
+				($1, $2, 'memory.enabled', 'true', 'memory', 'test', 'boolean'),
+				($3, $2, 'memory.allowedKinds', to_jsonb('recovery_rationale'::text), 'memory', 'test', 'string')`,
+				"cfg-left-on-"+suffix, h.org, "cfg-left-kinds-"+suffix); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := lock.Exec(ctx, "LOCK TABLE "+table+" IN SHARE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			clientCtx, leave := context.WithCancel(ctx)
+			defer leave()
+			req, _ := http.NewRequestWithContext(clientCtx, http.MethodPost, h.server.URL+"/recovery/feedback", strings.NewReader(
+				`{"deadLetterId":"`+deadLetterID+`","suggestionMode":"ai","approachLabel":"add_retry","accepted":true}`))
+			req.Header.Set("content-type", "application/json")
+			req.Header.Set("x-org-id", h.org)
+			req.Header.Set("x-user-id", "api-tester")
+			left := make(chan error, 1)
+			go func() {
+				res, err := http.DefaultClient.Do(req)
+				if err == nil {
+					_ = res.Body.Close()
+				}
+				left <- err
+			}()
+			waiting := false
+			for deadline := time.Now().Add(4 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation = $1::regclass)`,
+					table).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !waiting {
+				t.Fatal("the request never reached the locked table")
+			}
+			leave()
+			if err := <-left; err == nil {
+				t.Fatal("the client must lose the response")
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- h.server.Config.Shutdown(ctx) }()
+			select {
+			case err := <-stopped:
+				t.Errorf("shutdown did not wait for the stored decision: %v", err)
+			case <-time.After(300 * time.Millisecond):
+				defer func() {
+					if err := <-stopped; err != nil {
+						t.Errorf("shutdown: %v", err)
+					}
+				}()
+			}
+			if err := lock.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var decisions, audits, memories int
+			for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if err := pool.QueryRow(ctx, `SELECT
+					(SELECT count(*) FROM recovery_feedback WHERE dead_letter_id = $1),
+					(SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'recovery.feedback'),
+					(SELECT count(*) FROM memory_entries WHERE workflow_id = $2)`,
+					deadLetterID, workflowID).Scan(&decisions, &audits, &memories); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if decisions != 1 || audits != 1 || memories != 1 {
+				t.Fatalf("decisions=%d audits=%d memories=%d, want one of each", decisions, audits, memories)
+			}
+		})
 	}
 }

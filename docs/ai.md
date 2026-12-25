@@ -110,12 +110,22 @@ a signature is scrubbed before it is shortened. The scrub hides:
   `cookie`, `authorization`, or an API, access, account, auth, encryption,
   private, secret, signing or subscription key. A quoted value is hidden up to
   its closing quote when the next key or a closing bracket follows; anything else
-  is hidden up to the end of the text.
+  is hidden up to the end of the text;
+- the same after such a name in quotes when `value` comes next
+  (`{"name":"x-api-key","value":"..."}`, `key="Password" value="..."`) or the
+  next item of a list, also in quotes (`["x-api-key","..."]`).
 
-Text after such a name stays only when it holds nothing but status words
-(`password: required`), is a token count, or follows a tokenizer, an error
-class, a missing secret or an expression token. A credential without a known
-format or such a name also stays.
+Text after such a name stays when it holds nothing but status words
+(`password: required`), is empty, `null`, `true` or `false`, is a token count, or
+follows a tokenizer, an error class, a missing secret or an expression token. It
+also stays after the URL of a failed request (`Post "https://.../token": dial tcp`)
+when that URL has no query and a connection, TLS or timeout error follows.
+
+The scrub does not find a credential without a known format or such a name. It
+also misses one that only a space separates from its name
+(`--password hunter2`), the part of a URL value after a space, a pair with the
+value first, another key in between or a name without quotes, and a list item
+when it or the name has no quotes.
 
 Every run is advisory and bounded to 20 provider requests, including LLM-judge
 calls: 10 examples, or 5 with `llm_judge`. A larger dataset runs on its newest
@@ -130,7 +140,8 @@ still terminalizes deterministically as inconclusive.
 The summary counts generation and judge spend and latency together. An LLM-judge
 response must be one finite number in `[0,1]`; invalid or unavailable judgments
 retain a deterministic score for diagnosis but mark the comparison inconclusive.
-The score compares only the examples both arms answered. A promotion needs a
+The score compares only the examples both arms answered, and is unknown when
+there are none (`comparedCount` is 0). A promotion needs a
 mean gain of 0.05 and an exact one-sided sign test at 0.05 over them. That takes
 at least 5 clear wins, so at least 5 different failures, and all 5 of 5 with
 `llm_judge`. With fewer than 5 such examples, or a gain or loss of 0.05 that

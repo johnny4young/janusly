@@ -65,6 +65,8 @@ export type SideSummary = {
 export type ExperimentSummary = {
   scorerKind: string
   exampleCount: number
+  /** Examples both arms answered. Missing in older summaries. */
+  comparedCount?: number
   control: SideSummary
   candidate: SideSummary
   scoreDelta: number

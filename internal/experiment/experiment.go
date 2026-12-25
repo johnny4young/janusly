@@ -124,6 +124,7 @@ type SideSummary struct {
 type Summary struct {
 	ScorerKind               string      `json:"scorerKind"`
 	ExampleCount             int         `json:"exampleCount"`
+	ComparedCount            int         `json:"comparedCount"` // both arms answered; at zero there is no mean score
 	Control                  SideSummary `json:"control"`
 	Candidate                SideSummary `json:"candidate"`
 	ScoreDelta               float64     `json:"scoreDelta"`
@@ -503,7 +504,7 @@ func Run(
 	}
 
 	return Summary{
-		ScorerKind: scorerKind, ExampleCount: n,
+		ScorerKind: scorerKind, ExampleCount: n, ComparedCount: compared,
 		Control: controlSummary, Candidate: candidateSummary,
 		ScoreDelta: scoreDelta, CostDelta: costDelta,
 		Recommendation: recommendation, RecommendationReasonCode: reasonCode,

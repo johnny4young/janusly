@@ -386,6 +386,7 @@ func TestScrubEvidenceTextHidesEveryNamedValue(t *testing.T) {
 	joins := []string{
 		"%s=", "%s = ", "%s: ", "%s:\n  ", "%s:\n", "%s => ", "%s := ", "%s == ", "%s -> ", "%s%%3D", "%s%%253A", "map[%s:",
 		`{"%s":`, `{"%s" : `, `"%s"=>`, `{\"%s\":`, `{\\\"%s\\\": `, `{'%s': `, `['%s'] = `, "`%s`: ", "**%s**: ", "%s[0]=",
+		`{"name":"%s","value":`, `{\"name\": \"%s\", \"value\": `, `<add key="%s" value=`, "- name: '%s', value: ",
 		"<%s>", "&quot;%s&quot;:", "%%22%s%%22%%3A", `\u0022%s\u0022:`, "&%s: ", "user=svc&%s=", "sure?%s: ", "(%s)=(",
 	}
 	values := []string{
@@ -410,6 +411,18 @@ func TestScrubEvidenceTextHidesEveryNamedValue(t *testing.T) {
 				if again := scrubEvidenceText(got); again != got {
 					t.Errorf("not stable: %q then %q", got, again)
 				}
+			}
+		}
+	}
+	// A credential can also be the next item of a list.
+	for _, name := range names {
+		for _, form := range []string{
+			`["%s","%s"]`, `["a","%s", "ApiKey %s","b","c"]`, `[\"%s\",\"%s\"]`, "('%s', '%s')", `["%s","a: %s"]`, "[\"%s\",\n  \"%s\"\n]", `["%s","%s`,
+		} {
+			text := fmt.Sprintf(form, name, secret)
+			got := scrubEvidenceText(text)
+			if strings.Contains(got, secret) || !strings.Contains(got, "[redacted]") || scrubEvidenceText(got) != got {
+				t.Errorf("%q must be redacted and stable: %q", text, got)
 			}
 		}
 	}
@@ -469,6 +482,10 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		"read failed: code=ECONNRESET",
 		"tokenizer: unknown model",
 		"duplicate key: orders_pkey",
+		`{"error":"invalid_token","code":"card_declined"}`,
+		`{"path":["password"],"message":"too short"}`,
+		`missing "token", try again`,
+		`Post "https://auth.example.com:8443/oauth/token": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
 		"dial https://[redacted]@db.example.com: connection refused",
 	} {
 		if got := scrubEvidenceText(text); got != text {
@@ -476,11 +493,17 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{
-		`rejected {"token":"abc123","code":"card_declined"}`:          `rejected {"token":"[redacted]","code":"card_declined"}`,
-		`rejected {\"token\":\"abc123\",\"code\":\"declined\"}`:       `rejected {\"token\":\"[redacted]\",\"code\":\"declined\"}`,
-		`rejected { token: 'abc123', code: 'declined' }`:              `rejected { token: '[redacted]', code: 'declined' }`,
-		"GET https://a.example.com/?token=abc123&page=2 returned 502": "GET https://a.example.com/?token=[redacted]&page=2 returned 502",
-		"GET https://a.example.com/?code=404123 returned 502":         "GET https://a.example.com/?code=[redacted] returned 502",
+		`rejected {"token":"abc123","code":"card_declined"}`:                  `rejected {"token":"[redacted]","code":"card_declined"}`,
+		`rejected {\"token\":\"abc123\",\"code\":\"declined\"}`:               `rejected {\"token\":\"[redacted]\",\"code\":\"declined\"}`,
+		`rejected { token: 'abc123', code: 'declined' }`:                      `rejected { token: '[redacted]', code: 'declined' }`,
+		`Post "https://a.example.com/oauth/token": tls: bad password: abc123`: `Post "https://a.example.com/oauth/token": tls: bad password: [redacted]`,
+		`Post "https://a.example.com/oauth/token": abc123`:                    `Post "https://a.example.com/oauth/token": [redacted]`,
+		`Post "https://a.example.com/password=abc123/token": refused`:         `Post "https://a.example.com/password=[redacted]`,
+		// A name inside the value still hides as much as it does alone.
+		`{"name":"x-api-key","value":"a token: b","code":"abc123"}`:          `{"name":"x-api-key","value":"[redacted]`,
+		`{"name":"Authorization","value":"ApiKey abc123","code":"declined"}`: `{"name":"Authorization","value":"[redacted]","code":"declined"}`,
+		"GET https://a.example.com/?token=abc123&page=2 returned 502":        "GET https://a.example.com/?token=[redacted]&page=2 returned 502",
+		"GET https://a.example.com/?code=404123 returned 502":                "GET https://a.example.com/?code=[redacted] returned 502",
 	} {
 		if got := scrubEvidenceText(text); got != want {
 			t.Errorf("%q = %q, want %q", text, got, want)

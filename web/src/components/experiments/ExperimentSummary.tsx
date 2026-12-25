@@ -49,7 +49,7 @@ function buildMetrics(summary: ExperimentSummary, t: ReturnType<typeof useT>['t'
       id: 'score',
       label: t('experiments.table.score'),
       better: 'higher',
-      read: (side) => side.meanScore * 100,
+      read: (side) => summary.comparedCount === 0 ? null : side.meanScore * 100,
       digits: 1,
       format: formatPercent,
       comparable: !judgeFellBack,

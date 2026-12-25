@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -645,6 +645,17 @@ describe('<ExperimentsPanel />', () => {
       expect(screen.getByText('Too few examples separate the arms. Promotion needs at least 5 clear wins, more if there are losses.')).toBeInTheDocument()
       expect(screen.getByTestId('experiment-delta-score')).toHaveTextContent('+10.0%')
       expect(screen.getByTestId('experiment-delta-score')).toHaveAttribute('data-verdict', 'neutral')
+    })
+
+    it('shows no score when no example was answered by both arms', async () => {
+      const failed = { control: { ...side, meanScore: 0, errorCount: 4 }, candidate: { ...side, meanScore: 0 }, recommendation: 'inconclusive', recommendationReasonCode: 'insufficient_sample' }
+      await open({ ...failed, comparedCount: 0 })
+      const scores = () => within(screen.getByTestId('experiment-metric-score')).getAllByRole('cell').map((cell) => cell.textContent)
+      expect(scores()).toEqual(['Unknown', 'Unknown'])
+      cleanup()
+
+      await open({ ...failed, comparedCount: 1 })
+      expect(scores()).toEqual(['0.0%', '0.0%'])
     })
 
     it('gives no score verdict inside the recommendation noise floor', async () => {

@@ -125,6 +125,12 @@ const (
 	formNext      = `(` + urlParamNext + `[\w.-]+` + urlParamEqual + `)`
 	// Marks a hidden URL value, which ends at its delimiter, while the text is scrubbed.
 	urlRedaction = "\x00"
+	// Go quotes the URL of a failed request before the cause. Only a URL without a
+	// separator and these causes count, because none of them repeats a credential.
+	goNetworkError = `\b(?:get|head|post|put|patch|delete|options) "https?://[^\s"%:=>?#]+(?::[0-9]+)?/[^\s"%:=>?#]*": ` +
+		`(?:(?:dial|read|write) tcp|(?:remote error: )?tls: |(?:unexpected )?EOF|context |stopped after |http: server gave HTTP|net/http: (?:TLS|request|timeout))`
+	// Quotes, brackets and an index that may follow a name, also when encoded.
+	nameWrapping = `(?:[\\"'*()\[\]\x600-9]|&#?\w+;|%\w\w|\\u\w{4})*`
 	// A quoted value ends for certain only before the next key or a closing bracket.
 	credentialEnd = `\s*(?:$|[}\]]|,\s*\\*["']?[\w.-]+\\*["']?\s*:)`
 )
@@ -143,14 +149,18 @@ var (
 		regexp.MustCompile(urlParamStart + shortParam), regexp.MustCompile(urlParamStart + codeParam),
 	}
 	stripeKeyPattern = regexp.MustCompile(`\b([rs]k_(?:live|test)_)[A-Za-z0-9]{8,}`)
-	// The first alternative skips a colon after an error class, a token count or
-	// the name of a missing item. Quotes and brackets may surround a name.
+	// The first alternatives skip a colon after an error class, a token count, the
+	// name of a missing item or a request URL. In the last two, a quoted name
+	// precedes its value or the next item of a list.
 	namedSecretPattern = regexp.MustCompile(
 		`(?i)(?:missing\s+secret|expression\s+token|after\s+[0-9]+\s+tokens|[\w.-]*(?:error|exception|tokeni[sz]er))\s*:|` +
 			`[\w.-]*tokens["']?\s*[:=]\s*[0-9]+(?:[\s,;)}\]]|$)|` +
-			credentialName + urlParamEqual + urlRedaction + `|(` + credentialName + `)` +
-			`(?:[\\"'*()\[\]\x600-9]|&#?\w+;|%\w\w|\\u\w{4})*` +
-			`\s*(?:[:=>]|->|%(?:25)*3[AD])(?:[\s:=>]|%(?:25)*3[AD])*`)
+			goNetworkError + `|` +
+			credentialName + urlParamEqual + urlRedaction + `|(` + credentialName + nameWrapping +
+			`\s*(?:[:=>]|->|%(?:25)*3[AD])(?:[\s:=>]|%(?:25)*3[AD])*)|` +
+			`(` + credentialName + nameWrapping + `\\*["'][\s,]*\\*["']?value\\*["']?\s*[:=]\s*)|` +
+			`(` + credentialName + nameWrapping + `\\*["']\s*,\s*)`)
+	quotedKeyPattern     = regexp.MustCompile(`^\\*["'][\w.-]+\\*["']\s*:`)
 	openQuotePattern     = regexp.MustCompile(`^\\*["']`)
 	credentialEndPattern = regexp.MustCompile(`^` + credentialEnd)
 	emptyValuePattern    = regexp.MustCompile(`(?i)^(?:null|nil|none|undefined|true|false)` + credentialEnd)
@@ -171,22 +181,40 @@ func scrubEvidenceText(value string) string {
 		return urlSecretParamPattern.ReplaceAllString(query, "${1}"+urlRedaction)
 	})
 	var out strings.Builder
-	done := 0
+	done, wider := 0, false
 	for _, match := range namedSecretPattern.FindAllStringSubmatchIndex(value, -1) {
 		start, rest := match[1], value[match[1]:]
-		if match[2] < 0 || match[0] < done || emptyValuePattern.MatchString(rest) {
+		pair, listItem := match[4] >= 0, match[6] >= 0
+		if match[2] < 0 && !pair && !listItem || match[0] < done && !wider || emptyValuePattern.MatchString(rest) ||
+			listItem && (!openQuotePattern.MatchString(rest) || quotedKeyPattern.MatchString(rest)) {
 			continue
 		}
 		from, to := credentialSpan(rest)
 		if plainWordsPattern.MatchString(rest[from:to]) {
 			continue
 		}
+		if match[0] < done {
+			if start+to > done {
+				done = len(value)
+			}
+			continue
+		}
 		out.WriteString(value[done:start+from] + "[redacted]")
-		done = start + to
+		// A name inside a pair or a list may hide more than its item.
+		done, wider = start+to, pair || listItem
 	}
 	value = strings.ReplaceAll(out.String()+value[done:], urlRedaction, "[redacted]")
 	// Last, because a token shape can also match a long name and hide it.
 	return aiguidance.ScrubGuidanceSecrets(value)
+}
+
+// scrubStoredSignature also hides the word where a stored signature was cut:
+// half a credential matches no pattern.
+func scrubStoredSignature(value string) string {
+	if cut, shortened := strings.CutSuffix(value, "…"); shortened {
+		value = cut[:strings.LastIndexAny(cut, " \t\r\n")+1] + "[redacted]"
+	}
+	return scrubEvidenceText(value)
 }
 
 func credentialSpan(value string) (from, to int) {
@@ -255,6 +283,10 @@ func scrubEvidenceValue(value any) any {
 			cleanKey := scrubEvidenceText(key)
 			if redactEvidenceField(key, item) {
 				out[cleanKey] = "[redacted]"
+				continue
+			}
+			if text, ok := item.(string); ok && strings.HasSuffix(strings.ToLower(key), "signature") {
+				out[cleanKey] = scrubStoredSignature(text)
 				continue
 			}
 			out[cleanKey] = scrubEvidenceValue(item)

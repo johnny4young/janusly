@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/johnny4young/janusly/internal/signature"
 )
 
 func signatureOf(t *testing.T, failure any) string {
@@ -12,7 +14,7 @@ func signatureOf(t *testing.T, failure any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return consentedFailureSignature("call", json.RawMessage(`{"type":"http"}`), raw)
+	return safeFailureSignature(raw, signature.Context{NodeID: "call", NodeType: "http"})
 }
 
 func TestConsentedFailureSignatureHoldsNoPartOfASecret(t *testing.T) {
@@ -63,9 +65,41 @@ func TestConsentedFailureSignatureText(t *testing.T) {
 		{map[string]any{"error": "login rejected: password=abc"}, "login rejected: password=[redacted]"},
 		{"login rejected: password=abc", "login rejected: password=[redacted]"},
 		{nil, "Unknown error"},
+		{map[string]any{"message": `Post "https://auth.example.com/oauth/token?grant_type=client_credentials": dial tcp 10.0.0.1:443: connect: connection refused`}, "Network timeout on http node"},
+		{map[string]any{"message": `password: rejected: lookup auth.example.com: no such host`}, "DNS lookup failed on http node"},
 	} {
 		if got := signatureOf(t, tc.failure); got != tc.want {
 			t.Errorf("%v = %q, want %q", tc.failure, got, tc.want)
+		}
+	}
+}
+
+// A signature taken from the original error may only be a fixed label.
+func TestFixedFailureLabelsHoldNoErrorText(t *testing.T) {
+	const canary = "hunter2"
+	seen := map[string]bool{}
+	for _, cause := range []string{
+		"HTTP 401", "timeout", "no such host", "connection refused", "too many requests", "redirect limit exceeded", "quota exceeded",
+		"model not found", "invalid JSON", "tool " + canary + " not found", "invalid tool input for " + canary, "missing secret " + canary,
+		"secret " + canary + " not found", "", canary,
+	} {
+		for _, nodeType := range []string{"http", "ai"} {
+			for _, provider := range []string{"", "openai", canary} {
+				failure := map[string]any{"message": "password: " + canary + " " + cause + " " + canary, "provider": provider, "aiError": canary}
+				raw, err := json.Marshal(failure)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen[signature.NormalizeJSON(raw, signature.Context{NodeType: nodeType}).Category] = true
+				if got := safeFailureSignature(raw, signature.Context{NodeType: nodeType}); strings.Contains(got, canary) {
+					t.Errorf("%q on %s: error text in %q", cause, nodeType, got)
+				}
+			}
+		}
+	}
+	for _, category := range signature.Categories {
+		if !seen[category] {
+			t.Errorf("no error covers %q", category)
 		}
 	}
 }

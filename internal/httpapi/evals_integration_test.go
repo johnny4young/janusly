@@ -5,6 +5,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -550,10 +551,15 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 	} {
 		bed.accept(bed.deadLetter(name, bed.h.org, strings.Repeat(name+" ", 10)+secret), map[string]any{"evalConsent": true})
 	}
+	for name, secret := range map[string]string{
+		"header": `{"name":"Authorization","value":"ApiKey hunter2"}`, "list": `["x-api-key","hunter2"]`,
+	} {
+		bed.accept(bed.deadLetter(name, bed.h.org, name+" rejected "+secret), map[string]any{"evalConsent": true})
+	}
 	const link = "https://api.example.com/v1?api_key=hunter2"
 	bed.accept(bed.deadLetter("charlie", bed.h.org, "refused "+link), map[string]any{"evalConsent": true, "comment": "see " + link})
 	dataset, count := bed.dataset("secrets")
-	if count != 4 {
+	if count != 6 {
 		t.Fatalf("the readable part must remain usable: %d", count)
 	}
 	assertClean := func(label, text string) {
@@ -582,8 +588,40 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 	export, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset+"/export?format=json", nil, "").body)
 	assertClean("export", string(export))
 	res, prompts := bed.run(dataset, "string_equality")
-	if res.status != 200 || len(prompts) != 5 {
+	if res.status != 200 || len(prompts) != 7 {
 		t.Fatalf("run: %d %+v prompts=%v", res.status, res.body, prompts)
 	}
 	assertClean("prompt", strings.Join(prompts, "|"))
+}
+
+// Each cause needs its own fix, so none may hide another on a token URL.
+func TestNetworkFailuresOnATokenURLStayApart(t *testing.T) {
+	bed := newEvalBed(t)
+	for name, failure := range map[string]struct{ cause, fix string }{
+		"refused": {"dial tcp 10.0.0.1:443: connect: connection refused", "add_retry"},
+		"dns":     {"dial tcp: lookup auth.example.com: no such host", "fix_url"},
+		"tls":     {"tls: failed to verify certificate: x509: certificate has expired", "other"},
+	} {
+		message := `Post "https://auth.example.com/oauth/token": ` + failure.cause
+		bed.accept(bed.deadLetter(name, bed.h.org, message), map[string]any{"evalConsent": true, "approachLabel": failure.fix})
+	}
+	dataset, count := bed.dataset("token-url")
+	if count != 3 {
+		t.Fatalf("three different failures must give three examples: %d", count)
+	}
+	fixes := map[string]string{}
+	for _, item := range bed.h.call("GET", "/eval/datasets/"+dataset, nil, "").body["examples"].([]any) {
+		example := item.(map[string]any)
+		fixes[example["failureSignature"].(string)] = example["expectedApproachLabel"].(string)
+	}
+	want := map[string]string{
+		"Network timeout on http node": "add_retry", "DNS lookup failed on http node": "fix_url",
+		`Post "https://auth.example.com/oauth/token": tls: failed to verify certificate:`: "other",
+	}
+	if !maps.Equal(fixes, want) {
+		t.Fatalf("examples = %v, want %v", fixes, want)
+	}
+	if _, prompts := bed.run(dataset, "string_equality"); len(prompts) != 3 {
+		t.Fatalf("each cause must reach the provider: %v", prompts)
+	}
 }

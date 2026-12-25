@@ -23,17 +23,22 @@
   also loses some. Otherwise the result is inconclusive with the reason
   `insufficient_sample`. Scores compare only the examples both arms answered, and
   a call that Janusly stopped at the rate limit no longer counts as a candidate
-  failure.
+  failure. With no such example the panel shows the score as unknown, not 0%.
 
 - `POST /recovery/feedback` stores a repeated identical decision once, so a retry
   after a lost response no longer counts twice in confidence calibration.
 
-- Evaluation examples and incident evidence now hide credentials in URLs of any
-  scheme, and what follows a name such as `password`, `token`, `api_key`,
-  `cookie` or `authorization`: a quoted JSON value, or else the rest of the text.
-  Status words such as `password: required` stay. A credential without a known
-  format or name is not detected. Failure signatures are scrubbed before they are
-  shortened, where part of a credential could escape.
+- Evaluation examples, and the error text, comments and audit metadata of incident
+  evidence, now hide credentials in URLs of any scheme, and what follows a name
+  such as `password`, `token`, `api_key`, `cookie` or `authorization` and a `:`,
+  `=` or `>`: a quoted JSON value, or else the rest of the text. The same applies
+  to name and value pairs (`{"name":"x-api-key","value":"..."}`) and to quoted
+  list items. Status words such as `password: required` stay. A credential without
+  a known format or name is not detected, nor one after a name and only a space;
+  `docs/ai.md` lists the limits. Failure signatures are scrubbed before they are
+  shortened, where part of a credential could escape. The run explain
+  report hides the same, also when it is delivered or sent to the AI provider.
+  Recovery memory and the evidence rows beside an AI answer do not.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When
