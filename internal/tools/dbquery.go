@@ -76,7 +76,7 @@ func isWriteVerb(verb string) bool {
 }
 
 // A possibly qualified name, in code whose quoted parts are empty.
-const dbName = `(?:[\w$"']|[^\x00-\x7F])+(?:[\s\v]*\.[\s\v]*(?:[\w$"']|[^\x00-\x7F])+)*`
+const dbName = `[\w$"']+(?:[\s\v]*\.[\s\v]*[\w$"']+)*`
 
 var (
 	// Whole quoted parts, then what makes the end of a quote unclear.
@@ -85,14 +85,14 @@ var (
 	dbValueWord = regexp.MustCompile(`(?i)^'(create|alter|drop|truncate|grant|revoke|copy|listen|notify|call|do|execute|prepare|deallocate|reset|show|savepoint|release)'$`)
 	// Group 1 is a listed word, and is empty for the action of an upsert.
 	dbCodeWord   = regexp.MustCompile(`(?i)\bdo[\s\v]+(?:nothing|update)\b|` + dbDangerousPattern.String())
-	dbColumnWord = regexp.MustCompile(`(?i)^(?:call|release)$`)
-	// Without a group: column lists, a select list's *, a column plus a number,
-	// f() and f(*). Group 1 may join or run text: adjacent strings, (row).function
-	// and call(). So may group 2, a name before arguments or an operator.
+	dbColumnWord = regexp.MustCompile(`(?i)^(?:call|release)[\s\v]*(?:[^\s\v(]|$)`)
+	// Without a group: column lists, a column plus a number, f() and f(*). The rest
+	// may join or run text: an operator that starts like a select list's *, then
+	// adjacent strings and (row).function, then a name before arguments or an operator.
 	dbStep = regexp.MustCompile(`(?i)^(?:insert[\s\v]+into|with(?:[\s\v]+recursive)?)[\s\v]+` + dbName +
-		`|\bon[\s\v]+conflict[\s\v]*\([^()']*\)[\s\v]*do\b|(?:\bselect|[.,(])[\s\v]*\*|[\w"][\s\v]*[-+*/%][\s\v]*\d` +
-		`|(["']{2}[\s\v]+["']{2}|\)[\s\v]*\.|\b(?:call|release)[\s\v]*\()|` + dbName + `[\s\v]*\([\s\v]*\*?[\s\v]*\)` +
-		`|(` + dbName + `[\s\v]*\(|[^\w\s\v$.,()'"\x{80}-\x{10FFFF}]+)`)
+		`|\bon[\s\v]+conflict[\s\v]*\([^()']*\)[\s\v]*do\b|[\w"][\s\v]*[-+*/%][\s\v]*\d|(?:\bselect|[.,(])[\s\v]*\*([^\w\s\v$.,()'"]?)` +
+		`|(["']{2}[\s\v]+["']{2}|\)[\s\v]*\.)|\b\w+[\s\v]*\([\s\v]*\*?[\s\v]*\)` +
+		`|(` + dbName + `[\s\v]*\(|[^\w\s\v$.,()'"]+)`)
 	// Comparisons, and keywords that PostgreSQL never takes as a function name.
 	dbKnownStep = regexp.MustCompile(`(?i)^(?:|[<>]=?|<>|!=|=|(?:all|and|any|as|case|coalesce|else|exists|from|greatest|in|least|not|nullif|on|or|select|then|using|values|when|where)[\s\v]*\()$`)
 )
@@ -112,10 +112,12 @@ func splitDbSQL(sql string) (code, text string, plain bool) {
 	if unclear {
 		return "", sql, false
 	}
+	// Go's (?i) also matches letters outside ASCII that PostgreSQL does not fold.
+	plain = plain && !strings.ContainsFunc(code, func(char rune) bool { return char > 127 })
 	// Code that joins text or passes it to a function may run it: dblink_exec
 	// does, outside the read-only transaction.
 	for _, step := range dbStep.FindAllStringSubmatch(code, -1) {
-		plain = plain && step[1] == "" && dbKnownStep.MatchString(step[2])
+		plain = plain && step[1]+step[2] == "" && dbKnownStep.MatchString(step[3])
 	}
 	if plain {
 		return code, "", true
@@ -127,7 +129,7 @@ func splitDbSQL(sql string) (code, text string, plain bool) {
 // is let through stays in the code that the other checks see.
 func dbRefusedWord(code, text string, plain bool) string {
 	for _, match := range dbCodeWord.FindAllStringSubmatchIndex(code, -1) {
-		if match[2] < 0 || plain && match[2] > 0 && dbColumnWord.MatchString(code[match[2]:match[3]]) {
+		if match[2] < 0 || plain && match[2] > 0 && dbColumnWord.MatchString(code[match[2]:]) {
 			continue
 		}
 		return code[match[2]:match[3]]
@@ -157,7 +159,7 @@ func ValidateDbSQL(sql string, paramsLen int, kind string) string {
 	if word := dbRefusedWord(code, text, plain); word != "" {
 		hint := "pass text values in params"
 		if code == "" {
-			hint = "the statement has a backslash, a $ or an unclosed quote: pass that text in params"
+			hint = "the statement has a backslash, a $ or an unclosed quote: pass that text in params, or quote the name"
 		}
 		return "sql verb is not allowed: " + strings.ToUpper(word) + " (" + hint + ")"
 	}

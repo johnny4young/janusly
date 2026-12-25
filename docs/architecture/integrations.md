@@ -184,21 +184,35 @@ in `ON CONFLICT … DO UPDATE` or `DO NOTHING`. `WITH` is accepted only by
 `db.query.read`, and only when nothing in it writes.
 
 Database SQL never holds `;`, even in quotes, nor a comment. A closed list of
-command words is refused too. `ON CONFLICT … DO` is the exception, unless a
-backslash, a dollar quote or an unclosed quote is present. A plain statement
-may also hold comment markers, `$n` or one listed word alone in a string
-(`'release'`), any of them in a quoted name, and unquoted `call` and `release`
-columns. A statement is not plain, and quotes are checked like the rest, when it
-passes arguments to a function (`lower(name)`, `cast(…)`), uses an operator
-other than a comparison or a column plus a number (`||`, `::`), or has adjacent
-strings, a backslash, a dollar quote, an unclosed quote, or a string with a
-listed word next to other text or a lone `vacuum`, `analyze`, `begin`, `commit`
-or `rollback`. Some keywords before a parenthesis, such as `join (` and `by (`,
-count as a function. Pass text as a parameter instead: `$1` is never checked.
+command words is refused too. `ON CONFLICT … DO` is the exception, unless the
+statement has a backslash, an unclosed quote or an unquoted `$` that does not
+start a parameter: write a table named `sys$log` as `"sys$log"`. A plain
+statement may also hold comment markers, `$n` or one listed word alone in a
+string (`'release'`), any of them in a quoted name, and unquoted `call` and
+`release` columns, though not before a parenthesis. A statement is not plain,
+and quotes are checked like the rest, when it has any of these:
+
+- Arguments to a function (`lower(name)`, `cast(…)`), or a call through a schema
+  or a quoted name (`app.f()`). Some keywords before a parenthesis, such as
+  `join (` and `by (`, count as a function.
+- An operator symbol other than a comparison or a column plus, minus, times or
+  divided by a number (`||`, `::`).
+- Adjacent strings, or `(row).name`.
+- A backslash, an unclosed quote, or a `$` as above.
+- A character outside ASCII that is not in quotes: write `"año"`.
+- A string with a listed word next to other text, or a lone `vacuum`, `analyze`,
+  `begin`, `commit` or `rollback`.
+
+Pass text as a parameter instead: the value of `$1` is never checked. Do not put
+a template inside quotes. These checks see the statement after templates are
+filled in, so a value with a quote can add rows or its own
+`ON CONFLICT … DO UPDATE` to an `INSERT` and overwrite an existing row.
 
 These checks are not a boundary for the customer's own SQL functions. A trigger,
-or a function that takes a row and is read as a column (`q.run`), can still build
-a command from strings; the credential's role must limit it.
+a function that takes a row and is read as a column (`q.run`), or a customer
+operator that reads like an allowed one (`q + 1`, `q < 'x'`, `q like 'x'` on a
+row `q`) can still build a command from strings; the credential's role must
+limit it.
 
 External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.
