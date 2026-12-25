@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Anthropic SDK OpenTelemetry disabled:** model calls no longer emit the SDK's
+  `com.anthropic.sdk.go` spans or add trace-context headers, so
+  `ANTHROPIC_OPEN_TELEMETRY*` variables cannot put prompt or response content on
+  exported spans.
+
 - **Alert policies only accept settings that can alert.** Seven triggers that
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
   `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
