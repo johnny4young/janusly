@@ -107,7 +107,7 @@ Optional production operational variables include:
 | `JANUSLY_OAUTH_ALLOWED_REDIRECT_HOSTS` | Comma-separated allowlist of non-loopback OAuth redirect hosts |
 
 Build-time public values are `VITE_SUPABASE_URL`,
-`VITE_SUPABASE_ANON_KEY`, and optionally `VITE_DOCS_URL`.
+`JANUSLY_WEB_SUPABASE_PUBLISHABLE`, and optionally `VITE_DOCS_URL`.
 
 ## Current Railway cost model
 

@@ -1,13 +1,8 @@
 /**
  * Recent-alerts feed inside `OperationsPage`. Polls
  * `GET /alerts/recent` on `invalidationNonce` cadence and renders the last
- * 50 dispatches with per-row severity tint (cobalt = delivered, amber =
- * delivery_failed).
- *
- * Per-row expand reveals `triggerPayload` + `channelResults` as a
- * <details> block; the server already scrubs secret-shaped values
- * (`scrubSecretShapes` inside `composeAlertMessage`) so this is just
- * pretty-printing.
+ * 50 dispatches with their outcome. Per-row expand reveals `channelResults`,
+ * whose errors are fixed codes.
  */
 
 import React, { useEffect, useState } from 'react'
@@ -26,16 +21,13 @@ type AlertDispatch = {
   policyId: string
   policyName: string | null
   trigger: string | null
-  outcome: 'delivered' | 'delivery_failed'
+  outcome: 'delivered' | 'failed'
   dispatchedAt: string
   channelResults: {
-    destination: string
-    credentialName: string
-    ok: boolean
-    statusCode?: number | null
-    error?: string | null
+    type: string
+    status: 'delivered' | 'failed'
+    error?: string
   }[]
-  triggerPayload: Record<string, unknown>
 }
 
 export function RecentAlertsCard(): React.ReactElement {
@@ -52,9 +44,9 @@ export function RecentAlertsCard(): React.ReactElement {
       .then((resp) => {
         if (cancelled) return
         const envelope = resp && typeof resp === 'object' && !Array.isArray(resp)
-          ? resp as { items?: unknown }
+          ? resp as { dispatches?: unknown }
           : undefined
-        setItems(Array.isArray(envelope?.items) ? envelope.items as AlertDispatch[] : [])
+        setItems(Array.isArray(envelope?.dispatches) ? envelope.dispatches as AlertDispatch[] : [])
         setLoading(false)
       })
       .catch(() => {
@@ -69,7 +61,7 @@ export function RecentAlertsCard(): React.ReactElement {
   }, [invalidationNonce])
 
   const cardSeverity: 'warning' | undefined = items.some(
-    (item) => item.outcome === 'delivery_failed',
+    (item) => item.outcome === 'failed',
   )
     ? 'warning'
     : undefined
@@ -121,14 +113,12 @@ export function RecentAlertsCard(): React.ReactElement {
                   <ul>
                     {item.channelResults.map((c, idx) => (
                       <li key={idx}>
-                        <strong>{c.destination}</strong>
-                        <span>{c.credentialName}</span>
+                        <strong>{t(`alerts.destinations.${c.type}`)}</strong>
                         <span>
-                          {c.ok
+                          {c.status === 'delivered'
                             ? t('alerts.recent.channelDelivered')
                             : t('alerts.recent.channelFailed')}
                         </span>
-                        {c.statusCode ? <span>{c.statusCode}</span> : null}
                         {c.error ? <span>{c.error}</span> : null}
                       </li>
                     ))}

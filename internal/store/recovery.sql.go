@@ -2397,13 +2397,13 @@ func (q *Queries) MarkExternalRecoveryCaseRecovered(ctx context.Context, arg Mar
 const queryEligibleFeedbackForEval = `-- name: QueryEligibleFeedbackForEval :many
 SELECT rf.id AS feedback_id, rf.workflow_id, rf.dead_letter_id,
        rf.approach_label, rf.suggestion_mode, rf.comment,
-       dl.error_json
+       COALESCE(rf.created_at, now())::timestamptz AS accepted_at,
+       rf.failure_signature
 FROM recovery_feedback rf
-LEFT JOIN dead_letters dl ON dl.id = rf.dead_letter_id
 WHERE rf.org_id = $1
   AND rf.accepted = true AND rf.eval_consent = true
   AND ($2::text IS NULL OR rf.workflow_id = $2::text)
-ORDER BY rf.created_at DESC
+ORDER BY accepted_at DESC, rf.id DESC
 LIMIT 500
 `
 
@@ -2413,13 +2413,14 @@ type QueryEligibleFeedbackForEvalParams struct {
 }
 
 type QueryEligibleFeedbackForEvalRow struct {
-	FeedbackID     string
-	WorkflowID     string
-	DeadLetterID   string
-	ApproachLabel  string
-	SuggestionMode string
-	Comment        pgtype.Text
-	ErrorJson      json.RawMessage
+	FeedbackID       string
+	WorkflowID       string
+	DeadLetterID     string
+	ApproachLabel    string
+	SuggestionMode   string
+	Comment          pgtype.Text
+	AcceptedAt       time.Time
+	FailureSignature pgtype.Text
 }
 
 func (q *Queries) QueryEligibleFeedbackForEval(ctx context.Context, arg QueryEligibleFeedbackForEvalParams) ([]QueryEligibleFeedbackForEvalRow, error) {
@@ -2438,7 +2439,8 @@ func (q *Queries) QueryEligibleFeedbackForEval(ctx context.Context, arg QueryEli
 			&i.ApproachLabel,
 			&i.SuggestionMode,
 			&i.Comment,
-			&i.ErrorJson,
+			&i.AcceptedAt,
+			&i.FailureSignature,
 		); err != nil {
 			return nil, err
 		}
@@ -2847,14 +2849,18 @@ func (q *Queries) QueryVerifiedRecoveryStats(ctx context.Context, arg QueryVerif
 	return i, err
 }
 
-const recordRecoveryFeedback = `-- name: RecordRecoveryFeedback :exec
+const recordRecoveryFeedback = `-- name: RecordRecoveryFeedback :one
 WITH recorded AS (
   INSERT INTO recovery_feedback (id, org_id, user_id, dead_letter_id, workflow_id,
-    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent)
+    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent,
+    failure_signature)
   VALUES ($2, $3, $4, $5,
     $6, $7, $8,
-    $9, $10, $11, $12)
-  RETURNING org_id, workflow_id, approach_label, accepted, created_at
+    $9, $10, $11, $12,
+    $13)
+  ON CONFLICT (id) DO UPDATE SET
+    created_at = EXCLUDED.created_at, failure_signature = EXCLUDED.failure_signature
+  RETURNING org_id, workflow_id, approach_label, accepted, created_at, (xmax = 0) AS inserted
 )
 INSERT INTO recovery_feedback_health (id, org_id, workflow_id, approach_label,
   feedback_last_seen, accepted_fix_last_seen)
@@ -2877,28 +2883,31 @@ ON CONFLICT (org_id, workflow_id, approach_label) DO UPDATE SET
       EXCLUDED.accepted_fix_last_seen
     )
   END
+RETURNING (SELECT inserted FROM recorded)::boolean AS inserted
 `
 
 type RecordRecoveryFeedbackParams struct {
-	HealthID       string
-	ID             string
-	OrgID          string
-	UserID         pgtype.Text
-	DeadLetterID   string
-	WorkflowID     string
-	SuggestionMode string
-	ApproachLabel  string
-	Accepted       bool
-	RawConfidence  pgtype.Int4
-	Comment        pgtype.Text
-	EvalConsent    bool
+	HealthID         string
+	ID               string
+	OrgID            string
+	UserID           pgtype.Text
+	DeadLetterID     string
+	WorkflowID       string
+	SuggestionMode   string
+	ApproachLabel    string
+	Accepted         bool
+	RawConfidence    pgtype.Int4
+	Comment          pgtype.Text
+	EvalConsent      bool
+	FailureSignature pgtype.Text
 }
 
 // Source decision + compact freshness projection are one durable fact. A
 // concurrent older request may commit last, so both clocks advance with
-// GREATEST rather than commit order.
-func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecoveryFeedbackParams) error {
-	_, err := q.db.Exec(ctx, recordRecoveryFeedback,
+// GREATEST rather than commit order. A repeated decision renews its row, and
+// the result says whether it was new.
+func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecoveryFeedbackParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recordRecoveryFeedback,
 		arg.HealthID,
 		arg.ID,
 		arg.OrgID,
@@ -2911,8 +2920,11 @@ func (q *Queries) RecordRecoveryFeedback(ctx context.Context, arg RecordRecovery
 		arg.RawConfidence,
 		arg.Comment,
 		arg.EvalConsent,
+		arg.FailureSignature,
 	)
-	return err
+	var inserted bool
+	err := row.Scan(&inserted)
+	return inserted, err
 }
 
 const replaceSemanticRunNodeOutput = `-- name: ReplaceSemanticRunNodeOutput :execrows

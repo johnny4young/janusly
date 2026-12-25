@@ -1,5 +1,5 @@
 // Hand-rolled RFC 4180 (subset) CSV helpers, implements the contract
-// (the source contract): comma separator, CRLF/LF terminators,
+// (the source contract): comma separator by default, CRLF/LF terminators,
 // quoted fields with "" escapes that may span commas, newlines, and CHUNK
 // BOUNDARIES — the streaming state (pendingQuote / pendingCr) carries the
 // ambiguity across feeds. Chunk processing is byte-wise: every structural
@@ -28,6 +28,7 @@ const (
 
 // CsvParseState carries the in-flight row/field across chunks.
 type CsvParseState struct {
+	delimiter    byte
 	row          []string
 	field        strings.Builder
 	inQuotes     bool
@@ -39,8 +40,42 @@ type CsvParseState struct {
 	err          string
 }
 
-// NewCsvParseState returns a fresh streaming parser state.
-func NewCsvParseState() *CsvParseState { return &CsvParseState{} }
+// NewCsvParseState returns a fresh streaming parser state for one delimiter.
+func NewCsvParseState(delimiter byte) *CsvParseState { return &CsvParseState{delimiter: delimiter} }
+
+// ResolveCSVDelimiter reads the optional `delimiter` input. assumed reports
+// that nobody chose the comma, which is when CheckCSVSeparator applies.
+func ResolveCSVDelimiter(input map[string]any) (delimiter byte, assumed bool, err error) {
+	raw, present := input["delimiter"]
+	if !present {
+		return ',', true, nil
+	}
+	switch raw {
+	case ",", ";", "|", "\t":
+		return raw.(string)[0], false, nil
+	case `\t`: // a single-line form input cannot hold a real tab
+		return '\t', false, nil
+	}
+	return 0, false, fmt.Errorf(`delimiter must be one of "," ";" "|" or "\t"`)
+}
+
+// CheckCSVSeparator rejects a header that an assumed comma left as one column
+// although it contains another separator. The header text is never echoed.
+func CheckCSVSeparator(header []string) error {
+	if len(header) != 1 {
+		return nil
+	}
+	found, most := "", 0
+	for _, candidate := range []string{";", "\t"} {
+		if count := strings.Count(header[0], candidate); count > most {
+			found, most = candidate, count
+		}
+	}
+	if most == 0 {
+		return nil
+	}
+	return fmt.Errorf(`CSV header is a single column containing %q; set delimiter to %q, or to "," if the file has one column`, found, found)
+}
 
 // FeedCsvChunk feeds one chunk, returning rows completed inside it.
 func (s *CsvParseState) FeedCsvChunk(input string) [][]string {
@@ -84,7 +119,7 @@ func (s *CsvParseState) FeedCsvChunk(input string) [][]string {
 		}
 		if s.afterQuote {
 			switch input[i] {
-			case ',':
+			case s.delimiter:
 				if len(s.row)+1 >= csvMaxColumns {
 					s.err = "CSV row exceeds the column bound"
 					return rows
@@ -154,7 +189,7 @@ func (s *CsvParseState) FeedCsvChunk(input string) [][]string {
 			s.inQuotes = true
 			s.fieldStarted = true
 			i++
-		case ',':
+		case s.delimiter:
 			if len(s.row)+1 >= csvMaxColumns {
 				s.err = "CSV row exceeds the column bound"
 				return rows
@@ -218,17 +253,19 @@ func (s *CsvParseState) FinalizeCsvParse() [][]string {
 // Error reports a bounded grammar failure discovered while streaming.
 func (s *CsvParseState) Error() string { return s.err }
 
-func parseCsvRowsStrict(input string) ([][]string, error) {
+// parseCsvRowsStrict returns the rows read before a grammar error with it, so
+// the caller can still judge the header.
+func parseCsvRowsStrict(input string, delimiter byte) ([][]string, error) {
 	if len(input) > csvBufferedMaxBytes {
 		return nil, fmt.Errorf("CSV text exceeds %d bytes", csvBufferedMaxBytes)
 	}
-	state := NewCsvParseState()
+	state := NewCsvParseState(delimiter)
 	rows := make([][]string, 0)
 	for offset := 0; offset < len(input); {
 		end := min(offset+4*1024, len(input))
 		rows = append(rows, state.FeedCsvChunk(input[offset:end])...)
 		if state.Error() != "" {
-			return nil, fmt.Errorf("%s", state.Error())
+			return rows, fmt.Errorf("%s", state.Error())
 		}
 		if len(rows) > csvMaxRows+1 {
 			return nil, fmt.Errorf("CSV exceeds %d data rows", csvMaxRows)
@@ -237,14 +274,14 @@ func parseCsvRowsStrict(input string) ([][]string, error) {
 	}
 	rows = append(rows, state.FinalizeCsvParse()...)
 	if state.Error() != "" {
-		return nil, fmt.Errorf("%s", state.Error())
+		return rows, fmt.Errorf("%s", state.Error())
 	}
 	return rows, nil
 }
 
 // parseCsvRows is used by sheet.append to decode its existing CSV header.
 func parseCsvRows(input string) [][]string {
-	state := NewCsvParseState()
+	state := NewCsvParseState(',')
 	rows := state.FeedCsvChunk(input)
 	return append(rows, state.FinalizeCsvParse()...)
 }
@@ -328,6 +365,14 @@ func validateParsedCSVRows(rows [][]string, hasHeader, headerKnown bool) error {
 }
 
 func validateCSVParseInput(input map[string]any, options InputValidationOptions) error {
+	delimiterDeferred := isDeferredWholeTemplate(input["delimiter"], options)
+	delimiter, assumed := byte(','), false
+	if !delimiterDeferred {
+		var err error
+		if delimiter, assumed, err = ResolveCSVDelimiter(input); err != nil {
+			return err
+		}
+	}
 	raw, present := input["value"]
 	if !present || isDeferredWholeTemplate(raw, options) {
 		return nil
@@ -336,9 +381,8 @@ func validateCSVParseInput(input map[string]any, options InputValidationOptions)
 	if len(text) > csvBufferedMaxBytes {
 		return fmt.Errorf("CSV text exceeds %d bytes", csvBufferedMaxBytes)
 	}
-	rows, err := parseCsvRowsStrict(text)
-	if err != nil {
-		return err
+	if delimiterDeferred {
+		return nil
 	}
 	hasHeader := true
 	headerKnown := true
@@ -349,7 +393,18 @@ func validateCSVParseInput(input map[string]any, options InputValidationOptions)
 			hasHeader = rawHeader.(bool)
 		}
 	}
-	return validateParsedCSVRows(rows, hasHeader, headerKnown)
+	rows, err := parseCsvRowsStrict(text, delimiter)
+	if err == nil {
+		err = validateParsedCSVRows(rows, hasHeader, headerKnown)
+	}
+	// Stored workflows cross the authoring posture again at start, so there the
+	// separator only explains a rejection that already exists.
+	if assumed && hasHeader && headerKnown && len(rows) > 0 && (err != nil || !options.AllowWholeTemplates) {
+		if separatorErr := CheckCSVSeparator(rows[0]); separatorErr != nil {
+			return separatorErr
+		}
+	}
+	return err
 }
 
 func validateCSVCell(value any) bool {
@@ -624,10 +679,10 @@ func csvTools() []Definition {
 	return []Definition{
 		{
 			Name:         "csv.parse",
-			Description:  "Parse a CSV string into rows. Default `hasHeader: true` returns objects keyed by header.",
+			Description:  "Parse a CSV string into rows. Default `hasHeader: true` returns objects keyed by header. Set `delimiter` to `;`, `|` or `\\t` when the file does not use commas.",
 			Required:     []string{"value"},
-			Optional:     []string{"hasHeader"},
-			Fields:       []Field{{Name: "value", Type: "string", Required: true}, {Name: "hasHeader", Type: "boolean"}},
+			Optional:     []string{"hasHeader", "delimiter"},
+			Fields:       []Field{{Name: "value", Type: "string", Required: true}, {Name: "hasHeader", Type: "boolean"}, {Name: "delimiter", Type: "string"}},
 			InputExample: map[string]any{"value": "a,b\n1,2", "hasHeader": true},
 			Validate:     validateCSVParseInput,
 			Execute: func(_ context.Context, input map[string]any) (map[string]any, error) {
@@ -639,7 +694,11 @@ func csvTools() []Definition {
 				if v, ok := input["hasHeader"].(bool); ok {
 					hasHeader = v
 				}
-				rows, err := parseCsvRowsStrict(text)
+				delimiter, _, err := ResolveCSVDelimiter(input)
+				if err != nil {
+					return nil, fmt.Errorf("Invalid tool input for csv.parse: %w", err) //nolint:staticcheck // tool error shape
+				}
+				rows, err := parseCsvRowsStrict(text, delimiter)
 				if err != nil {
 					return nil, fmt.Errorf("Invalid tool input for csv.parse: %w", err) //nolint:staticcheck // tool error shape
 				}
