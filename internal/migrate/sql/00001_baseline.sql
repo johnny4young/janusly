@@ -538,6 +538,8 @@ CREATE TABLE public.mcp_tool_descriptors (
     name text NOT NULL,
     description text,
     input_schema jsonb,
+    definition_sha256 text,
+    review_required boolean DEFAULT false NOT NULL,
     write_side boolean DEFAULT true NOT NULL,
     enabled boolean DEFAULT false NOT NULL,
     rate_limit_per_min integer,

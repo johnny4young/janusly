@@ -496,17 +496,19 @@ type McpConnection struct {
 }
 
 type McpToolDescriptor struct {
-	ID              string
-	ConnectionID    string
-	Name            string
-	Description     pgtype.Text
-	InputSchema     json.RawMessage
-	WriteSide       bool
-	Enabled         bool
-	RateLimitPerMin pgtype.Int4
-	ExposeToAi      bool
-	CreatedAt       *time.Time
-	UpdatedAt       *time.Time
+	ID               string
+	ConnectionID     string
+	Name             string
+	Description      pgtype.Text
+	InputSchema      json.RawMessage
+	DefinitionSha256 pgtype.Text
+	ReviewRequired   bool
+	WriteSide        bool
+	Enabled          bool
+	RateLimitPerMin  pgtype.Int4
+	ExposeToAi       bool
+	CreatedAt        *time.Time
+	UpdatedAt        *time.Time
 }
 
 type MemoryEntry struct {

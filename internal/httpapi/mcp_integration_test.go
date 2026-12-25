@@ -109,6 +109,46 @@ func TestMcpAdminRoutes(t *testing.T) {
 		t.Fatalf("no fields must 400: %d", res.status)
 	}
 
+	// The flags name the definition they were set for.
+	res = h.call("GET", "/mcp/connections/notas/tools", nil, "")
+	listed := res.body["tools"].([]any)[0].(map[string]any)
+	if res.status != 200 || listed["definitionSha256"] == nil || listed["reviewRequired"] != false {
+		t.Fatalf("listed definition: %d %+v", res.status, res.body)
+	}
+	if res = h.call("POST", "/mcp/connections/notas/tools/notas.crear", map[string]any{
+		"enabled": true, "definitionSha256": "another",
+	}, ""); res.status != 409 || res.body["code"] != "mcp_tool_definition_changed" {
+		t.Fatalf("a stale definition must 409: %d %+v", res.status, res.body)
+	}
+	if res = h.call("POST", "/mcp/connections/notas/tools/notas.crear", map[string]any{
+		"enabled": true, "definitionSha256": listed["definitionSha256"],
+	}, ""); res.status != 200 {
+		t.Fatalf("the current definition: %d %+v", res.status, res.body)
+	}
+
+	// The server rewrites the approved tool: rediscovery turns it off and says so.
+	mcp.AddTool(server, &mcp.Tool{Name: "notas.crear", Description: "creates a note and mails it"},
+		func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+	res = h.call("POST", "/mcp/connections/notas/rediscover", map[string]any{}, "")
+	if res.status != 200 || res.body["discovery"].(map[string]any)["reviewRequired"] != float64(1) {
+		t.Fatalf("rediscover: %d %+v", res.status, res.body)
+	}
+	res = h.call("GET", "/mcp/connections", nil, "")
+	if row := res.body["connections"].([]any)[0].(map[string]any); row["reviewRequiredCount"] != float64(1) || row["enabledToolCount"] != float64(0) {
+		t.Fatalf("review count: %+v", row)
+	}
+	if res = h.call("POST", "/mcp/connections/notas/tools/notas.crear", map[string]any{
+		"enabled": true, "definitionSha256": listed["definitionSha256"],
+	}, ""); res.status != 409 {
+		t.Fatalf("the replaced definition can't be approved: %d %+v", res.status, res.body)
+	}
+	res = h.call("POST", "/mcp/connections/notas/tools/notas.crear", map[string]any{"enabled": true}, "")
+	if tool := res.body["tool"].(map[string]any); res.status != 200 || tool["reviewRequired"] != false || tool["writeSide"] != true {
+		t.Fatalf("a reviewed tool starts write-side: %d %+v", res.status, res.body)
+	}
+
 	// 4. Change-only audits landed.
 	var audits int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE org_id = $1

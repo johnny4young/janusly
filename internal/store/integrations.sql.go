@@ -142,18 +142,20 @@ SELECT d.connection_id,
        count(*)::int AS total,
        count(*) FILTER (WHERE d.enabled)::int AS enabled,
        count(*) FILTER (WHERE d.enabled AND d.expose_to_ai)::int AS shown_to_ai,
-       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side
+       count(*) FILTER (WHERE d.enabled AND d.write_side)::int AS write_side,
+       count(*) FILTER (WHERE d.review_required)::int AS review_required
 FROM mcp_tool_descriptors d
 WHERE d.connection_id = ANY($1::text[])
 GROUP BY d.connection_id
 `
 
 type CountMcpToolDescriptorsByConnectionRow struct {
-	ConnectionID string
-	Total        int32
-	Enabled      int32
-	ShownToAi    int32
-	WriteSide    int32
+	ConnectionID   string
+	Total          int32
+	Enabled        int32
+	ShownToAi      int32
+	WriteSide      int32
+	ReviewRequired int32
 }
 
 // The connections panel only needs counts, and fetching every descriptor
@@ -173,6 +175,7 @@ func (q *Queries) CountMcpToolDescriptorsByConnection(ctx context.Context, conne
 			&i.Enabled,
 			&i.ShownToAi,
 			&i.WriteSide,
+			&i.ReviewRequired,
 		); err != nil {
 			return nil, err
 		}
@@ -530,7 +533,7 @@ func (q *Queries) GetMcpConnectionByAliasForUpdate(ctx context.Context, arg GetM
 }
 
 const getMcpToolDescriptor = `-- name: GetMcpToolDescriptor :one
-SELECT id, connection_id, name, description, input_schema, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at FROM mcp_tool_descriptors WHERE connection_id = $1 AND name = $2
+SELECT id, connection_id, name, description, input_schema, definition_sha256, review_required, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at FROM mcp_tool_descriptors WHERE connection_id = $1 AND name = $2
 `
 
 type GetMcpToolDescriptorParams struct {
@@ -547,6 +550,8 @@ func (q *Queries) GetMcpToolDescriptor(ctx context.Context, arg GetMcpToolDescri
 		&i.Name,
 		&i.Description,
 		&i.InputSchema,
+		&i.DefinitionSha256,
+		&i.ReviewRequired,
 		&i.WriteSide,
 		&i.Enabled,
 		&i.RateLimitPerMin,
@@ -1421,7 +1426,7 @@ func (q *Queries) ListMcpConnectionsForHealth(ctx context.Context, orgID string)
 }
 
 const listMcpToolDescriptorsByConnection = `-- name: ListMcpToolDescriptorsByConnection :many
-SELECT id, connection_id, name, description, input_schema, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at FROM mcp_tool_descriptors WHERE connection_id = $1 ORDER BY name LIMIT 200
+SELECT id, connection_id, name, description, input_schema, definition_sha256, review_required, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at FROM mcp_tool_descriptors WHERE connection_id = $1 ORDER BY name LIMIT 200
 `
 
 func (q *Queries) ListMcpToolDescriptorsByConnection(ctx context.Context, connectionID string) ([]McpToolDescriptor, error) {
@@ -1439,6 +1444,56 @@ func (q *Queries) ListMcpToolDescriptorsByConnection(ctx context.Context, connec
 			&i.Name,
 			&i.Description,
 			&i.InputSchema,
+			&i.DefinitionSha256,
+			&i.ReviewRequired,
+			&i.WriteSide,
+			&i.Enabled,
+			&i.RateLimitPerMin,
+			&i.ExposeToAi,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMcpToolDescriptorsByNamesForUpdate = `-- name: ListMcpToolDescriptorsByNamesForUpdate :many
+SELECT id, connection_id, name, description, input_schema, definition_sha256, review_required, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at FROM mcp_tool_descriptors
+WHERE connection_id = $1 AND name = ANY($2::text[])
+ORDER BY name
+FOR UPDATE
+`
+
+type ListMcpToolDescriptorsByNamesForUpdateParams struct {
+	ConnectionID string
+	Names        []string
+}
+
+// Discovery locks the stored rows it is about to refresh, so what it audits
+// as the previous definition is what the upsert replaced.
+func (q *Queries) ListMcpToolDescriptorsByNamesForUpdate(ctx context.Context, arg ListMcpToolDescriptorsByNamesForUpdateParams) ([]McpToolDescriptor, error) {
+	rows, err := q.db.Query(ctx, listMcpToolDescriptorsByNamesForUpdate, arg.ConnectionID, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []McpToolDescriptor
+	for rows.Next() {
+		var i McpToolDescriptor
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.Name,
+			&i.Description,
+			&i.InputSchema,
+			&i.DefinitionSha256,
+			&i.ReviewRequired,
 			&i.WriteSide,
 			&i.Enabled,
 			&i.RateLimitPerMin,
@@ -2223,20 +2278,25 @@ func (q *Queries) UpdateCredentialSecretRef(ctx context.Context, arg UpdateCrede
 
 const updateMcpToolFlags = `-- name: UpdateMcpToolFlags :one
 UPDATE mcp_tool_descriptors
-SET enabled = $3, write_side = $4, rate_limit_per_min = $5, expose_to_ai = $6, updated_at = now()
+SET enabled = $3, write_side = $4, rate_limit_per_min = $5, expose_to_ai = $6,
+    review_required = review_required AND NOT $3, updated_at = now()
 WHERE connection_id = $1 AND name = $2
-RETURNING id, connection_id, name, description, input_schema, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at
+  AND definition_sha256 IS NOT DISTINCT FROM $7::text
+RETURNING id, connection_id, name, description, input_schema, definition_sha256, review_required, write_side, enabled, rate_limit_per_min, expose_to_ai, created_at, updated_at
 `
 
 type UpdateMcpToolFlagsParams struct {
-	ConnectionID    string
-	Name            string
-	Enabled         bool
-	WriteSide       bool
-	RateLimitPerMin pgtype.Int4
-	ExposeToAi      bool
+	ConnectionID     string
+	Name             string
+	Enabled          bool
+	WriteSide        bool
+	RateLimitPerMin  pgtype.Int4
+	ExposeToAi       bool
+	DefinitionSha256 pgtype.Text
 }
 
+// The flags apply to the definition the caller read: no row means discovery
+// replaced it meanwhile. Enabling the tool is what settles its review.
 func (q *Queries) UpdateMcpToolFlags(ctx context.Context, arg UpdateMcpToolFlagsParams) (McpToolDescriptor, error) {
 	row := q.db.QueryRow(ctx, updateMcpToolFlags,
 		arg.ConnectionID,
@@ -2245,6 +2305,7 @@ func (q *Queries) UpdateMcpToolFlags(ctx context.Context, arg UpdateMcpToolFlags
 		arg.WriteSide,
 		arg.RateLimitPerMin,
 		arg.ExposeToAi,
+		arg.DefinitionSha256,
 	)
 	var i McpToolDescriptor
 	err := row.Scan(
@@ -2253,6 +2314,8 @@ func (q *Queries) UpdateMcpToolFlags(ctx context.Context, arg UpdateMcpToolFlags
 		&i.Name,
 		&i.Description,
 		&i.InputSchema,
+		&i.DefinitionSha256,
+		&i.ReviewRequired,
 		&i.WriteSide,
 		&i.Enabled,
 		&i.RateLimitPerMin,
@@ -2371,36 +2434,51 @@ const upsertMcpToolDescriptor = `-- name: UpsertMcpToolDescriptor :exec
 WITH locked_connection AS (
   SELECT mcp_connections.id
   FROM mcp_connections
-  WHERE mcp_connections.id = $8
+  WHERE mcp_connections.id = $9
   FOR KEY SHARE
 )
-INSERT INTO mcp_tool_descriptors (id, connection_id, name, description, input_schema, write_side, enabled, rate_limit_per_min)
+INSERT INTO mcp_tool_descriptors (id, connection_id, name, description, input_schema, definition_sha256, write_side, enabled, rate_limit_per_min)
 SELECT $1, locked_connection.id, $2, $3,
-       $4, $5, $6, $7
+       $4, $5, $6, $7, $8
 FROM locked_connection
 ON CONFLICT (connection_id, name) DO UPDATE SET
   description = EXCLUDED.description,
   input_schema = EXCLUDED.input_schema,
+  definition_sha256 = EXCLUDED.definition_sha256,
+  review_required = mcp_tool_descriptors.review_required
+    OR (mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256
+      AND (mcp_tool_descriptors.enabled OR mcp_tool_descriptors.expose_to_ai OR NOT mcp_tool_descriptors.write_side)),
+  enabled = mcp_tool_descriptors.enabled
+    AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256,
+  write_side = mcp_tool_descriptors.write_side
+    OR mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256,
+  expose_to_ai = mcp_tool_descriptors.expose_to_ai
+    AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256,
   updated_at = now()
 `
 
 type UpsertMcpToolDescriptorParams struct {
-	ID              string
-	Name            string
-	Description     pgtype.Text
-	InputSchema     json.RawMessage
-	WriteSide       bool
-	Enabled         bool
-	RateLimitPerMin pgtype.Int4
-	ConnectionID    string
+	ID               string
+	Name             string
+	Description      pgtype.Text
+	InputSchema      json.RawMessage
+	DefinitionSha256 pgtype.Text
+	WriteSide        bool
+	Enabled          bool
+	RateLimitPerMin  pgtype.Int4
+	ConnectionID     string
 }
 
+// An admin approves a definition, not a name: when a stored definition
+// changes, the tool goes back to disabled, write-side and hidden from AI, and
+// one that had been approved waits for review.
 func (q *Queries) UpsertMcpToolDescriptor(ctx context.Context, arg UpsertMcpToolDescriptorParams) error {
 	_, err := q.db.Exec(ctx, upsertMcpToolDescriptor,
 		arg.ID,
 		arg.Name,
 		arg.Description,
 		arg.InputSchema,
+		arg.DefinitionSha256,
 		arg.WriteSide,
 		arg.Enabled,
 		arg.RateLimitPerMin,
