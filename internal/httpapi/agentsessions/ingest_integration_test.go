@@ -33,9 +33,10 @@ type ingestHarness struct {
 	pool     *pgxpool.Pool
 	endpoint string
 	base     string
+	close    func()
 }
 
-func newIngestHarness(t *testing.T, limiter bool) ingestHarness {
+func newIngestHarness(t *testing.T, limiter bool, configure ...func(*IngestDeps)) ingestHarness {
 	t.Helper()
 	if os.Getenv("JANUSLY_DATABASE_URL") == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set; run through `make test`")
@@ -51,13 +52,16 @@ func newIngestHarness(t *testing.T, limiter bool) ingestHarness {
 	}
 	authDeps := mcpserver.Deps{Audit: audit.NewWriter(grammar.Persister{}), Pool: pool, Limiter: rl, Transport: "hooks"}
 	deps := IngestDeps{Pool: pool, Limiter: rl, NewID: uuid.NewString}
+	for _, apply := range configure {
+		apply(&deps)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("POST "+hookwire.Path, mcpserver.AgentAuth(authDeps, Ingest(deps)))
 	mux.Handle("POST "+hookwire.GatesPath, mcpserver.AgentAuth(authDeps, OpenGate(deps)))
 	mux.Handle("GET "+hookwire.GatesPath+"/{gateId}/decision", mcpserver.AgentAuth(authDeps, PollGate(deps)))
 	server := httptest.NewServer(mcpserver.GuardAgentHTTP(mux, mcpserver.HTTPOptions{}))
 	t.Cleanup(server.Close)
-	return ingestHarness{pool: pool, endpoint: server.URL + hookwire.Path, base: server.URL}
+	return ingestHarness{pool: pool, endpoint: server.URL + hookwire.Path, base: server.URL, close: server.Close}
 }
 
 func seedTenant(t *testing.T, pool *pgxpool.Pool, label string) tenant {

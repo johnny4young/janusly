@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/johnny4young/janusly/internal/buildinfo"
+	"github.com/johnny4young/janusly/internal/httpapi/agentsessions"
 )
 
 func TestNewHTTPServerUsesBoundedListenerPolicy(t *testing.T) {
@@ -29,6 +30,12 @@ func TestNewHTTPServerUsesBoundedListenerPolicy(t *testing.T) {
 	}
 	if server.WriteTimeout != 0 {
 		t.Fatalf("WriteTimeout must remain disabled for SSE, got %s", server.WriteTimeout)
+	}
+}
+
+func TestGateAlertsEndWithinTheShutdownGrace(t *testing.T) {
+	if agentsessions.GateAlertTimeout >= shutdownGrace {
+		t.Fatalf("a gate alert may run %s, past the %s shutdown grace", agentsessions.GateAlertTimeout, shutdownGrace)
 	}
 }
 

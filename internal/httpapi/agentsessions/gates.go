@@ -34,7 +34,12 @@ func init() { audit.RegisterRuntimeAction(gateDecidedAction) }
 // client's creator from deciding its gates.
 const SecondPersonKey = "agents.publishRequiresSecondPerson"
 
+// GateAlertTimeout bounds a delivery that outlives its answer. It stays under
+// the server's shutdown grace, so the delivery ends before the pools close.
+const GateAlertTimeout = 8 * time.Second
+
 const (
+	gateOpenedTrigger        = "agent_gate.opened"
 	gateNotifyChannel        = "janusly_agent_gates"
 	gatePollInterval         = time.Second
 	gatePollIntervalListenOK = 5 * time.Second
@@ -173,18 +178,38 @@ func OpenGate(deps IngestDeps) func(http.ResponseWriter, *http.Request, *agentcl
 			httpkit.WriteUnversioned(w, httpkit.Error(http.StatusBadRequest, "agent_gate_invalid_request", err.Error(), nil))
 			return
 		}
-		reply, err := agentsession.OpenGate(r.Context(), deps.Pool, principal, request, at, deps.NewID)
-		if err == nil && reply.Decision == hookwire.DecisionPending && deps.OnGateOpened != nil {
-			deps.OnGateOpened(r.Context(), principal.OrgID, map[string]any{
-				"dedupeKey":     "agent_gate:" + reply.GateID,
-				"gateId":        reply.GateID,
+		opened, err := agentsession.OpenGate(r.Context(), deps.Pool, principal, request, at, deps.NewID)
+		if err != nil || !opened.Created || deps.DispatchAlert == nil {
+			writeGate(w, deps, opened.Reply, err)
+			return
+		}
+		answerThen(w, r, opened.Reply, func(ctx context.Context) {
+			deps.DispatchAlert(ctx, principal.OrgID, gateOpenedTrigger, map[string]any{
+				"dedupeKey":     "agent_gate:" + opened.Reply.GateID,
+				"gateId":        opened.Reply.GateID,
 				"tool":          request.Tool,
 				"sessionId":     request.SessionID,
 				"agentClientId": principal.ClientID,
+				"expiresAt":     opened.ExpiresAt.UTC().Format(time.RFC3339),
 			})
-		}
-		writeGate(w, deps, reply, err)
+		})
 	}
+}
+
+// answerThen sends the reply and then runs deliver inside the same request: a
+// slow channel never holds the agent, and Shutdown still waits for it.
+func answerThen(w http.ResponseWriter, r *http.Request, reply hookwire.GateReply, deliver func(context.Context)) {
+	body, _ := json.Marshal(reply)
+	w.Header().Set("Content-Type", "application/json")
+	// With its length the answer is complete before the handler returns; with
+	// the close the next poll does not queue behind the delivery.
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Connection", "close")
+	_, _ = w.Write(body)
+	_ = http.NewResponseController(w).Flush()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), GateAlertTimeout)
+	defer cancel()
+	deliver(ctx)
 }
 
 // PollGate handles GET /agent-sessions/gates/{gateId}/decision: it answers as soon as

@@ -28,14 +28,15 @@ var (
 
 // IngestDeps are what the ingest handler needs.
 type IngestDeps struct {
-	Pool         *pgxpool.Pool
-	Limiter      *ratelimit.Limiter
-	Logger       *slog.Logger
-	NewID        func() string
-	Now          func() time.Time
-	ShutdownCtx  context.Context
-	GateHub      *GateHub
-	OnGateOpened func(ctx context.Context, orgID string, payload map[string]any)
+	Pool        *pgxpool.Pool
+	Limiter     *ratelimit.Limiter
+	Logger      *slog.Logger
+	NewID       func() string
+	Now         func() time.Time
+	ShutdownCtx context.Context
+	GateHub     *GateHub
+	// DispatchAlert delivers one alert and returns when its channels answered.
+	DispatchAlert func(ctx context.Context, orgID, trigger string, payload map[string]any)
 }
 
 // Ingest handles POST /agent-sessions/events for an authenticated principal.

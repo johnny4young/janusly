@@ -56,19 +56,28 @@ func GateDecision(status string) string {
 	return hookwire.DecisionAsk
 }
 
+// OpenedGate is the bridge's reply plus what the server's own alert needs.
+type OpenedGate struct {
+	Reply hookwire.GateReply
+	// Created is true only for the call that stored the gate, so a repeated
+	// open never alerts again.
+	Created   bool
+	ExpiresAt time.Time
+}
+
 // OpenGate records a held tool call for the principal's client, or returns the
 // gate that call already has.
-func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Principal, request hookwire.GateRequest, now time.Time, newID func() string) (hookwire.GateReply, error) {
+func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Principal, request hookwire.GateRequest, now time.Time, newID func() string) (OpenedGate, error) {
 	if !agentclient.GateMatches(principal.GateTools, request.Tool) {
-		return hookwire.GateReply{}, ErrNotGated
+		return OpenedGate{}, ErrNotGated
 	}
 	if request.Content != nil && !principal.CaptureContent {
-		return hookwire.GateReply{}, ErrGateContent
+		return OpenedGate{}, ErrGateContent
 	}
 	now = now.UTC()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := store.New(tx)
@@ -76,29 +85,29 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 		OrgID: principal.OrgID, AgentClientID: principal.ClientID, ExternalSessionID: request.SessionID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return hookwire.GateReply{}, ErrGateSession
+		return OpenedGate{}, ErrGateSession
 	}
 	if err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	call := store.GetAgentGateByCallParams{SessionID: sessionID, ToolUseID: request.ToolUseID}
 	if existing, err := q.GetAgentGateByCall(ctx, call); err == nil {
-		return sameCall(existing, request, now), tx.Commit(ctx)
+		return OpenedGate{Reply: sameCall(existing, request, now)}, tx.Commit(ctx)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	if err := q.LockAgentClientSessions(ctx, principal.ClientID); err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	if err := q.ExpireAgentGatesForClient(ctx, store.ExpireAgentGatesForClientParams{AgentClientID: principal.ClientID, Now: now}); err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	open, err := q.CountPendingAgentGates(ctx, principal.ClientID)
 	if err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
 	if open >= MaxOpenGatesPerClient {
-		return hookwire.GateReply{Decision: hookwire.DecisionAsk}, tx.Commit(ctx)
+		return OpenedGate{Reply: hookwire.GateReply{Decision: hookwire.DecisionAsk}}, tx.Commit(ctx)
 	}
 	var content json.RawMessage
 	if request.Content != nil {
@@ -119,14 +128,14 @@ func OpenGate(ctx context.Context, pool *pgxpool.Pool, principal *agentclient.Pr
 		// The same call raced in; answer with its gate.
 		existing, err := q.GetAgentGateByCall(ctx, call)
 		if err != nil {
-			return hookwire.GateReply{}, err
+			return OpenedGate{}, err
 		}
-		return sameCall(existing, request, now), tx.Commit(ctx)
+		return OpenedGate{Reply: sameCall(existing, request, now)}, tx.Commit(ctx)
 	}
 	if err != nil {
-		return hookwire.GateReply{}, err
+		return OpenedGate{}, err
 	}
-	return gateReply(gate, now), tx.Commit(ctx)
+	return OpenedGate{Reply: gateReply(gate, now), Created: true, ExpiresAt: gate.ExpiresAt}, tx.Commit(ctx)
 }
 
 func gateTTL(waitSeconds int) time.Duration {

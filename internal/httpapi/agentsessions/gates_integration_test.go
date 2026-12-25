@@ -3,11 +3,13 @@
 package agentsessions
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/agentclient"
 	"github.com/johnny4young/janusly/internal/agentsession"
+	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/hookwire"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -134,6 +137,63 @@ func TestGateOpensOnlyForGatedToolsAndAnswersTheDecision(t *testing.T) {
 	decided := h.gateCall(t, client.Token, "GET", poll+"?wait=20", nil)
 	if decided.body["decision"] != "deny" || decided.body["reason"] != "not this customer" || time.Since(started) > 5*time.Second {
 		t.Fatalf("long poll: %s after %s", decided.raw, time.Since(started))
+	}
+}
+
+type sentAlert struct {
+	org, trigger string
+	payload      map[string]any
+}
+
+// alertLog records what the handlers dispatch, in order.
+type alertLog struct {
+	mu   sync.Mutex
+	sent []sentAlert
+}
+
+func (l *alertLog) install(deps *IngestDeps) {
+	deps.DispatchAlert = func(_ context.Context, orgID, trigger string, payload map[string]any) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.sent = append(l.sent, sentAlert{org: orgID, trigger: trigger, payload: payload})
+	}
+}
+
+// settled closes the server, which waits for running deliveries.
+func (l *alertLog) settled(h ingestHarness) []sentAlert {
+	h.close()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sent
+}
+
+func TestGateAlertCarriesItsExpiryOnce(t *testing.T) {
+	alerts := &alertLog{}
+	h := newIngestHarness(t, false, alerts.install)
+	tn := seedTenant(t, h.pool, "a")
+	client := issueGated(t, h, tn, false, "Bash")
+	session := "gate-" + uuid.NewString()
+	h.requested(t, client.Token, session, "t1", "Bash")
+	opened := h.gateCall(t, client.Token, "POST", hookwire.GatesPath, gateBody(session, "t1", "Bash", nil))
+	again := h.gateCall(t, client.Token, "POST", hookwire.GatesPath, gateBody(session, "t1", "Bash", nil))
+	if opened.body["decision"] != "pending" || again.body["gateId"] != opened.body["gateId"] {
+		t.Fatalf("open: %s then %s", opened.raw, again.raw)
+	}
+	var expiresAt time.Time
+	if err := h.pool.QueryRow(t.Context(), `SELECT expires_at FROM agent_session_gates WHERE id = $1`, opened.body["gateId"]).Scan(&expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	sent := alerts.settled(h)
+	if len(sent) != 1 || sent[0].trigger != "agent_gate.opened" || sent[0].org != tn.org {
+		t.Fatalf("one call alerted %d times: %+v", len(sent), sent)
+	}
+	want := expiresAt.UTC().Format(time.RFC3339)
+	if sent[0].payload["expiresAt"] != want {
+		t.Fatalf("payload expiry %v, stored %s", sent[0].payload["expiresAt"], want)
+	}
+	card, _ := json.Marshal(engine.BuildSlackAlertPayload(sent[0].trigger, "Ops", sent[0].payload))
+	if !strings.Contains(string(card), "*Expires:* `"+want+"`") {
+		t.Fatalf("card without its expiry: %s", card)
 	}
 }
 

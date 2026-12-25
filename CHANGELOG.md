@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Agent gate alerts say when the gate expires, and no longer hold the agent.**
+  The Slack card and the webhook payload now carry `expiresAt`. A slow alert
+  channel used to delay the answer past the bridge's 2 seconds, so the agent
+  asked locally and a later decision in Slack did nothing; the server now
+  answers first and delivers after. A repeated open of the same call no longer
+  alerts again.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
