@@ -178,41 +178,38 @@ credential. They accept parameterized, single-statement SQL from a closed
 parameters, rows, statement count, and timeout. `db.schema.describe` and
 `db.query.read` additionally execute inside a PostgreSQL read-only transaction;
 the database, not the lexical classifier, is the final write-prevention
-authority. That transaction does not cover a session a function opens itself,
-such as `dblink`, so limit those with the credential's role. An `INSERT` may end
-in `ON CONFLICT … DO UPDATE` or `DO NOTHING`. `WITH` is accepted only by
-`db.query.read`, and only when nothing in it writes.
+authority. An `INSERT` may use `ON CONFLICT … DO UPDATE` or `DO NOTHING`.
+`WITH` is accepted only by `db.query.read`. There, `insert`, `update`, `delete`
+and `merge` are refused like the command words below, so `for update` is too.
 
-Database SQL never holds `;`, even in quotes, nor a comment. A closed list of
-command words is refused too. `ON CONFLICT … DO` is the exception, unless the
-statement has a backslash, an unclosed quote or an unquoted `$` that does not
-start a parameter: write a table named `sys$log` as `"sys$log"`. A plain
-statement may also hold comment markers, `$n` or one listed word alone in a
-string (`'release'`), any of them in a quoted name, and unquoted `call` and
-`release` columns, though not before a parenthesis. A statement is not plain,
-and quotes are checked like the rest, when it has any of these:
+Database SQL is refused when it contains a comment, a `;` (even in quotes), or a
+word from a closed list of commands such as `DROP`, `CALL` or `RELEASE`. Apart
+from `;`, quoted text may hold these only in simple statements, and a value may
+hold a command word at most on its own. So `'please call back'` is refused, and
+`note = 'release'` can pass in one statement and be refused in another that also
+passes arguments to a function, casts or joins strings. To avoid depending on
+this:
 
-- Arguments to a function (`lower(name)`, `cast(…)`), or a call through a schema
-  or a quoted name (`app.f()`). Some keywords before a parenthesis, such as
-  `join (` and `by (`, count as a function.
-- An operator symbol other than a comparison or a column plus, minus, times or
-  divided by a number (`||`, `::`).
-- Adjacent strings, or `(row).name`.
-- A backslash, an unclosed quote, or a `$` as above.
-- A character outside ASCII that is not in quotes: write `"año"`.
-- A string with a listed word next to other text, or a lone `vacuum`, `analyze`,
-  `begin`, `commit` or `rollback`.
+- Pass text as a parameter. These checks never read the value of `$1`.
+- Quote a name that has a `$` or a character outside ASCII: `"sys$log"`,
+  `"año"`. An upsert is refused when an unquoted `$` does not start a parameter,
+  or when the statement has a backslash.
+- Avoid names that are command words. They pass only in simple statements, and
+  most of them only in quotes (`"show"`).
 
-Pass text as a parameter instead: the value of `$1` is never checked. Do not put
-a template inside quotes. These checks see the statement after templates are
-filled in, so a value with a quote can add rows or its own
-`ON CONFLICT … DO UPDATE` to an `INSERT` and overwrite an existing row.
+Pass templates as parameters too, never inside quotes in the SQL. When the step
+runs, the checks see the statement after templates are filled in, so a value
+with a quote can add rows or its own `ON CONFLICT … DO UPDATE` to an `INSERT`
+and overwrite an existing row. Saving a workflow checks the text before that. An
+unquoted template makes a statement not simple, so saving can refuse one that
+would pass with the value in place.
 
-These checks are not a boundary for the customer's own SQL functions. A trigger,
-a function that takes a row and is read as a column (`q.run`), or a customer
-operator that reads like an allowed one (`q + 1`, `q < 'x'`, `q like 'x'` on a
-row `q`) can still build a command from strings; the credential's role must
-limit it.
+These checks are not a boundary for code in the customer's database. A function,
+operator, implicit cast or trigger that runs text can still build a command from
+values that pass them. An operator can do so on any values, also through `in`,
+`nullif`, `case` or a join. A session that such code opens itself, for example
+with `dblink`, is outside the read-only transaction as well. The database role
+of the credential is the real limit, so grant it only what the workflow needs.
 
 External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.
