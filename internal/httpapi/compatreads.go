@@ -207,6 +207,7 @@ func (s *V1Server) mountF1SweepRoutes(mux *http.ServeMux) {
 				"lastDiscoveryAt": row.LastDiscoveryAt, "createdAt": row.CreatedAt,
 				"toolCount": int(count.Total), "enabledToolCount": int(count.Enabled),
 				"shownToAiCount": shownToAI(row.Enabled && row.ExposeToAi, count.ShownToAi), "writeSideCount": int(count.WriteSide),
+				"reviewRequiredCount": int(count.ReviewRequired),
 			})
 		}
 		writeUnversioned(w, opOK(map[string]any{"connections": connections}))

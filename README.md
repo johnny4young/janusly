@@ -35,6 +35,8 @@ Janusly ships as one `janusly` executable:
 - the internal metrics listener binds to `127.0.0.1:9464` by default;
 - PostgreSQL 18 stores workflow, run, recovery, identity, audit, and rate-limit
   state;
+- production sign-in uses an external Supabase Auth project; WorkOS SSO is
+  optional and does not replace it, and local development needs neither;
 - Ollama is optional and used only when self-hosted embeddings are enabled.
 
 The React production bundle is embedded in the Go executable. Browser requests
@@ -62,7 +64,7 @@ to `127.0.0.1:3001`.
 
 - Go 1.27.5
 - PostgreSQL 18
-- Node.js 26 LTS, 26.13.1 or newer (the line is in `.nvmrc`)
+- Node.js 26 LTS, 26.15.1 or newer (the line is in `.nvmrc`)
 - pnpm 11.17.0, pinned in `web/package.json`; `npm install -g corepack@0.36.0 && corepack enable` provides it (Node 26 no longer bundles corepack)
 - Docker with Compose v2 for the supported local database and image build
 
@@ -111,7 +113,11 @@ The container binds `0.0.0.0`, so `docker compose up` needs
 for local development); `migrate` runs without it.
 
 Open <http://127.0.0.1:3001>. Production should set `JANUSLY_ENV=production`,
-inject exact Git commit/tree build arguments, and provide the required secrets.
+inject exact Git commit/tree build arguments, and provide the required secrets,
+including `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` at runtime. The sign-in
+page embeds the public Supabase URL and key when the image is built: Compose
+reads `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from `.env`, and a direct
+`docker build` takes `VITE_SUPABASE_URL` and `JANUSLY_WEB_SUPABASE_PUBLISHABLE`.
 See [development](docs/development.md), [local deployment](docs/local-deployment.md),
 [Railway deployment and cost qualification](docs/railway.md), and
 [configuration](docs/configuration.md).
@@ -157,8 +163,9 @@ JANUSLY_FEEDBACK_MEMORY_QUEUE_CAPACITY=256
 JANUSLY_FEEDBACK_MEMORY_TIMEOUT_MS=15000
 ```
 
-Copy `.env.example` for optional identity, AI, storage, mail, and observability
-integrations. There is no frontend API URL setting: production is same-origin.
+Copy `.env.example` for identity (required in production) and optional AI,
+storage, mail, and observability integrations. There is no frontend API URL
+setting: production is same-origin.
 
 ## Database
 

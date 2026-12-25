@@ -83,6 +83,15 @@ describe('evaluateExpression', () => {
     expect(evaluateExpression('true in [false, true, null, 1]', scope)).toBe(true)
   })
 
+  it.each([
+    ["'** gateway rejected' matches '*gateway*'", true],
+    ["'db|* secret key' matches 'db|*key'", true],
+    ["'*' matches '*?'", true],
+    ["'a*b' matches '*c*'", false],
+  ])('keeps the wildcard when the value holds an asterisk: %s', (expression, expected) => {
+    expect(evaluateExpression(expression, scope)).toBe(expected)
+  })
+
   it('compares strings lexicographically while preserving numeric comparisons', () => {
     expect(evaluateExpression("context.customer.output.createdAt >= '2026-07-01T00:00:00Z'", scope)).toBe(true)
     expect(evaluateExpression("context.customer.output.createdAt < '2027-01-01T00:00:00Z'", scope)).toBe(true)

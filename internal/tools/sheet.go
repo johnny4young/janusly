@@ -2,7 +2,9 @@
 // per-org CSV object in the configured object store: the first append
 // creates the sheet (header from `header` or, for object rows, sorted
 // keys), later appends align to the SHEET'S existing header so columns
-// stay stable no matter what shape later rows arrive in.
+// stay stable no matter what shape later rows arrive in. A sheet created
+// from array rows without `header` has no column names, so later array rows
+// line up by position.
 //
 // Appends hold a tenant/sheet advisory lock across object read+write, so every
 // Janusly replica sharing PostgreSQL observes one serialized append stream.
@@ -15,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -242,7 +245,7 @@ func normalizeSheetRows(rows []any, header []string) ([]any, string) {
 			}
 			if row, ok := arrayItems(raw); ok {
 				if len(row) > len(header) {
-					return nil, "sheet.append row has more cells than the sheet header"
+					return nil, "sheet.append row has more cells than the sheet has columns"
 				}
 				copyRow := make(map[string]any, len(header))
 				for index, name := range header {
@@ -308,11 +311,53 @@ func sheetHeaderFor(rows []any, header []string) []string {
 	return nil
 }
 
+// firstCsvRecord returns a stored sheet's first record, whose quoted cells may
+// span lines, or nil when it cannot be parsed. Later records are not checked.
+func firstCsvRecord(stored string) []string {
+	end, quoted := len(stored), false
+	for i := 0; i < len(stored); i++ {
+		if stored[i] == '"' {
+			quoted = !quoted
+		} else if stored[i] == '\n' && !quoted {
+			end = i + 1
+			break
+		}
+	}
+	if records := parseCsvRows(stored[:end]); len(records) > 0 {
+		return records[0]
+	}
+	return nil
+}
+
+// existingSheetColumns returns the columns new rows align to. A first record
+// that cannot be a header is data from a sheet created without names, so its
+// columns are numbered in memory only and take array rows by position.
+func existingSheetColumns(stored string, rows []any) ([]string, string) {
+	columns := firstCsvRecord(stored)
+	if validateSheetHeader(columns) == "" {
+		return columns, ""
+	}
+	if len(columns) == 0 || len(columns) > sheetMaxColumns {
+		return nil, "the first row of this sheet cannot be read as CSV or has more than 200 columns; append to a new sheet name"
+	}
+	for _, row := range rows {
+		if _, ok := arrayItems(row); !ok {
+			return nil, "this sheet has no usable column names, so object rows cannot be matched to its columns; " +
+				"send the rows as arrays, or append to a new sheet name"
+		}
+	}
+	for i := range columns {
+		columns[i] = strconv.Itoa(i + 1)
+	}
+	return columns, ""
+}
+
 func sheetTools() []Definition {
 	return []Definition{{
 		Name: "sheet.append",
 		Description: "Append rows to a named per-organization CSV sheet in the object store. " +
 			"Creates the sheet on first append; later appends keep the sheet's existing columns. " +
+			"Pass header when rows are arrays; without it the sheet has no column names and later rows are placed by position. " +
 			"Appends to the same sheet are serialized across Janusly replicas.",
 		Required: []string{"name", "rows"},
 		Optional: []string{"header"},
@@ -391,34 +436,23 @@ func executeSheetAppend(ctx context.Context, input map[string]any, deps *Integra
 	appended := len(rows)
 	switch {
 	case existing.Ok:
-		current := strings.TrimRight(string(existing.Body), "\n")
-		firstLine, _, _ := strings.Cut(current, "\n")
-		var effective []string
-		if parsed := parseCsvRows(firstLine); len(parsed) > 0 {
-			effective = parsed[0]
-		}
-		if errMessage := validateSheetHeader(effective); errMessage != "" {
-			record(false, "existing sheet header is invalid")
-			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": "existing sheet header is invalid"}
+		stored := string(existing.Body)
+		effective, errMessage := existingSheetColumns(stored, rows)
+		if errMessage != "" {
+			record(false, errMessage)
+			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": errMessage}
 		}
 		normalizedRows, errMessage := normalizeSheetRows(rows, effective)
 		if errMessage != "" {
 			record(false, errMessage)
 			return map[string]any{"ok": false, "dispatched": false, "provider": existing.Provider, "error": errMessage}
 		}
-		rendered := StringifyCsv(normalizedRows, effective)
-		if effective != nil {
-			// StringifyCsv re-renders the header line; the sheet already
-			// carries it.
-			if _, rest, found := strings.Cut(rendered, "\n"); found {
-				rendered = rest
-			} else {
-				rendered = ""
-			}
-		}
-		if rendered == "" {
-			record(true, "")
-			return map[string]any{"ok": true, "provider": existing.Provider, "key": key, "appended": 0}
+		// StringifyCsv renders the column line too; the sheet keeps its own.
+		_, rendered, _ := strings.Cut(StringifyCsv(normalizedRows, effective), "\n")
+		current := strings.TrimRight(stored, "\n")
+		if len(effective) == 1 {
+			// In a one-column sheet a trailing blank line is a stored row.
+			current = strings.TrimSuffix(stored, "\n")
 		}
 		body = current + "\n" + rendered + "\n"
 	case existing.NotFound:

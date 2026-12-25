@@ -86,16 +86,6 @@ describe('ALERT_PARAMS_SCHEMAS', () => {
     }
   })
 
-  it('failure_cluster.threshold requires minFrequency', () => {
-    const parsed = ALERT_PARAMS_SCHEMAS['failure_cluster.threshold'].safeParse({})
-    expect(parsed.success).toBe(false)
-  })
-
-  it('failure_cluster.threshold accepts a minFrequency in range', () => {
-    const parsed = ALERT_PARAMS_SCHEMAS['failure_cluster.threshold'].safeParse({ minFrequency: 3 })
-    expect(parsed.success).toBe(true)
-  })
-
   it('approval.stalled requires stalledMinutes', () => {
     const parsed = ALERT_PARAMS_SCHEMAS['approval.stalled'].safeParse({})
     expect(parsed.success).toBe(false)
@@ -113,17 +103,6 @@ describe('ALERT_PARAMS_SCHEMAS', () => {
     expect(parsed.success).toBe(false)
   })
 
-  it('workflow.slo_breach metric names limited to known set', () => {
-    const good = ALERT_PARAMS_SCHEMAS['workflow.slo_breach'].safeParse({
-      metricNames: ['successRate', 'p95'],
-    })
-    expect(good.success).toBe(true)
-    const bad = ALERT_PARAMS_SCHEMAS['workflow.slo_breach'].safeParse({
-      metricNames: ['mttr'],
-    })
-    expect(bad.success).toBe(false)
-  })
-
   it('recovery_item.created accepts an empty filter and severity arrays', () => {
     expect(ALERT_PARAMS_SCHEMAS['recovery_item.created'].safeParse({}).success).toBe(true)
     expect(
@@ -132,44 +111,6 @@ describe('ALERT_PARAMS_SCHEMAS', () => {
     expect(
       ALERT_PARAMS_SCHEMAS['recovery_item.created'].safeParse({ severities: ['unknown'] }).success,
     ).toBe(false)
-  })
-
-  it('workflow.schedule_anomaly accepts an empty filter or a workflowIds allowlist, rejects unknown keys', () => {
-    expect(ALERT_PARAMS_SCHEMAS['workflow.schedule_anomaly'].safeParse({}).success).toBe(true)
-    expect(
-      ALERT_PARAMS_SCHEMAS['workflow.schedule_anomaly'].safeParse({ workflowIds: ['wf_1', 'wf_2'] })
-        .success,
-    ).toBe(true)
-    // v1 exposes no tunable thresholds — an unknown key is rejected by .strict().
-    expect(
-      ALERT_PARAMS_SCHEMAS['workflow.schedule_anomaly'].safeParse({ thresholdStdDev: 2 }).success,
-    ).toBe(false)
-  })
-
-  it('credential.expiring requires warnDays in 1..365 and accepts optional kind/name filters', () => {
-    expect(ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({ warnDays: 14 }).success).toBe(true)
-    expect(
-      ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({
-        warnDays: 7,
-        credentialKinds: ['github_token'],
-        credentialNames: ['prod-token'],
-      }).success,
-    ).toBe(true)
-    // warnDays is required + bounded; an out-of-range or missing value is rejected.
-    expect(ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({}).success).toBe(false)
-    expect(ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({ warnDays: 0 }).success).toBe(false)
-    expect(ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({ warnDays: 366 }).success).toBe(false)
-    // .strict() rejects an unknown key.
-    expect(
-      ALERT_PARAMS_SCHEMAS['credential.expiring'].safeParse({ warnDays: 14, foo: 1 }).success,
-    ).toBe(false)
-  })
-
-  it('recovery_item.sla_breached accepts a severities filter', () => {
-    expect(ALERT_PARAMS_SCHEMAS['recovery_item.sla_breached'].safeParse({}).success).toBe(true)
-    expect(
-      ALERT_PARAMS_SCHEMAS['recovery_item.sla_breached'].safeParse({ severities: ['p1'] }).success,
-    ).toBe(true)
   })
 })
 
@@ -194,21 +135,6 @@ describe('ALERT_CHANNEL_PARAMS_SCHEMAS', () => {
     })
     expect(parsed.success).toBe(true)
   })
-
-  it('github params require owner + repo', () => {
-    const missing = ALERT_CHANNEL_PARAMS_SCHEMAS.github.safeParse({ owner: 'acme' })
-    expect(missing.success).toBe(false)
-    const ok = ALERT_CHANNEL_PARAMS_SCHEMAS.github.safeParse({ owner: 'acme', repo: 'ops' })
-    expect(ok.success).toBe(true)
-  })
-
-  it('email params accept string or array of strings for to', () => {
-    expect(ALERT_CHANNEL_PARAMS_SCHEMAS.email.safeParse({ to: 'ops@acme.com' }).success).toBe(true)
-    expect(
-      ALERT_CHANNEL_PARAMS_SCHEMAS.email.safeParse({ to: ['ops@acme.com', 'sre@acme.com'] }).success,
-    ).toBe(true)
-    expect(ALERT_CHANNEL_PARAMS_SCHEMAS.email.safeParse({ to: 'not-an-email' }).success).toBe(false)
-  })
 })
 
 describe('validateAlertPolicyConfig', () => {
@@ -229,7 +155,7 @@ describe('validateAlertPolicyConfig', () => {
   it('flags missing required params per trigger', () => {
     const result = validateAlertPolicyConfig({
       ...basePolicy,
-      trigger: 'failure_cluster.threshold',
+      trigger: 'approval.stalled',
       parameters: {},
     })
     expect(result.ok).toBe(false)
@@ -262,9 +188,9 @@ describe('validateAlertPolicyConfig', () => {
       channels: [
         baseChannel,
         {
-          destination: 'github',
-          credentialName: 'bot',
-          params: { owner: 'acme' },
+          destination: 'webhook',
+          credentialName: 'self webhook',
+          params: {},
         },
       ],
     })

@@ -37,7 +37,7 @@ const MCP_MUTATION_TAGS = ['mcp'] as const
 
 const MCP_CONNECTION_TAGS = [PLATFORM_TAG, 'mcp', 'credentials'] as const
 
-type ConnectionListEntry = McpConnection & { toolCount?: number; enabledToolCount?: number }
+type ConnectionListEntry = McpConnection
 
 type CreateForm = {
   alias: string
@@ -235,8 +235,10 @@ export function McpConnectionsPanel({ canWrite = true }: { canWrite?: boolean } 
         method: 'POST',
         body: JSON.stringify({}),
       })
-      const discovery = (response as { discovery?: { ok?: boolean; error?: string } })?.discovery
-      if (discovery?.ok) {
+      const discovery = (response as { discovery?: { ok?: boolean; error?: string; reviewRequired?: number } })?.discovery
+      if (discovery?.ok && discovery.reviewRequired) {
+        addToast(t('mcpConnections.toasts.rediscoveredReview', { count: discovery.reviewRequired }), 'info')
+      } else if (discovery?.ok) {
         addToast(t('mcpConnections.toasts.rediscovered'), 'success')
       } else {
         const reason = discovery?.error ?? (t('mcpConnections.toasts.unknownReason'))
@@ -264,13 +266,15 @@ export function McpConnectionsPanel({ canWrite = true }: { canWrite?: boolean } 
     try {
       await api(`/mcp/connections/${encodeURIComponent(connection.alias)}/tools/${encodeURIComponent(tool.name)}`, {
         method: 'POST',
-        body: JSON.stringify(patch),
+        // The definition on screen: the server refuses if it changed since.
+        body: JSON.stringify({ ...patch, definitionSha256: tool.definitionSha256 ?? undefined }),
       })
       // Refetch the descriptor list so the UI reflects the new flags.
       await loadToolsFor(connection)
       bumpPlatformVersion(MCP_MUTATION_TAGS)
     } catch (err) {
       addToast(tApiError(err) || (t('mcpConnections.errors.updateToolFailed')), 'error')
+      if ((err as { code?: string } | null)?.code === 'mcp_tool_definition_changed') await loadToolsFor(connection)
     }
   }
 
@@ -449,6 +453,11 @@ export function McpConnectionsPanel({ canWrite = true }: { canWrite?: boolean } 
                 </div>
                 <div className="split-row" style={{ gap: 8 }}>
                   <span className={statusBadgeClass(connection.status)}>{statusLabel(connection.status)}</span>
+                  {Boolean(connection.reviewRequiredCount) && (
+                    <span className="mode-pill mode-pill-warning">
+                      {t('mcpConnections.list.reviewCount', { count: connection.reviewRequiredCount ?? 0 })}
+                    </span>
+                  )}
                   <span className="mode-pill mode-pill-neutral">
                     {t('mcpConnections.list.toolsCount', { total: connection.toolCount ?? 0, enabled: connection.enabledToolCount ?? 0 })}
                   </span>
@@ -525,6 +534,9 @@ export function McpConnectionsPanel({ canWrite = true }: { canWrite?: boolean } 
                           <div>
                             <strong>{tool.name}</strong>
                             {tool.description && <div className="helper-text">{tool.description}</div>}
+                            {tool.reviewRequired && (
+                              <div className="helper-text helper-text--error">{t('mcpConnections.tools.reviewRequired')}</div>
+                            )}
                           </div>
                           <div className="member-actions">
                             <label className="small-command">

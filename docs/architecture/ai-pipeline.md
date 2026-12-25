@@ -246,21 +246,28 @@ use only the room the 4000-character prompt has left; past it, 400
   approval, apply, and verification remain engine-controlled; provider failure
   or absence never blocks recovery.
 - Evaluation experiments snapshot only recovery feedback with explicit eval
-  consent. Dataset creation/deletion is transactional. An optional 1..3650 day
-  retention policy is enforced by the supervised hourly retention runner using
-  bounded `FOR UPDATE SKIP LOCKED` batches; it atomically removes raw examples
-  with each expired dataset while retaining aggregate experiment summaries.
-- Experiment admission normalizes a closed Anthropic model-reference grammar.
-  A real provider requires known complete pricing for both arms before budget
-  or rate admission; an explicit simulator may use fixture model ids, and a
-  provider-free run remains deterministic. Each plan accounts for generation
-  and optional judge requests under the 20-call ceiling, with SDK retries off.
-  Summary cost and latency include the judge calls that influenced scoring.
+  consent. `recovery_feedback.failure_signature` holds the scrubbed signature,
+  written only for an accepted fix with consent. Examples keep the feedback
+  time; repeated signatures and empty inputs are skipped. Dataset
+  creation/deletion is transactional. An optional 1..3650 day retention policy
+  is enforced by the supervised hourly retention runner using bounded `FOR
+  UPDATE SKIP LOCKED` batches; it atomically removes raw examples with each
+  expired dataset while retaining aggregate experiment summaries.
+- Experiment admission normalizes a closed Anthropic model-reference grammar. A
+  real provider requires known complete pricing for both arms before budget or
+  rate admission; an explicit simulator may use fixture model ids, and a
+  provider-free run remains deterministic. Each plan accounts for generation and
+  optional judge requests under the 20-call ceiling, with SDK retries off, and
+  takes the newest distinct examples that fit. Scores cover only the examples
+  both arms answered. Promotion also requires a paired sign test;
+  `insufficient_sample` marks a comparison too small to tell. Summary cost and
+  latency include the judge calls that influenced scoring.
   Invalid/out-of-range or failed judge replies are visible as scoring fallbacks
   and force an inconclusive recommendation; a candidate with more failed arm
-  outputs than the control is never recommended. Request cancellation is
-  terminalized through a detached five-second context and a checked
-  running-to-terminal CAS, so experiments cannot remain silently stranded.
+  outputs than the control is never recommended; calls stopped before egress do
+  not count against it. Request cancellation is terminalized through a detached
+  five-second context and a checked running-to-terminal CAS, so experiments
+  cannot remain silently stranded.
 
 Terminal run summaries do not spawn request- or worker-owned goroutines.
 Completion enqueues one row in `run_summary_memory_jobs`; a supervised sweep

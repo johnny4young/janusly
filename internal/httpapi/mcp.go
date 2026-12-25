@@ -148,6 +148,18 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	if err := decodeBody(r, &body); err != nil {
 		return opError(http.StatusBadRequest, "mcp_body_invalid", "invalid JSON body", nil)
 	}
+	// The definition the caller looked at. Without it the flags apply to the
+	// one stored now.
+	var (
+		seen    string
+		hasSeen bool
+	)
+	if raw, present := body["definitionSha256"]; present {
+		if err := json.Unmarshal(raw, &seen); err != nil {
+			return opError(http.StatusBadRequest, "mcp_field_invalid", "definitionSha256 must be a string", nil)
+		}
+		hasSeen = true
+	}
 	readBool := func(key string) (bool, bool, opResult) {
 		raw, present := body[key]
 		if !present {
@@ -220,6 +232,9 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		}
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
+	if hasSeen && seen != before.DefinitionSha256.String {
+		return mcpToolDefinitionChanged()
+	}
 
 	merged := before
 	if hasEnabled {
@@ -239,7 +254,11 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 		ConnectionID: connection.ID, Name: toolName,
 		Enabled: merged.Enabled, WriteSide: merged.WriteSide,
 		RateLimitPerMin: merged.RateLimitPerMin, ExposeToAi: merged.ExposeToAi,
+		DefinitionSha256: before.DefinitionSha256,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mcpToolDefinitionChanged()
+	}
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
@@ -293,7 +312,13 @@ func (s *V1Server) setMcpToolFlagsCore(r *http.Request, rc v1Request, alias, too
 	return opOK(map[string]any{"tool": map[string]any{
 		"name": after.Name, "enabled": after.Enabled, "writeSide": after.WriteSide,
 		"rateLimitPerMin": int4OrNull(after.RateLimitPerMin), "exposeToAi": after.ExposeToAi,
+		"definitionSha256": textOrNull(after.DefinitionSha256), "reviewRequired": after.ReviewRequired,
 	}})
+}
+
+func mcpToolDefinitionChanged() opResult {
+	return opError(http.StatusConflict, "mcp_tool_definition_changed",
+		"the tool's definition changed; read it again before changing its flags", nil)
 }
 
 func int4OrNull(value pgtype.Int4) any {
@@ -338,7 +363,8 @@ func mcpToolDescriptorView(row store.McpToolDescriptor) map[string]any {
 		"id": row.ID, "connectionId": row.ConnectionID, "name": row.Name,
 		"description": textOrNull(row.Description), "inputSchema": rawOrNull(row.InputSchema),
 		"writeSide": row.WriteSide, "enabled": row.Enabled, "exposeToAi": row.ExposeToAi,
-		"rateLimitPerMin": nullableInt(row.RateLimitPerMin),
+		"rateLimitPerMin":  nullableInt(row.RateLimitPerMin),
+		"definitionSha256": textOrNull(row.DefinitionSha256), "reviewRequired": row.ReviewRequired,
 	}
 }
 
@@ -440,9 +466,11 @@ func (s *V1Server) rediscoverMcpConnectionCore(r *http.Request, rc v1Request, al
 	discovery := s.mcp.RunDiscovery(r.Context(), rc.orgID, alias)
 	s.audit.Write(r.Context(), s.pool, rc.authContext, "mcp.connection.rediscovered", audit.Options{
 		TargetType: "mcp_connection", TargetID: alias,
-		Metadata: map[string]any{"alias": alias, "discoveryOk": discovery.OK, "tools": discovery.Tools},
+		Metadata: map[string]any{"alias": alias, "discoveryOk": discovery.OK, "tools": discovery.Tools,
+			"reviewRequired": discovery.ReviewRequired},
 	})
 	return opOK(map[string]any{"discovery": map[string]any{
 		"ok": discovery.OK, "tools": discovery.Tools, "error": discovery.Error,
+		"reviewRequired": discovery.ReviewRequired,
 	}})
 }
