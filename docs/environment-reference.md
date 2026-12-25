@@ -117,7 +117,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `SUPABASE_SERVICE_ROLE_KEY` | Secret | server key; empty; required with `SUPABASE_URL`; not checked at startup, empty rejects every Supabase session; never expose to browser | `internal/auth/auth.go` |
 | `WORKOS_API_KEY` | Secret | server API key; empty; WorkOS client requires its companion client ID | `internal/workos/client.go` |
 | `WORKOS_WEBHOOK_SECRET` | Secret | signature secret; empty causes signed-directory events to fail verification | `internal/httpapi/scim/webhook.go` |
-| `ANTHROPIC_API_KEY` | Secret | provider key; empty → deterministic AI fallback; local simulator never receives this value | `internal/aiconfig/aiconfig.go` |
+| `ANTHROPIC_API_KEY` | Secret | provider key; empty → deterministic AI fallback; local simulator never receives this value; the SDK's own `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, profile and federation settings are ignored | `internal/aiconfig/aiconfig.go` |
 | `RESEND_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested Resend provider unavailable/noop | `internal/tools/email.go` |
 | `SENDGRID_API_KEY` | Secret | provider key env fallback when `email.credential` / step `credential` is unset; empty leaves requested SendGrid provider unavailable/noop | `internal/tools/email.go` |
 | `JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN` | Secret | Cloudflare Email Sending API token env fallback when `email.credential` / step `credential` is unset; prefer org-scoped vault credential (`cloudflare_email_token`) | `internal/tools/email.go` |

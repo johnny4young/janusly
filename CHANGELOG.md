@@ -81,6 +81,13 @@
   a call that Janusly stopped at the rate limit no longer counts as a candidate
   failure. With no such example the panel shows the score as unknown, not 0%.
 
+- **Anthropic SDK environment settings are ignored.** Model calls take their key
+  from `ANTHROPIC_API_KEY` and go to Anthropic, or to the local simulator when it
+  is enabled. `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_CUSTOM_HEADERS`, profile files and federation variables no longer
+  change where a request goes or what it carries, so an installation that relied
+  on `ANTHROPIC_BASE_URL` to use a gateway now calls Anthropic directly.
+
 - `POST /recovery/feedback` stores a repeated identical decision once, so a retry
   after a lost response no longer counts twice in confidence calibration.
 
