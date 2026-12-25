@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changing whether an MCP tool is write-side is now audited
+  (`mcp.tool.write_side_set`, with the previous and new value). Tool flag changes
+  and their audit rows are saved together, and concurrent changes no longer
+  overwrite each other.
+
 - **Alert policies only accept settings that can alert.** Seven triggers that
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
   `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
