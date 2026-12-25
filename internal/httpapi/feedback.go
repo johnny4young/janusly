@@ -235,7 +235,8 @@ func (s *V1Server) scheduleFeedbackMemory(
 		patchContent = composePatchMemoryContent(body.ApproachLabel, body.Rationale.Value)
 	}
 	s.feedbackMemory.enqueue(func(background context.Context) error {
-		// Checked here, where the pool logs a check that runs out of time.
+		// Checked here so the answer does not wait. The pool logs a check that reaches
+		// the task deadline; any other failed settings read means off, without a log.
 		if !memory.Enabled(background, s.pool, rc.orgID) {
 			return nil
 		}

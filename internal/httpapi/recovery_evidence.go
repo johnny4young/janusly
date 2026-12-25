@@ -127,7 +127,7 @@ const (
 	urlRedaction = "\x00"
 	// Go quotes the URL of a failed request before the cause. Only a URL without a
 	// separator and these causes count, because none of them repeats a credential.
-	goRequestURL   = `\b(?:get|head|post|put|patch|delete|options) "https?://[^\s"%:=>?#]+(?::[0-9]+)?/[^\s"%:=>?#]*`
+	goRequestURL   = `\b(?:get|head|post|put|patch|delete|options) "https?://[^\s"%:=>?#/]+(?::[0-9]+)?/[^\s"%:=>?#]*`
 	goNetworkError = goRequestURL + `": ` +
 		`(?:(?:dial|read|write) tcp|(?:remote error: )?tls: |(?:unexpected )?EOF|context |stopped after |http: server gave HTTP|net/http: (?:TLS|request|timeout))`
 	// These causes are whole, so after a URL that ends in a credential name what

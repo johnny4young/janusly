@@ -493,6 +493,9 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		`Get "https://a.example.com/token/list": HTTP target is private and blocked: intranet.example.com`,
 		`Get "https://a.example.com/users/42": HTTP redirect limit exceeded; last hop https://a.example.com/a -> https://b.example.com/b`,
 		`Get "https://a.example.com/users/42": http: server closed idle connection (attempt 3)`,
+		`Get "https://a.example.com:8443/oauth/token": http: server closed idle connection`,
+		`Get "https://a.example.com:8443/oauth/token": http2: clien`,
+		`Get "https://[2001:db8::1]:8443/users/42": http: server closed idle connection`,
 		`Post "https://a.example.com/oauth/token": http2: client connection lost`,
 		`Post "https://a.example.com/oauth/token": http: server closed idle connection`,
 		`Post "https://a.example.com/oauth/token": Pinned HTTP target IP is private and blocked: 10.0.0.1`,
@@ -525,6 +528,13 @@ func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
 		`Get "https://a.example.com/token": HTTP target is private and blocked: fd00:ec2::254`:                                            `Get "https://a.example.com/token": HTTP target is private and blocked[redacted]`,
 		`Get "https://a.example.com/token(1)": HTTP target is private and blocked: abc123`:                                                `Get "https://a.example.com/token(1)": [redacted]`,
 		`Get "https://a.example.com/users/42": HTTP target is private and blocked: token: abc123`:                                         `Get "https://a.example.com/users/42": HTTP target is private and blocked: token: [redacted]`,
+		// Digits after a name in the path are its value, not a port.
+		`Get "https://a.example.com/token:91827364/access_token": http: server closed idle connection`:                `Get "https://a.example.com/token:[redacted]`,
+		`Get "https://a.example.com/password:91827364/token": http: server closed idle connection`:                    `Get "https://a.example.com/password:[redacted]`,
+		`Get "https://a.example.com/token:91827364/access_token": HTTP target is private and blocked: 10.0.0.1`:       `Get "https://a.example.com/token:[redacted]`,
+		`Get "https://a.example.com/token:91827364/confirm": http2: clien`:                                            `Get "https://a.example.com/token:[redacted]`,
+		`Get "https://a.example.com:8443/token:91827364/confirm": dial tcp 10.0.0.1:443: connect: connection refused`: `Get "https://a.example.com:8443/token:[redacted]`,
+		`Get "https://a.example.com/token:91827364/confirm": context canceled`:                                        `Get "https://a.example.com/token:[redacted]`,
 		// The end of the text may cut a cause, but nothing else may follow it.
 		`Get "https://a.example.com/token": http2: client conn`:                    `Get "https://a.example.com/token": http2: client conn`,
 		`Get "https://a.example.com/token": http2: client conn abc123`:             `Get "https://a.example.com/token": [redacted]`,
