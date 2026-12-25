@@ -183,13 +183,22 @@ such as `dblink`, so limit those with the credential's role. An `INSERT` may end
 in `ON CONFLICT … DO UPDATE` or `DO NOTHING`. `WITH` is accepted only by
 `db.query.read`, and only when nothing in it writes.
 
-Database SQL never holds `;`, even in quotes. Comments and a closed list of
-command words are refused in code. Quoted names, and string literals without a
-command word or made of one alone (`'release'`), are skipped, unless the
-statement calls a function outside a short list of built-ins, joins strings,
-or has a backslash, a dollar quote or an unclosed quote. A lone `vacuum`,
-`analyze`, `begin`, `commit` or `rollback` is a command, so it stays refused.
-Pass free text as a parameter: `$1` is never checked.
+Database SQL never holds `;`, even in quotes, nor a comment. A closed list of
+command words is refused too. `ON CONFLICT … DO` is the exception, unless a
+backslash, a dollar quote or an unclosed quote is present. A plain statement
+may also hold comment markers, `$n` or one listed word alone in a string
+(`'release'`), any of them in a quoted name, and unquoted `call` and `release`
+columns. A statement is not plain, and quotes are checked like the rest, when it
+passes arguments to a function (`lower(name)`, `cast(…)`), uses an operator
+other than a comparison or a column plus a number (`||`, `::`), or has adjacent
+strings, a backslash, a dollar quote, an unclosed quote, or a string with a
+listed word next to other text or a lone `vacuum`, `analyze`, `begin`, `commit`
+or `rollback`. Some keywords before a parenthesis, such as `join (` and `by (`,
+count as a function. Pass text as a parameter instead: `$1` is never checked.
+
+These checks are not a boundary for the customer's own SQL functions. A trigger,
+or a function that takes a row and is read as a column (`q.run`), can still build
+a command from strings; the credential's role must limit it.
 
 External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.

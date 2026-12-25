@@ -3,6 +3,8 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -90,7 +92,9 @@ func TestValidateDbSQLAcceptsUpsertsQuotedValuesAndReadCTEs(t *testing.T) {
 		{"INSERT INTO t (id) VALUES ($1) ON CONFLICT DO\n\tNOTHING RETURNING id", 1, "write any"},
 		{`insert into "s" . "t" ("id", "do", at) values ($1, 'call', now()) on conflict ("id") do update set "do" = 'release'`, 1, "write any"},
 		{"insert into t (id, n) select my_id($1), 'plain' on conflict do nothing", 1, "write any"},
-		{"select count(*), lower(name) from t where note = 'a--b' and tag in ('/* c */', 'Release') group by name", 0, "read any"},
+		{"insert into t (id, n) select id, 'release' from staging where x = $1 on conflict (id) do nothing", 1, "write any"},
+		{"insert into t (id, call) select id, release from staging on conflict (id) do update set n = t.n + 1", 0, "write any"},
+		{"select t.*, count(*), n - 1 from t where note = 'a--b' and tag in ('/* c */', 'Release') group by id", 0, "read any"},
 		{`select '$5', "$6" from t where id = $1`, 1, "read any"},
 		{`select 'it''s -- ok', 'say "hi"', "it's", call, release from t`, 0, "read any"},
 		{"with x as (select 1 as v) select v from x where v = $1", 1, "read"},
@@ -122,6 +126,12 @@ func TestValidateDbSQLRefusals(t *testing.T) {
 		{"read", "select '/*' /* x */", comment},
 		{"read", "select 'a' /* b */ from t", comment},
 		{"read", "select f('a--b')", comment},
+		{"write", "delete from t --release where id = 5", comment},
+		{"write", "delete from t --call\nwhere id = 5", comment},
+		{"write", "update t set note = 'pwn' --call '' where id = 1", comment},
+		{"write", "update t set note = 'a' /*call*/ where id = 1", comment},
+		{"write", "insert into jobs (command) values ('drop' --call\n ' table t')", comment},
+		{"read", "select * from t) q --call", comment},
 		// Text that a function runs, whole or built from pieces.
 		{"read", "select dblink_exec('c', 'drop table t')", verb + "DROP"},
 		{"read", `select "dblink_exec" ('c', 'vacuum')`, verb + "VACUUM"},
@@ -137,9 +147,21 @@ func TestValidateDbSQLRefusals(t *testing.T) {
 		{"write", "insert into jobs (command) values ('drop'\n' table t')", verb + "DROP"},
 		{"write", "update jobs set command = 'drop' operator(pg_catalog.||) ' table t'", verb + "DROP"},
 		{"write", "update jobs set command = 'vacuum'", verb + "VACUUM"},
+		// Functions reached through a name, an operator or a cast.
+		{"read", "select (('drop',' table t')::pair).run", verb + "DROP"},
+		{"read", "select (select 'drop') . run", verb + "DROP"},
+		{"read", "select 'drop' ### ' table t'", verb + "DROP"},
+		{"read", "select a + b from (select 'drop' as a, ' table t' as b) q", verb + "DROP"},
+		{"read", "select a * b from (select 'drop' as a, ' table t' as b) q", verb + "DROP"},
+		{"read", "select a ? b from (select 'drop' as a, ' table t' as b) q", verb + "DROP"},
+		{"read", "select 1 from a join b on conflict('drop', ' table t')", verb + "DROP"},
+		{"read", "select 1 from a join b on conflict.in('drop', ' table t')", verb + "DROP"},
+		{"read", "select ('drop', ' table t') + 1", verb + "DROP"},
+		{"read", "select join('drop', ' table t')", verb + "DROP"},
+		{"read", "select max('drop', ' table t')", verb + "DROP"},
 		{"write", `update jobs set command = '{"a":"drop table t"}'::json->>'a'`, verb + "DROP"},
 		// A quote that could end elsewhere hides nothing.
-		{"write", `insert into t values ('C:\') on conflict do nothing`, verb + "DO"},
+		{"write", `insert into t values ('C:\') on conflict do nothing`, verb + "DO (the statement has a backslash"},
 		{"read", `select E'\'', call, '\''`, verb + "CALL"},
 		{"any", "select $$'$$, run(concat(left($$'$$, 0), 'drop', ' table t'))", verb + "DROP"},
 		{"read", "select 'a, call", verb + "CALL"},
@@ -160,6 +182,101 @@ func TestValidateDbSQLRefusals(t *testing.T) {
 	for _, sql := range []string{"postgres://user:hunter2@h/db", "drop postgres://user:hunter2@h/db"} {
 		if message := ValidateDbSQL(sql, 0, "read"); message == "" || strings.Contains(message, "hunter2") {
 			t.Errorf("a pasted connection URL must be refused without echoing it: %q", message)
+		}
+	}
+}
+
+// dbTextOutsideQuotes reads a statement as PostgreSQL does and returns what is
+// outside quotes, and its quoted strings. With a backslash or a dollar quote the
+// end of a quote is not certain: then it returns the whole statement and false.
+func dbTextOutsideQuotes(sql string) (code string, quoted []string, certain bool) {
+	var outside strings.Builder
+	if strings.Contains(sql, `\`) {
+		return sql, nil, false
+	}
+	for index := 0; index < len(sql); index++ {
+		quote := sql[index]
+		if quote == '$' && (index+1 == len(sql) || sql[index+1] < '0' || sql[index+1] > '9') {
+			return sql, nil, false
+		}
+		if quote != '\'' && quote != '"' {
+			outside.WriteByte(quote)
+			continue
+		}
+		start := index
+		for index++; index < len(sql) && (sql[index] != quote || index+1 < len(sql) && sql[index+1] == quote); index++ {
+			if sql[index] == quote {
+				index++
+			}
+		}
+		if quote == '\'' {
+			quoted = append(quoted, sql[start+1:min(index, len(sql))])
+		}
+		outside.WriteString(" . ")
+	}
+	return outside.String(), quoted, true
+}
+
+// Whatever is accepted shows PostgreSQL no comment, separator or listed word
+// outside quotes, except the action of an upsert and a call or release column.
+func TestValidateDbSQLNeverAcceptsHiddenCode(t *testing.T) {
+	const columns, actions, hidden, quotedWords = "column", "upsert action", "marker in quotes", "word in quotes"
+	fragments := []string{
+		"call", "release", "CALL", "do", "nothing", "update", "on conflict", "drop", "set", "a", "$1", "f", "in",
+		"'", "'", "''", `"`, "$$", "$a$", `\`, "E'", "--", "-", "/*", "*/", "/", "*", ";", "\n", "\v", " ", " ", " ",
+		",", ",", "=", "(", ")", ".", "||", "::", "+", "é", "'release'", "'drop'", "'a--b'", "' table t'", `"/*"`,
+		"do nothing", "do update", ", call", ", release ", "--call", "/*release*/",
+	}
+	starts := []string{"select a", "select ", "with x as (select 1) select ", "insert into t values (1)", "update t set a = 1", "delete from t ", ""}
+	listed := regexp.MustCompile(`(?i)\b(?:` + strings.Join(dbListedWords, "|") + `)\b`)
+	allowed := regexp.MustCompile(`(?i)\bdo[\s\v]+(?:nothing|update)\b`)
+	columnWord := regexp.MustCompile(`(?i)^(?:call|release)$`)
+	random := rand.New(rand.NewPCG(1, 2))
+	seen := map[string]int{}
+	for range 6_000 {
+		sql := starts[random.IntN(len(starts))]
+		for range 1 + random.IntN(8) {
+			sql += fragments[random.IntN(len(fragments))]
+		}
+		kind := "any"
+		if strings.HasPrefix(sql, "with") {
+			kind = "read"
+		}
+		if ValidateDbSQL(sql, dbPlaceholderArity(sql), kind) != "" {
+			continue
+		}
+		code, quoted, certain := dbTextOutsideQuotes(sql)
+		if certain && allowed.MatchString(code) {
+			code = allowed.ReplaceAllString(code, " upsert ")
+			seen[actions]++
+		}
+		for _, marker := range []string{"--", "/*", ";"} {
+			if strings.Contains(code, marker) {
+				t.Fatalf("%q is accepted with %s outside quotes", sql, marker)
+			}
+			if strings.Contains(sql, marker) {
+				seen[hidden]++
+			}
+		}
+		for _, at := range listed.FindAllStringIndex(code, -1) {
+			word, before, after := code[at[0]:at[1]], strings.TrimSpace(code[:at[0]]), strings.TrimSpace(code[at[1]:])
+			if !columnWord.MatchString(word) || before == "" || strings.HasPrefix(after, "(") {
+				t.Fatalf("%q is accepted with %s outside quotes", sql, word)
+			}
+			seen[columns]++
+		}
+		for _, text := range quoted {
+			if word := listed.FindString(text); word != "" {
+				if word != text {
+					t.Fatalf("%q is accepted with %s inside other text", sql, word)
+				}
+				seen[quotedWords]++
+			}
+		}
+	}
+	for _, relaxed := range []string{columns, actions, hidden, quotedWords} {
+		if seen[relaxed] < 20 {
+			t.Errorf("only %d accepted statements with a %s: the generator proves too little", seen[relaxed], relaxed)
 		}
 	}
 }
