@@ -122,13 +122,13 @@ func TestAlertDeliveryErrorHidesWebhookURL(t *testing.T) {
 	hookURL := closed.URL + "/services/T000/B000/secret-token"
 	closed.Close()
 	err := alertHTTPDeliver(t.Context(), hookURL, map[string]any{"text": "x"})
-	if err == nil || err.Error() != "delivery_failed" {
+	if err == nil || err.Error() != "delivery_unreachable" {
 		t.Fatalf("a delivery error must read as a fixed code, got %v", err)
 	}
 	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "secret-token") {
 		t.Fatalf("premise: transport error should embed the URL, got %v", cause)
 	}
-	if code := slackDeliveryError(err); code != "delivery_failed" {
+	if code := slackDeliveryError(err); code != "delivery_unreachable" {
 		t.Fatalf("slack delivery error must be a fixed code, got %q", code)
 	}
 	if code := slackDeliveryError(&executors.ExecErrorShape{StatusCode: 404, Message: hookURL}); code != "delivery_http_404" {

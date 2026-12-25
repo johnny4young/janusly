@@ -616,7 +616,8 @@ func isValueIn(left, right any, validateOnly bool) (any, error) {
 }
 
 // MatchesGlob is the bounded whole-string glob matcher (`*` any run, `?`
-// one character), linear via the classic backtracking-pointer walk.
+// one character). It backtracks to the last `*` only, so the length limits
+// bound its cost.
 func MatchesGlob(value, pattern string) (bool, error) {
 	if len(pattern) > maxGlobPatternChars {
 		return false, fmt.Errorf("matches pattern exceeds %d characters", maxGlobPatternChars)
@@ -633,13 +634,14 @@ func MatchesGlob(value, pattern string) (bool, error) {
 			patternChar = pattern[patternIndex]
 		}
 		switch {
-		case patternIndex < len(pattern) && (patternChar == '?' || patternChar == value[valueIndex]):
-			patternIndex++
-			valueIndex++
+		// The wildcard goes first: a `*` in the value is not its literal match.
 		case patternIndex < len(pattern) && patternChar == '*':
 			starIndex = patternIndex
 			patternIndex++
 			starValueIndex = valueIndex
+		case patternIndex < len(pattern) && (patternChar == '?' || patternChar == value[valueIndex]):
+			patternIndex++
+			valueIndex++
 		case starIndex >= 0:
 			patternIndex = starIndex + 1
 			starValueIndex++

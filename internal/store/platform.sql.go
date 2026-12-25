@@ -22,9 +22,7 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 // both observe an empty window and both page. The advisory lock
 // serializes the (org, policy, dedupe key) triple for the claim
 // transaction; the row lands with the fail-safe outcome and is settled
-// after delivery, so a crash mid-delivery reads as undelivered. Only a
-// delivered alert holds its key for the whole cooldown; a failed or pending
-// one holds it for a minute, which outlasts the slowest delivery.
+// after delivery, so a crash mid-delivery reads as undelivered.
 func (q *Queries) AcquireAlertDedupeLock(ctx context.Context, dollar_1 string) error {
 	_, err := q.db.Exec(ctx, acquireAlertDedupeLock, dollar_1)
 	return err
@@ -68,7 +66,11 @@ WHERE NOT EXISTS (
   WHERE recent.org_id = $2 AND recent.policy_id = $3
     AND recent.dedupe_key = $4
     AND recent.dispatched_at >= $6
-    AND (recent.outcome = 'delivered' OR recent.dispatched_at >= now() - interval '1 minute'))
+    AND (recent.outcome = 'delivered' OR recent.dispatched_at >= now() - interval '1 minute'
+      OR NOT jsonb_path_exists(recent.channel_results,
+        '$[*].error ? (@ like_regex "^delivery_(http_|unreachable$)")')
+      OR jsonb_path_exists(recent.channel_results,
+        '$[*].error ? (@ like_regex "^delivery_(failed|timeout|http_504)$")')))
 `
 
 type ClaimAlertDispatchParams struct {
@@ -80,6 +82,8 @@ type ClaimAlertDispatchParams struct {
 	Since          time.Time
 }
 
+// The key is held for the whole cooldown, or for one minute when a channel
+// was refused and none may have received the alert.
 func (q *Queries) ClaimAlertDispatch(ctx context.Context, arg ClaimAlertDispatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimAlertDispatch,
 		arg.ID,

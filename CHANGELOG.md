@@ -11,15 +11,24 @@
   alert are marked unsupported (`GET /alerts/policies` adds `supported`) and
   cannot be turned back on.
 
-- A failed alert delivery no longer silences its key for the whole cooldown: it
-  holds for one minute, then the next event tries again. An error signature
-  pattern works as a glob, so `Missing secret: *` now matches.
+- An alert that was refused, by an error status or a failed connection, no longer
+  silences its key for the whole cooldown: it holds for one minute, then the next
+  event tries again. An alert that may have arrived, such as one whose receiver
+  timed out, still holds the whole cooldown.
+
+- An alert policy's error signature pattern works as a glob, so
+  `Missing secret: *` now matches. The `matches` operator in workflow conditions
+  uses the same matcher and no longer misses a value that contains `*`.
+
+- Known limit: a `recovery_item.created` alert goes out when a dead letter is
+  replayed, not when its recovery item opens, and always with severity `p3`.
 
 - The recent alerts card shows deliveries again, with the policy, the trigger
   and each channel's result; `GET /alerts/recent` adds `policyName` and
   `trigger`. Failed webhook deliveries report a fixed code instead of the raw
   error, which could contain the webhook URL. Editing an alert policy keeps the
-  filters the form does not show.
+  filters the form does not show and no longer drops a channel that is missing a
+  value: the save is refused until it is completed or removed.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When

@@ -15,10 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/johnny4young/janusly/internal/executors"
@@ -39,24 +41,37 @@ var AlertTriggers = map[string]bool{
 	"workflow.circuit_breaker_tripped": true,
 }
 
+// alertDeliveryTimeout bounds one channel, DNS lookup included: the five a
+// policy can have finish within a minute, the shortest cooldown.
+const alertDeliveryTimeout = 10 * time.Second
+
 // alertHTTPDeliver posts one JSON payload through the http-node
 // chokepoint (SSRF validation + pinned dial + bounded body inherited).
 var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, alertDeliveryTimeout)
+	defer cancel()
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	execute := executors.NewHTTPExecutor(executors.HTTPOptions{})
 	_, err := execute(ctx, executors.Input{Config: map[string]any{
 		"url": url, "method": "POST", "body": payload, "timeoutMs": 5000,
 	}})
 	if err != nil {
-		return alertDeliveryError{err}
+		return alertDeliveryError{cause: err, unreached: !connected.Load() && !executors.IsTargetBlocked(err)}
 	}
 	return nil
 }
 
 // alertDeliveryError reads as a fixed code: the transport error embeds the
-// URL, which often holds a token.
-type alertDeliveryError struct{ cause error }
+// URL, which often holds a token. unreached means no connection was made.
+type alertDeliveryError struct {
+	cause     error
+	unreached bool
+}
 
-func (e alertDeliveryError) Error() string { return slackDeliveryError(e.cause) }
+func (e alertDeliveryError) Error() string { return slackDeliveryError(e) }
 func (e alertDeliveryError) Unwrap() error { return e.cause }
 
 func alertStringList(params map[string]any, key string) []string {
@@ -264,13 +279,18 @@ func (e *Engine) claimAlertDispatch(
 }
 
 // slackDeliveryError names a failed Slack delivery without echoing the
-// transport error, which embeds the secret webhook URL.
+// transport error, which embeds the secret webhook URL. ClaimAlertDispatch
+// reads these codes to tell a refusal from an unknown result.
 func slackDeliveryError(err error) string {
+	if delivery, ok := errors.AsType[alertDeliveryError](err); ok && delivery.unreached {
+		return "delivery_unreachable"
+	}
 	if shaped, ok := errors.AsType[*executors.ExecErrorShape](err); ok {
 		if shaped.Code == "ETIMEDOUT" {
 			return "delivery_timeout"
 		}
-		if shaped.StatusCode > 0 {
+		// Details mark a status that answered a redirect, not the alert.
+		if shaped.StatusCode > 0 && shaped.Details == nil {
 			return fmt.Sprintf("delivery_http_%d", shaped.StatusCode)
 		}
 	}

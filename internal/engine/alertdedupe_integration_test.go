@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -84,9 +85,9 @@ func TestAlertDispatchClaimsExactlyOnceUnderConcurrency(t *testing.T) {
 	}
 }
 
-// A failed delivery holds its key for one minute, not for the whole cooldown:
+// A refused delivery holds its key for one minute, not for the whole cooldown:
 // the next event after that must still page.
-func TestFailedAlertDeliveryReleasesItsKeyAfterAMinute(t *testing.T) {
+func TestRefusedAlertDeliveryReleasesItsKeyAfterAMinute(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 
@@ -123,6 +124,88 @@ func TestFailedAlertDeliveryReleasesItsKeyAfterAMinute(t *testing.T) {
 	}
 }
 
+// Only a refusal that proves nobody received the alert frees its key early.
+func TestAlertClaimAfterAMinuteDependsOnTheLastResult(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	for i, tc := range []struct {
+		name, outcome, results string
+		free                   bool
+	}{
+		{"still being sent", "failed", `[]`, false},
+		{"delivered", "delivered", `[{"status":"delivered"}]`, false},
+		{"one of two delivered", "delivered", `[{"status":"delivered"},{"error":"delivery_http_503"}]`, false},
+		{"refused by status", "failed", `[{"error":"delivery_http_503"}]`, true},
+		{"never reached", "failed", `[{"error":"delivery_unreachable"}]`, true},
+		{"refused beside a channel that cannot send", "failed",
+			`[{"error":"dispatcher_unavailable"},{"error":"delivery_http_503"}]`, true},
+		{"no answer in time", "failed", `[{"error":"delivery_timeout"}]`, false},
+		{"no answer from a gateway", "failed", `[{"error":"delivery_http_504"}]`, false},
+		{"unreadable answer", "failed", `[{"error":"delivery_failed"}]`, false},
+		{"refused beside an unknown", "failed", `[{"error":"delivery_http_503"},{"error":"delivery_timeout"}]`, false},
+		{"cannot send", "failed", `[{"error":"dispatcher_unavailable"}]`, false},
+		{"no credential", "failed", `[{"error":"credential_not_found"}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := fmt.Sprintf("key-%d", i)
+			if _, err := pool.Exec(ctx, `INSERT INTO alert_dispatches
+				(id, org_id, policy_id, dedupe_key, dispatched_at, outcome, channel_results, trigger_payload)
+				VALUES ($1, $2, 'p', $3, now() - interval '61 seconds', $4, $5::jsonb, '{}'::jsonb)`,
+				org+key, org, key, tc.outcome, tc.results); err != nil {
+				t.Fatal(err)
+			}
+			since := time.Now().Add(-15 * time.Minute)
+			if free := eng.claimAlertDispatch(ctx, org+key+"-next", org, "p", key, since, []byte(`{}`)); free != tc.free {
+				t.Fatalf("key free after a minute = %v, want %v", free, tc.free)
+			}
+		})
+	}
+}
+
+// Once the request was sent, a bad answer does not prove the alert was lost.
+func TestAlertReceiverWithABadAnswerIsNotPagedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer http.HandlerFunc
+	}{
+		{"drops the connection", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		{"body over the cap", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "99999999")
+		}},
+		{"redirects to a refusal", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				http.Redirect(w, r, "/status", http.StatusSeeOther)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, eng, org := newHarness(t)
+			t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+			var received atomic.Int64
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					received.Add(1)
+				}
+				tc.answer(w, r)
+			}))
+			defer receiver.Close()
+			policyID := seedAlertWebhookPolicy(ctx, t, pool, org, receiver.URL)
+
+			for range 2 {
+				eng.DispatchAlert(ctx, org, "dlq.entry_created", map[string]any{"dedupeKey": "same-failure"})
+				if _, err := pool.Exec(ctx, `UPDATE alert_dispatches
+					SET dispatched_at = dispatched_at - interval '61 seconds' WHERE policy_id = $1`, policyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := received.Load(); got != 1 {
+				t.Fatalf("receiver was paged %d times, want 1", got)
+			}
+		})
+	}
+}
+
 func TestFailedWebhookDeliveryNeverStoresItsURL(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
@@ -137,7 +220,7 @@ func TestFailedWebhookDeliveryNeverStoresItsURL(t *testing.T) {
 		policyID).Scan(&results); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(results, `"delivery_failed"`) || strings.Contains(results, "secret-token") {
+	if !strings.Contains(results, `"delivery_unreachable"`) || strings.Contains(results, "secret-token") {
 		t.Fatalf("stored results must hold a fixed code only: %s", results)
 	}
 }

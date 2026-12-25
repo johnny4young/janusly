@@ -130,9 +130,10 @@ describe('<AlertPoliciesPanel />', () => {
     expect(writes[0].body).not.toHaveProperty('parameters')
   })
 
-  it('shows and sends a saved destination the form no longer offers', async () => {
+  it('sends every saved channel, so the server refuses one that cannot deliver', async () => {
     const email = { type: 'email', params: { to: 'ops@example.com' } }
-    const writes = mockPolicies([{ ...wire.policies[0], channels: [...wire.policies[0].channels, email] }])
+    const slack = { type: 'slack', params: { channel: '#ops' } }
+    const writes = mockPolicies([{ ...wire.policies[0], channels: [...wire.policies[0].channels, email, slack] }])
     render(<AlertPoliciesPanel />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
@@ -145,6 +146,7 @@ describe('<AlertPoliciesPanel />', () => {
     expect(writes[0].body.channels).toEqual([
       expect.objectContaining({ type: 'slack' }),
       expect.objectContaining(email),
+      expect.objectContaining(slack),
     ])
   })
 

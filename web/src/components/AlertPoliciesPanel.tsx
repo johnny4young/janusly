@@ -94,13 +94,6 @@ function serializeChannel({ destination, credentialName, params }: FormChannel):
 
 const isListed = (list: readonly string[], value: string): boolean => list.includes(value)
 
-// A row still to be filled in is left out; a destination the form cannot edit
-// is sent, so the server refuses it instead of the save dropping it.
-function isFilled({ destination, credentialName, params }: FormChannel): boolean {
-  if (destination === 'slack') return credentialName.trim().length > 0
-  return destination !== 'webhook' || (typeof params.url === 'string' && params.url.trim().length > 0)
-}
-
 const EMPTY_FORM: {
   name: string
   trigger: string
@@ -246,7 +239,8 @@ export function AlertPoliciesPanel({ canWrite = true }: { canWrite?: boolean } =
         name: form.name.trim(),
         trigger: form.trigger,
         parameters: buildParameters(form),
-        channels: form.channels.filter(isFilled).map(serializeChannel),
+        // Every row is sent: the server refuses an incomplete one, never a silent drop.
+        channels: form.channels.map(serializeChannel),
         cooldownSeconds: form.cooldownSeconds,
         enabled: form.enabled,
       }
