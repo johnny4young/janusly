@@ -10,8 +10,8 @@
 //   - Workflow JSON stores only the credential NAME; the DSN resolves
 //     through the Secret Store and neither the contract nor the URL is
 //     ever echoed (safeDbError redacts postgres:// URLs + secret shapes).
-//   - SQL validation rejects semicolons, comments, DDL/session-control
-//     verbs, verb-class mismatches, and placeholder/param mismatches.
+//   - SQL validation rejects semicolons and, outside plain quoted values,
+//     comments, DDL/session verbs, and placeholder/param mismatches.
 //   - Pools are keyed org+credential: five per org and a process cap
 //     (default 25), one connection each. Retired pools count until closed;
 //     caller leases preserve in-flight work during credential rotation.
@@ -58,6 +58,7 @@ var (
 	dbSafeIdentifier   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	dbCommentPattern   = regexp.MustCompile(`--|/\*`)
 	dbDangerousPattern = regexp.MustCompile(`(?i)\b(create|alter|drop|truncate|grant|revoke|copy|listen|notify|vacuum|analyze|call|do|execute|prepare|deallocate|reset|show|begin|commit|rollback|savepoint|release)\b`)
+	dbCTEWritePattern  = regexp.MustCompile(`(?i)\b(insert|update|delete|merge)\b`)
 	dbPlaceholder      = regexp.MustCompile(`\$(\d+)`)
 	dbPostgresURL      = regexp.MustCompile(`(?i)postgres(?:ql)?://\S+`)
 	// pgx writes the position before the refused value and the type after it.
@@ -80,6 +81,68 @@ func isWriteVerb(verb string) bool {
 	return verb == "insert" || verb == "update" || verb == "delete"
 }
 
+// A possibly qualified name, in code whose quoted parts are empty.
+const dbName = `[\w$"']+(?:[\s\v]*\.[\s\v]*[\w$"']+)*`
+
+var (
+	// Whole quoted parts, then what makes the end of a quote unclear.
+	dbQuoted = regexp.MustCompile(`'(?:[^']|'')*'|"(?:[^"]|"")*"|['"]|\$(?:\D|$)`)
+	// A listed word that is a whole string and not a command by itself.
+	dbValueWord = regexp.MustCompile(`(?i)^'(create|alter|drop|truncate|grant|revoke|copy|listen|notify|call|do|execute|prepare|deallocate|reset|show|savepoint|release)'$`)
+	// Group 1 is a listed word, and is empty for the action of an upsert.
+	dbCodeWord   = regexp.MustCompile(`(?i)\bdo[\s\v]+(?:nothing|update)\b|` + dbDangerousPattern.String())
+	dbColumnWord = regexp.MustCompile(`(?i)^(?:call|release)[\s\v]*(?:[^\s\v(]|$)`)
+	// Without a group: column lists, a column plus a number, f() and f(*). The rest
+	// may join or run text: an operator that starts like a select list's *, then
+	// adjacent strings and (row).function, then a name before arguments or an operator.
+	dbStep = regexp.MustCompile(`(?i)^(?:insert[\s\v]+into|with(?:[\s\v]+recursive)?)[\s\v]+` + dbName +
+		`|\bon[\s\v]+conflict[\s\v]*\([^()']*\)[\s\v]*do\b|[\w"][\s\v]*[-+*/%][\s\v]*\d|(?:\bselect|[.,(])[\s\v]*\*([^\w\s\v$.,()'"]?)` +
+		`|(["']{2}[\s\v]+["']{2}|\)[\s\v]*\.)|\b\w+[\s\v]*\([\s\v]*\*?[\s\v]*\)` +
+		`|(` + dbName + `[\s\v]*\(|[^\w\s\v$.,()'"]+)`)
+	// Comparisons, and keywords that PostgreSQL never takes as a function name.
+	dbKnownStep = regexp.MustCompile(`(?i)^(?:|[<>]=?|<>|!=|=|(?:all|and|any|as|case|coalesce|else|exists|from|greatest|in|least|not|nullif|on|or|select|then|using|values|when|where)[\s\v]*\()$`)
+)
+
+// splitDbSQL returns every character outside quotes as code, and the quoted
+// text that the checks must read too: none when plain, because it cannot run as
+// SQL. If a quote could end elsewhere, code is empty and text is the statement.
+func splitDbSQL(sql string) (code, text string, plain bool) {
+	var quoted []string
+	unclear, plain := strings.Contains(sql, `\`), true
+	code = dbQuoted.ReplaceAllStringFunc(sql, func(part string) string {
+		unclear = unclear || len(part) == 1 || part[0] == '$'
+		plain = plain && (part[0] != '\'' || !dbDangerousPattern.MatchString(part) || dbValueWord.MatchString(part))
+		quoted = append(quoted, part)
+		return " " + part[:1] + part[:1] + " "
+	})
+	if unclear {
+		return "", sql, false
+	}
+	// Go's (?i) also matches letters outside ASCII that PostgreSQL does not fold.
+	plain = plain && !strings.ContainsFunc(code, func(char rune) bool { return char > 127 })
+	// Code that joins text or passes it to a function may run it: dblink_exec
+	// does, outside the read-only transaction.
+	for _, step := range dbStep.FindAllStringSubmatch(code, -1) {
+		plain = plain && step[1]+step[2] == "" && dbKnownStep.MatchString(step[3])
+	}
+	if plain {
+		return code, "", true
+	}
+	return code, strings.Join(quoted, " "), false
+}
+
+// dbRefusedWord returns the first listed word, or "". It only reads: a word that
+// is let through stays in the code that the other checks see.
+func dbRefusedWord(code, text string, plain bool) string {
+	for _, match := range dbCodeWord.FindAllStringSubmatchIndex(code, -1) {
+		if match[2] < 0 || plain && match[2] > 0 && dbColumnWord.MatchString(code[match[2]:]) {
+			continue
+		}
+		return code[match[2]:match[3]]
+	}
+	return dbDangerousPattern.FindString(text)
+}
+
 // ValidateDbSQL enforces the closed statement grammar for one statement.
 // kind: "read" | "write" | "any".
 func ValidateDbSQL(sql string, paramsLen int, kind string) string {
@@ -93,17 +156,27 @@ func ValidateDbSQL(sql string, paramsLen int, kind string) string {
 	if strings.Contains(trimmed, ";") {
 		return "sql must contain exactly one statement and no semicolon"
 	}
-	if dbCommentPattern.MatchString(trimmed) {
+	code, text, plain := splitDbSQL(trimmed)
+	checked := code + " " + text
+	if dbCommentPattern.MatchString(checked) {
 		return "sql comments are not allowed"
 	}
-	if dbDangerousPattern.MatchString(trimmed) {
-		return "sql verb is not allowed"
+	// The error is stored in usage records, so it names only a listed word.
+	if word := dbRefusedWord(code, text, plain); word != "" {
+		hint := "pass text values in params"
+		if code == "" {
+			hint = "the statement has a backslash, a $ or an unclosed quote: pass that text in params, or quote the name"
+		}
+		return "sql verb is not allowed: " + strings.ToUpper(word) + " (" + hint + ")"
 	}
 	verb := FirstSQLVerb(trimmed)
 	switch kind {
 	case "read":
-		if verb != "select" {
+		if verb != "select" && verb != "with" {
 			return "db.query.read only accepts SELECT statements"
+		}
+		if word := dbCTEWritePattern.FindString(checked); verb == "with" && word != "" {
+			return "db.query.read only accepts SELECT statements: WITH contains " + strings.ToUpper(word)
 		}
 	case "write":
 		if !isWriteVerb(verb) {
@@ -114,7 +187,7 @@ func ValidateDbSQL(sql string, paramsLen int, kind string) string {
 			return "transactions accept only SELECT, INSERT, UPDATE, or DELETE statements"
 		}
 	}
-	return validateDbPlaceholders(trimmed, paramsLen)
+	return validateDbPlaceholders(checked, paramsLen)
 }
 
 func validateDbPlaceholders(sql string, paramsLen int) string {
@@ -142,8 +215,13 @@ func validateDbPlaceholders(sql string, paramsLen int) string {
 }
 
 func dbPlaceholderArity(sql string) int {
+	sql = strings.TrimSpace(sql)
+	if len(sql) > dbSQLTextMax {
+		return 0 // ValidateDbSQL refuses it
+	}
+	code, text, _ := splitDbSQL(sql)
 	maximum := 0
-	for _, match := range dbPlaceholder.FindAllStringSubmatch(sql, -1) {
+	for _, match := range dbPlaceholder.FindAllStringSubmatch(code+" "+text, -1) {
 		value, err := strconv.Atoi(match[1])
 		if err == nil && value > maximum {
 			maximum = value
@@ -587,7 +665,7 @@ func dbTools() []Definition {
 			},
 			InputExample: map[string]any{
 				"credential": "customer-postgres",
-				"sql":        "update customers set status = $1 where id = $2", "params": []any{"active", "cus_123"},
+				"sql":        "insert into customers (id, status) values ($1, $2) on conflict (id) do update set status = excluded.status", "params": []any{"cus_123", "active"},
 			},
 			Validate:  validateDbQueryInput("write"),
 			WriteSide: true,

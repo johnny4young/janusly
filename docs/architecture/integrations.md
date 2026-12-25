@@ -187,7 +187,40 @@ credential. They accept parameterized, single-statement SQL from a closed
 parameters, rows, statement count, and timeout. `db.schema.describe` and
 `db.query.read` additionally execute inside a PostgreSQL read-only transaction;
 the database, not the lexical classifier, is the final write-prevention
-authority. External pools are bounded per organization and process, use one
+authority. An `INSERT` may use `ON CONFLICT … DO UPDATE` or `DO NOTHING`.
+`WITH` is accepted only by `db.query.read`. There, `insert`, `update`, `delete`
+and `merge` are refused like the command words below, so `for update` is too.
+
+Database SQL is refused when it contains a comment, a `;` (even in quotes), or a
+word from a closed list of commands such as `DROP`, `CALL` or `RELEASE`. Apart
+from `;`, quoted text may hold these only in simple statements, and a value may
+hold a command word at most on its own. So `'please call back'` is refused, and
+`note = 'release'` can pass in one statement and be refused in another that also
+passes arguments to a function, casts or joins strings. To avoid depending on
+this:
+
+- Pass text as a parameter. These checks never read the value of `$1`.
+- Quote a name that has a `$` or a character outside ASCII: `"sys$log"`,
+  `"año"`. An upsert is refused when an unquoted `$` does not start a parameter,
+  or when the statement has a backslash.
+- Avoid names that are command words. They pass only in simple statements, and
+  most of them only in quotes (`"show"`).
+
+Pass templates as parameters too, never inside quotes in the SQL. When the step
+runs, the checks see the statement after templates are filled in, so a value
+with a quote can add rows or its own `ON CONFLICT … DO UPDATE` to an `INSERT`
+and overwrite an existing row. Saving a workflow checks the text before that. An
+unquoted template makes a statement not simple, so saving can refuse one that
+would pass with the value in place.
+
+These checks are not a boundary for code in the customer's database. A function,
+operator, implicit cast or trigger that runs text can still build a command from
+values that pass them. An operator can do so on any values, also through `in`,
+`nullif`, `case` or a join. A session that such code opens itself, for example
+with `dblink`, is outside the read-only transaction as well. The database role
+of the credential is the real limit, so grant it only what the workflow needs.
+
+External database pools are bounded per organization and process, use one
 connection each, and are replaced when the credential fingerprint changes.
 Caller leases span connection acquisition through transaction cleanup. Rotation
 retires the old pool immediately from new admission; current callers finish on

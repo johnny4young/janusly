@@ -7,6 +7,11 @@
   and their audit rows are saved together, and concurrent changes no longer
   overwrite each other.
 
+- **Anthropic SDK OpenTelemetry disabled:** model calls no longer emit the SDK's
+  `com.anthropic.sdk.go` spans or add trace-context headers, so
+  `ANTHROPIC_OPEN_TELEMETRY*` variables cannot put prompt or response content on
+  exported spans.
+
 - **Alert policies only accept settings that can alert.** Seven triggers that
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
   `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
@@ -258,6 +263,14 @@
 - Opening a workflow from the list no longer shows an empty canvas now and then.
   The steps could be fitted while the canvas was still hidden, which left them
   tiny in a corner.
+
+- `db.query.write` and `db.query.transaction` accept `INSERT … ON CONFLICT …
+  DO UPDATE` and `DO NOTHING`, so a retried step no longer fails or duplicates a
+  row. `db.query.read` accepts `WITH … SELECT`. A value such as `'release'` or
+  `'a--b'`, a quoted name, and a column named `call` or `release` no longer count
+  as SQL commands in simple statements; the integrations guide lists the limits.
+  Pass values as parameters, not as templates inside quotes: such a value can now
+  turn an insert into an overwrite. The error names the word it refuses.
 
 - Usage totals, breakdowns and the usage CSV now cover every event of the last 30
   days. They used to read at most 10,000 events in no fixed order, so totals go
