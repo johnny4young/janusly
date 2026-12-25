@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
+	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/mcpclient"
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/secretstore"
@@ -66,9 +66,8 @@ func (s *V1Server) createMcpConnectionCore(r *http.Request, rc v1Request) opResu
 				"command is not in the stdio allowlist", nil)
 		}
 	default:
-		parsed, err := url.Parse(body.URL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return opError(http.StatusBadRequest, "mcp_url_invalid", "url must be a valid http(s) URL", nil)
+		if err := mcpclient.ValidateTransportURL(body.URL, (executors.HTTPOptions{}).PrivateAllowed()); err != nil {
+			return opError(http.StatusBadRequest, "mcp_url_invalid", err.Error(), nil)
 		}
 	}
 

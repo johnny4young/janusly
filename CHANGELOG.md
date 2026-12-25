@@ -44,6 +44,13 @@
 - Known limit: a `recovery_item.created` alert goes out when a dead letter is
   replayed, not when its recovery item opens, and always with severity `p3`.
 
+- **MCP HTTP/SSE transport hardening:** HTTP and SSE MCP connections now refuse
+  all HTTP redirects (including same-origin `307` hops — configure the final
+  endpoint URL), fail closed if an SSE `endpoint` event targets a different
+  origin (even without `envRefs`), reject URLs with embedded `userinfo`
+  credentials, and require `https://` for non-loopback hosts at registration and
+  at runtime with `envRefs` unless `ALLOW_PRIVATE_HTTP_TARGETS=true` is set.
+
 - The recent alerts card shows deliveries again, with the policy, the trigger
   and each channel's result; `GET /alerts/recent` adds `policyName` and
   `trigger`. Failed webhook deliveries report a fixed code instead of the raw

@@ -198,7 +198,7 @@
   "apiErrors.mcp_rate_limited": "{{message}}",
   "apiErrors.mcp_transport_invalid": "transport must be stdio, sse, or http",
   "apiErrors.mcp_tenant_disabled": "MCP writes are not enabled for this organization",
-  "apiErrors.mcp_url_invalid": "url must be non-empty",
+  "apiErrors.mcp_url_invalid": "url must be a valid https URL without embedded credentials (http is allowed only for loopback or when private targets are enabled)",
   "apiErrors.mcp_url_required": "{{transport}} transport requires a non-empty url",
   "apiErrors.members_invitation_id_required": "invitation id is required",
   "apiErrors.members_invitation_not_found": "invitation not found or not pending",
