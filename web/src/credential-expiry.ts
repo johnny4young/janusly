@@ -3,9 +3,8 @@
  *
  * A credential can carry an operator-declared `expiresAt` (the underlying
  * token/webhook/DSN's expiry). This derives a display status so a row can show
- * "Expires in N days" / "Expired" — a display estimate; the authoritative
- * expiry-warning alert always runs server-side via the `credential.expiring`
- * scan. `nowMs` is injected (not read from `Date.now()` here) so the
+ * "Expires in N days" / "Expired" — a display estimate; no alert is sent before
+ * a credential expires. `nowMs` is injected (not read from `Date.now()` here) so the
  * calculation is pure and deterministically testable.
  */
 
@@ -14,8 +13,7 @@ const DAY_MS = 86_400_000;
 
 /**
  * Threshold (whole days) at/under which a not-yet-expired credential is flagged
- * "expiring soon" (amber). Purely a UI cue — the actual alert threshold is the
- * per-policy `warnDays`, independent of this.
+ * "expiring soon" (amber). Purely a UI cue.
  */
 export const EXPIRY_SOON_DAYS = 14;
 

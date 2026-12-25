@@ -419,6 +419,8 @@ DELETE FROM alert_policies WHERE org_id = $1 AND id = $2;
 -- name: AcquireAlertDedupeLock :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0));
 
+-- The key is held for the whole cooldown, or for one minute when a channel
+-- was refused and none may have received the alert.
 -- name: ClaimAlertDispatch :execrows
 INSERT INTO alert_dispatches (id, org_id, policy_id, dedupe_key, outcome, channel_results, trigger_payload)
 SELECT sqlc.arg(id), sqlc.arg(org_id), sqlc.arg(policy_id), sqlc.arg(dedupe_key),
@@ -427,15 +429,21 @@ WHERE NOT EXISTS (
   SELECT 1 FROM alert_dispatches recent
   WHERE recent.org_id = sqlc.arg(org_id) AND recent.policy_id = sqlc.arg(policy_id)
     AND recent.dedupe_key = sqlc.arg(dedupe_key)
-    AND recent.dispatched_at >= sqlc.arg(since));
+    AND recent.dispatched_at >= sqlc.arg(since)
+    AND (recent.outcome = 'delivered' OR recent.dispatched_at >= now() - interval '1 minute'
+      OR NOT jsonb_path_exists(recent.channel_results,
+        '$[*].error ? (@ like_regex "^delivery_(http_|unreachable$)")')
+      OR jsonb_path_exists(recent.channel_results,
+        '$[*].error ? (@ like_regex "^delivery_(failed|timeout|http_504)$")')));
 
 -- name: SettleAlertDispatch :exec
 UPDATE alert_dispatches SET outcome = $2, channel_results = $3 WHERE id = $1;
 
 -- name: ListRecentAlertDispatches :many
-SELECT * FROM alert_dispatches
-WHERE org_id = $1 AND (sqlc.narg(cursor)::timestamptz IS NULL OR dispatched_at < sqlc.narg(cursor))
-ORDER BY dispatched_at DESC, id DESC
+SELECT d.*, p.name AS policy_name, p.trigger FROM alert_dispatches d
+LEFT JOIN alert_policies p ON p.org_id = d.org_id AND p.id = d.policy_id
+WHERE d.org_id = $1 AND (sqlc.narg(cursor)::timestamptz IS NULL OR d.dispatched_at < sqlc.narg(cursor))
+ORDER BY d.dispatched_at DESC, d.id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListAuditRowsForTargets :many

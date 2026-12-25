@@ -2,26 +2,15 @@
 
 export const ALERT_TRIGGERS = [
   'dlq.entry_created',
-  'failure_cluster.threshold',
-  'budget.blocked',
-  'limiter.degraded',
-  'workflow.slo_breach',
   'approval.stalled',
   'tool_approval.requested',
   'agent_gate.opened',
   'publish_request.created',
   'recovery_item.created',
-  'recovery_item.sla_breached',
-  'workflow.schedule_anomaly',
-  'credential.expiring',
   'workflow.circuit_breaker_tripped',
 ] as const
 
-export type AlertTrigger = (typeof ALERT_TRIGGERS)[number]
-
-export const ALERT_DESTINATIONS = ['slack', 'webhook', 'email', 'github'] as const
-
-export type AlertDestination = (typeof ALERT_DESTINATIONS)[number]
+export const ALERT_DESTINATIONS = ['slack', 'webhook'] as const
 
 /**
  * Per-policy cooldown bounds. Lower bound prevents alert storms; upper bound
