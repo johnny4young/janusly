@@ -6,8 +6,9 @@
   nothing emitted (`failure_cluster.threshold`, `budget.blocked`,
   `limiter.degraded`, `workflow.slo_breach`, `recovery_item.sla_breached`,
   `workflow.schedule_anomaly`, `credential.expiring`), the `email` and `github`
-  destinations, and Slack channels without `params.credential` now return
-  `422 alert_policy_invalid`. Saved policies are kept; the ones that cannot
+  destinations, Slack channels without `params.credential`, and webhook URLs that
+  could never be called (user info, a fragment, no host, spaces around them) now
+  return `422 alert_policy_invalid`. Saved policies are kept; the ones that cannot
   alert are marked unsupported (`GET /alerts/policies` adds `supported`) and
   cannot be turned back on.
 

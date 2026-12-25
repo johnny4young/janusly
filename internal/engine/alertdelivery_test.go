@@ -13,8 +13,13 @@ import (
 // The DNS lookup runs before the HTTP client and its own timeout.
 func TestAlertDeliveryBoundsAHangingDNSLookup(t *testing.T) {
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "false")
-	original := net.DefaultResolver
-	t.Cleanup(func() { net.DefaultResolver = original })
+	if 5*alertDeliveryTimeout >= time.Minute {
+		t.Fatalf("five channels at %s outlast the shortest cooldown", alertDeliveryTimeout)
+	}
+	resolver, timeout := net.DefaultResolver, alertDeliveryTimeout
+	t.Cleanup(func() { net.DefaultResolver, alertDeliveryTimeout = resolver, timeout })
+	// Shorter than any resolver's own limit, so only our timeout can end it.
+	alertDeliveryTimeout = 500 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			select {
@@ -29,8 +34,8 @@ func TestAlertDeliveryBoundsAHangingDNSLookup(t *testing.T) {
 		if err == nil || err.Error() != "delivery_unreachable" {
 			t.Fatalf("a lookup that never answers reaches nobody, got %v", err)
 		}
-		if elapsed := time.Since(start); 5*elapsed >= time.Minute {
-			t.Fatalf("five channels at %s outlast the shortest cooldown", elapsed)
+		if elapsed := time.Since(start); elapsed != alertDeliveryTimeout {
+			t.Fatalf("the lookup ended after %s, want %s", elapsed, alertDeliveryTimeout)
 		}
 	})
 }
@@ -42,5 +47,17 @@ func TestAlertRefusedByTheAddressCheckIsNotUnreachable(t *testing.T) {
 	err := alertHTTPDeliver(t.Context(), receiver.URL, map[string]any{})
 	if err == nil || err.Error() != "delivery_failed" {
 		t.Fatalf("a blocked address stays blocked, so its key must hold, got %v", err)
+	}
+}
+
+func TestAlertURLTheHTTPNodeRefusesIsNotUnreachable(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	for _, url := range []string{
+		"http://user:pw@127.0.0.1:1/a", "http://127.0.0.1:1/a#x", "http://", "http://127.0.0.1:1/a ",
+	} {
+		err := alertHTTPDeliver(t.Context(), url, map[string]any{})
+		if err == nil || err.Error() != "delivery_failed" {
+			t.Errorf("%q never works, so its key must hold, got %v", url, err)
+		}
 	}
 }

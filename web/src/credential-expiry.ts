@@ -13,8 +13,7 @@ const DAY_MS = 86_400_000;
 
 /**
  * Threshold (whole days) at/under which a not-yet-expired credential is flagged
- * "expiring soon" (amber). Purely a UI cue — the actual alert threshold is the
- * per-policy `warnDays`, independent of this.
+ * "expiring soon" (amber). Purely a UI cue.
  */
 export const EXPIRY_SOON_DAYS = 14;
 

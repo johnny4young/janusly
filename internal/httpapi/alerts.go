@@ -20,6 +20,7 @@ import (
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/engine"
+	"github.com/johnny4young/janusly/internal/httpcontract"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -62,8 +63,9 @@ func alertChannelProblem(channel map[string]any) string {
 	switch channelType {
 	case "webhook":
 		url, _ := params["url"].(string)
-		if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
-			return "webhook channel requires a url"
+		_, err := httpcontract.ResolveNodeConfig(map[string]any{"url": url}, true)
+		if err != nil || (!strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://")) {
+			return "webhook channel requires an absolute http(s) url without spaces around it, user info or a fragment"
 		}
 	case "slack":
 		credential, _ := params["credential"].(string)

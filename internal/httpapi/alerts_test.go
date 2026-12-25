@@ -69,6 +69,31 @@ func TestAlertPolicySupported(t *testing.T) {
 	}
 }
 
+func TestAlertWebhookURLs(t *testing.T) {
+	for url, want := range map[string]bool{
+		"https://hooks.example.com/a?b=c":            true,
+		"http://hooks.example.com":                   true,
+		"https://hooks.example.com/{{secrets.hook}}": true,
+		"https://{{secrets.host}}/a":                 true,
+		"{{secrets.hook}}":                           false,
+		"https://user:hunter2@hooks.example.com/a":   false,
+		"https://hooks.example.com/hunter2#x":        false,
+		"https://hooks.example.com/hunter2 ":         false,
+		"https://":                                   false,
+		"":                                           false,
+	} {
+		channel := map[string]any{"type": "webhook", "params": map[string]any{"url": url}}
+		problem := alertChannelProblem(channel)
+		if (problem == "") != want || strings.Contains(problem, "hunter2") {
+			t.Errorf("%q accepted = %v, want %v (%s)", url, problem == "", want, problem)
+		}
+		saved, _ := json.Marshal([]any{channel})
+		if got := alertPolicySupported("dlq.entry_created", saved); got != want {
+			t.Errorf("%q supported = %v, want %v", url, got, want)
+		}
+	}
+}
+
 // The web tests render alerts-wire.json, so it must be what the API sends.
 func TestAlertViewsMatchTheWebFixture(t *testing.T) {
 	at := func(hour int) time.Time { return time.Date(2026, 7, 1, hour, 0, 0, 0, time.UTC) }

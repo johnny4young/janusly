@@ -25,6 +25,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/executors"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/httpcontract"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 )
@@ -43,7 +44,7 @@ var AlertTriggers = map[string]bool{
 
 // alertDeliveryTimeout bounds one channel, DNS lookup included: the five a
 // policy can have finish within a minute, the shortest cooldown.
-const alertDeliveryTimeout = 10 * time.Second
+var alertDeliveryTimeout = 10 * time.Second
 
 // alertHTTPDeliver posts one JSON payload through the http-node
 // chokepoint (SSRF validation + pinned dial + bounded body inherited).
@@ -59,13 +60,16 @@ var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]
 		"url": url, "method": "POST", "body": payload, "timeoutMs": 5000,
 	}})
 	if err != nil {
-		return alertDeliveryError{cause: err, unreached: !connected.Load() && !executors.IsTargetBlocked(err)}
+		// A URL refused before the lookup is refused every time, so its key holds.
+		_, invalidURL := errors.AsType[*httpcontract.NodeConfigError](err)
+		refused := invalidURL || executors.IsTargetBlocked(err)
+		return alertDeliveryError{cause: err, unreached: !connected.Load() && !refused}
 	}
 	return nil
 }
 
 // alertDeliveryError reads as a fixed code: the transport error embeds the
-// URL, which often holds a token. unreached means no connection was made.
+// URL, which often holds a token. unreached means the lookup or dial failed.
 type alertDeliveryError struct {
 	cause     error
 	unreached bool
