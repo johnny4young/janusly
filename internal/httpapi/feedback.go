@@ -168,6 +168,28 @@ func feedbackFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage
 	}).Signature
 }
 
+// consentedFailureSignature scrubs the message before the signature shortens it:
+// no pattern recognizes a credential that was cut in half.
+func consentedFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage) string {
+	var failure any
+	_ = json.Unmarshal(errorJSON, &failure)
+	switch typed := failure.(type) {
+	case string:
+		failure = scrubEvidenceText(typed)
+	case map[string]any:
+		for _, key := range []string{"message", "error"} {
+			if text, ok := typed[key].(string); ok {
+				typed[key] = scrubEvidenceText(text)
+			}
+		}
+	}
+	scrubbed, err := json.Marshal(failure)
+	if err != nil {
+		return ""
+	}
+	return scrubEvidenceText(strings.TrimRight(feedbackFailureSignature(nodeID, nodeJSON, scrubbed), "…"))
+}
+
 func (s *V1Server) scheduleFeedbackMemory(
 	ctx context.Context,
 	rc v1Request,
@@ -258,19 +280,24 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 	if body.Comment.Present && body.Comment.Value != "" {
 		safeComment = signature.ScrubSecretShapes(body.Comment.Value)
 	}
+	evalConsent := body.EvalConsent.Present && body.EvalConsent.Value
+	failureSignature := ""
+	if evalConsent && body.Accepted.Value {
+		failureSignature = consentedFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
+	}
 	if err := q.RecordRecoveryFeedback(ctx, store.RecordRecoveryFeedbackParams{
 		ID: s.newID(), HealthID: s.newID(), OrgID: rc.orgID,
 		UserID:       pgtype.Text{String: rc.userID, Valid: rc.userID != ""},
 		DeadLetterID: body.DeadLetterID, WorkflowID: workflowID,
 		SuggestionMode: body.SuggestionMode, ApproachLabel: body.ApproachLabel,
 		Accepted: body.Accepted.Value, RawConfidence: rawConfidence,
-		Comment:     pgtype.Text{String: safeComment, Valid: safeComment != ""},
-		EvalConsent: body.EvalConsent.Present && body.EvalConsent.Value,
+		Comment:          pgtype.Text{String: safeComment, Valid: safeComment != ""},
+		EvalConsent:      evalConsent,
+		FailureSignature: pgtype.Text{String: failureSignature, Valid: failureSignature != ""},
 	}); err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 
-	evalConsent := body.EvalConsent.Present && body.EvalConsent.Value
 	s.audit.Write(ctx, s.pool, rc.authContext, "recovery.feedback", audit.Options{
 		TargetType: "dead_letter", TargetID: body.DeadLetterID,
 		Metadata: map[string]any{

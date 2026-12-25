@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- **Experiments can use fixes accepted in the console.** The recovery dialog
-  offers an unticked box, before Apply, that saves the failure signature and fix
-  type for experiments. Runs now send that signature and the valid fix types to
-  the AI provider; before, the model received an empty input. This also applies
-  to examples consented through the API.
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  experiments can use fixes accepted in the console. The recovery dialog offers
+  an unticked box, before Apply, that saves the failure signature and fix type
+  for experiments, and says so if they were not saved. Runs now send that
+  signature and the valid fix types to the AI provider; before, the model
+  received an empty input. This also applies to feedback sent to the API with
+  `evalConsent: true`. The signature is stored in
+  `recovery_feedback.failure_signature`, so the example no longer disappears
+  with its dead letter.
 
 - A dataset that needs more than 20 provider calls now runs on its newest
   examples, counting a repeated failure once. `POST /experiments/run` no longer
@@ -14,14 +18,16 @@
   rejection now pays for up to 20 calls. `plan.exampleCount` and
   `plan.datasetExampleCount` say how many examples ran and how many exist.
 
-- An experiment recommends the candidate only when its wins are unlikely to be
-  chance: at least 5 clear wins, more if it also loses some. Otherwise it is
-  inconclusive with the reason `insufficient_sample`.
+- An experiment picks an arm on its score only when the difference is unlikely to
+  be chance. Recommending the candidate takes at least 5 clear wins, more if it
+  also loses some. Otherwise the result is inconclusive with the reason
+  `insufficient_sample`. A call that Janusly stopped at the rate limit no longer
+  counts as a candidate failure.
 
-- Evaluation examples no longer keep the end of a truncated failure signature,
-  where part of a credential could escape the secret scrub, nor credentials in
-  URL query parameters. Exports and dataset reads clean rows stored before this
-  change.
+- Evaluation examples and incident evidence now hide credentials in URLs of any
+  scheme, cookie and authorization headers, and values next to a name such as
+  `password`, `token` or `api_key`. Failure signatures are scrubbed before they
+  are shortened, where part of a credential could escape.
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When

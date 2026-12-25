@@ -521,10 +521,12 @@ FOR UPDATE;
 -- name: RecordRecoveryFeedback :exec
 WITH recorded AS (
   INSERT INTO recovery_feedback (id, org_id, user_id, dead_letter_id, workflow_id,
-    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent)
+    suggestion_mode, approach_label, accepted, raw_confidence, comment, eval_consent,
+    failure_signature)
   VALUES (sqlc.arg(id), sqlc.arg(org_id), sqlc.narg(user_id), sqlc.arg(dead_letter_id),
     sqlc.arg(workflow_id), sqlc.arg(suggestion_mode), sqlc.arg(approach_label),
-    sqlc.arg(accepted), sqlc.narg(raw_confidence), sqlc.narg(comment), sqlc.arg(eval_consent))
+    sqlc.arg(accepted), sqlc.narg(raw_confidence), sqlc.narg(comment), sqlc.arg(eval_consent),
+    sqlc.narg(failure_signature))
   RETURNING org_id, workflow_id, approach_label, accepted, created_at
 )
 INSERT INTO recovery_feedback_health (id, org_id, workflow_id, approach_label,
@@ -817,9 +819,8 @@ WHERE org_id = $1 AND id = $2 AND status = 'validating';
 SELECT rf.id AS feedback_id, rf.workflow_id, rf.dead_letter_id,
        rf.approach_label, rf.suggestion_mode, rf.comment,
        COALESCE(rf.created_at, now())::timestamptz AS accepted_at,
-       dl.node_id, dl.node_json, dl.error_json
+       rf.failure_signature
 FROM recovery_feedback rf
-LEFT JOIN dead_letters dl ON dl.id = rf.dead_letter_id AND dl.org_id = rf.org_id
 WHERE rf.org_id = sqlc.arg(org_id)
   AND rf.accepted = true AND rf.eval_consent = true
   AND (sqlc.narg(workflow_id)::text IS NULL OR rf.workflow_id = sqlc.narg(workflow_id)::text)

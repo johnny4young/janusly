@@ -20,7 +20,7 @@ import { api } from '../api'
 import { tApiError, useT } from '../i18n'
 import { useWorkflowStore } from '../store'
 import { ExperimentSummaryDetail } from './experiments/ExperimentSummary'
-import { asRecord, DEFAULT_MAX_PROVIDER_CALLS, formatDate, getRunBlockers, INITIAL_RUN_FORM, SETUP_STEPS, TEXT_LIMITS, updateExperiment, utf8Length, type EvalDataset, type Experiment, type ExperimentKind, type RunForm, type SetupStep } from './experiments/types'
+import { asRecord, DEFAULT_MAX_PROVIDER_CALLS, formatDate, getRunBlockers, INITIAL_RUN_FORM, MIN_EXAMPLES, SETUP_STEPS, TEXT_LIMITS, updateExperiment, utf8Length, type EvalDataset, type Experiment, type ExperimentKind, type RunForm, type SetupStep } from './experiments/types'
 import { EmptyView } from './panel-primitives'
 import { Button } from '@/components/ui/Button'
 import { FieldLabel, SelectControl, TextInput } from '@/components/ui/Form'
@@ -327,6 +327,7 @@ function ExperimentsPanelForOrganization({ canWrite }: { canWrite: boolean }): R
             {total
               ? t('experiments.plan.calls', { used, total, count: used * callsPerExample, max: maxProviderCalls })
               : t('experiments.plan.empty')}
+            {total > 0 && used < MIN_EXAMPLES && ` ${t('experiments.plan.tooFew')}`}
           </p>
         )}
         <div className="form-actions we-experiments__actions">

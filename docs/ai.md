@@ -87,17 +87,27 @@ Consent is one unticked box on a validated recovery fix, shown before Apply, or
 `evalConsent: true` on `POST /recovery/feedback`. A run sends the failure
 signature of each consented example to the AI provider, plus the operator
 comment if there is one, with the list of valid fix types. The accepted fix type
-goes only to the LLM judge. Text is scrubbed of credentials when it is stored,
-read and sent, and the word a truncated signature was cut in is dropped.
+goes only to the LLM judge.
+
+The signature is saved with the feedback at that moment, so the example outlives
+its dead letter and expires with `retention.recoveryFeedbackDays`. Feedback
+without consent stores no signature. An example cannot be withdrawn on its own:
+delete its dataset.
+
+Signatures and comments are scrubbed when they are stored, read and sent, and a
+signature is scrubbed before it is shortened. The scrub covers known token
+formats, credentials in URLs, cookie and authorization headers, and values next
+to a name such as `password`, `token` or `api_key`. A credential written without
+such a format or name stays in the text.
 
 Every run is advisory and bounded to 20 provider requests, including LLM-judge
 calls: 10 examples, or 5 with `llm_judge`. A larger dataset runs on its newest
-examples. A repeated failure counts once, with its latest decision. The saved
-history shows the examples used, not the dataset total. SDK retries are
-disabled. Model comparisons accept only normalized Anthropic model references;
-when a real provider is configured, both models must have complete known pricing
-before the experiment is admitted. Without a provider, the run still
-terminalizes deterministically as inconclusive.
+examples. A repeated failure counts once, whatever its comments, with its latest
+consented fix. The saved history shows the examples used, not the dataset total.
+SDK retries are disabled. Model comparisons accept only normalized Anthropic
+model references; when a real provider is configured, both models must have
+complete known pricing before the experiment is admitted. Without a provider,
+the run still terminalizes deterministically as inconclusive.
 
 The summary counts generation and judge spend and latency together. An LLM-judge
 response must be one finite number in `[0,1]`; invalid or unavailable judgments
@@ -105,11 +115,12 @@ retain a deterministic score for diagnosis but mark the comparison inconclusive.
 A promotion needs a mean gain of 0.05 and an exact one-sided sign test at 0.05
 over the examples both arms answered. That takes at least 5 clear wins, so at
 least 5 different failures, and all 5 of 5 with `llm_judge`. With fewer than 5
-such examples, or a gain that fails the test, the result is inconclusive with
-the reason `insufficient_sample`. Janusly also refuses to recommend a candidate
-that produced more failed outputs than the control. A canceled HTTP request
-cannot strand a run in `running`: terminal persistence uses a separate
-five-second finalization context and records the failure explicitly.
+such examples, or a gain or loss of 0.05 that fails the test, the result is
+inconclusive with the reason `insufficient_sample`. Janusly also refuses to
+recommend a candidate that produced more failed outputs than the control; calls
+that Janusly itself stopped, such as at the rate limit, do not count. A canceled
+HTTP request cannot strand a run in `running`: terminal persistence uses a
+separate five-second finalization context and records the failure explicitly.
 
 Setup has three steps: Dataset, Control vs candidate, and Scorer and run. A
 disabled Run comparison names the first thing still missing.

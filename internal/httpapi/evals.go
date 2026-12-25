@@ -9,6 +9,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -126,20 +126,10 @@ func evalExportFilename(name string, exampleCount int, format string) string {
 	return fmt.Sprintf("evals-%s-examples-%d.%s", datasetSlug, exampleCount, format)
 }
 
-// safeFailureSignature drops the word a truncated signature was cut in: part of
-// a secret can remain there that no pattern recognizes any more.
-func safeFailureSignature(text string) string {
-	if strings.HasSuffix(text, "…") {
-		text = text[:max(0, strings.LastIndexFunc(text, unicode.IsSpace))]
-		text = strings.TrimRightFunc(text, func(r rune) bool { return r == '…' || unicode.IsSpace(r) })
-	}
-	return scrubEvidenceText(text)
-}
-
 // evalExampleInput composes what a run sends to the provider for one example.
 func evalExampleInput(failureSignature, comment string) string {
 	parts := make([]string, 0, 2)
-	if text := safeFailureSignature(failureSignature); text != "" {
+	if text := scrubEvidenceText(failureSignature); text != "" {
 		parts = append(parts, "Failure: "+text)
 	}
 	if text := strings.TrimSpace(scrubEvidenceText(comment)); text != "" {
@@ -154,7 +144,7 @@ func evalExampleView(row store.EvalExample) map[string]any {
 	return map[string]any{
 		"id": row.ID, "workflowId": textOrNull(row.WorkflowID),
 		"deadLetterId":          textOrNull(row.DeadLetterID),
-		"failureSignature":      safeFailureSignature(row.FailureSignature),
+		"failureSignature":      scrubEvidenceText(row.FailureSignature),
 		"inputContext":          scrubEvidenceText(row.InputContext),
 		"expectedApproachLabel": row.ExpectedApproachLabel,
 		"accepted":              row.Accepted, "suggestionMode": row.SuggestionMode,
@@ -293,33 +283,27 @@ func (s *V1Server) postEvalDatasetsCore(r *http.Request, rc v1Request) opResult 
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	datasetID := s.newID()
-	// Rows arrive newest first, so a repeated failure keeps its latest decision.
+	// Rows arrive newest first, so a repeated failure keeps its latest consented
+	// fix. A comment only tells failures apart when there is no signature.
 	seen := map[string]bool{"": true}
 	examples := make([]store.InsertEvalExampleParams, 0, len(eligible))
 	for _, row := range eligible {
-		// The failure signature derives from the dead letter's error, which
-		// retention may have purged; the operator comment is the captured input
-		// context. Both are scrubbed at write time.
-		failureSignature := ""
-		if len(row.ErrorJson) > 0 {
-			failureSignature = safeFailureSignature(feedbackFailureSignature(row.NodeID.String, row.NodeJson, row.ErrorJson))
-		}
 		comment := ""
 		if row.Comment.Valid {
-			comment = scrubEvidenceText(row.Comment.String)
+			comment = strings.TrimSpace(scrubEvidenceText(row.Comment.String))
 			comment, _ = aiconfig.TruncatePrompt(comment, 4000)
 		}
-		input := evalExampleInput(failureSignature, comment)
-		if seen[input] {
+		failure := cmp.Or(row.FailureSignature.String, comment)
+		if seen[failure] {
 			continue
 		}
-		seen[input] = true
+		seen[failure] = true
 		examples = append(examples, store.InsertEvalExampleParams{
 			ID: s.newID(), OrgID: rc.orgID, DatasetID: datasetID,
 			SourceFeedbackID: row.FeedbackID,
 			WorkflowID:       pgtype.Text{String: row.WorkflowID, Valid: row.WorkflowID != ""},
 			DeadLetterID:     pgtype.Text{String: row.DeadLetterID, Valid: row.DeadLetterID != ""},
-			FailureSignature: failureSignature, InputContext: comment,
+			FailureSignature: row.FailureSignature.String, InputContext: comment,
 			ExpectedApproachLabel: row.ApproachLabel, Accepted: true,
 			SuggestionMode: row.SuggestionMode, CreatedAt: row.AcceptedAt,
 		})
@@ -471,22 +455,13 @@ func (s *V1Server) postExperimentsRunCore(r *http.Request, rc v1Request) opResul
 	if err != nil {
 		return opError(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
-	// Rows arrive newest first. Datasets stored before repeats were skipped may
-	// still hold them, and rows with nothing to send.
-	seen := map[string]bool{"": true}
-	limit := experiment.MaxExamplesForPlan(body.ScorerKind)
-	examples := make([]experiment.Example, 0, limit)
+	// Rows arrive newest first and hold no repeats.
+	rows = rows[:min(len(rows), experiment.MaxExamplesForPlan(body.ScorerKind))]
+	examples := make([]experiment.Example, 0, len(rows))
 	for _, row := range rows {
-		if len(examples) == limit {
-			break
-		}
-		input := evalExampleInput(row.FailureSignature, row.InputContext)
-		if seen[input] {
-			continue
-		}
-		seen[input] = true
 		examples = append(examples, experiment.Example{
-			Input: input, Expected: row.ExpectedApproachLabel, AllowedAnswers: feedbackApproachLabels,
+			Input:    evalExampleInput(row.FailureSignature, row.InputContext),
+			Expected: row.ExpectedApproachLabel, AllowedAnswers: feedbackApproachLabels,
 		})
 	}
 	if len(examples) == 0 {

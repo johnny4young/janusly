@@ -97,8 +97,10 @@ func runPairs(scorer string, pairs []pairOutcome) Summary {
 		examples = append(examples, Example{Input: "case", Expected: "right"})
 		judged := []scriptedExperimentReply{}
 		for _, answer := range []string{pair.control, pair.candidate} {
-			if answer == "fail" {
-				client.replies = append(client.replies, scriptedExperimentReply{err: &ai.AIError{Class: "network", Message: "down"}})
+			if answer == "fail" || answer == "refused" {
+				client.replies = append(client.replies, scriptedExperimentReply{err: &ai.AIError{
+					Class: "network", Message: "down", BeforeEgress: answer == "refused",
+				}})
 				continue
 			}
 			client.replies = append(client.replies, scriptedExperimentReply{text: answer})
@@ -147,6 +149,10 @@ func TestRecommendationNeedsEnoughPairedWins(t *testing.T) {
 		{"one compared pair in five", "string_equality", repeat(2, controlDown, 2, candidateDown, 1, win), "inconclusive", "insufficient_sample"},
 		{"all ties", "string_equality", repeat(10, tie), "keep_control", "within_noise"},
 		{"control clearly better", "string_equality", repeat(5, loss, 5, tie), "keep_control", "control_score_improved"},
+		{"one extra correct answer in ten for the control", "string_equality", repeat(1, loss, 9, tie), "inconclusive", "insufficient_sample"},
+		{"six losses and one win", "string_equality", repeat(6, loss, 1, win, 3, tie), "inconclusive", "insufficient_sample"},
+		{"candidate failed once", "string_equality", repeat(9, win, 1, candidateDown), "keep_control", "candidate_error_regression"},
+		{"last candidate call refused by the rate limit", "string_equality", repeat(9, win, 1, pairOutcome{"wrong", "refused"}), "promote_candidate", "candidate_score_improved"},
 		{"five judged wins", "llm_judge", repeat(5, win), "promote_candidate", "candidate_score_improved"},
 		{"four judged wins and a tie", "llm_judge", repeat(4, win, 1, tie), "inconclusive", "insufficient_sample"},
 	}

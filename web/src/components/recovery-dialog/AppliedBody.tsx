@@ -9,6 +9,7 @@
 
 import { lazy, Suspense } from 'react'
 import { CheckCircle2, RefreshCw } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
 import { useT } from '../../i18n'
 import { RecoveryDeltaCard } from '../RecoveryDeltaCard'
 import type { ClusterApplyResult, PreSaveBeforeSnapshot } from './types'
@@ -26,6 +27,7 @@ export function AppliedBody({
   preSaveBeforeSnapshot,
   playbookPromotionSource,
   playbookUsePending,
+  retryExample,
 }: {
   cluster?: ClusterApplyResult
   appliedWorkflowId?: string
@@ -34,6 +36,7 @@ export function AppliedBody({
   preSaveBeforeSnapshot?: PreSaveBeforeSnapshot | null
   playbookPromotionSource?: RecoveryPlaybookPromotionSource
   playbookUsePending?: boolean
+  retryExample?: () => void
 }) {
   const { t } = useT()
   const replaySummary = cluster ? (
@@ -90,6 +93,14 @@ export function AppliedBody({
   return (
     <div className="we-recovery-applied">
       {ribbon}
+      {retryExample && (
+        <div className="we-recovery-error" role="alert">
+          <div>
+            {t('recoveryDialog.evalNotSaved')}{' '}
+            <Button size="sm" onClick={retryExample}>{t('common.retry')}</Button>
+          </div>
+        </div>
+      )}
       {appliedWorkflowId && typeof appliedVersion === 'number' ? <RecoveryDeltaCard
         workflowId={appliedWorkflowId}
         afterVersion={appliedVersion}

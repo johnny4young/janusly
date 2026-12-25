@@ -34,9 +34,9 @@ const (
 	// MinScoreDelta is the minimum mean-score advantage before the
 	// harness suggests promotion.
 	MinScoreDelta = 0.05
-	// promotionSignificance is the one-sided sign-test level a promotion must
-	// reach, so a few lucky answers never suggest one.
-	promotionSignificance = 0.05
+	// scoreSignificance is the one-sided sign-test level the better arm must
+	// reach, so a few lucky answers never decide a comparison.
+	scoreSignificance = 0.05
 	// MinExamples is the fewest pairs answered by both arms worth a verdict.
 	MinExamples = 5
 	// MaxExamplesPerRun bounds cost + latency of a single run.
@@ -290,6 +290,7 @@ func scoreWithJudge(ctx context.Context, output, expected string, client ai.Clie
 type sideAccumulator struct {
 	scoreSum, costSum, latencySum                   float64
 	costKnown, errorCount, judged, scoringFallbacks int
+	refused                                         int
 }
 
 type armOutcome struct {
@@ -299,6 +300,8 @@ type armOutcome struct {
 	costUsd   *float64
 	latencyMs int64
 	aiError   string
+	// refused marks a call Janusly itself stopped, such as at the rate limit.
+	refused bool
 }
 
 func runArm(ctx context.Context, client ai.Client, arm Arm, example Example, callContext ai.CallContext) armOutcome {
@@ -335,7 +338,9 @@ func runArm(ctx context.Context, client ai.Client, arm Arm, example Example, cal
 		model := safeExperimentMeta(orUnknown(arm.ModelHint))
 		var costUsd *float64
 		var latencyMs int64
+		refused := false
 		if aiErr != nil {
+			refused = aiErr.BeforeEgress
 			message, _ = boundedExperimentText(aiErr.Error(), maxExperimentMeta)
 			if aiErr.Provider != "" {
 				provider = safeExperimentMeta(aiErr.Provider)
@@ -346,7 +351,7 @@ func runArm(ctx context.Context, client ai.Client, arm Arm, example Example, cal
 			costUsd = aiErr.CostUsd
 			latencyMs = aiErr.LatencyMs
 		}
-		return armOutcome{provider: provider, model: model, costUsd: costUsd, latencyMs: latencyMs, aiError: message}
+		return armOutcome{provider: provider, model: model, costUsd: costUsd, latencyMs: latencyMs, aiError: message, refused: refused}
 	}
 	// An arm cut at MaxArmOutputUnits is still scored: both sides share the cap,
 	// and ordinary prose answers reach it.
@@ -383,7 +388,7 @@ func winsBeyondChance(wins, losses int) bool {
 		tail += combinations
 		combinations *= float64(k) / float64(pairs-k+1)
 	}
-	return tail/math.Exp2(float64(pairs)) <= promotionSignificance
+	return tail/math.Exp2(float64(pairs)) <= scoreSignificance
 }
 
 // Run executes the comparison sequentially (a parallel sweep would race
@@ -409,6 +414,9 @@ func Run(
 		side.latencySum += float64(outcome.latencyMs + score.LatencyMs)
 		if outcome.aiError != "" {
 			side.errorCount++
+		}
+		if outcome.refused {
+			side.refused++
 		}
 		if outcome.costUsd != nil {
 			side.costSum += *outcome.costUsd
@@ -478,10 +486,12 @@ func Run(
 	case scorerKind == "llm_judge" &&
 		(controlSummary.ScoringFallbackCount > 0 || candidateSummary.ScoringFallbackCount > 0):
 		recommendation, reasonCode, reason = "inconclusive", "scoring_fallback", "At least one LLM judge call fell back to deterministic scoring, so the arms are not comparable under the requested scorer."
-	case candidateSummary.ErrorCount > controlSummary.ErrorCount:
+	case candidate.errorCount-candidate.refused > control.errorCount-control.refused:
 		recommendation, reasonCode, reason = "keep_control", "candidate_error_regression", "The candidate produced more failed outputs than the control, so Janusly will not recommend promotion."
-	case compared < MinExamples || (scoreDelta >= MinScoreDelta && !winsBeyondChance(wins, losses)):
-		recommendation, reasonCode, reason = "inconclusive", "insufficient_sample", "Too few examples separate the arms to tell an improvement from chance."
+	case compared < MinExamples ||
+		(scoreDelta >= MinScoreDelta && !winsBeyondChance(wins, losses)) ||
+		(scoreDelta <= -MinScoreDelta && !winsBeyondChance(losses, wins)):
+		recommendation, reasonCode, reason = "inconclusive", "insufficient_sample", "Too few examples separate the arms to tell a difference from chance."
 	case scoreDelta >= MinScoreDelta:
 		recommendation, reasonCode = "promote_candidate", "candidate_score_improved"
 		reason = fmt.Sprintf("Candidate scored %.1f points higher on average. Promotion is a suggestion — review and apply manually.", scoreDelta*100)

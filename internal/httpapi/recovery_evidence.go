@@ -108,12 +108,39 @@ func fitEvidenceTrail(trail []map[string]any, maxBytes int) []map[string]any {
 	return trail
 }
 
-// urlSecretParamPattern matches a credential carried in a URL query string.
-var urlSecretParamPattern = regexp.MustCompile(
-	`(?i)([?&][a-z0-9_.-]*(?:api[_-]?key|token|secret|password|signature|credential)[a-z0-9_.-]*=|[?&](?:key|sig|code|auth)=)[^&#\s"'<>]+`)
+// Credentials a message shows by their place or name. Fixed token shapes are in
+// aiguidance; these stay out of it because its callers also reject workflow text
+// that matches, and a workflow may name a password without holding one.
+var (
+	urlUserinfoPattern = regexp.MustCompile(
+		`(?i)([a-z][a-z0-9+.-]*://)(?:[^\s/:@"'<>]*:[0-9]*[^0-9\s/?#"'<>@][^\s"'<>]*|[^\s/?#@"'<>]+)(@)`)
+	urlSecretParamPattern = regexp.MustCompile(
+		`(?i)((?:[?&#]|%3F|%26|%23)(?:[a-z0-9_.-]*(?:api[_-]?key|token|secret|password|signature|credential)[a-z0-9_.-]*|key|sig|code|auth|sid)(?:=|%3D))[^&#\s"'<>]+`)
+	cookiePattern    = regexp.MustCompile(`(?i)(cookie\\*["']?\s*:\s*\\*["']?)[^\r\n"'=]+=[^\r\n"']*`)
+	stripeKeyPattern = regexp.MustCompile(`\b([rs]k_(?:live|test)_)[A-Za-z0-9]{8,}`)
+	// The first alternative skips a colon that introduces a name or parser token.
+	namedSecretPattern = regexp.MustCompile(
+		`(?i)(?:missing\s+secret|expression\s+token)\s*:|` +
+			`\b([\w.-]*(?:password|passwd|pwd|passphrase|secret|token|jwt|credentials|(?:api|access|account|auth|encryption|private|secret|signing|subscription)[ _-]?key)[0-9]*|(?:proxy-)?authorization)` +
+			`(\\*["']?\s*(?:[:=]|%3[AD])\s*(?:(?:basic|bearer|digest|negotiate|token)\s+)?)` +
+			`(?:(")((?:[^"\\]|\\.)*)|(\\+["']|')([^"'\\]*)|([^\s"'&]+))`)
+	// plainValuePattern is what an error says about a credential, not the credential.
+	plainValuePattern = regexp.MustCompile(
+		`(?i)^(?:an?|blank|cannot|context|denied|did|does|empty|error|expected|expired|failed|false|field|forbidden|has|incorrect|invalid|is|malformed|mismatch|missing|must|nil|no|none|not|null|required|revoked|should|the|too|true|unauthorized|undefined|unknown|was|wrong)?[.,;:!)}\]]*$`)
+)
 
 func scrubEvidenceText(value string) string {
-	return urlSecretParamPattern.ReplaceAllString(aiguidance.ScrubGuidanceSecrets(value), "${1}[redacted]")
+	value = aiguidance.ScrubGuidanceSecrets(value)
+	for _, pattern := range []*regexp.Regexp{urlUserinfoPattern, urlSecretParamPattern, cookiePattern, stripeKeyPattern} {
+		value = pattern.ReplaceAllString(value, "${1}[redacted]${2}")
+	}
+	return namedSecretPattern.ReplaceAllStringFunc(value, func(match string) string {
+		part := namedSecretPattern.FindStringSubmatch(match)
+		if part[1] == "" || plainValuePattern.MatchString(part[4]+part[6]+part[7]) {
+			return match
+		}
+		return part[1] + part[2] + part[3] + part[5] + "[redacted]"
+	})
 }
 
 // redactEvidenceField hides a value stored under a credential-shaped name.

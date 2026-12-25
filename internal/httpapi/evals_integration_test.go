@@ -444,23 +444,18 @@ func TestExperimentRunsOnTheNewestExamples(t *testing.T) {
 
 func TestEvalDatasetSkipsEmptyAndRepeatedFailures(t *testing.T) {
 	bed := newEvalBed(t)
-	consent := map[string]any{"evalConsent": true}
 	for index := range 12 {
 		id := bed.deadLetter(fmt.Sprintf("same%d", index), bed.h.org, "HTTP 401")
 		label := "add_retry"
 		if index == 11 {
 			label = "swap_secret_ref"
 		}
-		bed.accept(id, map[string]any{"evalConsent": true, "approachLabel": label})
+		bed.accept(id, map[string]any{"evalConsent": true, "approachLabel": label, "comment": fmt.Sprintf("try %d", index)})
 		bed.acceptedAt(id, 12-index)
 	}
-	purged := bed.deadLetter("purged", bed.h.org, "HTTP 503")
-	bed.accept(purged, consent)
-	bed.exec(`DELETE FROM dead_letters WHERE id = $1`, purged)
-	// A dead letter of another tenant never supplies the signature.
-	foreign := bed.deadLetter("foreign", bed.h.org+"-other", "foreign tenant failure")
-	bed.exec(`INSERT INTO recovery_feedback (id, org_id, dead_letter_id, workflow_id, suggestion_mode, approach_label, accepted, eval_consent)
-		VALUES ($1, $2, $3, $4, 'ai', 'add_retry', true, true)`, "fb-"+foreign, bed.h.org, foreign, bed.workflow)
+	// Consent given without a signature and a comment leaves nothing to compare.
+	bed.exec(`INSERT INTO recovery_feedback (id, org_id, dead_letter_id, workflow_id, suggestion_mode, approach_label, accepted, eval_consent, comment)
+		VALUES ($1, $2, 'none', $3, 'ai', 'add_retry', true, true, ' ')`, "fb-"+bed.h.org, bed.h.org, bed.workflow)
 
 	dataset, count := bed.dataset("repeated")
 	var label string
@@ -476,18 +471,31 @@ func TestEvalDatasetSkipsEmptyAndRepeatedFailures(t *testing.T) {
 		summary["recommendationReasonCode"] != "insufficient_sample" {
 		t.Fatalf("one repeated failure proves nothing: %d %+v", res.status, res.body)
 	}
+}
 
-	// Datasets stored before repeats were skipped hold them, and empty rows.
-	for index, signature := range []string{"HTTP 401 on http node", ""} {
-		bed.exec(`INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, failure_signature, expected_approach_label, suggestion_mode)
-			VALUES ($1, $2, $3, 'old', $4, 'add_retry', 'ai')`, fmt.Sprintf("old%d-%s", index, dataset), bed.h.org, dataset, signature)
+func TestConsentedSignatureOutlivesItsDeadLetter(t *testing.T) {
+	bed := newEvalBed(t)
+	ticked := bed.deadLetter("ticked", bed.h.org, "HTTP 503")
+	bed.accept(ticked, map[string]any{"evalConsent": true})
+	for name, extra := range map[string]map[string]any{
+		"unticked": {"evalConsent": false}, "silent": nil, "rejected": {"evalConsent": true, "accepted": false},
+	} {
+		bed.accept(bed.deadLetter(name, bed.h.org, "HTTP 500"), extra)
 	}
-	if res, _ = bed.run(dataset, "string_equality"); res.status != 200 || res.body["plan"].(map[string]any)["exampleCount"] != float64(1) {
-		t.Fatalf("a run skips stored repeats and empty rows: %d %+v", res.status, res.body)
+	var stored string
+	if err := bed.pool.QueryRow(t.Context(), `SELECT string_agg(dead_letter_id || '=' || failure_signature, ',') FROM recovery_feedback WHERE org_id = $1`,
+		bed.h.org).Scan(&stored); err != nil {
+		t.Fatalf("read feedback: %v", err)
 	}
-	bed.exec(`UPDATE eval_examples SET failure_signature = '' WHERE dataset_id = $1`, dataset)
-	if res, _ = bed.run(dataset, "string_equality"); res.status != 422 || res.body["code"] != "experiment_dataset_empty" {
-		t.Fatalf("a dataset with only empty rows has nothing to compare: %d %+v", res.status, res.body)
+	if stored != ticked+"=HTTP 503 on http node" {
+		t.Fatalf("only an accepted fix with consent stores its signature: %s", stored)
+	}
+
+	bed.exec(`DELETE FROM dead_letters WHERE org_id = $1`, bed.h.org)
+	id, count := bed.dataset("after retention")
+	if res, prompts := bed.run(id, "string_equality"); count != 1 || res.status != 200 || len(prompts) != 1 ||
+		!strings.Contains(prompts[0], "Failure: HTTP 503 on http node") {
+		t.Fatalf("the consented example must survive: count=%d prompts=%v", count, prompts)
 	}
 }
 
@@ -497,13 +505,14 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 	for name, secret := range map[string]string{
 		"alpha": "https://svc:hunter2SuperSecretValue@db.example.com/path",
 		"bravo": "ya29.a0AfH6SMBhunter2hunter2hunter2hunter2",
+		"delta": "password=hunter2SuperSecretValue",
 	} {
 		bed.accept(bed.deadLetter(name, bed.h.org, strings.Repeat(name+" ", 10)+secret), map[string]any{"evalConsent": true})
 	}
 	const link = "https://api.example.com/v1?api_key=hunter2"
 	bed.accept(bed.deadLetter("charlie", bed.h.org, "refused "+link), map[string]any{"evalConsent": true, "comment": "see " + link})
 	dataset, count := bed.dataset("secrets")
-	if count != 3 {
+	if count != 4 {
 		t.Fatalf("the readable part must remain usable: %d", count)
 	}
 	assertClean := func(label, text string) {
@@ -526,13 +535,13 @@ func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
 
 	// Rows stored before the write-time scrub are cleaned on the way out.
 	bed.exec(`INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, failure_signature, expected_approach_label, suggestion_mode)
-		VALUES ($1, $2, $3, 'old', 'older failure https://svc:hunter2Sup…', 'add_retry', 'ai')`, "old-"+dataset, bed.h.org, dataset)
+		VALUES ($1, $2, $3, 'old', 'older failure password=hunter2', 'add_retry', 'ai')`, "old-"+dataset, bed.h.org, dataset)
 	detail, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset, nil, "").body)
 	assertClean("dataset", string(detail))
 	export, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset+"/export?format=json", nil, "").body)
 	assertClean("export", string(export))
 	res, prompts := bed.run(dataset, "string_equality")
-	if res.status != 200 || len(prompts) != 4 {
+	if res.status != 200 || len(prompts) != 5 {
 		t.Fatalf("run: %d %+v prompts=%v", res.status, res.body, prompts)
 	}
 	assertClean("prompt", strings.Join(prompts, "|"))

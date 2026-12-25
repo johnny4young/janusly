@@ -9,7 +9,7 @@ import { useWorkflowStore } from '../store'
 import { ExperimentsPanel } from './ExperimentsPanel'
 import en from '../i18n/locales/en/common.json'
 import es from '../i18n/locales/es/common.json'
-import { MIN_SCORE_DELTA, parseSummary } from './experiments/types'
+import { MIN_EXAMPLES, MIN_SCORE_DELTA, parseSummary } from './experiments/types'
 import { useInvalidationNonce } from '../lib/query-cache'
 
 vi.mock('../api', () => ({ api: vi.fn() }))
@@ -226,12 +226,28 @@ describe('<ExperimentsPanel />', () => {
     fireEvent.change(screen.getByLabelText('Experiment name'), { target: { value: 'Judge candidate' } })
 
     const plan = () => document.getElementById('experiment-call-plan')
-    expect(plan()).toHaveTextContent('Runs up to 10 of 30 examples, newest first and without repeats: up to 20 of 20 provider calls.')
+    expect(plan()).toHaveTextContent('Runs 10 of 30 examples, newest first: up to 20 of 20 provider calls.')
     expect(plan()).toHaveAttribute('role', 'status')
+    expect(plan()).not.toHaveTextContent('Fewer than 5')
     fireEvent.change(screen.getByLabelText('Scorer'), { target: { value: 'llm_judge' } })
-    expect(plan()).toHaveTextContent('Runs up to 5 of 30 examples, newest first and without repeats: up to 20 of 20 provider calls.')
+    expect(plan()).toHaveTextContent('Runs 5 of 30 examples, newest first: up to 20 of 20 provider calls.')
     expect(screen.getByRole('button', { name: 'Run comparison' })).toBeEnabled()
     expect(screen.queryByLabelText('Judge model override')).not.toBeInTheDocument()
+  })
+
+  it.each([[4, true], [5, false]])('warns before spending calls on %i examples, which can never promote: %s', async (exampleCount, warns) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path === '/experiments') return { experiments: [], limits: { maxProviderCalls: 20 } }
+      if (path === '/eval/datasets') return { datasets: [{ id: 'dataset-1', name: 'Few cases', description: '', exampleCount }] }
+      return {}
+    })
+    render(<ExperimentsPanel />)
+    await screen.findByRole('option', { name: `Few cases · ${exampleCount} examples` })
+    fireEvent.click(screen.getByTestId('experiment-step-run'))
+    const warning = 'Fewer than 5 examples cannot promote a candidate.'
+    const plan = document.getElementById('experiment-call-plan')
+    if (warns) expect(plan).toHaveTextContent(warning)
+    else expect(plan).not.toHaveTextContent(warning)
   })
 
   it('surfaces initial API failures instead of presenting them as empty data', async () => {
@@ -606,6 +622,7 @@ describe('<ExperimentsPanel />', () => {
     it('uses the same noise floor as the server recommendation', () => {
       const source = readFileSync(resolve(process.cwd(), '../internal/experiment/experiment.go'), 'utf8')
       expect(Number(source.match(/MinScoreDelta\s*=\s*([\d.]+)/)?.[1])).toBe(MIN_SCORE_DELTA)
+      expect(Number(source.match(/MinExamples\s*=\s*(\d+)/)?.[1])).toBe(MIN_EXAMPLES)
     })
 
     it('knows and explains every reason code the server can return', () => {
@@ -625,7 +642,7 @@ describe('<ExperimentsPanel />', () => {
     it('explains too small a sample and gives its score change no verdict', async () => {
       await open({ control: side, candidate: { ...side, meanScore: 0.6 }, recommendation: 'inconclusive', recommendationReasonCode: 'insufficient_sample' })
 
-      expect(screen.getByText('Too few examples separate the arms. Promotion needs at least 5 clear wins.')).toBeInTheDocument()
+      expect(screen.getByText('Too few examples separate the arms. Promotion needs at least 5 clear wins, more if there are losses.')).toBeInTheDocument()
       expect(screen.getByTestId('experiment-delta-score')).toHaveTextContent('+10.0%')
       expect(screen.getByTestId('experiment-delta-score')).toHaveAttribute('data-verdict', 'neutral')
     })

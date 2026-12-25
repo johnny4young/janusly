@@ -792,6 +792,51 @@ describe('<RecoveryDialog />', () => {
       expect(feedback()).toEqual([expect.objectContaining({ approachLabel: 'raise_timeout', evalConsent: false })])
     })
 
+    it('says when a ticked example was not saved and saves it on retry', async () => {
+      let failures = 2
+      mockRecovery()
+      const respond = vi.mocked(api).getMockImplementation()!
+      vi.mocked(api).mockImplementation(async (path, init) => {
+        if (path === '/recovery/feedback' && failures-- > 0) throw new Error('rate limited')
+        return respond(path, init)
+      })
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      render(<RecoveryDialog dlq={savedDlq} onClose={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      const apply = await validate()
+      fireEvent.click(consentBox()!)
+      fireEvent.click(apply)
+
+      const notice = 'This fix was not saved for experiments.'
+      expect(await screen.findByText(notice)).toBeInTheDocument()
+      expect(screen.getByText(/Patch applied/i)).toBeInTheDocument()
+      screen.getByRole('button', { name: 'Retry' }).focus()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(feedback()).toHaveLength(2))
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(feedback()).toHaveLength(3))
+      expect(await screen.findByText(/Patch applied/i)).toBeInTheDocument()
+      expect(screen.queryByText(notice)).not.toBeInTheDocument()
+      expect(feedback()[2]).toEqual(feedback()[0])
+      expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/workflows/save')).toHaveLength(1)
+    })
+
+    it('stays quiet when an unticked decision was not recorded', async () => {
+      mockRecovery()
+      const respond = vi.mocked(api).getMockImplementation()!
+      vi.mocked(api).mockImplementation(async (path, init) => {
+        if (path === '/recovery/feedback') throw new Error('rate limited')
+        return respond(path, init)
+      })
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      render(<RecoveryDialog dlq={savedDlq} onClose={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Generate suggestion/i }))
+      fireEvent.click(await validate())
+      await screen.findByText(/Patch applied/i)
+      expect(screen.queryByText(/not saved for experiments/i)).not.toBeInTheDocument()
+    })
+
     it('is not offered for an unsaved workflow, whose feedback is not stored', async () => {
       mockRecovery()
       render(<RecoveryDialog dlq={baseDlq} onClose={vi.fn()} />)

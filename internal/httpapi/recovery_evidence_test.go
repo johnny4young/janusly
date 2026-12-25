@@ -325,6 +325,73 @@ func TestScrubEvidenceHidesURLCredentialsAndKeepsCounters(t *testing.T) {
 	}
 }
 
+func TestScrubEvidenceTextHidesNamedAndURLCredentials(t *testing.T) {
+	const secret = "hunter2"
+	for _, text := range []string{
+		"dial mongodb://svc:hunter2@db.internal/app",
+		"dial mongodb+srv://svc:hun/hunter2@db.internal/app",
+		"dial amqp://svc:hunter2@mq.internal",
+		"dial sftp://svc:hunter2@files.internal/in",
+		"GET https://hunter2@api.example.com/v1",
+		"GET https://app.example.com/cb#access_token=hunter2&page=2",
+		"GET https://app.example.com/cb#sig=hunter2",
+		"GET https://api.example.com/v1?access_key=hunter2",
+		"GET https://api.example.com/v1?pwd=hunter2&page=2",
+		"GET https://api.example.com/v1?jwt=hunter2",
+		"GET https://proxy.example.com/?to=https%3A%2F%2Fapi%3Ftoken%3Dhunter2",
+		"GET https://proxy.example.com/?to=https%3A%2F%2Fapi%3Fsig%3Dhunter2",
+		"sent Authorization: Basic hunter2== upstream",
+		"sent authorization: hunter2",
+		"sent X-Api-Key: hunter2",
+		"sent Cookie: theme=dark; sid=hunter2; csrf=hunter2",
+		"login rejected: password=hunter2",
+		"login rejected: Password = hunter2;Server=db",
+		"login rejected: password: hunter2",
+		"login rejected: password: hunter2 for svc",
+		"login rejected: DB_PASSWORD='hunter2 hunter2'",
+		`rejected {"token":"hunter2","code":"card_declined"}`,
+		`rejected {"password":"a\"hunter2","code":"card_declined"}`,
+		`rejected {"body":"{\"client_secret\":\"hunter2\"}"}`,
+		`rejected {"password": "hunter2 hunt`,
+		"charge failed with sk_live_hunter2hunter2",
+		"AccountName=a;AccountKey=hunter2==;EndpointSuffix=core",
+	} {
+		got := scrubEvidenceText(text)
+		if strings.Contains(got, secret) || !strings.Contains(got, "[redacted]") {
+			t.Errorf("%q must be redacted: %q", text, got)
+		}
+		if again := scrubEvidenceText(got); again != got {
+			t.Errorf("not stable: %q then %q", got, again)
+		}
+	}
+}
+
+func TestScrubEvidenceTextKeepsNormalFailuresReadable(t *testing.T) {
+	for _, text := range []string{
+		"HTTP 401 on http node",
+		"token expired",
+		"password: required field",
+		`{"password":"required","token":null,"code":"card_declined"}`,
+		"invalid token: expired",
+		"Missing secret: GITHUB_TOKEN",
+		"Unsupported expression token: nodes.fetch.output",
+		"JSON.parse: unexpected token: }",
+		"stop_reason=max_tokens after 4096 tokens: raise max_tokens=8192",
+		"the api key was revoked",
+		"GET https://api.example.com:8080/@scope/pkg?page=2&email=a@example.com failed",
+		"GET https://registry.example.com/@scope/pkg failed",
+		"tokenizer: unknown model",
+	} {
+		if got := scrubEvidenceText(text); got != text {
+			t.Errorf("%q must stay readable: %q", text, got)
+		}
+	}
+	const rejected = `rejected {"token":"abc123","code":"card_declined"}`
+	if got := scrubEvidenceText(rejected); got != `rejected {"token":"[redacted]","code":"card_declined"}` {
+		t.Errorf("the rest of a JSON message must stay: %q", got)
+	}
+}
+
 func TestFitEvidenceTrailKeepsBothEnds(t *testing.T) {
 	trail := make([]map[string]any, 100)
 	for i := range trail {
