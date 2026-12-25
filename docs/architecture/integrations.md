@@ -245,12 +245,15 @@ folder again, it is another store: the pass logs the warning above and keeps the
 records until the volume is back. Two instances with the same path on separate
 disks are two stores as well.
 
-An empty or damaged identity file is never replaced. Until it is repaired, an
-email with an attachment is refused with a 500 so that the relay sends it again,
-a PDF step reports that its file was not stored, and the log names the file.
-Restore the identity from the text after `#` in `stored_objects.location` for
-that folder. If no record names the folder, delete the identity file and the
-next upload creates one.
+An empty or damaged identity file is never replaced. Restore the identity from
+the text after `#` in `stored_objects.location` for that folder. If no record
+names the folder, delete the identity file and the next upload creates one.
+
+**Unusable store.** While the identity file is empty or damaged, the folder or
+that file cannot be created or read, or the S3 endpoint is invalid (for example
+`minio:9000`, without `http://`), no file can be recorded. An email with an
+attachment is refused with a 500 so that the relay sends it again, a PDF step
+reports that its file was not stored, and the log names the cause.
 
 **Files older than the database.** A new database has no record of the files
 that an earlier one stored. Delete the objects under `orgs/*/email/` and
