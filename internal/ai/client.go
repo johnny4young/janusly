@@ -271,6 +271,9 @@ func New(cfg Config) Client {
 		cfg.MaxOutputTokens = 4096
 	}
 	options := []option.RequestOption{
+		// Only cfg names the endpoint and the credential. The SDK would also read
+		// ANTHROPIC_BASE_URL, an auth token, custom headers and local profiles.
+		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(cfg.APIKey),
 		option.WithMaxRetries(cfg.MaxRetries),
 		option.WithRequestTimeout(time.Duration(cfg.TimeoutMs) * time.Millisecond),

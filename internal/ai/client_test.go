@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -626,5 +627,59 @@ func TestGenerateTextDisablesAnthropicOpenTelemetryAndPropagation(t *testing.T) 
 	// Counting every span also catches an SDK instrumentation scope that gets renamed.
 	if spans := recorder.Ended(); len(spans) != 1 {
 		t.Errorf("recorded %d spans, want only the parent: %v", len(spans), spans)
+	}
+}
+
+func TestProviderRequestsIgnoreAnthropicEnvironmentDefaults(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, value        string
+		baseURL, wantHost string
+	}{
+		"operator token stays off the simulator": {
+			env: "ANTHROPIC_AUTH_TOKEN", value: "dummy-operator-token",
+			baseURL: "http://simulator.test", wantHost: "simulator.test",
+		},
+		"custom headers stay off the simulator": {
+			env: "ANTHROPIC_CUSTOM_HEADERS", value: "Authorization: Bearer dummy-header-token",
+			baseURL: "http://simulator.test", wantHost: "simulator.test",
+		},
+		"base URL does not redirect real calls": {
+			env: "ANTHROPIC_BASE_URL", value: "http://elsewhere.test", wantHost: "api.anthropic.com",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Unset, not empty: the SDK treats an empty base URL as a value.
+			for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+				"ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_PROFILE"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatalf("unset %s: %v", key, err)
+				}
+			}
+			t.Setenv("ANTHROPIC_CONFIG_DIR", t.TempDir())
+			t.Setenv(tc.env, tc.value)
+
+			var sent *http.Request
+			client := New(Config{
+				APIKey: "dummy-configured-key", BaseURL: tc.baseURL,
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					sent = request
+					return nil, errors.New("stop before the network")
+				})},
+			})
+			_, _ = client.GenerateText(t.Context(), GenerateTextInput{Prompt: "hello"})
+			if sent == nil {
+				t.Fatal("no provider request was sent")
+			}
+			if sent.URL.Host != tc.wantHost {
+				t.Errorf("request host = %q, want %q", sent.URL.Host, tc.wantHost)
+			}
+			if got := sent.Header.Get("Authorization"); got != "" {
+				t.Errorf("request carried an environment credential: %q", got)
+			}
+			if got := sent.Header.Get("X-Api-Key"); got != "dummy-configured-key" {
+				t.Errorf("X-Api-Key = %q, want the configured key", got)
+			}
+		})
 	}
 }
