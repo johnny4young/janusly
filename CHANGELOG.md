@@ -211,6 +211,28 @@
   `{{context.input.v}}` was empty and is now `a`. Review edges and outputs that
   mention `context.input` before upgrading.
 
+- **Saved workflows that use the database tools will see different values.**
+  `db.query.read`, `db.query.write` and `db.query.transaction` now return a
+  `uuid` with its hyphens, a `date` as `2026-12-22` instead of
+  `2026-12-22T00:00:00Z`, and `time` and `interval` as text such as
+  `10:30:00` and `1 day 02:00:00`, also inside arrays. `.Microseconds`, `.Days`
+  and `.Months` no longer exist on them, infinite dates and timestamps are
+  `infinity` or `-infinity` instead of `1` or `-1`, and `timestamptz[]` elements
+  are in UTC. Values stored in the old form no longer compare equal to the new
+  one, though PostgreSQL still accepts old uuids and dates as parameters.
+  A result that repeats a column name, such as `select o.*, c.*` or
+  `select sum(a), sum(b)`, used to keep only the last value and is now refused
+  until each column has its own alias; a write refused this way changes nothing.
+  `rowCount` of a write is the number of rows changed, even when `returning`
+  gives back fewer. A number sent to a `text`, `varchar` or `char` parameter is
+  still refused, and the error now names the parameter and asks for a string or
+  a cast. As before, a number is sent as text without an error to a type
+  such as `citext`, an enum or a domain column being written, and with
+  `default_query_exec_mode=exec` or `simple_protocol`. Also as before, a number
+  above 2^53 may already be rounded when it reaches the tool, so pass long
+  identifiers as strings for every type, including `bigint` and `numeric`.
+  Review queries and the steps that read their results before upgrading.
+
 - Expressions and templates can read the organization catalog inline with
   `catalog(type, key, path)` and fall back with `coalesce(a, b, ...)`. A
   condition cannot mix `{{...}}` with `catalog(`: pass the path directly, as in
