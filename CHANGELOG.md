@@ -259,6 +259,14 @@
   The steps could be fitted while the canvas was still hidden, which left them
   tiny in a corner.
 
+- `db.query.write` and `db.query.transaction` accept `INSERT … ON CONFLICT …
+  DO UPDATE` and `DO NOTHING`, so a retried step no longer fails or duplicates a
+  row. `db.query.read` accepts `WITH … SELECT`. A value such as `'release'` or
+  `'a--b'`, a quoted name, and a column named `call` or `release` no longer count
+  as SQL commands in simple statements; the integrations guide lists the limits.
+  Pass values as parameters, not as templates inside quotes: such a value can now
+  turn an insert into an overwrite. The error names the word it refuses.
+
 - Usage totals, breakdowns and the usage CSV now cover every event of the last 30
   days. They used to read at most 10,000 events in no fixed order, so totals go
   up for organizations above that. The page shows the top 1,000 groups and says
