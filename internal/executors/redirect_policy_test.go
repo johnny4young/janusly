@@ -139,3 +139,23 @@ func TestHTTPOptionsPrivateAllowed(t *testing.T) {
 		t.Fatal("expected strict \"true\" comparison, got true for \"1\"")
 	}
 }
+
+func TestSameOrigin(t *testing.T) {
+	origin, _ := url.Parse("https://mcp.example/sse")
+	for target, want := range map[string]bool{
+		"https://MCP.example:443/messages": true,
+		"https://mcp.example:8443/":        false,
+		"https://mcp.example./":            false,
+		"http://mcp.example/":              false,
+		"http://mcp.example:443/":          false,
+		"https://evil.example/":            false,
+	} {
+		parsed, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SameOrigin(origin, parsed); got != want {
+			t.Errorf("SameOrigin(%s, %s) = %v, want %v", origin, target, got, want)
+		}
+	}
+}

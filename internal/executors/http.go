@@ -554,10 +554,10 @@ func isJSONMediaType(value string) bool {
 		(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
 }
 
-// sameOrigin implements the fetch spec's origin comparison — scheme, host,
+// SameOrigin implements the fetch spec's origin comparison — scheme, host,
 // and effective port (default 80/443 normalized).
-func sameOrigin(a, b *url.URL) bool {
-	return a.Scheme == b.Scheme && a.Hostname() == b.Hostname() && effectivePort(a) == effectivePort(b)
+func SameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
 }
 
 func effectivePort(u *url.URL) string {
@@ -650,7 +650,7 @@ func (e *httpExecutor) redirectPolicy(pins *pinnedDialer, maxRedirects int, disa
 		}
 		// Go re-copies the first request's headers onto every hop, so compare
 		// with the starting origin: a later same-origin hop would restore them.
-		if !sameOrigin(via[0].URL, req.URL) {
+		if !SameOrigin(via[0].URL, req.URL) {
 			for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie"} {
 				req.Header.Del(name)
 			}

@@ -12,8 +12,9 @@ pinning and no redirect following. Specifically:
   (scheme, hostname, or port) fail closed even when no `envRefs` are attached.
 - Remote `http://` URLs are rejected at registration (`POST /mcp/connections`)
   and at runtime when `envRefs` are configured unless
-  `ALLOW_PRIVATE_HTTP_TARGETS=true` is set; loopback IP literals (`127.0.0.1`,
-  `::1`) remain allowed for local development.
+  `ALLOW_PRIVATE_HTTP_TARGETS=true` is set. Loopback IP literals (`127.0.0.1`,
+  `::1`) pass this check, but the outbound policy still blocks connecting to
+  them without that setting.
 - URLs with embedded `userinfo` credentials are rejected at registration and at
   runtime with `envRefs`; pass credentials through `envRefs` headers instead.
 

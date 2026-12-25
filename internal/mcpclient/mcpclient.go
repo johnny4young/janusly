@@ -26,6 +26,7 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -306,7 +307,7 @@ func (c *Client) dialSession(
 		transport = &mcp.CommandTransport{Command: sandbox.cmd}
 	case "sse", "http":
 		rawURL := connection.Url.String
-		httpClient, err := c.newTransportHTTPClient(ctx, rawURL, resolvedEnv, nil)
+		httpClient, err := c.newTransportHTTPClient(ctx, rawURL, resolvedEnv)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -364,110 +365,65 @@ func lookupEnvRef(name string) (string, string) {
 // and no embedded userinfo; plaintext http requires a loopback IP literal or allowPrivate.
 func ValidateTransportURL(rawURL string, allowPrivate bool) error {
 	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("url must be a valid https URL")
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("url must be a valid http(s) URL")
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return errors.New("url must be a valid http(s) URL")
 	}
 	if parsed.User != nil {
-		return fmt.Errorf("url must not embed credentials")
+		return errors.New("url must not embed credentials")
 	}
-	if scheme == "http" && !allowPrivate {
+	if parsed.Scheme == "http" && !allowPrivate {
 		ip, err := netip.ParseAddr(parsed.Hostname())
 		if err != nil || !ip.IsLoopback() {
-			return fmt.Errorf("url must use https unless it is a loopback IP address")
+			return errors.New("url must use https unless it is a loopback IP address")
 		}
 	}
 	return nil
 }
 
 // newTransportHTTPClient builds the pinned, redirect-refusing, origin-locked
-// HTTP client for SSE and Streamable HTTP transports. baseTransport is a test seam.
+// HTTP client for the SSE and Streamable HTTP transports. The URL is checked
+// again here because a stored connection may predate the registration rules.
 func (c *Client) newTransportHTTPClient(
-	ctx context.Context, rawURL string, resolvedEnv map[string]string, baseTransport http.RoundTripper,
+	ctx context.Context, rawURL string, resolvedEnv map[string]string,
 ) (*http.Client, error) {
-	allowPrivate := c.httpOpts.PrivateAllowed()
-	if len(resolvedEnv) > 0 && !allowPrivate {
-		if err := ValidateTransportURL(rawURL, allowPrivate); err != nil {
+	if len(resolvedEnv) > 0 {
+		if err := ValidateTransportURL(rawURL, c.httpOpts.PrivateAllowed()); err != nil {
 			return nil, err
 		}
 	}
-	initialURL, err := url.Parse(rawURL)
+	origin, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid mcp url: %w", err)
 	}
-	var httpClient *http.Client
-	if baseTransport != nil {
-		httpClient = &http.Client{
-			Transport:     baseTransport,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-		}
-	} else {
-		httpClient, err = executors.NewPinnedHTTPClient(ctx, rawURL, c.httpOpts)
-		if err != nil {
-			return nil, err
-		}
+	httpClient, err := executors.NewPinnedHTTPClient(ctx, rawURL, c.httpOpts)
+	if err != nil {
+		return nil, err
 	}
-	httpClient.Transport = newHeaderInjector(httpClient.Transport, initialURL, resolvedEnv)
+	httpClient.Transport = &headerInjector{next: httpClient.Transport, origin: origin, headers: resolvedEnv}
 	return httpClient, nil
 }
 
-// headerInjector enforces strict initial-origin equality on every SDK request
-// (blocking off-origin SSE endpoint redirects) and attaches resolved env_refs
-// to a cloned request so caller headers are never mutated.
+// headerInjector refuses any SDK request that leaves the configured origin (an
+// SSE server picks its own message endpoint) and adds the resolved env-ref
+// values as headers (key = header name) to the rest.
 type headerInjector struct {
 	next    http.RoundTripper
 	origin  *url.URL
 	headers map[string]string
 }
 
-func newHeaderInjector(next http.RoundTripper, origin *url.URL, headers map[string]string) *headerInjector {
-	return &headerInjector{next: next, origin: origin, headers: headers}
-}
-
 func (h *headerInjector) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil || !sameStrictOrigin(h.origin, req.URL) {
-		return nil, fmt.Errorf("mcp request target changed origin")
+	if !executors.SameOrigin(h.origin, req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("mcp request target changed origin")
 	}
 	out := req.Clone(req.Context())
 	for key, value := range h.headers {
 		out.Header.Set(key, value)
 	}
-	next := h.next
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	return next.RoundTrip(out)
-}
-
-func sameStrictOrigin(a, b *url.URL) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	aScheme := strings.ToLower(a.Scheme)
-	bScheme := strings.ToLower(b.Scheme)
-	if aScheme == "" || aScheme != bScheme {
-		return false
-	}
-	// Preserve trailing dots so "host" and "host." stay distinct origins.
-	aHost := strings.ToLower(a.Hostname())
-	bHost := strings.ToLower(b.Hostname())
-	if aHost == "" || aHost != bHost {
-		return false
-	}
-	return effectivePort(aScheme, a.Port()) == effectivePort(bScheme, b.Port())
-}
-
-func effectivePort(scheme, port string) string {
-	if port != "" {
-		return port
-	}
-	if scheme == "https" {
-		return "443"
-	}
-	return "80"
+	return h.next.RoundTrip(out)
 }
 
 // stdioSandbox owns the child process defenses: command allowlist, env

@@ -2,19 +2,20 @@ package mcpclient
 
 import (
 	"context"
-	"io"
 	"net/http"
-	"net/url"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/store"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestValidateTransportURL(t *testing.T) {
 	cases := []struct {
@@ -23,156 +24,134 @@ func TestValidateTransportURL(t *testing.T) {
 		allowPrivate bool
 		wantErr      bool
 	}{
-		{name: "https remote allowed", rawURL: "https://remote.example/mcp", allowPrivate: false, wantErr: false},
-		{name: "http ipv4 loopback allowed", rawURL: "http://127.0.0.1:8080/mcp", allowPrivate: false, wantErr: false},
-		{name: "http ipv6 loopback allowed", rawURL: "http://[::1]:8080/mcp", allowPrivate: false, wantErr: false},
-		{name: "http remote rejected by default", rawURL: "http://remote.example/mcp", allowPrivate: false, wantErr: true},
-		{name: "http localhost rejected by default", rawURL: "http://localhost:8080/mcp", allowPrivate: false, wantErr: true},
-		{name: "http remote allowed with allowPrivate", rawURL: "http://remote.example/mcp", allowPrivate: true, wantErr: false},
-		{name: "embedded userinfo rejected", rawURL: "https://user:pass@remote.example/mcp", allowPrivate: false, wantErr: true},
-		{name: "embedded userinfo rejected even with allowPrivate", rawURL: "https://user:pass@remote.example/mcp", allowPrivate: true, wantErr: true},
-		{name: "ftp rejected even with allowPrivate", rawURL: "ftp://remote.example/mcp", allowPrivate: true, wantErr: true},
-		{name: "empty url rejected", rawURL: "", allowPrivate: true, wantErr: true},
-		{name: "missing host rejected", rawURL: "https:///mcp", allowPrivate: true, wantErr: true},
+		{name: "https remote", rawURL: "https://remote.example/mcp"},
+		{name: "http ipv4 loopback", rawURL: "http://127.0.0.1:8080/mcp"},
+		{name: "http ipv6 loopback", rawURL: "http://[::1]:8080/mcp"},
+		{name: "http remote", rawURL: "http://remote.example/mcp", wantErr: true},
+		{name: "http localhost name", rawURL: "http://localhost:8080/mcp", wantErr: true},
+		{name: "http remote with private targets", rawURL: "http://remote.example/mcp", allowPrivate: true},
+		{name: "userinfo with private targets", rawURL: "https://user:pass@remote.example/mcp", allowPrivate: true, wantErr: true},
+		{name: "other scheme", rawURL: "ftp://remote.example/mcp", allowPrivate: true, wantErr: true},
+		{name: "missing host", rawURL: "https:///mcp", allowPrivate: true, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateTransportURL(tc.rawURL, tc.allowPrivate)
-			if tc.wantErr && err == nil {
-				t.Fatalf("ValidateTransportURL(%q, %v) = nil, want error", tc.rawURL, tc.allowPrivate)
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("ValidateTransportURL(%q, %v) = %v, want nil", tc.rawURL, tc.allowPrivate, err)
+			if err := ValidateTransportURL(tc.rawURL, tc.allowPrivate); (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateTransportURL(%q, %v) = %v, wantErr %v", tc.rawURL, tc.allowPrivate, err, tc.wantErr)
 			}
 		})
 	}
 }
 
-func TestHeaderInjectorStrictOriginAndClone(t *testing.T) {
-	origin, err := url.Parse("https://mcp.example:443/sse")
+// Tool calls and discovery both dial through dialSession, so it is the one
+// place where credentials and tool input can leave the configured server.
+func dialWithSecret(t *testing.T, transport, rawURL string, allowPrivate bool) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := New(nil, nil, audit.Writer{})
+	client.SetHTTPOptions(executors.HTTPOptions{AllowPrivate: func() bool { return allowPrivate }})
+	session, _, err := client.dialSession(ctx, store.McpConnection{
+		Transport: transport, Url: pgtype.Text{String: rawURL, Valid: true},
+	}, map[string]string{"X-Api-Key": "secret"})
+	if session != nil {
+		_ = session.Close()
+	}
+	return err
+}
+
+func TestDialSessionNeverLeavesTheConfiguredEndpoint(t *testing.T) {
+	var hits, leaks atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("X-Api-Key") != "" {
+			leaks.Add(1)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer sink.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/cross-origin", http.RedirectHandler(sink.URL, http.StatusTemporaryRedirect))
+	mux.Handle("/same-origin", http.RedirectHandler("/moved", http.StatusTemporaryRedirect))
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: endpoint\ndata: " + sink.URL + "/messages\n\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for _, tc := range []struct{ name, transport, path string }{
+		{name: "cross-origin redirect", transport: "http", path: "/cross-origin"},
+		{name: "same-origin redirect", transport: "http", path: "/same-origin"},
+		{name: "off-origin SSE message endpoint", transport: "sse", path: "/sse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			leaks.Store(0)
+			err := dialWithSecret(t, tc.transport, server.URL+tc.path, true)
+			if err == nil || hits.Load() != 0 {
+				t.Fatalf("err=%v, requests elsewhere=%d, with the credential=%d", err, hits.Load(), leaks.Load())
+			}
+		})
+	}
+}
+
+func TestDialSessionSendsCredentialsToTheConfiguredServer(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	var missing atomic.Int32
+	handler := mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "secret" {
+			missing.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer fixture.Close()
+
+	if err := dialWithSecret(t, "sse", fixture.URL, true); err != nil {
+		t.Fatalf("same-origin SSE session: %v", err)
+	}
+	if missing.Load() != 0 {
+		t.Fatalf("%d requests arrived without the credential", missing.Load())
+	}
+}
+
+func TestDialSessionRechecksStoredURLsThatCarryCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, rawURL, want string
+		allowPrivate       bool
+	}{
+		{name: "remote http", rawURL: "http://192.0.2.10/mcp", want: "must use https"},
+		{name: "userinfo", rawURL: "https://user:pass@192.0.2.10/mcp", want: "must not embed credentials"},
+		{name: "userinfo with private targets", rawURL: "http://user:pass@127.0.0.1:9/mcp", want: "must not embed credentials", allowPrivate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := dialWithSecret(t, "http", tc.rawURL, tc.allowPrivate)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHeaderInjectorLeavesTheCallerRequestAlone(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	req := httptest.NewRequest(http.MethodGet, server.URL, nil)
+	injector := &headerInjector{next: http.DefaultTransport, origin: req.URL, headers: map[string]string{"X-Api-Key": "secret"}}
+	res, err := injector.RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	t.Run("same origin clones request without mutating caller headers", func(t *testing.T) {
-		var seenAuth string
-		var seenReq *http.Request
-		inj := newHeaderInjector(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			seenAuth = req.Header.Get("Authorization")
-			seenReq = req
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
-		}), origin, map[string]string{"Authorization": "Bearer secret"})
-
-		orig, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://MCP.EXAMPLE/messages", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		orig.Header.Set("X-Caller", "keep")
-		resp, err := inj.RoundTrip(orig)
-		if err != nil {
-			t.Fatalf("RoundTrip same-origin: %v", err)
-		}
-		_ = resp.Body.Close()
-
-		if seenAuth != "Bearer secret" {
-			t.Fatalf("downstream Authorization = %q, want Bearer secret", seenAuth)
-		}
-		if seenReq == orig {
-			t.Fatal("RoundTrip must pass a cloned request")
-		}
-		if orig.Header.Get("Authorization") != "" {
-			t.Fatalf("caller request headers were mutated: %+v", orig.Header)
-		}
-		if seenReq.Header.Get("X-Caller") != "keep" {
-			t.Fatal("existing caller headers must be preserved on clone")
-		}
-	})
-
-	blockedTargets := []struct {
-		name   string
-		target string
-	}{
-		{name: "different host", target: "https://evil.example/messages"},
-		{name: "different port", target: "https://mcp.example:8443/messages"},
-		{name: "trailing dot host", target: "https://mcp.example./messages"},
-		{name: "scheme downgrade", target: "http://mcp.example/messages"},
-		{name: "scheme downgrade explicit port", target: "http://mcp.example:443/messages"},
-	}
-
-	for _, tc := range blockedTargets {
-		t.Run("blocks "+tc.name+" even without env refs", func(t *testing.T) {
-			called := false
-			inj := newHeaderInjector(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				called = true
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
-			}), origin, nil)
-
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, tc.target, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := inj.RoundTrip(req)
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-			if err == nil {
-				t.Fatalf("expected error for off-origin target %q", tc.target)
-			}
-			if called {
-				t.Fatalf("downstream transport must not be called for %q", tc.target)
-			}
-		})
-	}
-}
-
-func TestNewTransportHTTPClientBlocksPersistedInsecureEnvRefsAndRedirects(t *testing.T) {
-	ctx := context.Background()
-	c := New(nil, nil, audit.Writer{})
-	c.SetHTTPOptions(executors.HTTPOptions{
-		AllowPrivate: func() bool { return false },
-	})
-
-	// Persisted remote http:// with env_refs must fail closed when AllowPrivate=false.
-	if _, err := c.newTransportHTTPClient(ctx, "http://remote.example/mcp", map[string]string{"Authorization": "Bearer s"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("transport should not be used")
-		return nil, nil
-	})); err == nil {
-		t.Fatal("expected remote http:// with env_refs to be rejected")
-	}
-
-	// Persisted URL with embedded userinfo and env_refs must fail closed.
-	if _, err := c.newTransportHTTPClient(ctx, "https://user:pass@remote.example/mcp", map[string]string{"Authorization": "Bearer s"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("transport should not be used")
-		return nil, nil
-	})); err == nil {
-		t.Fatal("expected userinfo URL with env_refs to be rejected")
-	}
-
-	// Fake RoundTripper with https:// remote (AllowPrivate=false): 307 redirect is never followed.
-	calls := 0
-	client, err := c.newTransportHTTPClient(ctx, "https://remote.example/mcp", map[string]string{"Authorization": "Bearer s"}, roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		calls++
-		if req.URL.Path == "/mcp" {
-			return &http.Response{
-				StatusCode: http.StatusTemporaryRedirect,
-				Header:     http.Header{"Location": []string{"http://remote.example/leak"}},
-				Body:       io.NopCloser(strings.NewReader("")),
-				Request:    req,
-			}, nil
-		}
-		t.Fatalf("unexpected second request to %s", req.URL)
-		return nil, nil
-	}))
-	if err != nil {
-		t.Fatalf("newTransportHTTPClient: %v", err)
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://remote.example/mcp", nil)
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("client.Do: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusTemporaryRedirect || calls != 1 {
-		t.Fatalf("expected single 307 response without following redirect; status=%d calls=%d", resp.StatusCode, calls)
+	_ = res.Body.Close()
+	if got := req.Header.Get("X-Api-Key"); got != "" {
+		t.Fatalf("the caller's request was changed: %q", got)
 	}
 }
