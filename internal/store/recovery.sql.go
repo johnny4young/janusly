@@ -2397,13 +2397,14 @@ func (q *Queries) MarkExternalRecoveryCaseRecovered(ctx context.Context, arg Mar
 const queryEligibleFeedbackForEval = `-- name: QueryEligibleFeedbackForEval :many
 SELECT rf.id AS feedback_id, rf.workflow_id, rf.dead_letter_id,
        rf.approach_label, rf.suggestion_mode, rf.comment,
-       dl.error_json
+       COALESCE(rf.created_at, now())::timestamptz AS accepted_at,
+       dl.node_id, dl.node_json, dl.error_json
 FROM recovery_feedback rf
-LEFT JOIN dead_letters dl ON dl.id = rf.dead_letter_id
+LEFT JOIN dead_letters dl ON dl.id = rf.dead_letter_id AND dl.org_id = rf.org_id
 WHERE rf.org_id = $1
   AND rf.accepted = true AND rf.eval_consent = true
   AND ($2::text IS NULL OR rf.workflow_id = $2::text)
-ORDER BY rf.created_at DESC
+ORDER BY accepted_at DESC, rf.id DESC
 LIMIT 500
 `
 
@@ -2419,6 +2420,9 @@ type QueryEligibleFeedbackForEvalRow struct {
 	ApproachLabel  string
 	SuggestionMode string
 	Comment        pgtype.Text
+	AcceptedAt     time.Time
+	NodeID         pgtype.Text
+	NodeJson       json.RawMessage
 	ErrorJson      json.RawMessage
 }
 
@@ -2438,6 +2442,9 @@ func (q *Queries) QueryEligibleFeedbackForEval(ctx context.Context, arg QueryEli
 			&i.ApproachLabel,
 			&i.SuggestionMode,
 			&i.Comment,
+			&i.AcceptedAt,
+			&i.NodeID,
+			&i.NodeJson,
 			&i.ErrorJson,
 		); err != nil {
 			return nil, err

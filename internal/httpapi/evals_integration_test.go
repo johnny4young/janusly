@@ -3,10 +3,17 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The regression-bed loop: only accepted + opted-in feedback becomes an
@@ -147,7 +154,7 @@ func TestEvalDatasetsAndExperiments(t *testing.T) {
 	}
 }
 
-func TestExperimentAdmissionRejectsEmptyAndOversizedPlans(t *testing.T) {
+func TestExperimentAdmissionRejectsEmptyAndTrimsOversizedPlans(t *testing.T) {
 	h := newAPIHarness(t)
 	pool := testPool(t)
 	ctx := t.Context()
@@ -172,8 +179,8 @@ func TestExperimentAdmissionRejectsEmptyAndOversizedPlans(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO recovery_feedback
 			(id, org_id, user_id, dead_letter_id, workflow_id, suggestion_mode,
 			 approach_label, accepted, eval_consent, comment)
-			VALUES ($1, $2, 'u1', 'dl-'||$1, $3, 'fallback', 'retry', true, true, 'timeout')`,
-			id, h.org, workflowID); err != nil {
+			VALUES ($1, $2, 'u1', 'dl-'||$1, $3, 'fallback', 'other', true, true, $4)`,
+			id, h.org, workflowID, fmt.Sprintf("timeout %d", index)); err != nil {
 			t.Fatalf("seed capped feedback: %v", err)
 		}
 	}
@@ -185,15 +192,16 @@ func TestExperimentAdmissionRejectsEmptyAndOversizedPlans(t *testing.T) {
 	}
 	largeID := large.body["dataset"].(map[string]any)["id"].(string)
 	res = h.call("POST", "/experiments/run", map[string]any{
-		"name": "too-many-calls", "kind": "model", "controlRef": "a", "candidateRef": "b",
+		"name": "too-many-calls", "kind": "model",
+		"controlRef": "claude-haiku-4-5", "candidateRef": "claude-sonnet-5",
 		"evalDatasetId": largeID, "scorerKind": "llm_judge",
 	}, "")
-	if res.status != 422 || res.body["code"] != "experiment_call_limit_exceeded" {
-		t.Fatalf("24-call plan must be rejected: %d %+v", res.status, res.body)
+	if res.status != 200 {
+		t.Fatalf("an oversized dataset must run on the examples that fit: %d %+v", res.status, res.body)
 	}
-	params, _ := res.body["params"].(map[string]any)
-	if params["providerCallEstimate"] != float64(24) || params["maxProviderCalls"] != float64(20) {
-		t.Fatalf("limit envelope: %+v", res.body)
+	plan, _ := res.body["plan"].(map[string]any)
+	if plan["exampleCount"] != float64(5) || plan["datasetExampleCount"] != float64(6) || plan["providerCallEstimate"] != float64(20) {
+		t.Fatalf("trimmed plan: %+v", plan)
 	}
 	res = h.call("POST", "/experiments/run", map[string]any{
 		"name": "foreign-provider", "kind": "model",
@@ -256,4 +264,274 @@ func TestExperimentAdmissionRejectsEmptyAndOversizedPlans(t *testing.T) {
 	if res.status != 402 || res.body["code"] != "budget_exceeded" {
 		t.Fatalf("blocked AI budget must reject the run: %d %+v", res.status, res.body)
 	}
+}
+
+// evalBed drives the console's path: real dead letters, the feedback route,
+// a dataset, then a run against a stub provider that records every request.
+type evalBed struct {
+	t        *testing.T
+	h        *apiHarness
+	pool     *pgxpool.Pool
+	workflow string
+
+	mu       sync.Mutex
+	requests []string
+}
+
+func newEvalBed(t *testing.T) *evalBed {
+	t.Helper()
+	bed := &evalBed{t: t, h: newAPIHarnessWithoutWorkers(t), pool: testPool(t)}
+	bed.workflow = "wf-" + bed.h.org
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 1 || len(body.Messages[0].Content) != 1 {
+			t.Errorf("unexpected provider request: %v %+v", err, body)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		prompt := body.Messages[0].Content[0].Text
+		reply := "add_retry"
+		if strings.Contains(prompt, "expectedOutcomeData") {
+			reply = "1"
+		} else {
+			bed.mu.Lock()
+			bed.requests = append(bed.requests, prompt)
+			bed.mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, anthropicReply(reply))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	t.Setenv("JANUSLY_LOCAL_STACK", "true")
+	t.Setenv("JANUSLY_LOCAL_INTEGRATION_SIMULATOR", "true")
+	t.Setenv("JANUSLY_LLM_SIMULATED_PROVIDERS", "anthropic")
+	t.Setenv("JANUSLY_LLM_SIMULATOR_BASE_URL", server.URL)
+	// Feedback and model calls share this limit.
+	if res := bed.h.call("POST", "/org/config", map[string]any{"key": "ai.rateLimitPerMin", "value": float64(1000)}, ""); res.status != 200 {
+		t.Fatalf("raise rate limit: %d %+v", res.status, res.body)
+	}
+	return bed
+}
+
+func (b *evalBed) exec(sql string, args ...any) {
+	b.t.Helper()
+	if _, err := b.pool.Exec(b.t.Context(), sql, args...); err != nil {
+		b.t.Fatalf("exec: %v", err)
+	}
+}
+
+func (b *evalBed) deadLetter(name, org, message string) string {
+	b.t.Helper()
+	id := name + "-" + b.h.org
+	b.exec(`INSERT INTO runs (id, org_id, workflow_version_id, status, input_json)
+		VALUES ($1, $2, 'wf-eval', 'failed', '{}')`, "run-"+id, org)
+	b.exec(`INSERT INTO dead_letters (id, org_id, run_id, node_id, workflow_json, node_json, error_json)
+		VALUES ($1, $2, $3, 'call', jsonb_build_object('id', $4::text),
+		        '{"id":"call","type":"http","config":{}}', jsonb_build_object('message', $5::text))`,
+		id, org, "run-"+id, b.workflow, message)
+	return id
+}
+
+// accept posts what the recovery dialog posts, plus any extra field.
+func (b *evalBed) accept(deadLetterID string, extra map[string]any) {
+	b.t.Helper()
+	body := map[string]any{
+		"deadLetterId": deadLetterID, "suggestionMode": "ai", "approachLabel": "add_retry",
+		"accepted": true, "rationale": "Retry the call.", "rawConfidence": 80,
+	}
+	for key, value := range extra {
+		body[key] = value
+	}
+	if res := b.h.call("POST", "/recovery/feedback", body, ""); res.status != 200 {
+		b.t.Fatalf("feedback: %d %+v", res.status, res.body)
+	}
+}
+
+// acceptedAt moves the feedback of one dead letter into the past.
+func (b *evalBed) acceptedAt(deadLetterID string, minutesAgo int) {
+	b.exec(`UPDATE recovery_feedback SET created_at = now() - make_interval(mins => $2) WHERE dead_letter_id = $1`,
+		deadLetterID, minutesAgo)
+}
+
+func (b *evalBed) dataset(name string) (id string, exampleCount int) {
+	b.t.Helper()
+	res := b.h.call("POST", "/eval/datasets", map[string]any{"name": name}, "")
+	if res.status != 201 {
+		b.t.Fatalf("create dataset: %d %+v", res.status, res.body)
+	}
+	dataset := res.body["dataset"].(map[string]any)
+	return dataset["id"].(string), int(dataset["exampleCount"].(float64))
+}
+
+// run returns the response and the distinct arm prompts, in call order.
+func (b *evalBed) run(datasetID, scorer string) (apiResponse, []string) {
+	b.t.Helper()
+	b.requests = nil
+	res := b.h.call("POST", "/experiments/run", map[string]any{
+		"name": "run-" + scorer, "kind": "model",
+		"controlRef": "claude-haiku-4-5", "candidateRef": "claude-sonnet-5",
+		"evalDatasetId": datasetID, "scorerKind": scorer,
+	}, "")
+	return res, slices.Compact(slices.Clone(b.requests))
+}
+
+func TestConsoleFeedbackReachesTheExperimentPrompt(t *testing.T) {
+	bed := newEvalBed(t)
+	bed.accept(bed.deadLetter("silent", bed.h.org, "HTTP 500"), nil)
+	bed.accept(bed.deadLetter("unticked", bed.h.org, "HTTP 502"), map[string]any{"evalConsent": false})
+	if _, count := bed.dataset("no consent"); count != 0 {
+		t.Fatalf("feedback without consent must not be eligible: %d", count)
+	}
+
+	bed.accept(bed.deadLetter("ticked", bed.h.org, "HTTP 401"), map[string]any{"evalConsent": true})
+	id, count := bed.dataset("consent")
+	if count != 1 {
+		t.Fatalf("consented feedback must be eligible: %d", count)
+	}
+	res, prompts := bed.run(id, "string_equality")
+	if res.status != 200 || len(prompts) != 1 {
+		t.Fatalf("run: %d %+v prompts=%v", res.status, res.body, prompts)
+	}
+	var envelope struct {
+		OperatorInput  string   `json:"operatorInput"`
+		AllowedAnswers []string `json:"allowedAnswers"`
+	}
+	if err := json.Unmarshal([]byte(prompts[0]), &envelope); err != nil {
+		t.Fatalf("prompt envelope: %v %s", err, prompts[0])
+	}
+	if envelope.OperatorInput != "Failure: HTTP 401 on http node" ||
+		!slices.Contains(envelope.AllowedAnswers, "add_retry") || len(envelope.AllowedAnswers) != 6 {
+		t.Fatalf("the model must see the failure and the valid labels: %+v", envelope)
+	}
+}
+
+func TestExperimentRunsOnTheNewestExamples(t *testing.T) {
+	bed := newEvalBed(t)
+	for index := range 30 {
+		id := bed.deadLetter(fmt.Sprintf("dl%d", index), bed.h.org, fmt.Sprintf("custom failure %02d", index))
+		bed.accept(id, map[string]any{"evalConsent": true})
+		// Spread the ages so neither insertion nor id order gives the answer.
+		bed.acceptedAt(id, (index*7)%30)
+	}
+	dataset, count := bed.dataset("thirty")
+	if count != 30 {
+		t.Fatalf("dataset examples: %d", count)
+	}
+	for scorer, want := range map[string]int{"string_equality": 10, "llm_judge": 5} {
+		res, prompts := bed.run(dataset, scorer)
+		if res.status != 200 || len(prompts) != want {
+			t.Fatalf("%s: %d %+v prompts=%d", scorer, res.status, res.body, len(prompts))
+		}
+		for age, prompt := range prompts {
+			index := (age * 13) % 30 // inverse of index*7 mod 30
+			if !strings.Contains(prompt, fmt.Sprintf("custom failure %02d", index)) {
+				t.Fatalf("%s: example %d must be failure %02d: %s", scorer, age, index, prompt)
+			}
+		}
+		plan := res.body["plan"].(map[string]any)
+		if plan["exampleCount"] != float64(want) || plan["datasetExampleCount"] != float64(30) || plan["providerCallEstimate"] != float64(20) {
+			t.Fatalf("%s plan: %+v", scorer, plan)
+		}
+	}
+}
+
+func TestEvalDatasetSkipsEmptyAndRepeatedFailures(t *testing.T) {
+	bed := newEvalBed(t)
+	consent := map[string]any{"evalConsent": true}
+	for index := range 12 {
+		id := bed.deadLetter(fmt.Sprintf("same%d", index), bed.h.org, "HTTP 401")
+		label := "add_retry"
+		if index == 11 {
+			label = "swap_secret_ref"
+		}
+		bed.accept(id, map[string]any{"evalConsent": true, "approachLabel": label})
+		bed.acceptedAt(id, 12-index)
+	}
+	purged := bed.deadLetter("purged", bed.h.org, "HTTP 503")
+	bed.accept(purged, consent)
+	bed.exec(`DELETE FROM dead_letters WHERE id = $1`, purged)
+	// A dead letter of another tenant never supplies the signature.
+	foreign := bed.deadLetter("foreign", bed.h.org+"-other", "foreign tenant failure")
+	bed.exec(`INSERT INTO recovery_feedback (id, org_id, dead_letter_id, workflow_id, suggestion_mode, approach_label, accepted, eval_consent)
+		VALUES ($1, $2, $3, $4, 'ai', 'add_retry', true, true)`, "fb-"+foreign, bed.h.org, foreign, bed.workflow)
+
+	dataset, count := bed.dataset("repeated")
+	var label string
+	if err := bed.pool.QueryRow(t.Context(), `SELECT string_agg(expected_approach_label, ',') FROM eval_examples WHERE dataset_id = $1`,
+		dataset).Scan(&label); err != nil {
+		t.Fatalf("read examples: %v", err)
+	}
+	if count != 1 || label != "swap_secret_ref" {
+		t.Fatalf("repeats count once with the newest decision: count=%d labels=%s", count, label)
+	}
+	res, _ := bed.run(dataset, "string_equality")
+	if summary, _ := res.body["summary"].(map[string]any); res.status != 200 || summary["exampleCount"] != float64(1) ||
+		summary["recommendationReasonCode"] != "insufficient_sample" {
+		t.Fatalf("one repeated failure proves nothing: %d %+v", res.status, res.body)
+	}
+
+	// Datasets stored before repeats were skipped hold them, and empty rows.
+	for index, signature := range []string{"HTTP 401 on http node", ""} {
+		bed.exec(`INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, failure_signature, expected_approach_label, suggestion_mode)
+			VALUES ($1, $2, $3, 'old', $4, 'add_retry', 'ai')`, fmt.Sprintf("old%d-%s", index, dataset), bed.h.org, dataset, signature)
+	}
+	if res, _ = bed.run(dataset, "string_equality"); res.status != 200 || res.body["plan"].(map[string]any)["exampleCount"] != float64(1) {
+		t.Fatalf("a run skips stored repeats and empty rows: %d %+v", res.status, res.body)
+	}
+	bed.exec(`UPDATE eval_examples SET failure_signature = '' WHERE dataset_id = $1`, dataset)
+	if res, _ = bed.run(dataset, "string_equality"); res.status != 422 || res.body["code"] != "experiment_dataset_empty" {
+		t.Fatalf("a dataset with only empty rows has nothing to compare: %d %+v", res.status, res.body)
+	}
+}
+
+func TestEvalExamplesNeverKeepPartOfASecret(t *testing.T) {
+	bed := newEvalBed(t)
+	// Sixty characters of text put the signature's length cut inside the secret.
+	for name, secret := range map[string]string{
+		"alpha": "https://svc:hunter2SuperSecretValue@db.example.com/path",
+		"bravo": "ya29.a0AfH6SMBhunter2hunter2hunter2hunter2",
+	} {
+		bed.accept(bed.deadLetter(name, bed.h.org, strings.Repeat(name+" ", 10)+secret), map[string]any{"evalConsent": true})
+	}
+	dataset, count := bed.dataset("secrets")
+	if count != 2 {
+		t.Fatalf("the readable part must remain usable: %d", count)
+	}
+	assertClean := func(label, text string) {
+		t.Helper()
+		if !strings.Contains(text, "alpha alpha") {
+			t.Errorf("%s lost the readable signature: %s", label, text)
+		}
+		for _, part := range []string{"hunter", "svc:", "ya29"} {
+			if strings.Contains(text, part) {
+				t.Errorf("%s holds part of a secret (%q): %s", label, part, text)
+			}
+		}
+	}
+	var stored string
+	if err := bed.pool.QueryRow(t.Context(), `SELECT string_agg(failure_signature, '|') FROM eval_examples WHERE dataset_id = $1`,
+		dataset).Scan(&stored); err != nil {
+		t.Fatalf("read examples: %v", err)
+	}
+	assertClean("stored row", stored)
+
+	// Rows stored before the write-time scrub are cleaned on the way out.
+	bed.exec(`INSERT INTO eval_examples (id, org_id, dataset_id, source_feedback_id, failure_signature, expected_approach_label, suggestion_mode)
+		VALUES ($1, $2, $3, 'old', 'older failure https://svc:hunter2Sup…', 'add_retry', 'ai')`, "old-"+dataset, bed.h.org, dataset)
+	detail, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset, nil, "").body)
+	assertClean("dataset", string(detail))
+	export, _ := json.Marshal(bed.h.call("GET", "/eval/datasets/"+dataset+"/export?format=json", nil, "").body)
+	assertClean("export", string(export))
+	res, prompts := bed.run(dataset, "string_equality")
+	if res.status != 200 || len(prompts) != 3 {
+		t.Fatalf("run: %d %+v prompts=%v", res.status, res.body, prompts)
+	}
+	assertClean("prompt", strings.Join(prompts, "|"))
 }

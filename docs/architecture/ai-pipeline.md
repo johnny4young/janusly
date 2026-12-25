@@ -246,7 +246,8 @@ use only the room the 4000-character prompt has left; past it, 400
   approval, apply, and verification remain engine-controlled; provider failure
   or absence never blocks recovery.
 - Evaluation experiments snapshot only recovery feedback with explicit eval
-  consent. Dataset creation/deletion is transactional. An optional 1..3650 day
+  consent. Examples keep the feedback time, and repeated or empty inputs are
+  skipped. Dataset creation/deletion is transactional. An optional 1..3650 day
   retention policy is enforced by the supervised hourly retention runner using
   bounded `FOR UPDATE SKIP LOCKED` batches; it atomically removes raw examples
   with each expired dataset while retaining aggregate experiment summaries.
@@ -254,7 +255,9 @@ use only the room the 4000-character prompt has left; past it, 400
   A real provider requires known complete pricing for both arms before budget
   or rate admission; an explicit simulator may use fixture model ids, and a
   provider-free run remains deterministic. Each plan accounts for generation
-  and optional judge requests under the 20-call ceiling, with SDK retries off.
+  and optional judge requests under the 20-call ceiling, with SDK retries off,
+  and takes the newest distinct examples that fit. Promotion also requires a
+  paired sign test; `insufficient_sample` marks a comparison too small to tell.
   Summary cost and latency include the judge calls that influenced scoring.
   Invalid/out-of-range or failed judge replies are visible as scoring fallbacks
   and force an inconclusive recommendation; a candidate with more failed arm

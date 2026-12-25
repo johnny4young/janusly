@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -36,13 +37,11 @@ const (
 
 var errFeedbackMemoryCommitFailed = errors.New("feedback memory commit failed")
 
+// feedbackApproachLabels is also the closed answer list an experiment run offers.
+var feedbackApproachLabels = []string{"add_retry", "raise_timeout", "swap_secret_ref", "add_approval", "fix_url", "other"}
+
 func isFeedbackApproachLabel(value string) bool {
-	switch value {
-	case "add_retry", "raise_timeout", "swap_secret_ref", "add_approval", "fix_url", "other":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(feedbackApproachLabels, value)
 }
 
 func isFeedbackSuggestionMode(value string) bool {
@@ -162,6 +161,13 @@ func feedbackNodeContext(raw json.RawMessage) (nodeType, toolName string) {
 	return node.Type, node.Config.Tool
 }
 
+func feedbackFailureSignature(nodeID string, nodeJSON, errorJSON json.RawMessage) string {
+	nodeType, toolName := feedbackNodeContext(nodeJSON)
+	return signature.NormalizeJSON(errorJSON, signature.Context{
+		NodeID: nodeID, NodeType: nodeType, ToolName: toolName,
+	}).Signature
+}
+
 func (s *V1Server) scheduleFeedbackMemory(
 	ctx context.Context,
 	rc v1Request,
@@ -172,10 +178,7 @@ func (s *V1Server) scheduleFeedbackMemory(
 	if !body.Accepted.Value || !memory.Enabled(ctx, s.pool, rc.orgID) {
 		return
 	}
-	nodeType, toolName := feedbackNodeContext(dlq.NodeJson)
-	failureSignature := signature.NormalizeJSON(dlq.ErrorJson, signature.Context{
-		NodeID: dlq.NodeID, NodeType: nodeType, ToolName: toolName,
-	}).Signature
+	failureSignature := feedbackFailureSignature(dlq.NodeID, dlq.NodeJson, dlq.ErrorJson)
 	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, safeComment, failureSignature)
 	patchContent := ""
 	if body.Rationale.Present && body.Rationale.Value != "" {

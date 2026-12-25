@@ -83,19 +83,33 @@ period. The supervised hourly retention sweep deletes an expired dataset and
 its raw examples atomically; completed aggregate experiment summaries remain as
 non-sensitive evidence.
 
-Every run is advisory and bounded to 20 provider requests, including LLM-judge
-calls. SDK retries are disabled. Model comparisons accept only normalized
-Anthropic model references; when a real provider is configured, both models
-must have complete known pricing before the experiment is admitted. Without a
-provider, the run still terminalizes deterministically as inconclusive.
+Consent is one unticked box on a validated recovery fix, shown before Apply, or
+`evalConsent: true` on `POST /recovery/feedback`. A run sends the failure
+signature of each consented example to the AI provider, plus the operator
+comment if there is one, with the list of valid fix types. The accepted fix type
+goes only to the LLM judge. Text is scrubbed of credentials when it is stored,
+read and sent, and the word a truncated signature was cut in is dropped.
 
-The summary counts generation and judge spend and latency together. An
-LLM-judge response must be one finite number in `[0,1]`; invalid or unavailable
-judgments retain a deterministic score for diagnosis but mark the comparison
-inconclusive. Janusly also refuses to recommend a candidate that produced more
-failed outputs than the control. A canceled HTTP request cannot strand a run in
-`running`: terminal persistence uses a separate five-second finalization
-context and records the failure explicitly.
+Every run is advisory and bounded to 20 provider requests, including LLM-judge
+calls: 10 examples, or 5 with `llm_judge`. A larger dataset runs on its newest
+examples. A repeated failure counts once, with its latest decision. The saved
+history shows the examples used, not the dataset total. SDK retries are
+disabled. Model comparisons accept only normalized Anthropic model references;
+when a real provider is configured, both models must have complete known pricing
+before the experiment is admitted. Without a provider, the run still
+terminalizes deterministically as inconclusive.
+
+The summary counts generation and judge spend and latency together. An LLM-judge
+response must be one finite number in `[0,1]`; invalid or unavailable judgments
+retain a deterministic score for diagnosis but mark the comparison inconclusive.
+A promotion needs a mean gain of 0.05 and an exact one-sided sign test at 0.05
+over the examples both arms answered. That takes at least 5 clear wins, so at
+least 5 different failures, and all 5 of 5 with `llm_judge`. With fewer than 5
+such examples, or a gain that fails the test, the result is inconclusive with
+the reason `insufficient_sample`. Janusly also refuses to recommend a candidate
+that produced more failed outputs than the control. A canceled HTTP request
+cannot strand a run in `running`: terminal persistence uses a separate
+five-second finalization context and records the failure explicitly.
 
 Setup has three steps: Dataset, Control vs candidate, and Scorer and run. A
 disabled Run comparison names the first thing still missing.
@@ -106,9 +120,10 @@ examples add no cost or latency, so those two metrics get no better or worse
 verdict when the arms finished different counts, and cost gets none when the
 arms measured cost on different call counts. A judge fallback scores by token
 overlap and records no judge latency, so score and latency get no verdict then.
-Score changes under the recommendation's 0.05 floor get no verdict. A cost with
-no measured calls stays unknown and is never compared. Summaries hold aggregates only, so a
-per-example view needs per-example outputs and scores to be persisted first.
+Score changes under the recommendation's 0.05 floor, or with too small a sample,
+get no verdict. A cost with no measured calls stays unknown and is never
+compared. Summaries hold aggregates only, so a per-example view needs
+per-example outputs and scores to be persisted first.
 
 See [AI pipeline architecture](architecture/ai-pipeline.md) and
 [memory policy](memory-policy.md).

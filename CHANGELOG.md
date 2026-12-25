@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Experiments can use fixes accepted in the console.** The recovery dialog
+  offers an unticked box, before Apply, that saves the failure signature and fix
+  type for experiments. Runs now send that signature and the valid fix types to
+  the AI provider; before, the model received an empty input. This also applies
+  to examples consented through the API.
+
+- A dataset that needs more than 20 provider calls now runs on its newest
+  examples, counting a repeated failure once. `POST /experiments/run` no longer
+  returns `422 experiment_call_limit_exceeded`, so a client that relied on that
+  rejection now pays for up to 20 calls. `plan.exampleCount` and
+  `plan.datasetExampleCount` say how many examples ran and how many exist.
+
+- An experiment recommends the candidate only when its wins are unlikely to be
+  chance: at least 5 clear wins, more if it also loses some. Otherwise it is
+  inconclusive with the reason `insufficient_sample`.
+
+- Evaluation examples no longer keep the end of a truncated failure signature,
+  where part of a credential could escape the secret scrub. Exports and dataset
+  reads clean rows stored before this change.
+
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   an MCP server can no longer rewrite a tool an admin already approved. When
   re-discovery finds a different description, schema or annotations for a tool
