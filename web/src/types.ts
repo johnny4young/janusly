@@ -296,6 +296,7 @@ export type McpConnection = {
   lastDiscoveryAt?: string | null
   toolCount?: number
   enabledToolCount?: number
+  reviewRequiredCount?: number
   createdBy?: string | null
   createdAt?: string | null
   updatedAt?: string | null
@@ -315,6 +316,10 @@ export type McpToolDescriptor = {
    * must be `true` for the tool to appear in the LLM prompt.
    */
   exposeToAi: boolean
+  /** Hash of the definition the server gave; null for a tool stored without one. */
+  definitionSha256?: string | null
+  /** The definition changed after an admin approved it, so the tool is off. */
+  reviewRequired?: boolean
 }
 
 export type AiMode = 'ai' | 'fallback' | 'error'

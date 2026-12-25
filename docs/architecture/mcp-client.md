@@ -22,6 +22,24 @@ errors, not empty-success readiness projections. Error payloads may identify
 the operator-owned reference key but never the deployment environment-variable
 name or its value.
 
+## Approved definitions
+
+An admin approves a tool's definition, not its name. Discovery stores a SHA-256
+of the title, description, input and output schemas and annotations. When a
+later discovery finds another one for a tool that was enabled, exposed to AI or
+marked read-only, the tool goes back to disabled, write-side and hidden from
+AI, with `reviewRequired: true`, and `mcp.tool.definition_changed` records which
+parts changed, both hashes and the previous flags, never the server's text.
+Workflow steps that call it fail until an admin enables it again. A tool nobody
+approved is refreshed in place.
+
+`POST /mcp/connections/{alias}/tools/{toolName}` accepts the `definitionSha256`
+that `GET …/tools` returned, and answers `409 mcp_tool_definition_changed` when
+it is no longer the stored one, so an approval can't land on a definition the
+admin didn't see. Definitions are compared when a connection is created or
+rediscovered, not before each call, and a tool the server stops listing keeps
+its stored definition and flags.
+
 ## AI authoring exposure
 
 Discovery does not make a tool visible to AI by itself. A connection must be

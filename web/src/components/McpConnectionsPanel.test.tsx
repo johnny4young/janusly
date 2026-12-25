@@ -145,6 +145,42 @@ describe('<McpConnectionsPanel />', () => {
     await waitFor(() => expect(refresh.current).toBe(1))
   })
 
+  it('marks a tool that changed after approval and sends the definition on screen when it is enabled again', async () => {
+    let toolsFetches = 0
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/mcp/connections') {
+        return { connections: [{ ...ONE_CONNECTION.connections[0], reviewRequiredCount: 1 }] }
+      }
+      if (path === '/mcp/connections/stripe-prod/tools') {
+        toolsFetches += 1
+        return {
+          tools: [
+            { ...TOOLS_FOR_CONN_1.tools[0], enabled: false, writeSide: true, reviewRequired: true, definitionSha256: `hash-${toolsFetches}` },
+            TOOLS_FOR_CONN_1.tools[1],
+          ],
+        }
+      }
+      if (init?.method === 'POST') {
+        throw Object.assign(new Error('changed'), { code: 'mcp_tool_definition_changed' })
+      }
+      return EMPTY
+    })
+    render(<McpConnectionsPanel />)
+    await waitFor(() => expect(screen.getByText('1 to review')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Show tools/i }))
+    await waitFor(() => expect(screen.getAllByText(/changed this tool after it was approved/i)).toHaveLength(1))
+
+    fireEvent.click(screen.getByLabelText('Enable list_charges'))
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith(
+        '/mcp/connections/stripe-prod/tools/list_charges',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ enabled: true, definitionSha256: 'hash-1' }) }),
+      )
+    })
+    // Refused because it changed again: the panel reads the new definition.
+    await waitFor(() => expect(toolsFetches).toBe(2))
+  })
+
   it('submits a stdio create-connection form and invalidates dependent resources on success', async () => {
     const { result: refresh } = renderHook(() => useInvalidationNonce(REFRESH_TAGS))
     vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {

@@ -3,6 +3,16 @@
 ## Unreleased
 
 - **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
+  an MCP server can no longer rewrite a tool an admin already approved. When
+  re-discovery finds a different description, schema or annotations for a tool
+  that was enabled, exposed to AI or marked read-only, the tool turns off, goes
+  back to write-side and waits for review in the MCP connections panel. Workflow
+  steps that call it fail until an admin enables it again. The change is audited
+  as `mcp.tool.definition_changed`, and
+  `POST /mcp/connections/{alias}/tools/{toolName}` accepts the `definitionSha256`
+  being approved, with `409 mcp_tool_definition_changed` if it is out of date.
+
+- **Schema baseline change (requires fresh DB / `make db-reset CONFIRM=reset` in local dev):**
   `upstream_health_sources` now tracks `consecutive_failures` and
   `failure_threshold` (`1..20`, default `3`). Multi-source upstream recovery
   keeps a workflow paused until every enabled subscribed source is healthy; the
