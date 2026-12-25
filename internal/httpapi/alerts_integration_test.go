@@ -3,13 +3,18 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/johnny4young/janusly/internal/engine"
 )
 
 // The alerting pipeline end to end: policy CRUD with 422/409 contracts,
@@ -258,6 +263,57 @@ func TestSavedUnsupportedAlertPolicyStaysManageable(t *testing.T) {
 
 	if res := h.call("DELETE", "/alerts/policies/"+deadTrigger, nil, ""); res.status != 200 {
 		t.Fatalf("delete: %d", res.status)
+	}
+}
+
+// Saving, "supported" and the real delivery must agree on every URL.
+func TestAlertWebhookURLCheckMatchesDelivery(t *testing.T) {
+	h := newAPIHarnessWithoutWorkers(t)
+	pool := testPool(t)
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "false")
+	var lookups atomic.Int64
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		DNSStart: func(httptrace.DNSStartInfo) { lookups.Add(1) },
+	})
+	eng := engine.New(pool)
+	for url, want := range alertWebhookURLs {
+		channels := []any{map[string]any{"type": "webhook", "params": map[string]any{"url": url}}}
+		res := h.call("POST", "/alerts/policies", map[string]any{
+			"name": "new", "trigger": "dlq.entry_created", "channels": channels, "enabled": false,
+		}, "")
+		if accepted := res.status == 200; accepted != want || (!accepted && res.status != 422) {
+			t.Errorf("%q: save answered %d, want accepted = %v", url, res.status, want)
+		}
+
+		// Older versions could save any of them.
+		saved, _ := json.Marshal(channels)
+		if _, err := pool.Exec(t.Context(), `DELETE FROM alert_policies WHERE org_id = $1`, h.org); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `INSERT INTO alert_policies
+			(id, org_id, name, trigger, parameters, channels, enabled)
+			VALUES ($1, $1, 'saved', 'dlq.entry_created', '{}'::jsonb, $2::jsonb, true)`, h.org, saved); err != nil {
+			t.Fatal(err)
+		}
+		listed := h.call("GET", "/alerts/policies", nil, "").body["policies"].([]any)
+		if len(listed) != 1 || listed[0].(map[string]any)["supported"] != want {
+			t.Errorf("%q: want supported = %v: %+v", url, want, listed)
+		}
+
+		lookups.Store(0)
+		eng.DispatchAlert(ctx, h.org, "dlq.entry_created", map[string]any{"dedupeKey": url})
+		var code string
+		if err := pool.QueryRow(t.Context(), `SELECT channel_results->0->>'error' FROM alert_dispatches
+			WHERE org_id = $1 AND dedupe_key = $2`, h.org, cmp.Or(url, "dlq.entry_created")).Scan(&code); err != nil {
+			t.Fatalf("%q: %v", url, err)
+		}
+		wantCode := "delivery_failed"
+		if want {
+			wantCode = "delivery_unreachable"
+		}
+		if code != wantCode || (want && lookups.Load() == 0) {
+			t.Errorf("%q: delivery recorded %s after %d lookups, want %s", url, code, lookups.Load(), wantCode)
+		}
 	}
 }
 

@@ -69,19 +69,40 @@ func TestAlertPolicySupported(t *testing.T) {
 	}
 }
 
+// alertWebhookURLs says which URLs can be saved; the integration test sends to
+// each one and expects the delivery to agree. The host never resolves.
+var alertWebhookURLs = map[string]bool{
+	"https://hooks.invalid/a?b=c":                      true,
+	"http://hooks.invalid":                             true,
+	"HTTPS://hooks.invalid/a":                          true,
+	"https://hooks.invalid:/a":                         true,
+	"https://hooks.invalid:65535/a":                    true,
+	"https://hooks.invalid/{{secrets.hook}}":           true,
+	"https://hooks.invalid/a?token={{secrets.hook}}":   true,
+	"https://{{secrets.host}}/a":                       false,
+	"https://hooks.invalid:{{secrets.port}}/a":         false,
+	"{{secrets.hook}}":                                 false,
+	"https://user:hunter2@hooks.invalid/a":             false,
+	"https://user:hunter2@hooks.invalid/{{secrets.a}}": false,
+	"https://hooks.invalid/hunter2#x":                  false,
+	"https://hooks.invalid/{{secrets.a}}#hunter2":      false,
+	"http://[::1/{{secrets.a}}":                        false,
+	"https://hooks.invalid/hunter2 ":                   false,
+	"https://hooks.invalid:0/a":                        false,
+	"https://hooks.invalid:65536/a":                    false,
+	"https://hooks.invalid:99999999999999999999/a":     false,
+	"https://:443/a":                                   false,
+	"https://./a":                                      false,
+	"https://[]/a":                                     false,
+	"https:///a":                                       false,
+	"https://":                                         false,
+	"ftp://hooks.invalid/a":                            false,
+	"/a":                                               false,
+	"":                                                 false,
+}
+
 func TestAlertWebhookURLs(t *testing.T) {
-	for url, want := range map[string]bool{
-		"https://hooks.example.com/a?b=c":            true,
-		"http://hooks.example.com":                   true,
-		"https://hooks.example.com/{{secrets.hook}}": true,
-		"https://{{secrets.host}}/a":                 true,
-		"{{secrets.hook}}":                           false,
-		"https://user:hunter2@hooks.example.com/a":   false,
-		"https://hooks.example.com/hunter2#x":        false,
-		"https://hooks.example.com/hunter2 ":         false,
-		"https://":                                   false,
-		"":                                           false,
-	} {
+	for url, want := range alertWebhookURLs {
 		channel := map[string]any{"type": "webhook", "params": map[string]any{"url": url}}
 		problem := alertChannelProblem(channel)
 		if (problem == "") != want || strings.Contains(problem, "hunter2") {

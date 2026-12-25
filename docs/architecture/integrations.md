@@ -326,8 +326,13 @@ Alert policies accept only what can alert:
   `p3`, so a `severities` filter without `p3` never matches; `agent_gate.opened`
   carries no workflow, so a `workflowIds` filter on it never matches.
 - **Destinations:** `slack` with `params.credential` and `webhook` with
-  `params.url`, an absolute HTTP(S) URL without user info or a fragment, as in
-  the `http` node. Anything else is a 422 `alert_policy_invalid`.
+  `params.url`, an absolute HTTP(S) URL with a host and a port from 1 to 65535 if
+  it names one, and without user info or a fragment. Alerts do not resolve
+  templates: `{{...}}` is sent as literal text in the path or query and refused in
+  the host or port. Anything else is a 422 `alert_policy_invalid`. Delivery uses
+  the same check, so a saved URL that fails it never reads `delivery_unreachable`.
+  Addresses are checked only on delivery: a private one is accepted here and
+  blocked there unless private targets are allowed.
 - **Saved policies** with a retired trigger, or with no channel that can
   deliver, stay listed with `supported: false`. The console can disable and
   delete them, and the API can also rename them; neither can turn them back on
@@ -337,11 +342,11 @@ Alert policies accept only what can alert:
   signature; patterns over the matcher's limit are compared as plain text.
 - **Cooldown:** an alert holds its dedupe key for the policy's cooldown. The hold
   is one minute, and the next event tries again, only when a channel was refused
-  (`delivery_unreachable`: the lookup or dial failed; `delivery_http_<status>`) and
-  no channel may have received the alert. A delivered channel, a timeout,
-  `delivery_http_504`, an unreadable answer, a channel that cannot send, or a
-  dispatch cut short by a crash keeps the whole cooldown. There is no automatic
-  retry. Each channel gets at most 10 seconds.
+  (`delivery_unreachable`: the lookup, dial or TLS handshake failed;
+  `delivery_http_<status>`) and no channel may have received the alert. A
+  delivered channel, a timeout, `delivery_http_504`, an unreadable answer, a
+  channel that cannot send, or a dispatch cut short by a crash keeps the whole
+  cooldown. There is no automatic retry. Each channel gets at most 10 seconds.
 - Failed deliveries record a fixed code such as `delivery_failed` or
   `delivery_http_404`, never the webhook URL.
 

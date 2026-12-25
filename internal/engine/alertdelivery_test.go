@@ -20,6 +20,11 @@ func TestAlertDeliveryBoundsAHangingDNSLookup(t *testing.T) {
 	t.Cleanup(func() { net.DefaultResolver, alertDeliveryTimeout = resolver, timeout })
 	// Shorter than any resolver's own limit, so only our timeout can end it.
 	alertDeliveryTimeout = 500 * time.Millisecond
+	// Go's resolver keeps a channel from its first use for the whole process, so
+	// that use must happen outside the synctest bubble.
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = (&net.Resolver{PreferGo: true}).LookupHost(done, "hooks.example.com")
 	synctest.Test(t, func(t *testing.T) {
 		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			select {
@@ -50,10 +55,11 @@ func TestAlertRefusedByTheAddressCheckIsNotUnreachable(t *testing.T) {
 	}
 }
 
-func TestAlertURLTheHTTPNodeRefusesIsNotUnreachable(t *testing.T) {
+func TestUnusableAlertURLIsNotUnreachable(t *testing.T) {
 	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	for _, url := range []string{
 		"http://user:pw@127.0.0.1:1/a", "http://127.0.0.1:1/a#x", "http://", "http://127.0.0.1:1/a ",
+		"http://:1/a", "http://127.0.0.1:0/a", "http://127.0.0.1:99999/a", "http://{{secrets.host}}/a",
 	} {
 		err := alertHTTPDeliver(t.Context(), url, map[string]any{})
 		if err == nil || err.Error() != "delivery_failed" {

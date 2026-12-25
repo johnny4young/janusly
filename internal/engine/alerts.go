@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,21 @@ var AlertTriggers = map[string]bool{
 // policy can have finish within a minute, the shortest cooldown.
 var alertDeliveryTimeout = 10 * time.Second
 
+// AlertURLUsable reports whether delivery can ever send to the URL as written.
+// The http node allows an empty host: with private targets on, "http://:8080"
+// reaches this machine.
+func AlertURLUsable(rawURL string) bool {
+	if _, err := httpcontract.ResolveNodeConfig(map[string]any{"url": rawURL}, false); err != nil {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || strings.TrimSuffix(parsed.Hostname(), ".") == "" {
+		return false
+	}
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	return parsed.Port() == "" || (err == nil && port > 0)
+}
+
 // alertHTTPDeliver posts one JSON payload through the http-node
 // chokepoint (SSRF validation + pinned dial + bounded body inherited).
 var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]any) error {
@@ -60,16 +76,16 @@ var alertHTTPDeliver = func(ctx context.Context, url string, payload map[string]
 		"url": url, "method": "POST", "body": payload, "timeoutMs": 5000,
 	}})
 	if err != nil {
-		// A URL refused before the lookup is refused every time, so its key holds.
-		_, invalidURL := errors.AsType[*httpcontract.NodeConfigError](err)
-		refused := invalidURL || executors.IsTargetBlocked(err)
+		// An unusable or blocked URL fails every time, so its key holds.
+		refused := !AlertURLUsable(url) || executors.IsTargetBlocked(err)
 		return alertDeliveryError{cause: err, unreached: !connected.Load() && !refused}
 	}
 	return nil
 }
 
 // alertDeliveryError reads as a fixed code: the transport error embeds the
-// URL, which often holds a token. unreached means the lookup or dial failed.
+// URL, which often holds a token. unreached means the lookup, dial or TLS
+// handshake failed.
 type alertDeliveryError struct {
 	cause     error
 	unreached bool
