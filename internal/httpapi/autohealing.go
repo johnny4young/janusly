@@ -218,9 +218,22 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 			}
 			fires = append(fires, cron.Fire{At: at, Status: row.Status})
 		}
-		entries, _ := q.ListScheduleEntriesForWorkflow(r.Context(), store.ListScheduleEntriesForWorkflowParams{
+		entries, err := q.ListScheduleEntriesForWorkflow(r.Context(), store.ListScheduleEntriesForWorkflowParams{
 			OrgID: rc.orgID, WorkflowID: workflowID,
 		})
+		if err != nil {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
+		// The scheduler drops every tick of a workflow that is not active.
+		var workflowStatus any
+		owner, err := q.GetWorkflowIngestState(r.Context(), store.GetWorkflowIngestStateParams{OrgID: rc.orgID, ID: workflowID})
+		if err == nil {
+			workflowStatus = owner.Status
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			writeUnversioned(w, opError(http.StatusInternalServerError, "internal_error", "Internal error", nil))
+			return
+		}
 		previews := make([]map[string]any, 0, len(entries))
 		for _, entry := range entries {
 			next := cron.NextFires(entry.CronExpression, time.Now(), cron.NextFiresCount)
@@ -236,7 +249,8 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 		writeUnversioned(w, opOK(map[string]any{
 			"timezone": "UTC", "windowDays": cron.MaxHistoryDays,
 			"cells": cron.BuildHeatmap(fires), "totalFires": len(fires),
-			"schedules": previews,
+			"rowCap": cron.MaxFireRows, "capped": len(rows) >= cron.MaxFireRows,
+			"workflowStatus": workflowStatus, "schedules": previews,
 		}))
 	})
 }

@@ -17,7 +17,7 @@
  * Used by `OperationsPage.tsx`.
  */
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ClipboardList, Link2, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 
 import { api } from "../api";
@@ -44,7 +44,6 @@ type ScimDirectoryRow = {
   status: DirectoryStatus;
   lastSyncedAt: string | null;
   createdAt: string | null;
-  updatedAt: string | null;
 };
 
 /** One synced IdP group, as returned by `GET /org/scim/groups`. The
@@ -63,6 +62,7 @@ type ScimGroupRoleMappingRow = {
   id: string;
   scimDirectoryId: string;
   providerGroupId: string;
+  groupName: string | null;
   role: string;
 };
 
@@ -87,9 +87,12 @@ export function ScimDirectorySettingsPanel({
   const addToast = useWorkflowStore((state) => state.addToast);
   const platformVersion = useInvalidationNonce(SCIM_TAGS)
 
-  const [directories, setDirectories] = useState<ScimDirectoryRow[]>([]);
+  const [directories, setDirectories] = useState<ScimDirectoryRow[] | null>(null);
   const [mappings, setMappings] = useState<ScimGroupRoleMappingRow[]>([]);
   const [groups, setGroups] = useState<ScimGroupRow[]>([]);
+  const [groupsCapped, setGroupsCapped] = useState(false);
+  // A failed mapping or group read must not look like an empty answer.
+  const [incomplete, setIncomplete] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [mappingForm, setMappingForm] = useState<{ providerGroupId: string; role: DefaultRole }>({
     providerGroupId: "",
@@ -105,24 +108,25 @@ export function ScimDirectorySettingsPanel({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    // Directories drive the panel's loading/error state; the mapping +
-    // group reads are best-effort (they resolve the org's directory
-    // server-side and return [] when none is attached), so a transient
-    // failure there shows an empty mappings section rather than blanking
-    // the whole panel.
+    // Directories drive the panel's loading/error state; a failed mapping or
+    // group read only marks the mappings section.
     Promise.all([
-      api("/org/scim/directories"),
-      api("/org/scim/group-role-mappings").catch(() => [] as unknown),
-      api("/org/scim/groups").catch(() => [] as unknown),
+      api("/org/scim/directories") as Promise<{ directories: ScimDirectoryRow[] }>,
+      (api("/org/scim/group-role-mappings") as Promise<{ mappings: ScimGroupRoleMappingRow[] }>).catch(() => null),
+      (api("/org/scim/groups?limit=200") as Promise<{ groups: ScimGroupRow[]; capped: boolean }>).catch(() => null),
     ])
       .then(([dirs, maps, grps]) => {
         if (cancelled) return;
-        setDirectories(Array.isArray(dirs) ? (dirs as ScimDirectoryRow[]) : []);
-        setMappings(Array.isArray(maps) ? (maps as ScimGroupRoleMappingRow[]) : []);
-        setGroups(Array.isArray(grps) ? (grps as ScimGroupRow[]) : []);
+        setDirectories(dirs.directories);
+        setMappings(maps?.mappings ?? []);
+        setGroups(grps?.groups ?? []);
+        setGroupsCapped(!!grps?.capped);
+        setIncomplete(!maps?.mappings || !grps?.groups);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : (t("scim.errorLoad")));
+        if (cancelled) return;
+        setDirectories(null);
+        setError(err instanceof Error ? err.message : (t("scim.errorLoad")));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -132,18 +136,11 @@ export function ScimDirectorySettingsPanel({
     };
   }, [platformVersion, t]);
 
-  const activeDirectory = directories.find((d) => d.status === "active") ?? null;
+  const activeDirectory = directories?.find((d) => d.status === "active");
 
-  const mappedGroupIds = useMemo(
-    () => new Set(mappings.map((m) => m.providerGroupId)),
-    [mappings],
-  );
-  const unmappedGroups = useMemo(
-    () => groups.filter((g) => !mappedGroupIds.has(g.providerGroupId)),
-    [groups, mappedGroupIds],
-  );
-  const groupName = (providerGroupId: string) =>
-    groups.find((g) => g.providerGroupId === providerGroupId)?.name ?? providerGroupId;
+  const mappedGroupIds = new Set(mappings.map((m) => m.providerGroupId));
+  const unmappedGroups = groups.filter((g) => !mappedGroupIds.has(g.providerGroupId));
+  const groupName = (row: ScimGroupRoleMappingRow) => row.groupName ?? row.providerGroupId;
 
   const attach = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -226,7 +223,7 @@ export function ScimDirectorySettingsPanel({
   };
 
   const removeMapping = async (row: ScimGroupRoleMappingRow) => {
-    if (!(await confirmDialog({ body: t("scim.mappings.removePrompt", { group: groupName(row.providerGroupId) }), tone: "danger" }))) {
+    if (!(await confirmDialog({ body: t("scim.mappings.removePrompt", { group: groupName(row) }), tone: "danger" }))) {
       return;
     }
     try {
@@ -271,6 +268,8 @@ export function ScimDirectorySettingsPanel({
 
       {loading ? (
         <p className="we-budget-settings__status">{t("scim.loading")}</p>
+      ) : !directories ? (
+        <div className="we-budget-settings__error" role="alert">{error ?? t("scim.errorLoad")}</div>
       ) : (
         <>
           {directories.length > 0 && (
@@ -311,7 +310,7 @@ export function ScimDirectorySettingsPanel({
             </table>
           )}
 
-          {canConfigureDirectory && directories.filter((d) => d.status === "active").length === 0 && (
+          {canConfigureDirectory && !activeDirectory && (
             <form className="we-budget-settings__form" onSubmit={attach} noValidate>
               <FormField
                 label={t("scim.field.directoryId")}
@@ -409,12 +408,12 @@ export function ScimDirectorySettingsPanel({
                   <tbody>
                     {mappings.map((row) => (
                       <tr key={row.id}>
-                        <td>{groupName(row.providerGroupId)}</td>
+                        <td>{groupName(row)}</td>
                         <td>
                           <SelectControl
                             value={row.role}
                             disabled={!canSetRoles}
-                            aria-label={t("scim.mappings.roleAria", { group: groupName(row.providerGroupId) })}
+                            aria-label={t("scim.mappings.roleAria", { group: groupName(row) })}
                             onChange={(e) => updateMappingRole(row, e.target.value as DefaultRole)}
                           >
                             {ROLES.map((r) => (
@@ -428,7 +427,7 @@ export function ScimDirectorySettingsPanel({
                               type="button"
 
                               onClick={() => removeMapping(row)}
-                              aria-label={t("scim.mappings.removeAria", { group: groupName(row.providerGroupId) })}
+                              aria-label={t("scim.mappings.removeAria", { group: groupName(row) })}
                             >
                               <Trash2 size={14} aria-hidden="true" /> {t("scim.mappings.remove")}
                             </Button>
@@ -438,13 +437,19 @@ export function ScimDirectorySettingsPanel({
                     ))}
                   </tbody>
                 </table>
-              ) : groups.length === 0 ? (
-                <p className="we-budget-settings__status">{t("scim.mappings.emptyNoGroups")}</p>
-              ) : (
-                <p className="we-budget-settings__status">{t("scim.mappings.emptyNoMappings")}</p>
+              ) : !incomplete && (
+                <p className="we-budget-settings__status">
+                  {t(groups.length === 0 ? "scim.mappings.emptyNoGroups" : "scim.mappings.emptyNoMappings")}
+                </p>
+              )}
+              {incomplete && (
+                <div className="we-budget-settings__error" role="alert">{t("scim.mappings.errorLoad")}</div>
               )}
 
-              {canSetRoles && groups.length > 0 && (
+              {canSetRoles && groupsCapped && (
+                <p className="we-budget-settings__status">{t("scim.mappings.capped", { count: groups.length })}</p>
+              )}
+              {canSetRoles && !incomplete && groups.length > 0 && (
                 unmappedGroups.length > 0 ? (
                   <form className="we-budget-settings__form" onSubmit={addMapping} noValidate>
                     <FormField label={t("scim.mappings.add.group")} required>
@@ -486,7 +491,7 @@ export function ScimDirectorySettingsPanel({
                         : <><Plus size={14} aria-hidden="true" /> {t("scim.mappings.add.submit")}</>}
                     </Button>
                   </form>
-                ) : (
+                ) : !groupsCapped && (
                   <p className="we-budget-settings__status">{t("scim.mappings.allMapped")}</p>
                 )
               )}
