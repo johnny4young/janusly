@@ -223,13 +223,13 @@ func (s *V1Server) scheduleFeedbackMemory(
 	rc v1Request,
 	dlq store.GetDeadLetterRow,
 	body recoveryFeedbackBody,
-	workflowID, safeComment string,
+	workflowID string,
 ) {
 	if !body.Accepted.Value || s.feedbackMemory == nil {
 		return
 	}
 	failureSignature := safeFailureSignature(dlq.ErrorJson, failureContext(dlq.NodeID, dlq.NodeJson))
-	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, safeComment, failureSignature)
+	recoveryContent := composeRecoveryMemoryContent(body.ApproachLabel, body.Comment.Value, failureSignature)
 	patchContent := ""
 	if body.Rationale.Present && body.Rationale.Value != "" {
 		patchContent = composePatchMemoryContent(body.ApproachLabel, body.Rationale.Value)
@@ -344,7 +344,7 @@ func (s *V1Server) recordFeedbackCore(r *http.Request, rc v1Request) opResult {
 		},
 	})
 	if recorded {
-		s.scheduleFeedbackMemory(rc, dlq, body, workflowID, safeComment)
+		s.scheduleFeedbackMemory(rc, dlq, body, workflowID)
 	}
 	return opOK(map[string]any{"ok": true})
 }

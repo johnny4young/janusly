@@ -691,13 +691,15 @@ func TestAcceptedRecoveryFeedbackMemoryHidesNamedCredentials(t *testing.T) {
 		t.Fatalf("enable memory: %v", err)
 	}
 
-	for index, message := range []string{
-		"login rejected for password=dummy-signature-value",
-		// The signature is cut inside the password, before the closing "@".
-		"the receiver rejected the signed delivery at https://deploy:dummy-userinfo-value-that-runs-long@example.test/hook",
+	for index, failure := range []struct{ message, comment string }{
+		{"login rejected for password=dummy-signature-value", "set api_key=dummy-comment-value"},
+		// The signature is cut inside the password, before the closing "@". The
+		// credential name in the comment has the shape of a bearer token.
+		{"the receiver rejected the signed delivery at https://deploy:dummy-userinfo-value-that-runs-long@example.test/hook",
+			"header Bearer production_access_token=dummy-header-value"},
 	} {
 		deadLetterID := seedFeedbackDeadLetter(t, h.org, workflowID, fmt.Sprintf("%s-%d", suffix, index), true)
-		errorJSON, _ := json.Marshal(map[string]any{"message": message})
+		errorJSON, _ := json.Marshal(map[string]any{"message": failure.message})
 		if _, err := pool.Exec(ctx, `UPDATE dead_letters SET error_json = $2::jsonb WHERE id = $1`,
 			deadLetterID, string(errorJSON)); err != nil {
 			t.Fatalf("set feedback error: %v", err)
@@ -705,7 +707,7 @@ func TestAcceptedRecoveryFeedbackMemoryHidesNamedCredentials(t *testing.T) {
 		res := h.call("POST", "/recovery/feedback", map[string]any{
 			"deadLetterId": deadLetterID, "suggestionMode": "ai",
 			"approachLabel": "add_retry", "accepted": true,
-			"comment":   "set api_key=dummy-comment-value",
+			"comment":   failure.comment,
 			"rationale": "post to https://example.test/hook?token=dummy-rationale-value",
 		}, "")
 		if res.status != http.StatusOK {
