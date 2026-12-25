@@ -60,6 +60,38 @@ func TestBuildHeatmapCountsEachOutcome(t *testing.T) {
 	}
 }
 
+func TestBuildHeatmapAnomalyIgnoresUnfinishedFires(t *testing.T) {
+	slot := time.Date(2026, 8, 4, 3, 0, 0, 0, time.UTC)
+	elsewhere := slot.Add(6 * time.Hour)
+	add := func(fires []Fire, at time.Time, status string, count int) []Fire {
+		for range count {
+			fires = append(fires, Fire{At: at, Status: status})
+		}
+		return fires
+	}
+	outlier := add(add(add(nil, slot, "failed", 2), slot, "succeeded", 1), elsewhere, "succeeded", 20)
+	mostlyFailing := add(add(nil, slot, "failed", 3), elsewhere, "succeeded", 2)
+	for _, tc := range []struct {
+		name  string
+		fires []Fire
+		want  bool
+	}{
+		{"outlier", outlier, true},
+		{"outlier with waiting fires in its slot", add(outlier, slot, "waiting", 2), true},
+		{"no outlier", mostlyFailing, false},
+		{"no outlier with waiting fires elsewhere", add(mostlyFailing, elsewhere, "waiting", 10), false},
+		{"too few finished fires", add(add(add(nil, slot, "failed", 2), slot, "waiting", 1), elsewhere, "succeeded", 20), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cell := range BuildHeatmap(tc.fires) {
+				if cell.Hour == slot.Hour() && cell.Anomaly != tc.want {
+					t.Fatalf("anomaly = %v, want %v: %+v", cell.Anomaly, tc.want, cell)
+				}
+			}
+		})
+	}
+}
+
 func TestNextFiresPreview(t *testing.T) {
 	fires := NextFires("0 3 * * *", time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC), 3)
 	if len(fires) != 3 || fires[0].Hour() != 3 || !fires[1].After(fires[0]) {

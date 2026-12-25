@@ -31,15 +31,15 @@ type HeatmapCell struct {
 }
 
 // BuildHeatmap buckets fires (UTC) and flags cells whose failure rate
-// diverges sharply above the window's overall rate. Conservative: a
-// healthy schedule and a uniformly-failing one both flag nothing.
+// diverges sharply above the window's overall rate, over finished fires only.
+// Conservative: a healthy schedule and a uniformly-failing one both flag nothing.
 func BuildHeatmap(fires []Fire) []HeatmapCell {
 	if len(fires) > MaxFireRows {
 		fires = fires[:MaxFireRows]
 	}
 	type key struct{ day, hour int }
 	totals := map[key]*HeatmapCell{}
-	overallTotal, overallFailed := 0, 0
+	overallFinished, overallFailed := len(fires), 0
 	for _, fire := range fires {
 		at := fire.At.UTC()
 		cellKey := key{int(at.Weekday()), at.Hour()}
@@ -49,7 +49,6 @@ func BuildHeatmap(fires []Fire) []HeatmapCell {
 			totals[cellKey] = cell
 		}
 		cell.Total++
-		overallTotal++
 		switch fire.Status {
 		case "succeeded":
 			cell.Succeeded++
@@ -58,26 +57,27 @@ func BuildHeatmap(fires []Fire) []HeatmapCell {
 			overallFailed++
 		case "created", "running", "waiting":
 			cell.InProgress++
+			overallFinished--
 		}
 	}
 	overallRate := 0.0
-	if overallTotal > 0 {
-		overallRate = float64(overallFailed) / float64(overallTotal)
+	if overallFinished > 0 {
+		overallRate = float64(overallFailed) / float64(overallFinished)
 	}
 	cells := make([]HeatmapCell, 0, len(totals))
 	for _, cell := range totals {
-		cell.Anomaly = isAnomalousCell(cell.Total, cell.Failed, overallRate)
+		cell.Anomaly = isAnomalousCell(cell.Total-cell.InProgress, cell.Failed, overallRate)
 		cells = append(cells, *cell)
 	}
 	return cells
 }
 
 // isAnomalousCell: enough samples AND a failure rate far above baseline.
-func isAnomalousCell(total, failed int, overallRate float64) bool {
-	if total < 3 || failed == 0 {
+func isAnomalousCell(finished, failed int, overallRate float64) bool {
+	if finished < 3 || failed == 0 {
 		return false
 	}
-	rate := float64(failed) / float64(total)
+	rate := float64(failed) / float64(finished)
 	return rate >= 0.5 && rate >= overallRate*2 && rate-overallRate >= 0.25
 }
 
