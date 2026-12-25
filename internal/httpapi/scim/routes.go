@@ -315,7 +315,7 @@ func (s *Service) getOrgScimGroupsCore(r *http.Request, rc httpkit.Request) http
 		return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 	}
 	if !attached {
-		return httpkit.OK(map[string]any{"groups": []map[string]any{}})
+		return httpkit.OK(map[string]any{"groups": []map[string]any{}, "capped": false})
 	}
 	limit := scimGroupStateDefaultLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -324,16 +324,20 @@ func (s *Service) getOrgScimGroupsCore(r *http.Request, rc httpkit.Request) http
 		}
 	}
 	rows, err := store.New(s.pool).ListScimGroupState(r.Context(), store.ListScimGroupStateParams{
-		OrgID: rc.OrgID, ScimDirectoryID: directory.ID, Limit: int32(limit),
+		OrgID: rc.OrgID, ScimDirectoryID: directory.ID, Limit: int32(limit) + 1,
 	})
 	if err != nil {
 		return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+	}
+	capped := len(rows) > limit
+	if capped {
+		rows = rows[:limit]
 	}
 	views := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		views = append(views, scimGroupView(row))
 	}
-	return httpkit.OK(map[string]any{"groups": views})
+	return httpkit.OK(map[string]any{"groups": views, "capped": capped})
 
 }
 
@@ -344,14 +348,16 @@ func (s *Service) getOrgScimGroupRoleMappingsCore(r *http.Request, rc httpkit.Re
 	}
 	views := []map[string]any{}
 	if attached {
-		rows, err := store.New(s.pool).ListScimGroupRoleMappings(r.Context(), store.ListScimGroupRoleMappingsParams{
+		rows, err := store.New(s.pool).ListNamedScimGroupRoleMappings(r.Context(), store.ListNamedScimGroupRoleMappingsParams{
 			OrgID: rc.OrgID, ScimDirectoryID: directory.ID,
 		})
 		if err != nil {
 			return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 		}
 		for _, row := range rows {
-			views = append(views, scimMappingView(row))
+			view := scimMappingView(row.ScimGroupRoleMapping)
+			view["groupName"] = httpkit.TextOrNull(row.GroupName)
+			views = append(views, view)
 		}
 	}
 	return httpkit.OK(map[string]any{"mappings": views})

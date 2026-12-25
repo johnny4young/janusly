@@ -312,6 +312,7 @@ check_paths 'web=false go=false website=true product=false ' .github/workflows/d
 check_paths 'web=true go=true website=false product=true ' contract/openapi.json
 check_paths 'web=true go=true website=false product=true ' internal/contract/routes.go
 check_paths 'web=true go=true website=false product=true ' internal/grammar/testdata/shared_expression_cases.json
+check_paths 'web=true go=true website=false product=true ' internal/httpapi/testdata/console-wire.json
 check_paths 'web=true go=true website=true product=true ' scripts/test-e2e.sh
 check_paths 'web=true go=true website=true product=true ' .github/workflows/ci.yml
 check_paths 'web=true go=true website=true product=true ' unknown-input
