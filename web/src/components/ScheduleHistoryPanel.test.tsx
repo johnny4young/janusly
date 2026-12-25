@@ -21,78 +21,13 @@ vi.mock('../store', () => ({
 
 import { api } from '../api'
 import { changeAppLanguage } from '../i18n'
+import wire from '../../../internal/httpapi/testdata/console-wire.json'
 import { ScheduleHistoryPanel } from './ScheduleHistoryPanel'
 
 const apiMock = vi.mocked(api)
 
-const EMPTY_RESPONSE = {
-  workflowId: 'wf-1',
-  windowDays: 90,
-  rowCap: 1000,
-  capped: false,
-  heatmap: { cells: [], totalFires: 0, totalSuccess: 0, totalFail: 0, timezone: 'UTC' },
-  schedules: [],
-}
-
-const POPULATED_RESPONSE = {
-  workflowId: 'wf-1',
-  windowDays: 90,
-  rowCap: 1000,
-  capped: false,
-  heatmap: {
-    // 2024-01-01 Monday 09:00 — UTC dayOfWeek 1.
-    cells: [
-      // All-success high-volume cell → success-3 ramp.
-      { dayOfWeek: 1, hour: 9, total: 4, success: 4, fail: 0, anomaly: false },
-      // Mixed cell: mostly success but one failure → mixed ramp.
-      { dayOfWeek: 2, hour: 8, total: 3, success: 2, fail: 1, anomaly: false },
-      // All-fail cell → fail ramp.
-      { dayOfWeek: 3, hour: 14, total: 2, success: 0, fail: 2, anomaly: false },
-    ],
-    totalFires: 9,
-    totalSuccess: 6,
-    totalFail: 3,
-    timezone: 'UTC',
-  },
-  schedules: [
-    {
-      nodeId: 'cron-daily',
-      cronExpression: '0 9 * * *',
-      enabled: true,
-      lastRunAt: '2024-01-01T09:00:00.000Z',
-      lastRunId: 'run-1',
-      nextFires: ['2026-06-01T09:00:00.000Z', '2026-06-02T09:00:00.000Z'],
-    },
-    {
-      nodeId: 'cron-paused',
-      cronExpression: '0 12 * * 1',
-      enabled: false,
-      lastRunAt: null,
-      lastRunId: null,
-      nextFires: [],
-    },
-  ],
-}
-
-// One slot flagged anomalous by the server (failure-rate divergence): the
-// Wed 02:00 cell fails 4/5 while the rest of the grid is healthy.
-const ANOMALY_RESPONSE = {
-  workflowId: 'wf-1',
-  windowDays: 90,
-  rowCap: 1000,
-  capped: false,
-  heatmap: {
-    cells: [
-      { dayOfWeek: 1, hour: 9, total: 4, success: 4, fail: 0, anomaly: false },
-      { dayOfWeek: 3, hour: 2, total: 5, success: 1, fail: 4, anomaly: true },
-    ],
-    totalFires: 9,
-    totalSuccess: 5,
-    totalFail: 4,
-    timezone: 'UTC',
-  },
-  schedules: [],
-}
+const EMPTY_RESPONSE = wire.empty.schedule
+const POPULATED_RESPONSE = wire.populated.schedule
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -138,26 +73,35 @@ describe('ScheduleHistoryPanel', () => {
     })
     // Rollups.
     expect(container.textContent).toContain('6 succeeded')
-    expect(container.textContent).toContain('3 failed')
+    expect(container.textContent).toContain('4 failed')
     expect(container.textContent).toContain('Times in UTC')
-    // Three populated cells. maxTotal is 4: the all-success cell (total 4 →
-    // ratio 1.0 → intensity 3) lands on success-3; the mixed cell on the
-    // mixed ramp; the all-fail cell (total 2 → ratio 0.5 → intensity 2)
-    // lands on fail-2.
-    const successCell = container.querySelector('.we-schedule-heatmap rect.we-schedule-heatmap__cell--success-3')
-    const mixedCell = container.querySelector('.we-schedule-heatmap rect[class*="we-schedule-heatmap__cell--mixed-"]')
-    const failCell = container.querySelector('.we-schedule-heatmap rect.we-schedule-heatmap__cell--fail-2')
-    expect(successCell).not.toBeNull()
-    expect(mixedCell).not.toBeNull()
-    expect(failCell).not.toBeNull()
+    // Mon all succeeded, Tue mixed, Wed all failed, Thu only timed out or running.
+    const filled = Array.from(container.querySelectorAll(
+      '.we-schedule-heatmap rect.we-schedule-heatmap__cell:not(.we-schedule-heatmap__cell--empty)',
+    ))
+    expect(filled.map((cell) => cell.classList[1]?.replace('we-schedule-heatmap__cell--', ''))).toEqual([
+      'success-3', 'mixed-3', 'fail-3', 'mixed-2',
+    ])
     // Per-cell tooltip carries the success/fail split.
-    expect(successCell?.querySelector('title')?.textContent).toContain('(4 ok, 0 failed)')
-    // Next-fires preview: enabled entry lists 2 fires, paused entry shows paused copy.
+    expect(filled[0]?.querySelector('title')?.textContent).toContain('4 fires (4 ok, 0 failed)')
+    expect(filled[3]?.querySelector('title')?.textContent).toContain('2 fires (0 ok, 0 failed)')
+    // Next-fires preview: the active entry lists its fires, the paused one shows paused copy.
     expect(container.textContent).toContain('0 9 * * *')
+    expect(container.textContent).toContain('0 12 * * 1')
     expect(container.textContent).toContain('Active')
     expect(container.textContent).toContain('Paused')
     const fireItems = container.querySelectorAll('.we-schedule-entry__fires li')
-    expect(fireItems.length).toBe(2)
+    expect(fireItems.length).toBe(5)
+  })
+
+  it.each([
+    ['en', 'Showing the most recent 5000 fires'],
+    ['es', 'Mostrando los 5000 disparos más recientes'],
+  ] as const)('says when older fires were left out (%s)', async (language, note) => {
+    changeAppLanguage(language)
+    apiMock.mockResolvedValueOnce({ ...POPULATED_RESPONSE, capped: true })
+    const { container } = render(<ScheduleHistoryPanel />)
+    await waitFor(() => expect(container.textContent).toContain(note))
   })
 
   it('renders the error state when the fetch rejects', async () => {
@@ -184,7 +128,7 @@ describe('ScheduleHistoryPanel', () => {
 
 describe('ScheduleHistoryPanel — anomaly overlay', () => {
   it('renders a corner dot + tooltip note for an anomalous cell', async () => {
-    apiMock.mockResolvedValueOnce(ANOMALY_RESPONSE)
+    apiMock.mockResolvedValueOnce(POPULATED_RESPONSE)
     const { container } = render(<ScheduleHistoryPanel />)
     await waitFor(() => {
       expect(container.querySelector('.we-schedule-heatmap')).not.toBeNull()
@@ -203,7 +147,9 @@ describe('ScheduleHistoryPanel — anomaly overlay', () => {
   })
 
   it('renders no in-grid anomaly dot when no cell is flagged', async () => {
-    apiMock.mockResolvedValueOnce(POPULATED_RESPONSE)
+    apiMock.mockResolvedValueOnce({
+      ...POPULATED_RESPONSE, cells: POPULATED_RESPONSE.cells.filter((cell) => !cell.anomaly),
+    })
     const { container } = render(<ScheduleHistoryPanel />)
     await waitFor(() => {
       expect(container.querySelector('.we-schedule-heatmap')).not.toBeNull()

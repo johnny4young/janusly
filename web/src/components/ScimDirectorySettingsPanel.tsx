@@ -44,7 +44,6 @@ type ScimDirectoryRow = {
   status: DirectoryStatus;
   lastSyncedAt: string | null;
   createdAt: string | null;
-  updatedAt: string | null;
 };
 
 /** One synced IdP group, as returned by `GET /org/scim/groups`. The
@@ -87,7 +86,7 @@ export function ScimDirectorySettingsPanel({
   const addToast = useWorkflowStore((state) => state.addToast);
   const platformVersion = useInvalidationNonce(SCIM_TAGS)
 
-  const [directories, setDirectories] = useState<ScimDirectoryRow[]>([]);
+  const [directories, setDirectories] = useState<ScimDirectoryRow[] | null>(null);
   const [mappings, setMappings] = useState<ScimGroupRoleMappingRow[]>([]);
   const [groups, setGroups] = useState<ScimGroupRow[]>([]);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -107,22 +106,24 @@ export function ScimDirectorySettingsPanel({
     setError(null);
     // Directories drive the panel's loading/error state; the mapping +
     // group reads are best-effort (they resolve the org's directory
-    // server-side and return [] when none is attached), so a transient
+    // server-side and are empty when none is attached), so a transient
     // failure there shows an empty mappings section rather than blanking
     // the whole panel.
     Promise.all([
-      api("/org/scim/directories"),
-      api("/org/scim/group-role-mappings").catch(() => [] as unknown),
-      api("/org/scim/groups").catch(() => [] as unknown),
+      api("/org/scim/directories") as Promise<{ directories: ScimDirectoryRow[] }>,
+      (api("/org/scim/group-role-mappings") as Promise<{ mappings: ScimGroupRoleMappingRow[] }>).catch(() => ({ mappings: [] })),
+      (api("/org/scim/groups?limit=200") as Promise<{ groups: ScimGroupRow[] }>).catch(() => ({ groups: [] })),
     ])
       .then(([dirs, maps, grps]) => {
         if (cancelled) return;
-        setDirectories(Array.isArray(dirs) ? (dirs as ScimDirectoryRow[]) : []);
-        setMappings(Array.isArray(maps) ? (maps as ScimGroupRoleMappingRow[]) : []);
-        setGroups(Array.isArray(grps) ? (grps as ScimGroupRow[]) : []);
+        setDirectories(dirs.directories);
+        setMappings(maps.mappings);
+        setGroups(grps.groups);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : (t("scim.errorLoad")));
+        if (cancelled) return;
+        setDirectories(null);
+        setError(err instanceof Error ? err.message : (t("scim.errorLoad")));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -132,7 +133,7 @@ export function ScimDirectorySettingsPanel({
     };
   }, [platformVersion, t]);
 
-  const activeDirectory = directories.find((d) => d.status === "active") ?? null;
+  const activeDirectory = directories?.find((d) => d.status === "active");
 
   const mappedGroupIds = useMemo(
     () => new Set(mappings.map((m) => m.providerGroupId)),
@@ -271,6 +272,8 @@ export function ScimDirectorySettingsPanel({
 
       {loading ? (
         <p className="we-budget-settings__status">{t("scim.loading")}</p>
+      ) : !directories ? (
+        <div className="we-budget-settings__error" role="alert">{error ?? t("scim.errorLoad")}</div>
       ) : (
         <>
           {directories.length > 0 && (
@@ -311,7 +314,7 @@ export function ScimDirectorySettingsPanel({
             </table>
           )}
 
-          {canConfigureDirectory && directories.filter((d) => d.status === "active").length === 0 && (
+          {canConfigureDirectory && !activeDirectory && (
             <form className="we-budget-settings__form" onSubmit={attach} noValidate>
               <FormField
                 label={t("scim.field.directoryId")}

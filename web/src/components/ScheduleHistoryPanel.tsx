@@ -3,7 +3,7 @@
  * detail / Inspector right panel. Renders a GitHub-style heatmap of scheduled
  * fire activity (day-of-week × hour-of-day, UTC) as a HAND-WRITTEN SVG (no
  * `recharts` / charting dependency) plus a next-N-fires preview per schedule
- * entry computed server-side from `cron-parser`.
+ * entry, computed server-side.
  *
  * Each cell is shaded by fire volume; the success/fail split rides in the
  * cell's `<title>` tooltip and tints the cell toward green (mostly success)
@@ -15,7 +15,7 @@
  * role) — no mutation, so no `bumpPlatformVersion()`.
  *
  * Anomaly overlay: cells whose `anomaly` flag is set (failure rate diverging
- * above the schedule baseline — scored server-side in `schedule-history.ts`)
+ * above the schedule baseline — scored server-side)
  * get a red corner dot, a tooltip note, and a legend entry. Healthy and
  * uniformly-failing schedules light up nothing.
  *
@@ -44,29 +44,22 @@ type HeatmapCell = {
   dayOfWeek: number
   hour: number
   total: number
-  success: number
-  fail: number
+  succeeded: number
+  failed: number
   anomaly: boolean
 }
 
 type ScheduleHistoryResponse = {
-  workflowId: string
+  timezone: string
   windowDays: number
   rowCap: number
   capped: boolean
-  heatmap: {
-    cells: HeatmapCell[]
-    totalFires: number
-    totalSuccess: number
-    totalFail: number
-    timezone: string
-  }
+  cells: HeatmapCell[]
+  totalFires: number
   schedules: Array<{
     nodeId: string
-    cronExpression: string
+    cron: string
     enabled: boolean
-    lastRunAt: string | null
-    lastRunId: string | null
     nextFires: string[]
   }>
 }
@@ -89,11 +82,14 @@ function cellClass(cell: HeatmapCell | undefined, maxTotal: number): string {
   if (!cell || cell.total === 0) return 'we-schedule-heatmap__cell--empty'
   const ratio = maxTotal > 0 ? cell.total / maxTotal : 0
   const intensity = ratio > 0.66 ? 3 : ratio > 0.33 ? 2 : 1
-  // Tint by outcome: any failure pulls the cell toward the danger ramp;
-  // an all-success cell sits on the success ramp.
-  const tone = cell.fail > 0 ? (cell.fail >= cell.success ? 'fail' : 'mixed') : 'success'
+  // Only an all-success cell sits on the success ramp: timed-out, cancelled and
+  // running fires are neither succeeded nor failed.
+  const tone = cell.failed > 0 && cell.failed >= cell.succeeded ? 'fail' : cell.succeeded < cell.total ? 'mixed' : 'success'
   return `we-schedule-heatmap__cell--${tone}-${intensity}`
 }
+
+const sumCells = (cells: HeatmapCell[], outcome: 'succeeded' | 'failed') =>
+  cells.reduce((sum, cell) => sum + cell[outcome], 0)
 
 export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPanelProps = {}) {
   const { t } = useT()
@@ -145,7 +141,7 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
 
   const cellIndex = useMemo(() => {
     const map = new Map<number, HeatmapCell>()
-    for (const cell of data?.heatmap.cells ?? []) {
+    for (const cell of data?.cells ?? []) {
       map.set(cell.dayOfWeek * 24 + cell.hour, cell)
     }
     return map
@@ -153,7 +149,7 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
 
   const maxTotal = useMemo(() => {
     let max = 0
-    for (const cell of data?.heatmap.cells ?? []) {
+    for (const cell of data?.cells ?? []) {
       if (cell.total > max) max = cell.total
     }
     return max
@@ -163,7 +159,7 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
 
   const svgWidth = ROW_LABEL_W + HOURS.length * (CELL + CELL_GAP)
   const svgHeight = COL_LABEL_H + DAYS.length * (CELL + CELL_GAP)
-  const fires = data?.heatmap.totalFires ?? 0
+  const fires = data?.totalFires ?? 0
 
   return (
     <section className="we-card we-schedule-panel" aria-labelledby="we-schedule-panel-title">
@@ -189,13 +185,13 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
               {t('scheduleHistory.summary.fires', { count: fires })}
             </span>
             <span className="we-pill" data-tone="success">
-              {t('scheduleHistory.summary.success', { count: data.heatmap.totalSuccess })}
+              {t('scheduleHistory.summary.success', { count: sumCells(data.cells, 'succeeded') })}
             </span>
             <span className="we-pill" data-tone="warning">
-              {t('scheduleHistory.summary.fail', { count: data.heatmap.totalFail })}
+              {t('scheduleHistory.summary.fail', { count: sumCells(data.cells, 'failed') })}
             </span>
             <span className="we-pill" data-tone="neutral" title={t('scheduleHistory.timezoneHint')}>
-              {t('scheduleHistory.summary.timezone', { zone: data.heatmap.timezone })}
+              {t('scheduleHistory.summary.timezone', { zone: data.timezone })}
             </span>
           </div>
 
@@ -246,8 +242,8 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
                           day: dayLabels[rowIdx],
                           hour: String(hour).padStart(2, '0'),
                           total: cell.total,
-                          success: cell.success,
-                          fail: cell.fail,
+                          success: cell.succeeded,
+                          fail: cell.failed,
                         }))
                       : (t('scheduleHistory.cell.empty', {
                           day: dayLabels[rowIdx],
@@ -326,12 +322,7 @@ export function ScheduleHistoryPanel({ workflowId: explicit }: ScheduleHistoryPa
                         : (t('scheduleHistory.entry.disabled'))}
                     </span>
                   </div>
-                  <code className="we-schedule-entry__cron">{schedule.cronExpression}</code>
-                  {schedule.lastRunAt && (
-                    <span className="helper-text">
-                      {t('scheduleHistory.entry.lastFired')}: {new Date(schedule.lastRunAt).toLocaleString(locale)}
-                    </span>
-                  )}
+                  <code className="we-schedule-entry__cron">{schedule.cron}</code>
                   {schedule.enabled ? (
                     schedule.nextFires.length > 0 ? (
                       <ul className="we-schedule-entry__fires">

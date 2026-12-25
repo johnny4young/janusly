@@ -24,6 +24,7 @@ type HeatmapCell struct {
 	DayOfWeek int  `json:"dayOfWeek"`
 	Hour      int  `json:"hour"`
 	Total     int  `json:"total"`
+	Succeeded int  `json:"succeeded"`
 	Failed    int  `json:"failed"`
 	Anomaly   bool `json:"anomaly"`
 }
@@ -48,7 +49,10 @@ func BuildHeatmap(fires []Fire) []HeatmapCell {
 		}
 		cell.Total++
 		overallTotal++
-		if fire.Status == "failed" {
+		switch fire.Status {
+		case "succeeded":
+			cell.Succeeded++
+		case "failed":
 			cell.Failed++
 			overallFailed++
 		}

@@ -236,6 +236,7 @@ func (s *V1Server) mountAutoHealingRoutes(mux *http.ServeMux) {
 		writeUnversioned(w, opOK(map[string]any{
 			"timezone": "UTC", "windowDays": cron.MaxHistoryDays,
 			"cells": cron.BuildHeatmap(fires), "totalFires": len(fires),
+			"rowCap": cron.MaxFireRows, "capped": len(rows) >= cron.MaxFireRows,
 			"schedules": previews,
 		}))
 	})
