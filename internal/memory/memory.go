@@ -389,6 +389,7 @@ func embed(ctx context.Context, baseURL, model, text string, tenantURL bool) ([]
 		if err != nil {
 			return nil, err
 		}
+		defer pinned.CloseIdleConnections()
 		client = pinned
 	}
 	// Embedding endpoints are fixed, credential-free service contracts. A

@@ -53,11 +53,14 @@ func dial(t *testing.T, transport, rawURL string, headers map[string]string, all
 	defer cancel()
 	client := New(nil, nil, audit.Writer{})
 	client.SetHTTPOptions(executors.HTTPOptions{AllowPrivate: func() bool { return allowPrivate }})
-	session, _, err := client.dialSession(ctx, store.McpConnection{
+	session, _, closeIdle, err := client.dialSession(ctx, store.McpConnection{
 		Transport: transport, Url: pgtype.Text{String: rawURL, Valid: true},
 	}, headers)
 	if session != nil {
 		_ = session.Close()
+	}
+	if closeIdle != nil {
+		closeIdle()
 	}
 	return err
 }

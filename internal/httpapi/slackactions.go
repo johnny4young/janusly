@@ -25,6 +25,8 @@ import (
 	"github.com/johnny4young/janusly/internal/audit"
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/engine"
+	"github.com/johnny4young/janusly/internal/httpkit"
+	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/secretstore"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/webhooksig"
@@ -190,7 +192,17 @@ func (s *V1Server) parseSlackConnectionBody(r *http.Request, rc v1Request) (name
 	return body.Name, body.TeamID, body.SigningCredentialName, mappingsJSON, enabled, nil
 }
 
+var slackCallbackLimit = ratelimit.Options{Name: "webhooks:slack-interactions", Max: 120, Window: time.Minute}
+
 func (s *V1Server) slackCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.RateLimitKey(r), slackCallbackLimit); err != nil {
+		writeUnversioned(w, limitedResult(err))
+		return
+	}
+	rawBody, ok := readRawBody(w, r, slackBodyMaxBytes)
+	if !ok {
+		return
+	}
 	connectionID := r.PathValue("id")
 	q := store.New(s.pool)
 	connection, err := q.GetSlackInteractionConnectionForCallback(r.Context(), connectionID)
@@ -203,10 +215,6 @@ func (s *V1Server) slackCallbackHandler(w http.ResponseWriter, r *http.Request) 
 		OrgID: connection.OrgID, Kind: "slack_signing_secret", Name: connection.SigningCredentialName,
 	}); err == nil {
 		secret = secretstore.ResolveCredentialSecretRef(r.Context(), q, connection.OrgID, credential.SecretRef)
-	}
-	rawBody, ok := readRawBody(w, r, slackBodyMaxBytes)
-	if !ok {
-		return
 	}
 	timestamp, reason := verifySlackSignature(
 		r.Header.Get("x-slack-request-timestamp"), r.Header.Get("x-slack-signature"),

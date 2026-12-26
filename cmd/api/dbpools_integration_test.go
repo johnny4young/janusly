@@ -67,6 +67,7 @@ func testExecutableDrainsExternalDatabaseQuery(t *testing.T, mode string) {
 	child := exec.Command(binary)
 	child.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "JANUSLY_ENV=test", "OTEL_EXPORTER=none",
+		"ALLOW_PRIVATE_HTTP_TARGETS=true",
 		"JANUSLY_DATABASE_URL=" + dsn, "JANUSLY_PORT=" + port, "JANUSLY_INTERNAL_PORT=" + internalPort,
 		"JANUSLY_PERSIST_MAX_BYTES=2", "JANUSLY_DB_TOOL_MAX_PROCESS_POOLS=1", "JANUSLY_WORKER_CONCURRENCY=1", "JANUSLY_POLL_MS=50",
 		"JANUSLY_CREDENTIAL_ENV_ALLOWLIST=RUNTIME_DB_DSN", "RUNTIME_DB_DSN=" + externalDSN,

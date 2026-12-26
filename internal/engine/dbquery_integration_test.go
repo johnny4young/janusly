@@ -25,6 +25,7 @@ import (
 // call. The "customer database" is a scratch table reached through its
 // own stored postgres credential.
 func TestDbQueryToolsLoop(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	dsn := os.Getenv("JANUSLY_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set")

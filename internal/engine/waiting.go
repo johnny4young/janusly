@@ -177,6 +177,8 @@ func (e *Engine) processApprovalTimeout(
 	expectedWakeAt time.Time,
 ) (bool, error) {
 	applied := false
+	failedNode := false
+	terminal := false
 	err := e.inCompletionTx(ctx, runID, func(q *store.Queries, events *runEventBuffer) error {
 		run, err := q.GetRunExecution(ctx, runID)
 		if err != nil {
@@ -300,13 +302,25 @@ func (e *Engine) processApprovalTimeout(
 		if failed == 0 {
 			return errSkipCommit
 		}
-		metricNodeCompletions.WithLabelValues("failed").Inc()
+		failedNode = true
 		if err := q.DeleteWakeup(ctx, node.ID); err != nil {
 			return fmt.Errorf("clear failed approval wakeup: %w", err)
 		}
 		events.add(newEventID(), runID, nodeID, eventType, safePersist(map[string]any{
 			"deadlineAt": deadlineAt, "onTimeout": policy, "error": errorPayload,
 		}, e.persistence.MaxBytes()), failedAt)
+		wf, _, _ := workflowFromRunInput(run.InputJson)
+		if wf != nil && NodeFailureHandled(wf, nodeID) {
+			term, err := e.scheduleDownstream(ctx, q, events, ClaimedNode{
+				RowID: node.ID, RunID: runID, NodeID: nodeID, OrgID: run.OrgID,
+			}, failedAt)
+			if err != nil {
+				return err
+			}
+			terminal = term
+			applied = true
+			return nil
+		}
 		statuses, err := e.nodeStatuses(ctx, q, runID)
 		if err != nil {
 			return err
@@ -321,11 +335,17 @@ func (e *Engine) processApprovalTimeout(
 			map[string]any{"failedNodes": failedNodes}, failedAt, nil); err != nil {
 			return err
 		}
+		terminal = true
 		applied = true
 		return nil
 	})
 	if applied && err == nil {
-		e.DeliverParentNotifications(ctx, runID)
+		if failedNode {
+			metricNodeCompletions.WithLabelValues("failed").Inc()
+		}
+		if terminal {
+			e.DeliverParentNotifications(ctx, runID)
+		}
 	}
 	return applied, err
 }
@@ -729,7 +749,6 @@ func (e *Engine) failInvalidSnapshotTimer(ctx context.Context, runID, nodeID str
 		if failed == 0 {
 			return errSkipCommit
 		}
-		metricNodeCompletions.WithLabelValues("failed").Inc()
 		if err := q.DeleteWakeup(ctx, node.ID); err != nil {
 			return fmt.Errorf("clear failed timer wakeup: %w", err)
 		}
@@ -762,6 +781,7 @@ func (e *Engine) failInvalidSnapshotTimer(ctx context.Context, runID, nodeID str
 		return nil
 	})
 	if applied && err == nil {
+		metricNodeCompletions.WithLabelValues("failed").Inc()
 		e.DeliverParentNotifications(ctx, runID)
 	}
 	return applied, err

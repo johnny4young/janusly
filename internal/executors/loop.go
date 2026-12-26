@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
@@ -149,7 +150,11 @@ func loopBoundedText(value string, max int) string {
 	if len(value) <= max {
 		return value
 	}
-	return value[:max-1] + "…"
+	limit := max - 1
+	for limit > 0 && !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+	return value[:limit] + "…"
 }
 
 // boundLoopValue caps one value through the safe-persist chokepoint with

@@ -101,6 +101,7 @@ type V1Server struct {
 	mcp                        *mcpclient.Client
 	workos                     workosClient
 	feedbackMemory             *feedbackMemoryPool
+	logger                     *slog.Logger
 	oauthIssuer                string
 	serverDone                 <-chan struct{}
 	streamShutdownDone         <-chan struct{}
@@ -195,6 +196,7 @@ func newV1HandlerWithWorkOS(
 		engine:                     eng, pool: pool, audit: options.Audit, resolver: auth.NewResolver(pool, auth.ConfigFromEnv()),
 		oauthIssuer: options.OAuthIssuer,
 		newID:       uuid.NewString, hub: newStreamHub(), workos: client, feedbackMemory: feedbackMemory,
+		logger:     options.Logger,
 		serverDone: serverCtx.Done(), streamShutdownDone: streamShutdownDone,
 	}
 	if server.experienceReader == nil {

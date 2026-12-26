@@ -18,7 +18,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -27,6 +26,7 @@ import (
 	"time"
 
 	"github.com/johnny4young/janusly/internal/httpcontract"
+	"github.com/johnny4young/janusly/internal/netpolicy"
 )
 
 // HTTP bounds mirror the contract defaults.
@@ -57,64 +57,15 @@ type HTTPOptions struct {
 var privateHostnames = map[string]bool{"localhost": true, "localhost.localdomain": true}
 
 func normalizeHostname(hostname string) string {
-	h := strings.ToLower(hostname)
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	return strings.TrimSuffix(h, ".")
+	return netpolicy.NormalizeHostname(hostname)
 }
 
 const maxPinnedIPs = 8
 
-var blockedIPPrefixes = []netip.Prefix{
-	// IPv4 private, loopback, CGNAT, link-local/metadata, 6to4 relay, benchmark, documentation, multicast and reserved.
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("224.0.0.0/4"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	// IPv6 deprecated IPv4-compatible/unspecified/loopback, SIIT, NAT64, discard, Teredo, benchmark, ORCHID, docs, 6to4, ULA, link/site-local, multicast.
-	netip.MustParsePrefix("::/96"),
-	netip.MustParsePrefix("::ffff:0:0:0/96"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/32"),
-	netip.MustParsePrefix("2001:2::/48"),
-	netip.MustParsePrefix("2001:10::/28"),
-	netip.MustParsePrefix("2001:20::/28"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("fec0::/10"),
-	netip.MustParsePrefix("ff00::/8"),
-}
-
 // IsPrivateIP reports whether the address falls in a blocked class, including
 // IPv4-mapped IPv6 forms and reserved IPv6 transition/link-local ranges.
 func IsPrivateIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	for _, prefix := range blockedIPPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return netpolicy.IsPrivateIP(ip)
 }
 
 // isPrivateHost classifies a hostname that is itself an IP literal.
@@ -731,8 +682,10 @@ func (e *httpExecutor) transport() *http.Transport {
 // context (NewPinnedHTTPClient).
 func (e *httpExecutor) newTransport(pins *pinnedDialer) *http.Transport {
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		IdleConnTimeout: outboundIdleConnTimeout,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		MaxIdleConns:        2,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     outboundIdleConnTimeout,
 	}
 	if !e.opts.AllowPrivate() {
 		transport.DialContext = pins.dial

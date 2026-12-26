@@ -27,3 +27,18 @@ func ClientAddress(r *http.Request) string {
 	}
 	return host
 }
+
+// RateLimitBucket normalizes a client address for IP-based rate-limit buckets:
+// IPv4 addresses stay exact, while IPv6 callers are bucketed by their /64 prefix.
+func RateLimitBucket(address string) string {
+	ip := net.ParseIP(address)
+	if ip == nil || ip.To4() != nil {
+		return address
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// RateLimitKey resolves ClientAddress and normalizes IPv6 callers to their /64 prefix.
+func RateLimitKey(r *http.Request) string {
+	return RateLimitBucket(ClientAddress(r))
+}

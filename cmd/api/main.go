@@ -304,7 +304,7 @@ func run() error {
 		eng.RunRetentionSweep(ctx, time.Hour, engine.RetentionDays(), logger)
 	})
 	runner.Go(observability.SweepUpstreamHealth, func(ctx context.Context) {
-		upstream.RunSweep(ctx, pool, auditWriter, eng.BackfillBufferedTriggerEvents, time.Minute, logger)
+		upstream.RunSweep(ctx, workerPool, auditWriter, eng.BackfillBufferedTriggerEvents, time.Minute, logger)
 	})
 	runner.Go(observability.SweepSubworkflowReconciler, func(ctx context.Context) {
 		eng.RunSubworkflowTerminalReconciler(ctx, time.Minute, logger)
@@ -418,18 +418,22 @@ func run() error {
 		}()
 	}
 
+	var startErr error
 	select {
-	case err := <-failures:
-		return err
+	case startErr = <-failures:
+		logger.Error("http server failed; shutting down surviving listeners", "error", startErr)
 	case <-ctx.Done():
+		logger.Info("shutdown", "grace", shutdownGrace.String())
 	}
 
-	logger.Info("shutdown", "grace", shutdownGrace.String())
 	// Release long-lived SSE streams and agent-gate long-polls before closing HTTP servers.
 	cancelStreams()
 	graceCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	var problems []error
+	if startErr != nil {
+		problems = append(problems, startErr)
+	}
 	for _, srv := range []*http.Server{api, internal} {
 		if err := srv.Shutdown(graceCtx); err != nil {
 			problems = append(problems, err)

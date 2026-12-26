@@ -180,9 +180,21 @@ func guardHTTP(next http.Handler, opts HTTPOptions) http.Handler {
 // the server buffer a request body.
 func refuseBatches(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && isBatch(w, r) {
-			http.Error(w, "JSON-RPC batches are not accepted; send one message per request", http.StatusBadRequest)
-			return
+		if r.Method == http.MethodPost {
+			batch, err := isBatch(w, r)
+			if err != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, "could not read request body", http.StatusBadRequest)
+				return
+			}
+			if batch {
+				http.Error(w, "JSON-RPC batches are not accepted; send one message per request", http.StatusBadRequest)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -221,14 +233,14 @@ func tokenInQuery(r *http.Request) (string, bool) {
 
 // isBatch peeks at the body and puts it back. A batch would fan one request
 // out into thousands of concurrent tool calls, each audited.
-func isBatch(w http.ResponseWriter, r *http.Request) bool {
+func isBatch(w http.ResponseWriter, r *http.Request) (bool, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPRequestBytes+1))
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	if err != nil {
-		return false
+		return false, err
 	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
-	return len(trimmed) > 0 && trimmed[0] == '['
+	return len(trimmed) > 0 && trimmed[0] == '[', nil
 }
 
 func hostAllowed(hostport string, allowed map[string]bool) bool {

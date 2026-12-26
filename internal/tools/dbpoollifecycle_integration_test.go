@@ -17,6 +17,7 @@ import (
 )
 
 func TestDbPoolRotationDoesNotWaitForConnection(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	dsn := os.Getenv("JANUSLY_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set")
@@ -65,6 +66,7 @@ func getIdleDbPool(cache *DBPools, ctx context.Context, org, credential, dsn str
 
 func dbPoolTestContext(t *testing.T, maxPools int) (context.Context, string, *DBPools) {
 	t.Helper()
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	dsn := os.Getenv("JANUSLY_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set")

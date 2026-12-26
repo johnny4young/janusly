@@ -724,7 +724,7 @@ func executeGitHubCreateIssue(
 
 func truncateBody(body string) string {
 	if len(body) > 200 {
-		return body[:200] + "…"
+		return truncateUTF8(body, 200) + "…"
 	}
 	return body
 }

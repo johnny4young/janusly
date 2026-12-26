@@ -26,6 +26,7 @@ type dbToolHarness struct {
 
 func newDbToolHarness(t *testing.T) *dbToolHarness {
 	t.Helper()
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	dsn := os.Getenv("JANUSLY_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set")

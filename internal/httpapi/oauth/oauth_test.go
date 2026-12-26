@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/johnny4young/janusly/internal/httpkit"
 )
 
 func TestRedirectRules(t *testing.T) {
@@ -51,8 +53,8 @@ func TestScopesNeverCarryReport(t *testing.T) {
 }
 
 func TestAddressBucketGroupsAnIPv6Network(t *testing.T) {
-	if addressBucket("2001:db8:1:2:aaaa::1") != addressBucket("2001:db8:1:2:bbbb::9") ||
-		addressBucket("2001:db8:1:2::1") == addressBucket("2001:db8:1:3::1") || addressBucket("203.0.113.7") != "203.0.113.7" {
+	if httpkit.RateLimitBucket("2001:db8:1:2:aaaa::1") != httpkit.RateLimitBucket("2001:db8:1:2:bbbb::9") ||
+		httpkit.RateLimitBucket("2001:db8:1:2::1") == httpkit.RateLimitBucket("2001:db8:1:3::1") || httpkit.RateLimitBucket("203.0.113.7") != "203.0.113.7" {
 		t.Fatal("address buckets")
 	}
 }

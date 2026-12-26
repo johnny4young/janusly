@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -110,7 +111,11 @@ func buildRunExplainSlackText(report map[string]any, workflowName, runID string)
 	}
 	text := strings.Join(lines, "\n")
 	if len(text) > reportSlackTextMax {
-		return text[:reportSlackTextMax-3] + "…"
+		limit := reportSlackTextMax - 3
+		for limit > 0 && !utf8.RuneStart(text[limit]) {
+			limit--
+		}
+		return text[:limit] + "…"
 	}
 	return text
 }

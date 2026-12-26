@@ -90,7 +90,10 @@ func contractField(issues []domain.Issue) string {
 	return field
 }
 
-func (s *V1Server) internal(w http.ResponseWriter, rc v1Request, _ error) {
+func (s *V1Server) internal(w http.ResponseWriter, rc v1Request, err error) {
+	if err != nil && s.logger != nil {
+		s.logger.Error("v1 internal error", "requestId", rc.id, "orgId", rc.orgID, "error", err)
+	}
 	writeV1Error(w, rc.id, http.StatusInternalServerError, "internal_error", "Internal error", nil)
 }
 

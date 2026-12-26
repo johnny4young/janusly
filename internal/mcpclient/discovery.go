@@ -80,7 +80,7 @@ func (c *Client) RunDiscovery(ctx context.Context, orgID, alias string) Discover
 
 	callCtx, cancel := context.WithTimeout(ctx, defaultTimeoutMs*time.Millisecond)
 	defer cancel()
-	session, sandbox, err := c.dialSession(callCtx, connection, resolvedEnv)
+	session, sandbox, closeIdle, err := c.dialSession(callCtx, connection, resolvedEnv)
 	if sandbox != nil && sandbox.stopWatchdog != nil {
 		defer sandbox.stopWatchdog()
 	}
@@ -91,7 +91,12 @@ func (c *Client) RunDiscovery(ctx context.Context, orgID, alias string) Discover
 		c.setStatus(ctx, connection, "failed", reason)
 		return DiscoveryResult{OK: false, Error: reason}
 	}
-	defer func() { _ = session.Close() }()
+	defer func() {
+		_ = session.Close()
+		if closeIdle != nil {
+			closeIdle()
+		}
+	}()
 
 	listed, err := session.ListTools(callCtx, nil)
 	if err != nil {

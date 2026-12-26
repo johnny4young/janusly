@@ -31,3 +31,22 @@ func TestClientAddressTrustsOnlyTheProxysOwnHop(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimitKeyBucketsIPv6BySlash64(t *testing.T) {
+	t.Setenv("JANUSLY_TRUSTED_PROXY", "true")
+	cases := []struct {
+		forwarded, want string
+	}{
+		{"198.51.100.7", "198.51.100.7"},
+		{"2001:db8:abcd:1234::1", "2001:db8:abcd:1234::/64"},
+		{"2001:db8:abcd:1234:ffff:ffff:ffff:ffff", "2001:db8:abcd:1234::/64"},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "/auth/sso/callback", nil)
+		r.RemoteAddr = "192.0.2.10:52100"
+		r.Header.Set("X-Forwarded-For", tc.forwarded)
+		if got := RateLimitKey(r); got != tc.want {
+			t.Errorf("RateLimitKey(%q) = %q, want %q", tc.forwarded, got, tc.want)
+		}
+	}
+}

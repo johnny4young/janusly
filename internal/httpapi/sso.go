@@ -197,9 +197,10 @@ func redirectNoStore(w http.ResponseWriter, target string) {
 // able to grow that table without bound. Enforced before any parsing so a
 // malformed flood costs nothing either.
 var ssoStartLimit = ratelimit.Options{Name: "auth:sso-start", Max: 60, Window: time.Minute}
+var ssoCallbackLimit = ratelimit.Options{Name: "auth:sso-callback", Max: 60, Window: time.Minute}
 
 func (s *V1Server) startSso(w http.ResponseWriter, r *http.Request) {
-	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.ClientAddress(r), ssoStartLimit); err != nil {
+	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.RateLimitKey(r), ssoStartLimit); err != nil {
 		writeUnversioned(w, limitedResult(err))
 		return
 	}
@@ -285,6 +286,10 @@ func (s *V1Server) failedSsoCallback(ctx context.Context, orgID, userID, connect
 }
 
 func (s *V1Server) callbackSso(w http.ResponseWriter, r *http.Request) {
+	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.RateLimitKey(r), ssoCallbackLimit); err != nil {
+		writeUnversioned(w, limitedResult(err))
+		return
+	}
 	callbackURL := os.Getenv("JANUSLY_SSO_CALLBACK_URL")
 	webBaseURL := os.Getenv("JANUSLY_WEB_BASE_URL")
 	if callbackURL == "" || webBaseURL == "" {
