@@ -17,9 +17,10 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: {
-    command: `pnpm --ignore-workspace exec vite build --logLevel warn --outDir ${outDir} && pnpm --ignore-workspace exec vite preview --outDir ${outDir} --host ${hostname} --port ${port} --strictPort`,
+    // Staging mode skips the 3-pass Terser compression pass while preserving
+    // Vite's production bundling and avoiding dev-mode dependency reloads.
+    command: `pnpm --ignore-workspace exec vite build --mode staging --logLevel warn --outDir ${outDir} && pnpm --ignore-workspace exec vite preview --outDir ${outDir} --host ${hostname} --port ${port} --strictPort`,
     env: {
-      NODE_ENV: 'production',
       VITE_SUPABASE_URL: 'http://127.0.0.1:54399',
       VITE_SUPABASE_ANON_KEY: 'test-anon-key',
     },

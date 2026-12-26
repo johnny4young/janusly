@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +15,7 @@ func TestExecutableRejectsInvalidConfigurationBeforeDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	for _, target := range []struct{ name, path string }{{"api", "."}, {"mcp", "../mcp"}} {
-		binary := filepath.Join(t.TempDir(), target.name)
-		if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, target.path).CombinedOutput(); err != nil {
-			t.Fatalf("build: %v\n%s", err, out)
-		}
+		binary := testBinary(t, ctx, target.path)
 		for _, environment := range []string{"development", "production"} {
 			keys := []string{"JANUSLY_PERSIST_MAX_BYTES", "JANUSLY_HTTP_TIMEOUT_MS", "JANUSLY_HTTP_MAX_RESPONSE_BYTES", "JANUSLY_HTTP_MAX_REDIRECTS", "JANUSLY_HTTP_STREAM_PREVIEW_BYTES", "JANUSLY_DB_TOOL_MAX_PROCESS_POOLS", "JANUSLY_PORT", "JANUSLY_INTERNAL_HOST", "JANUSLY_REAPER_INTERVAL_MS", "JANUSLY_REAPER_THRESHOLD_MS", "JANUSLY_REAPER_THRESHOLD_FLOOR_MS", "JANUSLY_STALLED_NODE_THRESHOLD_MINUTES"}
 			if target.name == "mcp" {
@@ -30,6 +26,7 @@ func TestExecutableRejectsInvalidConfigurationBeforeDatabase(t *testing.T) {
 			}
 			for _, key := range keys {
 				t.Run(target.name+"/"+environment+"/"+key, func(t *testing.T) {
+					t.Parallel()
 					childCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 					defer stop()
 					child := exec.CommandContext(childCtx, binary)

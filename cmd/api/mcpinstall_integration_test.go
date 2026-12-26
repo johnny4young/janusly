@@ -23,10 +23,7 @@ func TestExecutableMCPInstallEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 
-	binary := filepath.Join(t.TempDir(), "janusly")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build executable: %v\n%s", err, out)
-	}
+	binary := testBinary(t, ctx, ".")
 
 	workDir := t.TempDir()
 	homeDir := t.TempDir()

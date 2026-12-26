@@ -642,11 +642,16 @@ func TestSlowMemoryCheckKeepsTheFeedbackMemory(t *testing.T) {
 	}
 	readSettings := lock("org_configs", "ACCESS EXCLUSIVE")
 	storeDecision()
-	time.Sleep(3 * time.Second)
-	released := time.Now()
-	readSettings()
-	if at := <-answered; at.After(released) {
-		t.Errorf("the answer waited for the memory check")
+	select {
+	case at := <-answered:
+		released := time.Now()
+		readSettings()
+		if at.After(released) {
+			t.Errorf("the answer waited for the memory check")
+		}
+	case <-time.After(3 * time.Second):
+		readSettings()
+		t.Fatal("the answer waited for the memory check")
 	}
 	memories := 0
 	for deadline := time.Now().Add(5 * time.Second); memories == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -27,11 +26,7 @@ func TestMCPExecutableServesStrictStdioClient(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	dsn, _ := runtimeTestDatabase(t, ctx, baseDSN)
-	binary := filepath.Join(t.TempDir(), "janusly-mcp")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "../mcp")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build executable: %v\n%s", err, out)
-	}
+	binary := testBinary(t, ctx, "../mcp")
 
 	child := exec.Command(binary)
 	child.Env = []string{
