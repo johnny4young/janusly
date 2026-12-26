@@ -9,14 +9,14 @@
 
 | Need | How |
 | --- | --- |
-| `github_token` credential | AI Studio → Credentials → New, kind `github_token`, name `bot-github`. Paste the token value; it is envelope-encrypted in PostgreSQL. An env-var reference (`GITHUB_TOKEN_BOT`) is the restricted alternative and requires `JANUSLY_CREDENTIAL_ENV_ALLOWLIST`. |
+| `github_token` credential | Settings → Connections → Add connection, kind `github_token`, name `bot-github`. Paste the token value; it is envelope-encrypted in PostgreSQL. An env-var reference (`GITHUB_TOKEN_BOT`) is the restricted alternative and requires `JANUSLY_CREDENTIAL_ENV_ALLOWLIST`. |
 | `slack_webhook` credential | Same flow, kind `slack_webhook`, name `incidents-slack`, with the webhook URL as the stored value (or an allowlisted `SLACK_WEBHOOK_INCIDENTS` env reference). |
 | Sample incident payload | `{ "alertName": "API p95 above 800ms", "service": "checkout-api", "severity": "high", "summary": "Checkout p95 latency exceeded 800ms for 10 consecutive minutes" }` |
 | Optional: Github repo `janusly/incidents` you can write to | The template targets that repo by default; edit the `github_issue` node's `owner`/`repo` in the Inspector to match yours. |
 
 ## Run sequence
 
-1. AI Studio → Templates → click **Incident triage → GitHub + Slack**. The 4-node DAG renders on canvas: `trigger` (webhook) → `summarize` (ai) → `github_issue` (tool) → `slack_notify` (tool).
+1. Workflows → Templates → click **Incident triage → GitHub + Slack**. The 4-node DAG renders on canvas: `trigger` (webhook) → `summarize` (ai) → `github_issue` (tool) → `slack_notify` (tool).
 2. Click **Save**. The workflow lands in the operator's org as a normal saved workflow.
 3. Click **Run** with the sample payload pasted into the trigger input.
 4. The timeline walks through each node in real time: `webhook.received` → `ai.completed` (with the AI's 2-3 sentence summary visible) → `tool.completed` for the GitHub issue (issue URL surfaces in the node output) → `tool.completed` for Slack.
@@ -27,7 +27,7 @@
 - **Run timeline** shows every node's start / end / duration / output. The AI summary is captured inline; the GitHub issue URL is captured inline; the Slack post's HTTP status code is captured inline.
 - **Audit log** records `workflow.saved`, `workflow.started`, `tool.executed` (twice — github + slack). Compliance buyers care about this row-per-action audit.
 - **Usage events** records `llm.completion` with token counts and the LLM cost in USD, plus `tool.github.create_issue` and `tool.slack.post` with latency.
-- **Budget dashboard** (Recovery Center → Budget tile) shows MTD spend for this workflow's AI usage alongside its sibling demos.
+- **Budget & usage** (Settings → Usage) shows MTD spend for this workflow's AI usage alongside its sibling demos.
 
 ## Human-in-the-loop story
 

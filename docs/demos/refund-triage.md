@@ -9,17 +9,17 @@
 
 | Need | How |
 | --- | --- |
-| `webhook_secret` credential | AI Studio → Credentials → New, kind `webhook_secret`, name `partner-webhook`. Paste the shared secret; it is envelope-encrypted in PostgreSQL. An env reference (`PARTNER_WEBHOOK_SECRET`) is the restricted alternative and requires `JANUSLY_CREDENTIAL_ENV_ALLOWLIST`. |
+| `webhook_secret` credential | Settings → Connections → Add connection, kind `webhook_secret`, name `partner-webhook`. Paste the shared secret; it is envelope-encrypted in PostgreSQL. An env reference (`PARTNER_WEBHOOK_SECRET`) is the restricted alternative and requires `JANUSLY_CREDENTIAL_ENV_ALLOWLIST`. |
 | Email provider key (Resend or SendGrid) | Set `RESEND_API_KEY` or `SENDGRID_API_KEY` in env. Without one, the email step falls back to the `noop` mailer — the audit row still lands, no email is delivered. The demo works either way. |
 | Sample refund payload | `{ "customer": "leah@example.com", "orderId": "ord_8421", "amountUsd": 49.00, "reason": "Charged twice for the same order" }` |
 | (Optional) endpoint to receive the signed webhook | If you want to show the billing-system side, point a test ngrok / RequestBin / local server at `billing.example.com/refunds` (edit the `process_refund` node's URL in the Inspector). |
 
 ## Run sequence
 
-1. AI Studio → Templates → click **Refund triage → approval → billing webhook**. The 5-node DAG renders: `trigger` → `analyze` (ai) → `human_review` (approval) → `process_refund` (webhook.send tool) → `confirm_email` (email.send tool).
+1. Workflows → Templates → click **Refund triage → approval → billing webhook**. The 5-node DAG renders: `trigger` → `analyze` (ai) → `human_review` (approval) → `process_refund` (webhook.send tool) → `confirm_email` (email.send tool).
 2. **Save** → **Run** with the sample payload.
 3. Watch the timeline: `webhook.received` → `ai.completed` (the AI's 2-sentence claim summary appears) → run goes `waiting` on `human_review`.
-4. Switch to the Runs tab. The pending run shows a yellow "Awaiting approval" badge with the approval prompt visible (it interpolates the customer name, amount, and AI analysis).
+4. Switch to Activity → Runs. The pending run shows an "Awaiting approval" badge with the approval prompt visible (it interpolates the customer name, amount, and AI analysis).
 5. Click **Approve**. The run resumes immediately.
 6. `process_refund` fires — the timeline shows the signed POST going out, including the `X-Janusly-Signature: t=<unix>,v1=<hmac-hex>` header that the receiving system uses to verify.
 7. `confirm_email` fires — the customer receives the refund confirmation (or audit row lands, if mailer is noop).
