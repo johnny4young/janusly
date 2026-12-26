@@ -320,10 +320,9 @@ func (e *Engine) completeNode(ctx context.Context, claim ClaimedNode, output any
 	}); err != nil {
 		return err
 	}
-	// Post-commit receipts (idempotent; the repair pass covers crash
-	// windows) only matter when this completion rolled the run terminal.
-	// Both recorders re-validate the run themselves, so a non-terminal
-	// completion no longer pays their round trips.
+	// Idempotent post-commit work, needed only once the run is terminal.
+	// The repair pass re-drives rollout receipts missed by a crash; a missed
+	// summary job is not rebuilt, because semantic indexing is best-effort.
 	if terminal {
 		e.maybeRecordRolloutOutcome(ctx, claim.RunID)
 		e.maybeCommitRunSummaryMemory(ctx, claim.RunID)
