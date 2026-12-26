@@ -149,9 +149,9 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
     ? { pillKey: 'sidebar.aiMode.live', state: 'live' as const }
     : { pillKey: 'sidebar.aiMode.local', state: 'local' as const }
   const aiModel = aiHealth?.model ?? '—'
-  const costGuardLabel = budgetGuardOn
-    ? t('userMenu.ai.costGuard.on')
-    : t('userMenu.ai.costGuard.off')
+  const costGuardLabel = typeof budgetGuardOn === 'boolean'
+    ? (budgetGuardOn ? t('userMenu.ai.costGuard.on') : t('userMenu.ai.costGuard.off'))
+    : null
 
   const recentOrgs = useMemo(() => identityContext?.organizations.map(organization => ({
     ...organization,
@@ -279,7 +279,13 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
         ref={triggerRef}
         type="button"
         className="user-menu__trigger"
-        onClick={() => setOpen(prev => !prev)}
+        onClick={() => {
+          setOpen((prev) => {
+            const next = !prev
+            if (next) setThemeState(getStoredTheme())
+            return next
+          })
+        }}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={triggerLabel}
@@ -399,12 +405,13 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
           {/* AI operator */}
           <div className="user-menu__section user-menu__section--with-link">
             <span className="user-menu__section-label">{t('userMenu.ai.heading')}</span>
-            {canOpenOperations && <a
-              href="#"
-              onClick={(event) => { event.preventDefault(); onOpenTab?.('operations'); setOpen(false) }}
+            {canOpenOperations && <button
+              type="button"
+              className="user-menu__section-link"
+              onClick={() => { onOpenTab?.('operations'); setOpen(false) }}
             >
               {t('userMenu.ai.manage')}
-            </a>}
+            </button>}
           </div>
           <div className="user-menu__ai">
             <div className="user-menu__ai-top">
@@ -418,8 +425,12 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
             </div>
             <div className="user-menu__ai-meta">
               <span><b>{aiModel}</b></span>
-              <span aria-hidden="true">·</span>
-              <span>{costGuardLabel}</span>
+              {costGuardLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{costGuardLabel}</span>
+                </>
+              )}
             </div>
             {(canManageCredentials || canManageBudget) && <div className="user-menu__ai-actions">
               {canManageCredentials && <button type="button" onClick={() => { onOpenTab?.('credentials'); setOpen(false) }}>
@@ -542,7 +553,17 @@ export function UserMenu({ aiHealth = null, budgetGuardOn = null, docsUrl = null
                 <span></span>
               </button>
             )}
-            <button type="button" className="user-menu__item" onClick={() => setShowProfileEditor((visible) => !visible)}>
+            <button
+              type="button"
+              className="user-menu__item"
+              onClick={() => {
+                setShowProfileEditor((visible) => {
+                  const next = !visible
+                  if (next) setProfileName(identityContext?.profile.name ?? '')
+                  return next
+                })
+              }}
+            >
               <span className="user-menu__item-ic" aria-hidden="true"><UserCog size={12} /></span>
               <strong>{t('userMenu.item.account')}</strong>
               <span></span>

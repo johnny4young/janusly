@@ -20,7 +20,7 @@
  *   radix / cva / clsx / tailwind-merge / shadcn here.
  */
 
-import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
 import { isCanvasTab } from '../types'
 import type { ActiveTab, AiAuthoringActionRequest, AiHealth, AiMode, AuthoringCapabilityCatalog, Credential, RunEvent, RunNode, RunSummary, SavedWorkflow, SolutionPackPublic, Template, ToolSchema, WorkflowBriefCompilation, WorkflowDefinition, WorkflowImprovementResult, WorkflowImprovementSuggestion, WorkflowIntentBrief, WorkflowProposalApplyOutcome, WorkflowProposalResponse } from '../types'
@@ -170,7 +170,9 @@ export const RightPanel = memo(function RightPanel(props: RightPanelProps) {
   const canOpenSettings = props.permissions !== undefined && canOpenTab('operations', props.permissions)
   const inSettings = props.tab === 'operations' || (canOpenSettings && workspaceSectionForTab(props.tab)?.settingsSection !== undefined)
   // The page renders only once the lazy destination resolves; fetch both chunks together.
-  if (inSettings) preloadPanel(props.tab)
+  useEffect(() => {
+    if (inSettings) preloadPanel(props.tab)
+  }, [inSettings, props.tab])
   const openRecoveryCount = useMemo(
     () => props.execution.deadLetters.filter((deadLetter) => deadLetter.status === 'open').length,
     [props.execution.deadLetters],
