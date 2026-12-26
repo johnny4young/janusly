@@ -204,6 +204,12 @@ const sectionHref = (hash: string) => (isLocaleHome ? hash : localizePath(locale
     border-color: rgba(103, 216, 234, 0.55);
     background: rgba(103, 216, 234, 0.12);
   }
+  @media (pointer: coarse) {
+    .theme-toggle {
+      width: 44px;
+      height: 44px;
+    }
+  }
   .theme-toggle .icon-sun {
     display: none;
   }

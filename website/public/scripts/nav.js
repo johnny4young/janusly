@@ -126,6 +126,7 @@
 
   function syncScroll() {
     rafId = 0;
+    // Batch all layout reads before any DOM writes to avoid forced synchronous reflow.
     var y = window.scrollY || 0;
     var probe = y + 140;
     var active = null;
@@ -135,6 +136,8 @@
         active = sections[i];
       }
     }
+    var pendingReveals = typeof collectVisibleReveals === 'function' ? collectVisibleReveals() : [];
+
     if (header) {
       header.classList.toggle('is-scrolled', y > 12);
     }
@@ -145,8 +148,9 @@
         sections[j].link.removeAttribute('aria-current');
       }
     }
-    if (typeof revealVisibleNow === 'function') {
-      revealVisibleNow();
+    for (var k = 0; k < pendingReveals.length; k++) {
+      pendingReveals[k].classList.add('is-in');
+      if (revealObserver) revealObserver.unobserve(pendingReveals[k]);
     }
   }
 
@@ -166,17 +170,26 @@
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var revealObserver = null;
 
-  function revealVisibleNow() {
-    if (!revealEls) return;
+  function collectVisibleReveals() {
+    if (!revealEls) return [];
     var cutoff = window.innerHeight * 1.05;
-    revealEls.forEach(function (el) {
-      if (el.classList.contains('is-in')) return;
-      var rect = el.getBoundingClientRect();
-      if (rect.top <= cutoff) {
-        el.classList.add('is-in');
-        if (revealObserver) revealObserver.unobserve(el);
+    var ready = [];
+    for (var i = 0; i < revealEls.length; i++) {
+      var el = revealEls[i];
+      if (el.classList.contains('is-in')) continue;
+      if (el.getBoundingClientRect().top <= cutoff) {
+        ready.push(el);
       }
-    });
+    }
+    return ready;
+  }
+
+  function revealVisibleNow() {
+    var ready = collectVisibleReveals();
+    for (var i = 0; i < ready.length; i++) {
+      ready[i].classList.add('is-in');
+      if (revealObserver) revealObserver.unobserve(ready[i]);
+    }
   }
 
   if (revealEls.length && !calm && 'IntersectionObserver' in window) {

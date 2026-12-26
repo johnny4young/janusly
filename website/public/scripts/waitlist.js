@@ -274,6 +274,14 @@
       clearStatus();
       setSubmitting(true);
 
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timeoutId =
+        controller && typeof setTimeout === 'function'
+          ? setTimeout(function () {
+              controller.abort();
+            }, 15000)
+          : null;
+
       fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -281,6 +289,7 @@
           Accept: 'application/json',
         },
         body: JSON.stringify(payload),
+        signal: controller ? controller.signal : undefined,
       })
         .then(function (response) {
           return response
@@ -310,6 +319,7 @@
           resetTurnstile();
         })
         .finally(function () {
+          if (timeoutId !== null && typeof clearTimeout === 'function') clearTimeout(timeoutId);
           setSubmitting(false);
         });
     });

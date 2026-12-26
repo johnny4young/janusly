@@ -92,6 +92,7 @@ section[id] {
 html[data-theme="dark"] :focus-visible,
 .site-header :focus-visible,
 .hero :focus-visible,
+.n8n-hero :focus-visible,
 .trust :focus-visible,
 .why-card.is-featured :focus-visible,
 .tour :focus-visible,

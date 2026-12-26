@@ -13,6 +13,7 @@ const cards = [
     key: 'design',
     icon: 'lucide:sparkles',
     shot: 'detail-proposal',
+    darkShot: 'detail-proposal-dark',
     widths: [960, 1920],
     width: 1920,
     height: 280,
@@ -24,6 +25,7 @@ const cards = [
     key: 'run',
     icon: 'lucide:play',
     shot: 'detail-activity',
+    darkShot: null,
     widths: [900, 1800],
     width: 1800,
     height: 660,
@@ -35,6 +37,7 @@ const cards = [
     key: 'recover',
     icon: 'lucide:rotate-ccw',
     shot: 'detail-failure',
+    darkShot: 'detail-failure-dark',
     widths: [640, 1280],
     width: 1280,
     height: 516,
@@ -46,6 +49,7 @@ const cards = [
     key: 'operate',
     icon: 'lucide:bar-chart-3',
     shot: 'detail-workflows',
+    darkShot: null,
     widths: [900, 1800],
     width: 1800,
     height: 540,
@@ -82,8 +86,8 @@ const cards = [
               <p>{card.body}</p>
               <span class="mono why-tag">{card.tag}</span>
             </div>
-            <div class="why-shot" aria-hidden="true">
-              <picture>
+            <div class:list={['why-shot', card.darkShot && 'has-dark-shot']} aria-hidden="true">
+              <picture class={card.darkShot ? 'why-shot-light' : undefined}>
                 <source
                   type="image/webp"
                   srcset={card.widths.map((w) => `/screens/${card.shot}-${w}.webp ${w}w`).join(', ')}
@@ -99,6 +103,26 @@ const cards = [
                   decoding="async"
                 />
               </picture>
+              {
+                card.darkShot && (
+                  <picture class="why-shot-dark">
+                    <source
+                      type="image/webp"
+                      srcset={card.widths.map((w) => `/screens/${card.darkShot}-${w}.webp ${w}w`).join(', ')}
+                      sizes={`${card.display}px`}
+                    />
+                    <img
+                      src={`/screens/${card.darkShot}.jpg`}
+                      alt=""
+                      width={card.width}
+                      height={card.height}
+                      style={`width: ${card.display}px`}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </picture>
+                )
+              }
             </div>
           </article>
         ))
@@ -242,6 +266,18 @@ const cards = [
   .why-shot img {
     max-width: none;
     height: auto;
+  }
+  .why-shot-dark {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .why-shot.has-dark-shot {
+    background: var(--color-night-surface);
+  }
+  :global(html[data-theme='dark']) .why-shot-light {
+    display: none;
+  }
+  :global(html[data-theme='dark']) .why-shot-dark {
+    display: block;
   }
   @media (max-width: 1000px) {
     .why-card {
