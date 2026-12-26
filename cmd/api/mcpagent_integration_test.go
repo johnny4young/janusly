@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,10 +44,7 @@ func TestMCPExecutableActsAsTheAgentClient(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	binary := filepath.Join(t.TempDir(), "janusly-mcp")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, "../mcp").CombinedOutput(); err != nil {
-		t.Fatalf("build executable: %v\n%s", err, out)
-	}
+	binary := testBinary(t, ctx, "../mcp")
 	child := exec.Command(binary)
 	child.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "JANUSLY_ENV=test", "OTEL_EXPORTER=none",

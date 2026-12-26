@@ -45,7 +45,11 @@ func TestOverdueTimerFiresAfterPollingGap(t *testing.T) {
 	}
 
 	// Phase 2: the wakeup comes due while NOBODY polls (the outage).
-	time.Sleep(1200 * time.Millisecond)
+	if _, err := pool.Exec(ctx,
+		`UPDATE run_wakeups SET wake_at = now() - interval '1 second'
+		 WHERE run_node_id IN (SELECT id FROM run_nodes WHERE run_id = $1)`, runID); err != nil {
+		t.Fatalf("backdate wakeup: %v", err)
+	}
 	var overdue int
 	_ = pool.QueryRow(ctx,
 		`SELECT count(*) FROM run_wakeups w JOIN run_nodes n ON n.id = w.run_node_id

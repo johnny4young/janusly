@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,56 @@ import (
 	"github.com/johnny4young/janusly/internal/migrate"
 	"github.com/johnny4young/janusly/internal/store"
 )
+
+var (
+	experienceTemplateMu   sync.Mutex
+	experienceTemplateDSN  string
+	experienceTemplateName string
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	experienceTemplateMu.Lock()
+	dsn, name := experienceTemplateDSN, experienceTemplateName
+	experienceTemplateMu.Unlock()
+	if dsn != "" && name != "" {
+		if u, err := url.Parse(dsn); err == nil {
+			u.Path = "/postgres"
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if admin, err := pgxpool.New(ctx, u.String()); err == nil {
+				_, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`" WITH (FORCE)`)
+				admin.Close()
+			}
+			cancel()
+		}
+	}
+	os.Exit(code)
+}
+
+func ensureExperienceTemplate(t *testing.T, dsn string, admin *pgxpool.Pool) string {
+	t.Helper()
+	experienceTemplateMu.Lock()
+	defer experienceTemplateMu.Unlock()
+	if experienceTemplateName != "" {
+		return experienceTemplateName
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := fmt.Sprintf("janusly_experience_tmpl_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(t.Context(), `CREATE DATABASE "`+tmpl+`" TEMPLATE template0`); err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + tmpl
+	if err := migrate.Up(t.Context(), u.String()); err != nil {
+		_, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS "`+tmpl+`" WITH (FORCE)`)
+		t.Fatal(err)
+	}
+	experienceTemplateDSN = dsn
+	experienceTemplateName = tmpl
+	return tmpl
+}
 
 func experienceTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -33,8 +84,9 @@ func experienceTestPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmpl := ensureExperienceTemplate(t, dsn, admin)
 	name := fmt.Sprintf("janusly_experience_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(t.Context(), `CREATE DATABASE "`+name+`" TEMPLATE template0`); err != nil {
+	if _, err := admin.Exec(t.Context(), `CREATE DATABASE "`+name+`" TEMPLATE "`+tmpl+`"`); err != nil {
 		admin.Close()
 		t.Fatal(err)
 	}
@@ -47,12 +99,6 @@ func experienceTestPool(t *testing.T) *pgxpool.Pool {
 		}
 	})
 	u.Path = "/" + name
-	if err := migrate.Up(t.Context(), u.String()); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate.Up(t.Context(), u.String()); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err := pgxpool.ParseConfig(u.String())
 	if err != nil {
 		t.Fatal(err)

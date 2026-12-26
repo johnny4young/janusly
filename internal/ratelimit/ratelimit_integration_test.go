@@ -385,3 +385,45 @@ func TestDegradationAuditsOncePerBucketDay(t *testing.T) {
 		t.Fatalf("degraded metadata shape: %s", raw)
 	}
 }
+
+// Concurrent fixed-window enforcement must never admit limit+1 requests.
+func TestEnforceFixedWindowConcurrentBoundary(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	limiter := New(pool, Hooks{})
+	base := time.Date(2026, 7, 31, 11, 0, 0, 0, time.UTC)
+	limiter.SetNow(func() time.Time { return base })
+
+	key := fmt.Sprintf("org-rl-race-%d", time.Now().UnixNano())
+	const maxAllowed = 5
+	const workers = 16
+	opts := Options{Name: "api:concurrent", Max: maxAllowed, Window: time.Minute}
+
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	for range workers {
+		go func() {
+			<-start
+			results <- limiter.Enforce(ctx, key, opts)
+		}()
+	}
+	close(start)
+
+	allowed, limited := 0, 0
+	for range workers {
+		err := <-results
+		if err == nil {
+			allowed++
+			continue
+		}
+		var limitErr *LimitError
+		if errors.As(err, &limitErr) {
+			limited++
+			continue
+		}
+		t.Fatalf("unexpected error under concurrent enforcement: %v", err)
+	}
+	if allowed != maxAllowed || limited != workers-maxAllowed {
+		t.Fatalf("concurrent fixed window admitted %d (limited %d), want %d allowed", allowed, limited, maxAllowed)
+	}
+}

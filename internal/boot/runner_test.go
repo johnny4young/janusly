@@ -65,10 +65,18 @@ func TestRunnerShutdownDrains(t *testing.T) {
 func TestRunnerCleanReturnIsFinal(t *testing.T) {
 	runner := NewRunner(context.Background(), quiet())
 	var starts atomic.Int32
-	runner.Go("oneshot", func(ctx context.Context) { starts.Add(1) })
-	time.Sleep(300 * time.Millisecond)
+	done := make(chan struct{})
+	runner.Go("oneshot", func(ctx context.Context) {
+		starts.Add(1)
+		close(done)
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("oneshot loop never ran")
+	}
+	runner.Shutdown()
 	if starts.Load() != 1 {
 		t.Fatalf("clean return must not restart: %d starts", starts.Load())
 	}
-	runner.Shutdown()
 }

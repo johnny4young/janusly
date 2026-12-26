@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,10 +44,7 @@ func TestExecutableHookReportsToTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(t.TempDir(), "janusly")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build executable: %v\n%s", err, out)
-	}
+	binary := testBinary(t, ctx, ".")
 
 	port, internalPort := runtimeTestPorts(t)
 	logs := &lockedBuffer{}

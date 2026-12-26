@@ -45,11 +45,11 @@ func testExecutableDrainsExternalDatabaseQuery(t *testing.T, mode string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	dsn, pool := runtimeTestDatabase(t, ctx, baseDSN)
-	binary := filepath.Join(t.TempDir(), "janusly")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "../"+mode)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build executable: %v\n%s", err, out)
+	target := "."
+	if mode != "api" {
+		target = "../" + mode
 	}
+	binary := testBinary(t, ctx, target)
 	marker := "runtime-external-" + uuid.NewString()
 	externalDSN := runtimeTestDSN(t, dsn, "", marker)
 	if err := store.New(pool).InsertCredential(ctx, store.InsertCredentialParams{
@@ -112,7 +112,7 @@ func testExecutableDrainsExternalDatabaseQuery(t *testing.T, mode string) {
 		_ = response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	})
-	wf, issues := domain.Parse([]byte(`{"id":"runtime-db","nodes":[{"id":"query","type":"tool","config":{"tool":"db.query.read","input":{"credential":"external","sql":"select 1 AS value from pg_sleep(2)","timeoutMs":5000},"resultPolicy":"require_ok"}}],"edges":[]}`))
+	wf, issues := domain.Parse([]byte(`{"id":"runtime-db","nodes":[{"id":"query","type":"tool","config":{"tool":"db.query.read","input":{"credential":"external","sql":"select 1 AS value from pg_sleep(0.4)","timeoutMs":5000},"resultPolicy":"require_ok"}}],"edges":[]}`))
 	if len(issues) != 0 {
 		t.Fatalf("workflow fixture: %v", issues)
 	}

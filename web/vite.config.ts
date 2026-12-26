@@ -230,12 +230,8 @@ export default defineConfig(({ mode }) => ({
     },
   },
   test: {
-    environment: 'jsdom',
     globals: true,
-    setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
-    exclude: ['src/**/*.browser.test.{ts,tsx}', 'node_modules/**'],
-    // Each file owns a jsdom realm and may activate several lazy Vite imports.
+    // Each file owns an environment realm and may activate several lazy Vite imports.
     // Keep file concurrency, but cap aggregate realm/import pressure so test
     // deadlines measure component behavior rather than host scheduler delay.
     fileParallelism: true,
@@ -243,5 +239,60 @@ export default defineConfig(({ mode }) => ({
     // jsdom cannot lay out; parsing the whole stylesheet per test file only
     // cost time. The Chromium suite keeps CSS (vitest.browser.config.ts).
     css: false,
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          setupFiles: ['./src/test/setup-node.ts'],
+          include: [
+            'src/lib/**/*.test.ts',
+            'src/i18n/**/*.test.ts',
+            'src/tab-permissions.test.ts',
+            'src/api-request-lifecycle.test.ts',
+          ],
+          exclude: [
+            'src/lib/build-id.test.ts',
+            'src/lib/invite-link.test.ts',
+            'src/lib/query-cache.test.ts',
+            'src/lib/route.test.ts',
+            'src/**/*.browser.test.{ts,tsx}',
+            'node_modules/**',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'jsdom',
+          environment: 'jsdom',
+          setupFiles: ['./src/test/setup.ts'],
+          include: ['src/**/*.test.{ts,tsx}'],
+          exclude: [
+            'src/lib/**/*.test.ts',
+            'src/i18n/**/*.test.ts',
+            'src/tab-permissions.test.ts',
+            'src/api-request-lifecycle.test.ts',
+            'src/**/*.browser.test.{ts,tsx}',
+            'node_modules/**',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'jsdom-lib',
+          environment: 'jsdom',
+          setupFiles: ['./src/test/setup.ts'],
+          include: [
+            'src/lib/build-id.test.ts',
+            'src/lib/invite-link.test.ts',
+            'src/lib/query-cache.test.ts',
+            'src/lib/route.test.ts',
+          ],
+        },
+      },
+    ],
   },
 }))

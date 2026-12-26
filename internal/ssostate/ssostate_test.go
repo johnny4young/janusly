@@ -2,6 +2,7 @@ package ssostate
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,5 +63,52 @@ func TestStatePreservesOAuthRequestID(t *testing.T) {
 	}
 	if envelope.Payload.OAuthRequestID != reqID {
 		t.Fatalf("expected oauthRequestId %q, got %q", reqID, envelope.Payload.OAuthRequestID)
+	}
+}
+
+func TestBrowserCookieBindingAndClear(t *testing.T) {
+	plain := BrowserCookie("nonce+a/b=c", false)
+	for _, want := range []string{
+		BrowserCookieName + "=nonce%2Ba%2Fb%3Dc",
+		"Path=/",
+		"HttpOnly",
+		"SameSite=Lax",
+		"Max-Age=600",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("BrowserCookie(secure=false) missing %q in %q", want, plain)
+		}
+	}
+	if strings.Contains(plain, "; Secure") {
+		t.Fatalf("BrowserCookie(secure=false) must not include Secure: %q", plain)
+	}
+
+	secure := BrowserCookie("nonce-1", true)
+	if !strings.Contains(secure, "; Secure") {
+		t.Fatalf("BrowserCookie(secure=true) missing Secure: %q", secure)
+	}
+
+	clearedPlain := ClearBrowserCookie(false)
+	if !strings.Contains(clearedPlain, BrowserCookieName+"=;") || !strings.Contains(clearedPlain, "Max-Age=0") || strings.Contains(clearedPlain, "; Secure") {
+		t.Fatalf("ClearBrowserCookie(false) unexpected: %q", clearedPlain)
+	}
+	clearedSecure := ClearBrowserCookie(true)
+	if !strings.Contains(clearedSecure, "Max-Age=0") || !strings.Contains(clearedSecure, "; Secure") {
+		t.Fatalf("ClearBrowserCookie(true) unexpected: %q", clearedSecure)
+	}
+
+	if !BrowserBindingMatches("nonce-123", "nonce-123") {
+		t.Fatal("matching nonces must return true")
+	}
+	for _, pair := range [][2]string{
+		{"", ""},
+		{"nonce-123", ""},
+		{"", "nonce-123"},
+		{"nonce-123", "nonce-124"},
+		{"nonce-123", "nonce-1234"},
+	} {
+		if BrowserBindingMatches(pair[0], pair[1]) {
+			t.Fatalf("BrowserBindingMatches(%q, %q) must return false", pair[0], pair[1])
+		}
 	}
 }
