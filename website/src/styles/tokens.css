@@ -22,12 +22,12 @@
   --color-muted: #475569;
 
   /* Color — brand */
-  --color-primary: #245bff;
-  --color-primary-strong: #1537cc;
-  --color-primary-text: #245bff;
+  --color-primary: #1f66d1;
+  --color-primary-strong: #1a55b0;
+  --color-primary-text: #1a55b0;
   --color-primary-soft: #eef4ff;
-  --color-primary-ring: rgba(36, 91, 255, 0.18);
-  --color-accent: #06b6d4;
+  --color-primary-ring: rgba(31, 102, 209, 0.18);
+  --color-accent: #17a7c4;
   --color-accent-text: #0e7490;
   --color-accent-soft: #ecfeff;
 

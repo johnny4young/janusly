@@ -79,7 +79,8 @@ const copy = t(locale);
             alt={copy.hero.screenshotAlt}
             width="2400"
             height="1500"
-            loading="lazy"
+            loading="eager"
+            fetchpriority="high"
             decoding="async"
           />
         </picture>
