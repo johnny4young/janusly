@@ -199,7 +199,7 @@
   --we-radius-pill: 999px;
   --we-shadow-sm: 0 1px 2px var(--we-shadow-ink-04), 0 1px 3px var(--we-shadow-ink-04);
   --we-shadow-md: 0 12px 28px var(--we-shadow-ink-14);
-  --we-focus-ring: 0 0 0 3px var(--we-primary-ring);
+  --we-focus-ring: 0 0 0 2px var(--we-surface), 0 0 0 4px var(--we-primary);
   --we-z-sticky: 20;
   --we-z-popover: 40;
   --we-z-dialog: 60;
@@ -274,6 +274,7 @@
   --we-primary-text: var(--color-we-primary-text);
   --we-primary-soft: var(--color-we-primary-soft);
   --we-primary-ring: color-mix(in srgb, var(--color-we-primary) 28%, transparent);
+  --we-focus-ring: 0 0 0 2px var(--we-surface), 0 0 0 4px var(--we-primary-text);
   --we-primary-shadow: color-mix(in srgb, var(--color-we-primary) 55%, transparent);
   --we-primary-shadow-strong: color-mix(in srgb, var(--color-we-primary) 70%, transparent);
   --we-accent: var(--color-we-accent);
@@ -512,6 +513,7 @@ a { color: var(--we-primary-text); }
 .top-bar-cmdk > svg { display: none; }
 
 .top-bar-cmdk:hover { border-color: var(--we-on-navy-link); color: var(--we-on-navy); }
+.top-bar-cmdk:focus-visible { outline: 2px solid var(--we-on-navy-link); outline-offset: 2px; }
 
 .top-bar-cmdk kbd {
   font-family: var(--font-mono);

@@ -158,7 +158,7 @@
 }
 
 textarea.ui-control { min-height: 96px; resize: vertical; }
-.ui-control::placeholder { color: var(--we-faint); }
+.ui-control::placeholder { color: var(--we-muted); opacity: 1; }
 .ui-control:hover:not(:disabled) { border-color: color-mix(in srgb, var(--we-primary) 32%, var(--we-line-strong)); }
 .ui-control:focus-visible { outline: none; border-color: var(--we-primary); box-shadow: var(--we-focus-ring); }
 .ui-control:disabled { background: var(--we-surface-muted); color: var(--we-muted); cursor: not-allowed; }

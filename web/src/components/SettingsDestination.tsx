@@ -268,9 +268,19 @@ export function SettingsDestination({
     }
     loadHealth()
     // Infrastructure health is independent of workflow saves: a fixed cadence
-    // catches a queue-store degradation while idle without refiring on every save.
-    const id = window.setInterval(loadHealth, 20_000)
-    return () => { cancelled = true; window.clearInterval(id) }
+    // catches a queue-store degradation while idle without polling hidden tabs.
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') loadHealth()
+    }
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') loadHealth()
+    }, 20_000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [canReadAdminHealth])
 
   // Empty workspaces have no operational signal, so server-side zero bands do

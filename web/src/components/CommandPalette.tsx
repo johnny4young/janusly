@@ -44,7 +44,7 @@ import {
 } from 'lucide-react'
 import type { ActiveTab } from '../types'
 import { useT } from '../i18n'
-import { applyTheme, type ThemePreference } from '../theme'
+import { setTheme } from '../theme'
 import { openDocsUrl, parseDocsUrl } from '../docs-link'
 import { rankPaletteMatches } from '../command-palette-search'
 import { formatStatusLabel } from '../constants'
@@ -213,14 +213,14 @@ function buildCommands(
       labelKey: 'palette.system.themeLight',
       icon: <Sun size={14} />,
       group: 'system',
-      run: () => { applyTheme('light' as ThemePreference); try { localStorage.setItem('janusly:theme', 'light') } catch {} },
+      run: () => { setTheme('light') },
     },
     {
       id: 'system.theme.dark',
       labelKey: 'palette.system.themeDark',
       icon: <Moon size={14} />,
       group: 'system',
-      run: () => { applyTheme('dark' as ThemePreference); try { localStorage.setItem('janusly:theme', 'dark') } catch {} },
+      run: () => { setTheme('dark') },
     },
     ...(docsUrl ? [{
       id: 'system.docs',
@@ -273,7 +273,7 @@ export function CommandPalette({
   const listRef = useRef<HTMLUListElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   // Always-mounted (renders null while closed) → drive the trap off `open`.
-  useDialogFocusTrap(dialogRef, { active: open })
+  useDialogFocusTrap(dialogRef, { active: open, onEscape: onClose })
   const [now, setNow] = useState(() => new Date())
 
   const commands = useMemo<Command[]>(() => {
@@ -329,18 +329,6 @@ export function CommandPalette({
     const id = window.requestAnimationFrame(focus)
     return () => window.cancelAnimationFrame(id)
   }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [open, onClose])
 
   const labelFor = useCallback(
     (cmd: Command): string => dynamicLabels.get(cmd.id) ?? (t(cmd.labelKey)),

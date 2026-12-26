@@ -297,6 +297,7 @@ type WorkflowStore = {
   patchRunDetail: (runId: string, patch: Partial<RunSummary>) => void
   setRunNodes: (nodes: RunNode[], basis?: readonly RunNode[]) => void
   mergeRunNode: (node: RunNode) => void
+  mergeRunNodes: (nodes: readonly RunNode[]) => void
   addEvents: (events: RunEvent[]) => void
   setEvents: (events: RunEvent[]) => void
   setEventsPagination: (cursor: string | null, hasMore: boolean) => void
@@ -881,6 +882,25 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       if ('errorJson' in incoming) next.errorJson = incoming.errorJson ?? null
       return next
     })
+    return { runNodes }
+  }),
+  mergeRunNodes: (batch) => set((state) => {
+    if (batch.length === 0) return {}
+    const runNodes = [...state.runNodes]
+    const indexById = new Map(runNodes.map((node, index) => [node.nodeId, index]))
+    for (const incoming of batch) {
+      const existingIndex = indexById.get(incoming.nodeId)
+      if (existingIndex === undefined) {
+        indexById.set(incoming.nodeId, runNodes.length)
+        runNodes.push(incoming)
+        continue
+      }
+      const existing = runNodes[existingIndex]!
+      const next: RunNode = { ...existing, status: incoming.status }
+      if ('stateJson' in incoming) next.stateJson = incoming.stateJson ?? null
+      if ('errorJson' in incoming) next.errorJson = incoming.errorJson ?? null
+      runNodes[existingIndex] = next
+    }
     return { runNodes }
   }),
   setEvents: (events) => set({ events }),

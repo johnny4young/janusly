@@ -17,11 +17,16 @@ export function usePendingInvite(context: SessionContext | null, ready: boolean,
   const matches = Boolean(inviteId && context?.invitations.some(invitation => invitation.id === inviteId))
   // An invite that matched once and then left the context was accepted, not misaddressed.
   const matchedOnce = useRef(false)
-  if (matches) matchedOnce.current = true
   const notify = useRef(onMismatch)
-  notify.current = onMismatch
   useEffect(() => {
-    if (!inviteId || !ready || !context || matches) return
+    notify.current = onMismatch
+  }, [onMismatch])
+  useEffect(() => {
+    if (matches) {
+      matchedOnce.current = true
+      return
+    }
+    if (!inviteId || !ready || !context) return
     clearPendingInvite()
     setInviteId(null)
     if (!matchedOnce.current) notify.current()

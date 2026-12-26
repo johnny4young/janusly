@@ -19,6 +19,7 @@ import { ExternalLink, Copy } from 'lucide-react'
 
 import type { RecoveryItemSeverity } from '@/lib/recovery-item'
 import { api } from '../api'
+import { copyText } from '../clipboard'
 import { useT } from '../i18n'
 import { PLATFORM_TAG, useInvalidationNonce } from '../lib/query-cache'
 import { SafeMarkdown } from './SafeMarkdown'
@@ -218,9 +219,7 @@ export function WorkflowAboutCard({ workflowId }: Props): React.ReactElement | n
                 type="button"
 
                 onClick={() => {
-                  if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                    void navigator.clipboard.writeText(metadata.slackChannel!)
-                  }
+                  void copyText(metadata.slackChannel!).catch(() => {})
                 }}
                 aria-label={t('workflowMetadata.action.copy')}
                 title={t('workflowMetadata.action.copy')}

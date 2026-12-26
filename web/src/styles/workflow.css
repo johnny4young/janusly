@@ -432,9 +432,12 @@
   text-transform: uppercase;
 }
 
-.user-menu__section--with-link a {
+.user-menu__section--with-link .user-menu__section-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
   color: var(--we-primary-text);
-  text-decoration: none;
   font-weight: 700;
   font-size: 10px;
   letter-spacing: 0.04em;
