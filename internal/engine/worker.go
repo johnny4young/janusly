@@ -26,6 +26,7 @@ import (
 
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/executors"
+	"github.com/johnny4young/janusly/internal/pglisten"
 	"github.com/johnny4young/janusly/internal/store"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -447,60 +448,25 @@ func (e *Engine) sweepWakeups(ctx context.Context, wake func(int), poll time.Dur
 }
 
 // listenForWakeups owns one dedicated connection subscribed to the wake
-// channel and forwards each notification to every worker as a coalesced
-// signal. Connection loss
-// re-subscribes with backoff; while down, the polling fallback carries the
-// queue.
+// listenForWakeups subscribes to the wake and cancel channels and forwards
+// notifications to workers. Connection loss re-subscribes with backoff while
+// polling carries the queue.
 func (e *Engine) listenForWakeups(ctx context.Context, wake func(int), logger *slog.Logger) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := e.listenOnce(ctx, wake); err != nil && ctx.Err() == nil {
+	pglisten.Run(ctx, e.pool, pglisten.Options{
+		Channels: []string{wakeChannel, cancelChannel},
+		OnReady:  e.onCancelListenReady,
+		OnError: func(err error) {
 			logger.Warn("wake listener lost; polling carries the queue until resubscribed", "error", err)
-			select {
-			case <-time.After(time.Second):
-			case <-ctx.Done():
-				return
+		},
+		OnNotification: func(channel, payload string) {
+			switch channel {
+			case cancelChannel:
+				e.cancelInFlightRun(payload)
+			default:
+				wake(wakeCountFromPayload(payload))
 			}
-		}
-	}
-}
-
-func (e *Engine) listenOnce(ctx context.Context, wake func(int)) error {
-	pooled, err := e.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire listen connection: %w", err)
-	}
-	// Hijack: LISTEN state and blocking waits make this connection unfit to
-	// return to the pool; it is owned and closed here.
-	conn := pooled.Hijack()
-	defer func() { _ = conn.Close(context.Background()) }()
-
-	if _, err := conn.Exec(ctx, "listen "+wakeChannel); err != nil {
-		return fmt.Errorf("listen %s: %w", wakeChannel, err)
-	}
-	if _, err := conn.Exec(ctx, "listen "+cancelChannel); err != nil {
-		return fmt.Errorf("listen %s: %w", cancelChannel, err)
-	}
-	if e.onCancelListenReady != nil {
-		e.onCancelListenReady()
-	}
-	for {
-		notification, err := conn.WaitForNotification(ctx)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-			return fmt.Errorf("wait for notification: %w", err)
-		}
-		switch notification.Channel {
-		case cancelChannel:
-			e.cancelInFlightRun(notification.Payload)
-		default:
-			wake(wakeCountFromPayload(notification.Payload))
-		}
-	}
+		},
+	})
 }
 
 // wakeCountFromPayload reads the ready count a NotifyWake payload carries

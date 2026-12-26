@@ -67,3 +67,46 @@ func TestQueueHealthCacheRetriesFailureAfterOneSecond(t *testing.T) {
 		t.Fatalf("recovered success did not use normal TTL: snapshot=%+v reads=%d", cached, reads)
 	}
 }
+
+func TestQueueHealthCacheCanceledCallerDoesNotPoisonConcurrentProbes(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	reads := 0
+	cache := queueHealthCache{
+		read: func(ctx context.Context) (*queueSnapshot, error) {
+			reads++
+			close(started)
+			<-release
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return &queueSnapshot{Waiting: 2, Active: 1}, nil
+		},
+	}
+
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	firstDone := make(chan *queueSnapshot, 1)
+	go func() {
+		firstDone <- cache.get(firstCtx)
+	}()
+
+	<-started
+	secondDone := make(chan *queueSnapshot, 1)
+	go func() {
+		secondDone <- cache.get(t.Context())
+	}()
+
+	cancelFirst()
+	if got := <-firstDone; got != nil {
+		t.Fatalf("canceled caller expected nil, got %+v", got)
+	}
+
+	close(release)
+	second := <-secondDone
+	if second == nil || second.Waiting != 2 || second.Active != 1 {
+		t.Fatalf("concurrent caller was poisoned by canceled caller: %+v", second)
+	}
+	if reads != 1 {
+		t.Fatalf("expected single coalesced DB read, got %d", reads)
+	}
+}

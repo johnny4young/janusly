@@ -123,11 +123,15 @@ func (e *Engine) scanOrgForHealing(ctx context.Context, orgID string, since time
 		normalized := signature.NormalizeJSON(row.ErrorJson, signature.Context{})
 		bySignature[normalized.Signature] = append(bySignature[normalized.Signature], row)
 	}
-	maxAttempts := int(orgconfig.LoadNumber(ctx, e.pool, orgID, "autoHealing.maxAttemptsPerSignature"))
+	cfgValues := orgconfig.LoadValues(ctx, e.pool, orgID,
+		"autoHealing.maxAttemptsPerSignature", "autoHealing.loopWindowDays")
+	maxAttemptsFloat, _ := cfgValues["autoHealing.maxAttemptsPerSignature"].(float64)
+	maxAttempts := int(maxAttemptsFloat)
 	if maxAttempts < 1 || maxAttempts > 10 {
 		maxAttempts = 3
 	}
-	loopWindowDays := int(orgconfig.LoadNumber(ctx, e.pool, orgID, "autoHealing.loopWindowDays"))
+	loopWindowFloat, _ := cfgValues["autoHealing.loopWindowDays"].(float64)
+	loopWindowDays := int(loopWindowFloat)
 	if loopWindowDays < 1 || loopWindowDays > 90 {
 		loopWindowDays = 14
 	}

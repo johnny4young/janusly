@@ -258,11 +258,10 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 	if !strings.HasSuffix(strings.ToLower(filename), ".pdf") {
 		filename += ".pdf"
 	}
-	record := func(provider string, ok bool, errMessage string) {
+	record := func(ok bool, errMessage string) {
 		if deps != nil && deps.Record != nil {
 			deps.Record("pdf.generate", "", ok, 0, errMessage, int(time.Since(start).Milliseconds()))
 		}
-		_ = provider
 	}
 	if deps != nil && deps.RateLimit != nil {
 		rateLimit := 60
@@ -270,7 +269,7 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 			rateLimit = deps.RateLimitPerMin("pdf", 60)
 		}
 		if errMessage := deps.RateLimit(ctx, "pdf.generate", rateLimit); errMessage != "" {
-			record("noop", false, errMessage)
+			record(false, errMessage)
 			return map[string]any{"ok": false, "dispatched": false, "provider": "noop", "error": errMessage}
 		}
 	}
@@ -290,10 +289,10 @@ func executePdfGenerate(ctx context.Context, input map[string]any, deps *Integra
 	}
 	result := deps.StoreRunObject(ctx, deps.PdfKey(filename), document, "application/pdf")
 	if !result.Ok {
-		record(result.Provider, false, result.Error)
+		record(false, result.Error)
 		return map[string]any{"ok": false, "provider": result.Provider, "error": result.Error}
 	}
-	record(result.Provider, true, "")
+	record(true, "")
 	return map[string]any{
 		"ok": true, "provider": result.Provider, "url": result.URL,
 		"key": result.Key, "bytes": len(document),
