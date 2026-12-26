@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/johnny4young/janusly/internal/auth"
 	"github.com/johnny4young/janusly/internal/engine"
 	"github.com/johnny4young/janusly/internal/store"
@@ -66,6 +68,7 @@ func resolveQueueWarnSeconds(envName string, fallback int) int {
 // still prevents a scrape storm from piling onto a slow database.
 type queueHealthCache struct {
 	mu        sync.Mutex
+	flight    singleflight.Group
 	snapshot  *queueSnapshot
 	fetchedAt time.Time
 	failed    bool
@@ -73,32 +76,63 @@ type queueHealthCache struct {
 	now       func() time.Time
 }
 
-func (c *queueHealthCache) get(ctx context.Context) *queueSnapshot {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now
-	if c.now != nil {
-		now = c.now
-	}
+func (c *queueHealthCache) cachedLocked(now time.Time) (*queueSnapshot, bool) {
 	ttl := queueSnapshotTTL
 	if c.failed {
 		ttl = queueSnapshotFailureTTL
 	}
-	if age := now().Sub(c.fetchedAt); !c.fetchedAt.IsZero() && age >= 0 && age < ttl {
-		return c.snapshot
+	if age := now.Sub(c.fetchedAt); !c.fetchedAt.IsZero() && age >= 0 && age < ttl {
+		return c.snapshot, true
 	}
-	readCtx, cancel := context.WithTimeout(ctx, queueSnapshotTimeout)
-	defer cancel()
-	snapshot, err := c.read(readCtx)
-	c.fetchedAt = now()
-	if err != nil {
-		c.snapshot = nil // store failure: queue reads as null, ok stays true
-		c.failed = true
-	} else {
-		c.snapshot = snapshot
-		c.failed = false
+	return nil, false
+}
+
+func (c *queueHealthCache) get(ctx context.Context) *queueSnapshot {
+	nowFn := time.Now
+	if c.now != nil {
+		nowFn = c.now
 	}
-	return c.snapshot
+	c.mu.Lock()
+	if snap, ok := c.cachedLocked(nowFn()); ok {
+		c.mu.Unlock()
+		return snap
+	}
+	c.mu.Unlock()
+
+	ch := c.flight.DoChan("queue", func() (any, error) {
+		c.mu.Lock()
+		if snap, ok := c.cachedLocked(nowFn()); ok {
+			c.mu.Unlock()
+			return snap, nil
+		}
+		c.mu.Unlock()
+
+		// Decouple the shared DB read from one caller's disconnect so a
+		// cancelled probe cannot poison the cache for concurrent /health callers.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queueSnapshotTimeout)
+		defer cancel()
+		snapshot, err := c.read(readCtx)
+
+		c.mu.Lock()
+		c.fetchedAt = nowFn()
+		if err != nil {
+			c.snapshot = nil // store failure: queue reads as null, ok stays true
+			c.failed = true
+		} else {
+			c.snapshot = snapshot
+			c.failed = false
+		}
+		result := c.snapshot
+		c.mu.Unlock()
+		return result, nil
+	})
+	select {
+	case res := <-ch:
+		snap, _ := res.Val.(*queueSnapshot)
+		return snap
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func (s *V1Server) readQueueSnapshot(ctx context.Context) (*queueSnapshot, error) {

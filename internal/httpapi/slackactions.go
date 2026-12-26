@@ -44,7 +44,11 @@ const (
 	slackActionOpen        = engine.SlackActionRecoveryOpen
 )
 
-var slackTeamIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var (
+	slackTeamIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	slackTimestampPattern = regexp.MustCompile(`^\d{1,12}$`)
+	slackSignaturePattern = regexp.MustCompile(`^v0=[a-f0-9]{64}$`)
+)
 
 // verifySlackSignature checks Slack's v0 HMAC over the EXACT raw body.
 func verifySlackSignature(timestampHeader, signatureHeader, rawBody, secret string, nowUnix int64) (int64, string) {
@@ -53,10 +57,10 @@ func verifySlackSignature(timestampHeader, signatureHeader, rawBody, secret stri
 	}
 	// Slack's provider quirks stay here: separate timestamp header with
 	// its own digit bound, and a v0= prefixed hex signature.
-	if matched, _ := regexp.MatchString(`^\d{1,12}$`, timestampHeader); !matched {
+	if !slackTimestampPattern.MatchString(timestampHeader) {
 		return 0, "malformed_timestamp"
 	}
-	if matched, _ := regexp.MatchString(`^v0=[a-f0-9]{64}$`, signatureHeader); !matched {
+	if !slackSignaturePattern.MatchString(signatureHeader) {
 		return 0, "malformed_signature"
 	}
 	timestamp, reason := webhooksig.Verify(timestampHeader,

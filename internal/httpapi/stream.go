@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/johnny4young/janusly/internal/pglisten"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -85,35 +86,13 @@ func (h *streamHub) wake(runID string) {
 // listen owns the LISTEN connection; loss degrades to per-subscriber
 // polling until resubscribed.
 func (h *streamHub) listen(ctx context.Context, pool *pgxpool.Pool) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		pooled, err := pool.Acquire(ctx)
-		if err == nil {
-			conn := pooled.Hijack()
-			if _, listenErr := conn.Exec(ctx, "listen janusly_run_events"); listenErr == nil {
-				h.listening.Store(true)
-				for {
-					notification, waitErr := conn.WaitForNotification(ctx)
-					if waitErr != nil {
-						break
-					}
-					h.wake(notification.Payload)
-				}
-				h.listening.Store(false)
-			}
-			_ = conn.Close(context.Background())
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return
-		}
-	}
+	pglisten.Run(ctx, pool, pglisten.Options{
+		Channels:    []string{"janusly_run_events"},
+		OnConnected: h.listening.Store,
+		OnNotification: func(_, payload string) {
+			h.wake(payload)
+		},
+	})
 }
 
 // streamCursor resolves Last-Event-ID to the run event sequence. An absent

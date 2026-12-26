@@ -24,6 +24,7 @@ import (
 	"github.com/johnny4young/janusly/internal/hookwire"
 	"github.com/johnny4young/janusly/internal/httpkit"
 	"github.com/johnny4young/janusly/internal/orgconfig"
+	"github.com/johnny4young/janusly/internal/pglisten"
 	"github.com/johnny4young/janusly/internal/store"
 )
 
@@ -98,47 +99,15 @@ func (h *GateHub) wake(gateID string) {
 
 // Listen owns one hijacked LISTEN connection until ctx is cancelled.
 func (h *GateHub) Listen(ctx context.Context, pool *pgxpool.Pool) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		pooled, err := pool.Acquire(ctx)
-		if err == nil {
-			conn := pooled.Hijack()
-			if _, listenErr := conn.Exec(ctx, "listen "+gateNotifyChannel); listenErr == nil {
-				h.listening.Store(true)
-				for {
-					waitCtx, cancelWait := context.WithTimeout(ctx, gateListenPingInterval)
-					notification, waitErr := conn.WaitForNotification(waitCtx)
-					cancelWait()
-					if waitErr != nil {
-						if errors.Is(waitErr, context.DeadlineExceeded) && ctx.Err() == nil {
-							pingCtx, cancelPing := context.WithTimeout(ctx, gateConnCloseTimeout)
-							pingErr := conn.Ping(pingCtx)
-							cancelPing()
-							if pingErr == nil {
-								continue
-							}
-						}
-						break
-					}
-					h.wake(notification.Payload)
-				}
-				h.listening.Store(false)
-			}
-			closeCtx, cancelClose := context.WithTimeout(context.Background(), gateConnCloseTimeout)
-			_ = conn.Close(closeCtx)
-			cancelClose()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return
-		}
-	}
+	pglisten.Run(ctx, pool, pglisten.Options{
+		Channels:     []string{gateNotifyChannel},
+		PingInterval: gateListenPingInterval,
+		CloseTimeout: gateConnCloseTimeout,
+		OnConnected:  h.listening.Store,
+		OnNotification: func(_, payload string) {
+			h.wake(payload)
+		},
+	})
 }
 
 // pollSlots bounds the long polls one client holds open in this process, so

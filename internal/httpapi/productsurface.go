@@ -349,11 +349,10 @@ func onboardingStepOrder(step string) int {
 func (s *V1Server) loadOnboardingState(r *http.Request, rc v1Request) opResult {
 	ctx := r.Context()
 	// Tenant toggle: disabled skips the row create + all derivation.
-	if !orgconfig.LoadBool(ctx, s.pool, rc.orgID, "onboarding.enabled") {
-		if value := orgconfig.LoadValue(ctx, s.pool, rc.orgID, "onboarding.enabled"); value != nil {
+	if value := orgconfig.LoadValue(ctx, s.pool, rc.orgID, "onboarding.enabled"); value != nil {
+		if enabled, ok := value.(bool); !ok || !enabled {
 			return opOK(hiddenOnboardingState())
 		}
-		// Absent row = catalog default TRUE; fall through.
 	}
 	q := store.New(s.pool)
 	_ = q.EnsureOnboardingRow(ctx, store.EnsureOnboardingRowParams{

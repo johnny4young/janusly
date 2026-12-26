@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,7 +82,7 @@ func acquireResourceLock(ctx context.Context, pool *pgxpool.Pool, lockKey string
 
 // integrationEnvBound reads JANUSLY_<FAMILY>_RATE_LIMIT_PER_MIN.
 func integrationEnvBound(family string, fallback int) int {
-	raw := os.Getenv("JANUSLY_" + toUpperSnake(family) + "_RATE_LIMIT_PER_MIN")
+	raw := os.Getenv("JANUSLY_" + strings.ToUpper(family) + "_RATE_LIMIT_PER_MIN")
 	if raw == "" {
 		return fallback
 	}
@@ -90,18 +91,6 @@ func integrationEnvBound(family string, fallback int) int {
 		return fallback
 	}
 	return value
-}
-
-func toUpperSnake(family string) string {
-	out := make([]rune, 0, len(family))
-	for _, r := range family {
-		if r >= 'a' && r <= 'z' {
-			out = append(out, r-32)
-		} else {
-			out = append(out, r)
-		}
-	}
-	return string(out)
 }
 
 // rateLimitPerMin resolves a family's per-minute ceiling. Catalogued families

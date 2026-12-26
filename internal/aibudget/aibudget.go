@@ -48,9 +48,11 @@ type CheckResult struct {
 
 // Check resolves the org budget and measures this month's spend.
 func Check(ctx context.Context, pool *pgxpool.Pool, orgID string) CheckResult {
-	limit := orgconfig.LoadNumber(ctx, pool, orgID, "ai.budgetMonthlyUsd")
-	policy, _ := orgconfig.LoadValue(ctx, pool, orgID, "ai.budgetExceededPolicy").(string)
-	warnPercent := orgconfig.LoadNumber(ctx, pool, orgID, "ai.budgetWarnPercent")
+	values := orgconfig.LoadValues(ctx, pool, orgID,
+		"ai.budgetMonthlyUsd", "ai.budgetExceededPolicy", "ai.budgetWarnPercent")
+	limit, _ := values["ai.budgetMonthlyUsd"].(float64)
+	policy, _ := values["ai.budgetExceededPolicy"].(string)
+	warnPercent, _ := values["ai.budgetWarnPercent"].(float64)
 	if policy == "" {
 		policy = "warn"
 	}

@@ -167,15 +167,30 @@ func (s *Service) resyncScimMemberRoles(ctx context.Context, directory store.Sci
 		}
 		newRole := deriveScimRole(groupIDs, mappings, directory.DefaultRole)
 		var currentRole any
-		if row, err := q.FindScimMemberByEmail(ctx, store.FindScimMemberByEmailParams{
+		row, err := q.FindScimMemberByEmail(ctx, store.FindScimMemberByEmailParams{
 			OrgID: directory.OrgID, Email: pgtype.Text{String: lowerEmail, Valid: true},
-		}); err == nil {
+		})
+		switch {
+		case err == nil:
 			currentRole = row.Role
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			skipped++
-			continue
-		}
-		if err := s.upsertScimMembership(ctx, directory.OrgID, lowerEmail, newRole, ""); err != nil {
+			if row.Role != newRole {
+				if _, err := q.UpdateScimMembershipByEmail(ctx, store.UpdateScimMembershipByEmailParams{
+					ID: row.ID, OrgID: directory.OrgID,
+					Email: pgtype.Text{String: lowerEmail, Valid: true},
+					Role:  newRole, InvitedBy: pgtype.Text{},
+				}); err != nil {
+					skipped++
+					continue
+				}
+			}
+		case errors.Is(err, pgx.ErrNoRows):
+			if err := q.InsertScimMembership(ctx, store.InsertScimMembershipParams{
+				ID: s.newID(), OrgID: directory.OrgID, Email: lowerEmail, Role: newRole, InvitedBy: pgtype.Text{},
+			}); err != nil {
+				skipped++
+				continue
+			}
+		default:
 			skipped++
 			continue
 		}

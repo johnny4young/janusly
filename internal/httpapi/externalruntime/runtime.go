@@ -384,7 +384,7 @@ func (s *Service) projectExternalEvent(
 		if applied == 0 {
 			return "stale", nil
 		}
-		return "applied", s.projectExternalRecoveryCase(ctx, txq, orgID, connectionID, event, now)
+		return "applied", s.projectExternalRecoveryCase(ctx, txq, orgID, connectionID, event)
 
 	default: // io.janusly.external.step.observed
 		if err := txq.UpsertExternalWorkflowPlaceholder(ctx, store.UpsertExternalWorkflowPlaceholderParams{
@@ -417,7 +417,7 @@ func (s *Service) projectExternalEvent(
 		if applied == 0 {
 			return "stale", nil
 		}
-		return "applied", s.projectExternalRecoveryCase(ctx, txq, orgID, connectionID, event, now)
+		return "applied", s.projectExternalRecoveryCase(ctx, txq, orgID, connectionID, event)
 	}
 }
 
@@ -427,9 +427,8 @@ func (s *Service) projectExternalEvent(
 // verified recovery — external cases carry no credit.
 func (s *Service) projectExternalRecoveryCase(
 	ctx context.Context, txq *store.Queries, orgID, connectionID string,
-	event *externalRuntimeEvent, now time.Time,
+	event *externalRuntimeEvent,
 ) error {
-	_ = now
 	data := &event.Data
 	subjectKind, subjectKey := "run", "run:"+data.ExternalRunID
 	stepID := pgtype.Text{}

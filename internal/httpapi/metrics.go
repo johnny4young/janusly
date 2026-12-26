@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/johnny4young/janusly/internal/orgconfig"
 	"github.com/johnny4young/janusly/internal/signature"
 	"github.com/johnny4young/janusly/internal/store"
@@ -39,35 +41,75 @@ func (s *V1Server) recoveryMetricsCore(r *http.Request, rc v1Request) opResult {
 // and the coalesced Home snapshot must not drift).
 func (s *V1Server) recoveryMetricsValue(ctx context.Context, orgID string, windowDays int) (map[string]any, error) {
 	q := store.New(s.pool)
-	stats, err := q.QueryVerifiedRecoveryStats(ctx, store.QueryVerifiedRecoveryStatsParams{
-		OrgID: orgID, WindowDays: int32(windowDays),
-	})
-	if err != nil {
-		return nil, err
-	}
 	since := time.Now().UTC().AddDate(0, 0, -windowDays)
-	signals, err := q.QueryRecoveryDashboardSignals(ctx, store.QueryRecoveryDashboardSignalsParams{
-		TargetOrg: orgID, SinceAt: &since,
+
+	var (
+		stats       store.QueryVerifiedRecoveryStatsRow
+		signals     store.QueryRecoveryDashboardSignalsRow
+		costRows    []store.QueryCostByProviderRow
+		trendRows   []store.QueryRecoveryMttrTrendRow
+		failureRows []store.ListResolvedRecoveryFailureRowsRow
+		firstAction store.QueryTimeToFirstActionRow
+		recurrence  store.QueryRecoveryRecurrenceRow
+		orgValues   map[string]any
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	g.Go(func() error {
+		var err error
+		stats, err = q.QueryVerifiedRecoveryStats(gctx, store.QueryVerifiedRecoveryStatsParams{
+			OrgID: orgID, WindowDays: int32(windowDays),
+		})
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	costRows, err := q.QueryCostByProvider(ctx, store.QueryCostByProviderParams{
-		TargetOrg: orgID, Since: since,
+	g.Go(func() error {
+		var err error
+		signals, err = q.QueryRecoveryDashboardSignals(gctx, store.QueryRecoveryDashboardSignalsParams{
+			TargetOrg: orgID, SinceAt: &since,
+		})
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	trendRows, err := q.QueryRecoveryMttrTrend(ctx, store.QueryRecoveryMttrTrendParams{
-		OrgID: orgID, RecoveredAt: since,
+	g.Go(func() error {
+		var err error
+		costRows, err = q.QueryCostByProvider(gctx, store.QueryCostByProviderParams{
+			TargetOrg: orgID, Since: since,
+		})
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	failureRows, err := q.ListResolvedRecoveryFailureRows(ctx, store.ListResolvedRecoveryFailureRowsParams{
-		OrgID: orgID, RecoveredAt: since,
+	g.Go(func() error {
+		var err error
+		trendRows, err = q.QueryRecoveryMttrTrend(gctx, store.QueryRecoveryMttrTrendParams{
+			OrgID: orgID, RecoveredAt: since,
+		})
+		return err
 	})
-	if err != nil {
+	g.Go(func() error {
+		var err error
+		failureRows, err = q.ListResolvedRecoveryFailureRows(gctx, store.ListResolvedRecoveryFailureRowsParams{
+			OrgID: orgID, RecoveredAt: since,
+		})
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		firstAction, err = q.QueryTimeToFirstAction(gctx, store.QueryTimeToFirstActionParams{
+			OrgID: orgID, CreatedAt: since,
+		})
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		recurrence, err = q.QueryRecoveryRecurrence(gctx, store.QueryRecoveryRecurrenceParams{
+			OrgID: orgID, RecoveredAt: since,
+		})
+		return err
+	})
+	g.Go(func() error {
+		orgValues = orgconfig.LoadValues(gctx, s.pool, orgID,
+			"value.hourlyCost", "value.minutesSavedPerRecovery", "value.baselineMttrSeconds")
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 
@@ -119,25 +161,6 @@ func (s *V1Server) recoveryMetricsValue(ctx context.Context, orgID string, windo
 		"creationTokens": creationTokens, "readSharePercent": cacheShare,
 	}
 
-	// Set-once first-action latency: recovery-item transitions stamp
-	// first_action_at once; item-less tenants contribute through the
-	// pre-enqueue replay claim (never both for one incident).
-	firstAction, err := q.QueryTimeToFirstAction(ctx, store.QueryTimeToFirstActionParams{
-		OrgID: orgID, CreatedAt: since,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// Seven-day recurrence bound to the IMMUTABLE impact event: the fix
-	// boundary is terminal success, and a same-signature later incident
-	// inside the window marks it recurred (sandbox replays never count).
-	recurrence, err := q.QueryRecoveryRecurrence(ctx, store.QueryRecoveryRecurrenceParams{
-		OrgID: orgID, RecoveredAt: since,
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	clusters := resolvedClusterProjection(failureRows)
 	verified := verifiedRecoveryProjection(stats)
 	mttr := mttrProjection(stats)
@@ -154,9 +177,9 @@ func (s *V1Server) recoveryMetricsValue(ctx context.Context, orgID string, windo
 		trend = append(trend, map[string]any{"day": row.Day, "seconds": float64(row.MedianMs) / 1000})
 	}
 
-	hourlyCost := orgconfig.LoadNumber(ctx, s.pool, orgID, "value.hourlyCost")
-	minutesSaved := orgconfig.LoadNumber(ctx, s.pool, orgID, "value.minutesSavedPerRecovery")
-	baseline := orgconfig.LoadNumber(ctx, s.pool, orgID, "value.baselineMttrSeconds")
+	hourlyCost, _ := orgValues["value.hourlyCost"].(float64)
+	minutesSaved, _ := orgValues["value.minutesSavedPerRecovery"].(float64)
+	baseline, _ := orgValues["value.baselineMttrSeconds"].(float64)
 	hoursSaved := float64(clusters["value"].(int)) * minutesSaved / 60
 	var mttrDelta any
 	if baseline > 0 && stats.SampleSize > 0 && stats.P50Ms >= 0 {

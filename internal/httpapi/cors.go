@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/johnny4young/janusly/internal/config"
 
@@ -83,13 +84,8 @@ func isAllowedRequestOrigin(origin string) bool {
 	if origin == "" {
 		return false
 	}
-	production := config.IsProduction(nil)
-	for _, candidate := range allowedOrigins() {
-		if candidate == origin || (candidate == "*" && !production) {
-			return true
-		}
-	}
-	return false
+	policy := currentBrowserHeaderPolicy()
+	return policy.allowWildcard || policy.allowedSet[origin]
 }
 
 func resolveRequestID(inbound string) string {
@@ -127,15 +123,71 @@ func browserConnectSources() string {
 	return strings.Join(sources, " ")
 }
 
+type browserHeaderEnvKey struct {
+	allowedOrigins string
+	webBaseURL     string
+	connectOrigins string
+	production     bool
+}
+
+type browserHeaderPolicy struct {
+	key            browserHeaderEnvKey
+	allowedSet     map[string]bool
+	allowWildcard  bool
+	cspHeaderValue string
+}
+
+var (
+	browserHeaderCacheMu sync.RWMutex
+	browserHeaderCache   *browserHeaderPolicy
+)
+
+func currentBrowserHeaderPolicy() *browserHeaderPolicy {
+	key := browserHeaderEnvKey{
+		allowedOrigins: os.Getenv("API_ALLOWED_ORIGINS"),
+		webBaseURL:     os.Getenv("JANUSLY_WEB_BASE_URL"),
+		connectOrigins: os.Getenv("JANUSLY_BROWSER_CONNECT_ORIGINS"),
+		production:     config.IsProduction(nil),
+	}
+	browserHeaderCacheMu.RLock()
+	cached := browserHeaderCache
+	browserHeaderCacheMu.RUnlock()
+	if cached != nil && cached.key == key {
+		return cached
+	}
+
+	origins := allowedOrigins()
+	allowedSet := make(map[string]bool, len(origins))
+	allowWildcard := false
+	for _, candidate := range origins {
+		if candidate == "*" && !key.production {
+			allowWildcard = true
+			continue
+		}
+		allowedSet[candidate] = true
+	}
+	policy := &browserHeaderPolicy{
+		key:            key,
+		allowedSet:     allowedSet,
+		allowWildcard:  allowWildcard,
+		cspHeaderValue: "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src " + browserConnectSources() + "; form-action 'self'",
+	}
+	browserHeaderCacheMu.Lock()
+	browserHeaderCache = policy
+	browserHeaderCacheMu.Unlock()
+	return policy
+}
+
 // WithBrowserHeaders wraps a handler with the contract's CORS + request-id
 // policy. Handlers read the resolved id via requestIDFrom.
 func WithBrowserHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := resolveRequestID(r.Header.Get("x-request-id"))
 		origin := r.Header.Get("Origin")
+		policy := currentBrowserHeaderPolicy()
 
 		headers := w.Header()
-		originAllowed := isAllowedRequestOrigin(origin)
+		originAllowed := origin != "" && (policy.allowWildcard || policy.allowedSet[origin])
 		if originAllowed {
 			headers.Set("Access-Control-Allow-Origin", origin)
 			headers.Set("Access-Control-Allow-Credentials", "true")
@@ -147,7 +199,7 @@ func WithBrowserHeaders(next http.Handler) http.Handler {
 		headers.Set("X-Request-Id", requestID)
 		headers.Set("Vary", "Origin")
 		headers.Set("X-Content-Type-Options", "nosniff")
-		if config.IsProduction(nil) {
+		if policy.key.production {
 			// TLS terminates at the platform edge; the browser still needs
 			// to be told never to try plain HTTP against this origin.
 			headers.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -155,7 +207,7 @@ func WithBrowserHeaders(next http.Handler) http.Handler {
 		headers.Set("X-Frame-Options", "DENY")
 		headers.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		headers.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		headers.Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src "+browserConnectSources()+"; form-action 'self'")
+		headers.Set("Content-Security-Policy", policy.cspHeaderValue)
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
