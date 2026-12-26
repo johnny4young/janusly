@@ -17,7 +17,7 @@
 
 ## Run sequence
 
-1. AI Studio → Templates → click **Monthly metrics report → PDF → email**. The 5-node DAG renders: `trigger` (schedule, cron `0 9 1 * *`) → `fetch_metrics` (http) → `summarize` (ai) → `render_pdf` (pdf.generate tool) → `send_report` (email.send tool).
+1. Workflows → Templates → click **Monthly metrics report → PDF → email**. The 5-node DAG renders: `trigger` (schedule, cron `0 9 1 * *`) → `fetch_metrics` (http) → `summarize` (ai) → `render_pdf` (pdf.generate tool) → `send_report` (email.send tool).
 2. **Save** → **Run**.
 3. Timeline walks through:
    - `schedule.fired` — the cron node passes through when manually triggered.
@@ -63,7 +63,7 @@ Three failure modes worth surfacing:
 > Here's the timeline. Each step's latency, the PDF byte count, the email's provider message id. The audit log captures the run; the usage dashboard captures the cost; the budget tile keeps the monthly run within bounds.
 >
 > **(2:30–3:30, the breadth story)**
-> What this demo proves: Janusly isn't just an integration platform. It's an OPERATING platform. Cron, HTTP, AI, PDF, email — all primitives, all observable, all cost-governed, all in one workflow. Zapier won't render the PDF for you. n8n won't tell you the cost.
+> What this demo proves: cron scheduling, HTTP fetch, AI summarization, deterministic PDF rendering, and email delivery run as one observable, cost-tracked workflow in a single runtime.
 >
 > **(3:30–4:30, the close)**
 > Set this once. Forget about it for a year. The monthly report lands in leadership's inbox while your operations team does work that actually moves the business. The number we track for you is operator hours saved per month — and this demo just gave back four of them.

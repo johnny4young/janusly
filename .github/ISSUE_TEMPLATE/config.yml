@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability (private disclosure)
+    url: https://github.com/johnny4young/janusly/security/advisories/new
+    about: Report security issues privately instead of opening a public issue (see SECURITY.md).
+  - name: Documentation index
+    url: https://github.com/johnny4young/janusly/blob/main/docs/README.md
+    about: Browse operator, workflow, agent-platform, and architecture guides.
+  - name: Commercial / Enterprise Edition licensing
+    url: https://github.com/johnny4young/janusly/blob/main/COMMERCIAL-LICENSE.md
+    about: Licensing inquiries for organizations that require non-AGPL terms or Enterprise Edition.

@@ -16,7 +16,7 @@
 
 ## Run sequence
 
-1. AI Studio → Templates → click **Bulk customer classify → digest email**. The 4-node DAG renders: `trigger` (webhook) → `normalize` (loop) → `classify` (ai) → `send_digest` (email.send tool).
+1. Workflows → Templates → click **Bulk customer classify → digest email**. The 4-node DAG renders: `trigger` (webhook) → `normalize` (loop) → `classify` (ai) → `send_digest` (email.send tool).
 2. **Save** → **Run** with the sample payload.
 3. Timeline walks through:
    - `webhook.received` — payload with the array.

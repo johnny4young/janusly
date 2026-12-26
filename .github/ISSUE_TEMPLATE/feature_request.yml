@@ -1,0 +1,46 @@
+name: Feature request
+description: Propose a new capability or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem & motivation
+      description: What operational, authoring, or governance problem are you trying to solve?
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Target surface
+      options:
+        - Workflow engine / execution
+        - Web UI / Builder / Recovery
+        - Remote MCP / Agent Platform / Hooks Bridge
+        - Integrations / Tools
+        - CLI / GitOps / Onboarding
+        - Security / Auth / Compliance
+        - Observability / Operations
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / scope
+      description: Describe the desired API, CLI, UI, or runtime contract.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How should this feature be verified?
+      placeholder: |
+        - [ ] Criterion 1
+        - [ ] Criterion 2
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you evaluated.
