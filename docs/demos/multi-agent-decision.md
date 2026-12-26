@@ -16,7 +16,7 @@
 
 ## Run sequence
 
-1. AI Studio → Templates → click **Multi-agent decision support (debate + arbiter)**. The 3-node DAG renders: `trigger` (webhook) → `debate` (multi_agent, 3 agents) → `send_decision` (email.send tool).
+1. Workflows → Templates → click **Multi-agent decision support (debate + arbiter)**. The 3-node DAG renders: `trigger` (webhook) → `debate` (multi_agent, 3 agents) → `send_decision` (email.send tool).
 2. **Save** → **Run** with the sample proposal payload.
 3. Timeline walks through:
    - `webhook.received`
@@ -64,7 +64,7 @@ Three failure modes worth surfacing:
 > Watch the multi-agent timeline. The optimist's arguments. The skeptic's counters. The arbiter's synthesis. Each agent's LLM call is metered separately — the usage dashboard shows three line items per debate. The cost is real and bounded.
 >
 > **(2:30–3:30, the breadth story)**
-> This is what Janusly does that Zapier and n8n cannot. A debate is not a workflow — it's an orchestration primitive. We give you the primitive AND the observability AND the cost controls. You give us the agents' personas.
+> What this demo proves: multi-agent debate and arbitration runs as a first-class workflow node with per-agent cost accounting, structured traces, and deterministic fallback behavior.
 >
 > **(3:30–4:30, the close)**
 > Multi-agent debate, fully observable, fully cost-governed, ready to ratify with a human gate. The number we track is decision quality — and the transcript is the proof.

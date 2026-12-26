@@ -1,8 +1,12 @@
 # Janusly
 
+[![CI](https://github.com/johnny4young/janusly/actions/workflows/ci.yml/badge.svg)](https://github.com/johnny4young/janusly/actions/workflows/ci.yml)
+[![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Commercial-blue.svg)](LICENSE)
+[![Go 1.27.5](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](go.mod)
+
 Janusly is the AI operator for business workflows. It combines workflow design,
 execution, recovery, integrations, external agent governance, and operations in
-one deployable runtime.
+one deployable Go executable backed by PostgreSQL 18.
 
 ## Agent Platform
 
@@ -66,6 +70,7 @@ to `127.0.0.1:3001`.
 - PostgreSQL 18
 - Node.js 26 LTS, 26.15.1 or newer (the line is in `.nvmrc`)
 - pnpm 11.17.0, pinned in `web/package.json`; `npm install -g corepack@0.36.0 && corepack enable` provides it (Node 26 no longer bundles corepack)
+- `golangci-lint` `2.16.0` or newer (for `make lint`)
 - Docker with Compose v2 for the supported local database and image build
 
 ## Start locally
@@ -81,7 +86,9 @@ make dev
 before launching the API and Vite.
 
 Open <http://127.0.0.1:5173>. The Go API remains available at
-<http://127.0.0.1:3001>.
+<http://127.0.0.1:3001>. To populate your local workspace with sample workflows
+and runs while `make dev` is running, run `go run ./cmd/seed` in another
+terminal.
 
 Local PostgreSQL is published only at `127.0.0.1:15473`, not the shared default
 port `5432`. To choose another host port, run
@@ -105,12 +112,13 @@ A new database must be migrated before the service starts:
 ```bash
 docker compose up -d --wait postgres
 docker compose run --rm janusly migrate
-docker compose up -d janusly
+JANUSLY_ALLOW_DEV_SIGNING_SECRET=true docker compose up -d janusly
 ```
 
-The container binds `0.0.0.0`, so `docker compose up` needs
+The container binds `0.0.0.0`, so `docker compose up` requires
 `JANUSLY_RESUME_TOKEN_SECRET` in `.env` (or `JANUSLY_ALLOW_DEV_SIGNING_SECRET=true`
-for local development); `migrate` runs without it.
+as shown above for local development); `migrate` runs without it. The first run
+builds the local image from source.
 
 Open <http://127.0.0.1:3001>. Production should set `JANUSLY_ENV=production`,
 inject exact Git commit/tree build arguments, and provide the required secrets,
@@ -204,6 +212,14 @@ Read [API](docs/api.md), [workflows](docs/workflows.md),
   exposes it to a protected collector network.
 
 Report vulnerabilities according to [SECURITY.md](SECURITY.md).
+
+## Community & Contributing
+
+- Documentation index: [docs/README.md](docs/README.md)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Support & issue templates: [SUPPORT.md](SUPPORT.md)
+- Release history: [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 

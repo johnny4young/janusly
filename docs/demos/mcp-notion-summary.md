@@ -9,14 +9,14 @@
 
 | Need | How |
 | --- | --- |
-| `slack_webhook` credential | AI Studio → Credentials → New, kind `slack_webhook`, name `team-slack`. |
-| MCP connection — alias `notion-demo` | **Critical setup step.** Admin → MCP panel → New connection: alias `notion-demo`, transport `stdio` (or `http` / `sse`), command/URL pointing at a Notion MCP server. Confirm the connection lands `active`. The descriptor for `pages.read` must be `enabled: true`. |
+| `slack_webhook` credential | Settings → Connections → Add connection, kind `slack_webhook`, name `team-slack`. |
+| MCP connection — alias `notion-demo` | **Critical setup step.** Settings → Tools → MCP connections → New connection: alias `notion-demo`, transport `stdio` (or `http` / `sse`), command/URL pointing at a Notion MCP server. Confirm the connection lands `active`. The descriptor for `pages.read` must be `enabled: true`. |
 | Process env | `JANUSLY_MCP_ALLOWED_COMMANDS` must include the Notion MCP command if using stdio transport — fail-closed gate. |
 | Sample webhook payload | `{ "pageId": "abc123def456" }` — a real Notion page id from your workspace. |
 
 ## Run sequence
 
-1. AI Studio → Templates → click **MCP Notion → AI summary → Slack**. The 4-node DAG renders: `trigger` (webhook) → `read_page` (mcp_tool, alias `notion-demo`) → `summarize` (ai) → `notify` (slack.post tool).
+1. Workflows → Templates → click **MCP Notion → AI summary → Slack**. The 4-node DAG renders: `trigger` (webhook) → `read_page` (mcp_tool, alias `notion-demo`) → `summarize` (ai) → `notify` (slack.post tool).
 2. **Save** → **Run** with the sample payload.
 3. Timeline walks through:
    - `webhook.received` with the page id.

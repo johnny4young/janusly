@@ -1,7 +1,7 @@
 # Development guide
 
 How to run, test, change and qualify Janusly locally. Operational
-invariants live in `CLAUDE.md`; feature architecture lives under
+invariants live in `AGENTS.md`; feature architecture lives under
 `docs/architecture/`. This page is the working reference: commands, lanes,
 procedures and the gotchas that cost time before.
 
@@ -9,6 +9,7 @@ procedures and the gotchas that cost time before.
 
 ```bash
 make dev          # PostgreSQL 18 on 127.0.0.1:15473, baseline migration, API on :3001, Vite with the proxy
+go run ./cmd/seed # optional: populate the local dev org with sample workflows and runs
 ```
 
 One executable serves the API, the React assets, the workers and the
