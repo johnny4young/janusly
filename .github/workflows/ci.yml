@@ -157,7 +157,7 @@ jobs:
     name: Go 1.28 RC (advisory)
     timeout-minutes: 20
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: github.event_name == 'push' && needs.changes.outputs.go == 'true'
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -216,7 +216,19 @@ jobs:
         run: |
           case "${{ matrix.shard }}" in
             core)
-              mapfile -t pkgs < <(go list -tags integration ./... | grep -Ev '^github\.com/johnny4young/janusly/internal/(engine|httpapi)$')
+              # Select only packages whose build/test file list changes under
+              # -tags integration so unit-only packages already verified by the
+              # parallel Backend unit & race job are not compiled/run serially.
+              mapfile -t pkgs < <(
+                comm -13 \
+                  <(go list -f '{{.ImportPath}} {{.GoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | LC_ALL=C sort) \
+                  <(go list -tags integration -f '{{.ImportPath}} {{.GoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | LC_ALL=C sort) \
+                | awk '{print $1}' \
+                | grep -Ev '^github\.com/johnny4young/janusly/internal/(engine|httpapi)$'
+              )
+              (( ${#pkgs[@]} > 0 )) || { echo "no integration packages matched for core shard" >&2; exit 2; }
+              # Warm the -race package build cache in parallel before -p 1 execution.
+              go test -race -tags integration -run '^$' "${pkgs[@]}"
               go test -race -tags integration -p 1 -count=1 -timeout 15m "${pkgs[@]}"
               ;;
             engine)

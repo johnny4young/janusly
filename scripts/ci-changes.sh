@@ -18,7 +18,7 @@ else
   while IFS= read -r -d '' path; do
     case "$path" in
       website/*|.github/workflows/deploy-website.yml|.github/workflows/website-check.yml) website=true ;;
-      docs/*|*.md) ;;
+      docs/*|*.md|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|.github/FUNDING.yml|.github/SUPPORT.md|.github/centinela.json|.github/workflows/centinela.yml|.github/workflows/centinela-execute.yml) ;;
       # The Changed paths job runs the agent cycle self-test on every change.
       scripts/agent-cycle/*) ;;
       web/*) web=true ;;
