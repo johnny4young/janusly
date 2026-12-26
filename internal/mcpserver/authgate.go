@@ -69,7 +69,7 @@ func (d Deps) refuseCredential(w http.ResponseWriter, r *http.Request, err error
 		return
 	}
 	address := httpkit.ClientAddress(r)
-	if limited := d.limitFailedAuth(r.Context(), "ip:"+address); limited != nil {
+	if limited := d.limitFailedAuth(r.Context(), "ip:"+httpkit.RateLimitKey(r)); limited != nil {
 		result := httpkit.Error(http.StatusTooManyRequests, "rate_limited", limited.Error(), nil)
 		result.RetryAfterSec = limited.RetryAfterSec
 		httpkit.WriteUnversioned(w, result)

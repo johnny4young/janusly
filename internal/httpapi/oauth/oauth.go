@@ -180,21 +180,12 @@ func (s *service) limited(w http.ResponseWriter, r *http.Request, opts ratelimit
 		return false
 	}
 	var limit *ratelimit.LimitError
-	if err := s.limiter.Enforce(r.Context(), "ip:"+addressBucket(httpkit.ClientAddress(r)), opts); err != nil && asLimit(err, &limit) {
+	if err := s.limiter.Enforce(r.Context(), "ip:"+httpkit.RateLimitKey(r), opts); err != nil && asLimit(err, &limit) {
 		w.Header().Set("Retry-After", itoa(limit.RetryAfterSec))
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many requests; retry later")
 		return true
 	}
 	return false
-}
-
-// addressBucket counts an IPv6 caller by its /64, the unit one host controls.
-func addressBucket(address string) string {
-	ip := net.ParseIP(address)
-	if ip == nil || ip.To4() != nil {
-		return address
-	}
-	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
 // oauthError writes an RFC 6749 error object. It never echoes input.

@@ -102,6 +102,34 @@ func TestApprovalDeadlinePoliciesEndToEnd(t *testing.T) {
 	}
 }
 
+func TestApprovalTimeoutRoutesToOnErrorBranch(t *testing.T) {
+	ctx, pool, eng, org := newHarness(t)
+	doc := `{"nodes":[
+		{"id":"gate","type":"approval","config":{"decisionTimeoutMs":150,"onTimeout":"fail"}},
+		{"id":"after","type":"noop","config":{}},
+		{"id":"fallback","type":"noop","config":{}}
+	],"edges":[
+		{"from":"gate","to":"after"},
+		{"from":"gate","to":"fallback","onError":true}
+	]}`
+	runID, err := eng.StartRun(ctx, StartInput{OrgID: org, Workflow: mustParse(t, doc)})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	stop := startPool(t, eng)
+	defer stop()
+
+	waitRun(t, pool, runID, "succeeded", 15*time.Second)
+	var gateStatus, afterStatus, fallbackStatus string
+	_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id=$1 AND node_id='gate'`, runID).Scan(&gateStatus)
+	_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id=$1 AND node_id='after'`, runID).Scan(&afterStatus)
+	_ = pool.QueryRow(ctx, `SELECT status FROM run_nodes WHERE run_id=$1 AND node_id='fallback'`, runID).Scan(&fallbackStatus)
+	if gateStatus != "failed" || afterStatus != "skipped" || fallbackStatus != "succeeded" {
+		t.Fatalf("expected handled approval timeout to run fallback: gate=%s after=%s fallback=%s",
+			gateStatus, afterStatus, fallbackStatus)
+	}
+}
+
 func TestApprovalDeadlineManualResumeAndHASweepRace(t *testing.T) {
 	ctx, pool, eng, org := newHarness(t)
 	runID := startWaitingApproval(t, ctx, pool, eng, org)

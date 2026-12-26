@@ -17,6 +17,7 @@ import (
 // forEachDbUpsertMode runs a test in the default query mode and in the simple
 // protocol, the only mode that would run several statements at once.
 func forEachDbUpsertMode(t *testing.T, run func(t *testing.T, pool *pgxpool.Pool, table string, call func(tool string, input map[string]any) map[string]any)) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
 	base := os.Getenv("JANUSLY_DATABASE_URL")
 	if base == "" {
 		t.Skip("JANUSLY_DATABASE_URL not set")

@@ -149,7 +149,9 @@ func recordPoll(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, so
 		}
 		outcome.ConsecutiveFailures, outcome.FailureThreshold = counts.ConsecutiveFailures, counts.FailureThreshold
 		if counts.ConsecutiveFailures < counts.FailureThreshold {
-			_ = tx.Commit(ctx)
+			if err := tx.Commit(ctx); err != nil {
+				outcome.ConsecutiveFailures = locked.ConsecutiveFailures
+			}
 			return outcome
 		}
 		parse = ParseResult{OK: true, Status: "major_outage", Degraded: true, Components: []ComponentStatus{}}
@@ -159,7 +161,9 @@ func recordPoll(ctx context.Context, pool *pgxpool.Pool, writer audit.Writer, so
 		if q.RecordUpstreamPollError(ctx, store.RecordUpstreamPollErrorParams{
 			OrgID: locked.OrgID, ID: locked.ID, LastErrorReason: errorReason,
 		}) == nil {
-			_ = tx.Commit(ctx)
+			if err := tx.Commit(ctx); err != nil {
+				outcome.ConsecutiveFailures = locked.ConsecutiveFailures
+			}
 		}
 		return outcome
 	}

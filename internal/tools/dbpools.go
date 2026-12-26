@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"net"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,7 +15,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/johnny4young/janusly/internal/config"
+	"github.com/johnny4young/janusly/internal/netpolicy"
 )
+
+const dbPoolDefaultIdleTTL = 10 * time.Minute
+
+// Local-file and host-override libpq parameters refused in tenant DSNs.
+var blockedDbDSNParams = map[string]bool{
+	"service":     true,
+	"servicefile": true,
+	"passfile":    true,
+	"sslcert":     true,
+	"sslkey":      true,
+	"sslrootcert": true,
+	"sslpassword": true,
+	"host":        true,
+	"hostaddr":    true,
+}
 
 var (
 	errDbPoolExhausted   = errors.New("db_pool_exhausted")
@@ -49,6 +68,8 @@ type dbPoolEntry struct {
 // Its zero value is not usable.
 type DBPools struct {
 	maxPools int
+	idleTTL  time.Duration
+	now      func() time.Time
 	mu       sync.Mutex
 	entries  map[string]*dbPoolEntry
 	live     map[*dbPoolEntry]struct{}
@@ -61,7 +82,14 @@ func NewDBPools(maxPools int) (*DBPools, error) {
 	if maxPools < 1 || maxPools > config.MaxDBToolProcessPools {
 		return nil, errors.New("external database pool limit must be in [1, 500]")
 	}
-	return &DBPools{maxPools: maxPools, entries: make(map[string]*dbPoolEntry), live: make(map[*dbPoolEntry]struct{}), drained: make(chan struct{})}, nil
+	return &DBPools{
+		maxPools: maxPools,
+		idleTTL:  dbPoolDefaultIdleTTL,
+		now:      time.Now,
+		entries:  make(map[string]*dbPoolEntry),
+		live:     make(map[*dbPoolEntry]struct{}),
+		drained:  make(chan struct{}),
+	}, nil
 }
 
 func (c *DBPools) acquire(ctx context.Context, orgID, credentialName, dsn string) (*dbPoolLease, error) {
@@ -87,16 +115,49 @@ func (c *DBPools) acquire(ctx context.Context, orgID, credentialName, dsn string
 	}
 }
 
-// Parsing may read local pg service/password configuration; keep it outside
-// the mutex. The credential value never appears in cache errors or metrics.
+// Parse and validate tenant Postgres DSNs outside the mutex. Local-file libpq
+// parameters, Unix sockets, and multi-host lists are refused before pgx runs,
+// and TCP dialing routes through the shared SSRF/DNS-pinning policy.
 func dbToolPoolConfig(dsn string) (*pgxpool.Config, error) {
+	if err := validateExternalPostgresDSN(dsn); err != nil {
+		return nil, err
+	}
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, errors.New("invalid postgres credential value")
 	}
+	if strings.HasPrefix(config.ConnConfig.Host, "/") {
+		return nil, errors.New("invalid postgres credential value")
+	}
+	for _, fb := range config.ConnConfig.Fallbacks {
+		if fb.Host != config.ConnConfig.Host || strings.HasPrefix(fb.Host, "/") {
+			return nil, errors.New("invalid postgres credential value")
+		}
+	}
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	config.ConnConfig.ConnectTimeout = 10 * time.Second
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return netpolicy.DialPinned(ctx, network, addr, nil, nil)
+	}
 	return config, nil
+}
+
+func validateExternalPostgresDSN(dsn string) error {
+	trimmed := strings.TrimSpace(dsn)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		return errors.New("invalid postgres credential value")
+	}
+	host := parsed.Hostname()
+	if host == "" || strings.Contains(parsed.Host, ",") || strings.HasPrefix(host, "/") {
+		return errors.New("invalid postgres credential value")
+	}
+	for name := range parsed.Query() {
+		if blockedDbDSNParams[strings.ToLower(strings.TrimSpace(name))] {
+			return errors.New("invalid postgres credential value")
+		}
+	}
+	return nil
 }
 
 // A nil config admits only a cached pool with the same fingerprint; any other
@@ -139,6 +200,24 @@ func (c *DBPools) acquireLocked(ctx context.Context, key, orgID string, fingerpr
 		return nil, oldest, nil
 	}
 	if len(c.live) >= c.maxPools {
+		// Reclaim a stale idle pool past idleTTL so abandoned tenant entries
+		// cannot permanently exhaust process capacity until restart.
+		now := c.nowTime()
+		var stale *dbPoolEntry
+		for entry := range c.live {
+			if entry.retired || entry.leases != 0 {
+				continue
+			}
+			if c.idleTTL > 0 && now.Sub(entry.touchedAt) >= c.idleTTL {
+				if stale == nil || entry.touchedAt.Before(stale.touchedAt) {
+					stale = entry
+				}
+			}
+		}
+		if stale != nil {
+			c.retireLocked(stale)
+			return nil, stale, nil
+		}
 		return nil, nil, errDbPoolExhausted
 	}
 	// NewWithConfig is lazy: with both minimums zero it constructs the pool
@@ -155,9 +234,16 @@ func (c *DBPools) acquireLocked(ctx context.Context, key, orgID string, fingerpr
 	return c.leaseLocked(entry), nil, nil
 }
 
+func (c *DBPools) nowTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
 func (c *DBPools) leaseLocked(entry *dbPoolEntry) *dbPoolLease {
 	entry.leases++
-	entry.touchedAt = time.Now()
+	entry.touchedAt = c.nowTime()
 	return &dbPoolLease{pool: entry.pool, release: func() { c.release(entry) }}
 }
 

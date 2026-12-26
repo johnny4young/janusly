@@ -3,8 +3,10 @@ package tools
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -122,5 +124,76 @@ func TestDBToolWithoutPoolOwnerFailsBeforeCredentialGate(t *testing.T) {
 	result := executeDbTool(t.Context(), "db.query.read", map[string]any{"credential": "db", "sql": "select 1"}, deps)
 	if result["ok"] != false || result["error"] != "external database pools not configured" || called {
 		t.Fatalf("missing pool owner did not fail closed: %v gate=%v", result, called)
+	}
+}
+
+func TestDbPoolConfigRejectsUnsafeDSNsAndPinsDialer(t *testing.T) {
+	rejected := []string{
+		"host=127.0.0.1 dbname=app",
+		"postgres:///var/run/postgresql/app",
+		"postgres://user:pass@db.example.com:5432/app?servicefile=/etc/passwd",
+		"postgres://user:pass@db.example.com:5432/app?passfile=/etc/shadow",
+		"postgres://user:pass@db.example.com:5432/app?sslcert=/etc/ssl/private.pem",
+		"postgres://user:pass@db.example.com:5432/app?sslkey=/etc/ssl/private.key",
+		"postgres://user:pass@db.example.com:5432/app?sslrootcert=/etc/ssl/ca.pem",
+		"postgres://user:pass@db.example.com:5432/app?host=/var/run/postgresql",
+		"postgres://user:pass@a.example.com:5432,b.example.com:5432/app",
+	}
+	for _, dsn := range rejected {
+		if _, err := dbToolPoolConfig(dsn); err == nil {
+			t.Fatalf("expected DSN to be rejected: %s", dsn)
+		}
+	}
+	cfg, err := dbToolPoolConfig("postgres://user:pass@127.0.0.1:5432/app?sslmode=disable")
+	if err != nil {
+		t.Fatalf("valid URL DSN rejected: %v", err)
+	}
+	if cfg.ConnConfig.DialFunc == nil {
+		t.Fatal("expected SSRF/DNS-pinned DialFunc on external db pool config")
+	}
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "false")
+	if _, err := cfg.ConnConfig.DialFunc(t.Context(), "tcp", "127.0.0.1:5432"); err == nil {
+		t.Fatal("DialFunc must block private/loopback addresses by default")
+	}
+}
+
+func TestDBPoolsEvictStaleIdleEntryAtGlobalCap(t *testing.T) {
+	const dsn = "postgres://test:test@127.0.0.1:1/test"
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cache := testDBPools(t, 1)
+	cache.idleTTL = 10 * time.Minute
+	cache.now = func() time.Time { return now }
+
+	first, err := cache.acquire(t.Context(), "org-a", "db", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Release()
+
+	// Before idleTTL elapses, another org cannot steal a recently used slot.
+	now = now.Add(5 * time.Minute)
+	if _, err := cache.acquire(t.Context(), "org-b", "db", dsn); !errors.Is(err, errDbPoolExhausted) {
+		t.Fatalf("expected exhaustion before idleTTL, got %v", err)
+	}
+
+	// Once idleTTL elapses, another org reclaims the abandoned idle slot.
+	now = now.Add(6 * time.Minute)
+	second, err := cache.acquire(t.Context(), "org-b", "db", dsn)
+	if err != nil {
+		t.Fatalf("expected stale idle pool eviction, got %v", err)
+	}
+	second.Release()
+}
+
+func TestTruncateUTF8PreservesValidEncoding(t *testing.T) {
+	// 3-byte Euro sign repeated across boundary.
+	raw := strings.Repeat("€", 105)
+	got := truncateUTF8(raw, 300)
+	if len(got) > 300 || !utf8.ValidString(got) {
+		t.Fatalf("invalid UTF-8 after truncation: len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+	got = truncateUTF8(raw, 301)
+	if len(got) != 300 || !utf8.ValidString(got) {
+		t.Fatalf("expected boundary walk-back to 300 bytes, got len=%d valid=%v", len(got), utf8.ValidString(got))
 	}
 }

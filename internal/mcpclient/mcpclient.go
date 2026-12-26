@@ -292,9 +292,10 @@ func (c *Client) Execute(ctx context.Context, call Call) (envelope executors.Mcp
 // caller owns session.Close and (for stdio) sandbox.stopWatchdog.
 func (c *Client) dialSession(
 	ctx context.Context, connection store.McpConnection, resolvedEnv map[string]string,
-) (*mcp.ClientSession, *stdioSandbox, error) {
+) (*mcp.ClientSession, *stdioSandbox, func(), error) {
 	var transport mcp.Transport
 	var sandbox *stdioSandbox
+	var closeIdle func()
 	switch connection.Transport {
 	case "stdio":
 		command := connection.Command.String
@@ -304,7 +305,7 @@ func (c *Client) dialSession(
 		}
 		built, err := c.newStdioSandbox(ctx, connection.OrgID, command, args, resolvedEnv)
 		if err != nil {
-			return nil, built, err
+			return nil, built, nil, err
 		}
 		sandbox = built
 		transport = &mcp.CommandTransport{Command: sandbox.cmd}
@@ -312,23 +313,27 @@ func (c *Client) dialSession(
 		rawURL := connection.Url.String
 		httpClient, err := c.newTransportHTTPClient(ctx, rawURL, resolvedEnv)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
+		closeIdle = httpClient.CloseIdleConnections
 		if connection.Transport == "sse" {
 			transport = &mcp.SSEClientTransport{Endpoint: rawURL, HTTPClient: httpClient}
 		} else {
 			transport = &mcp.StreamableClientTransport{Endpoint: rawURL, HTTPClient: httpClient}
 		}
 	default:
-		return nil, nil, fmt.Errorf("unsupported mcp transport: %s", connection.Transport)
+		return nil, nil, nil, fmt.Errorf("unsupported mcp transport: %s", connection.Transport)
 	}
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "janusly", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return nil, sandbox, err
+		if closeIdle != nil {
+			closeIdle()
+		}
+		return nil, sandbox, nil, err
 	}
-	return session, sandbox, nil
+	return session, sandbox, closeIdle, nil
 }
 
 // callTransport dials and invokes the tool.
@@ -336,11 +341,16 @@ func (c *Client) callTransport(
 	ctx context.Context, connection store.McpConnection, resolvedEnv map[string]string,
 	toolName string, input map[string]any,
 ) (*mcp.CallToolResult, *stdioSandbox, error) {
-	session, sandbox, err := c.dialSession(ctx, connection, resolvedEnv)
+	session, sandbox, closeIdle, err := c.dialSession(ctx, connection, resolvedEnv)
 	if err != nil {
 		return nil, sandbox, err
 	}
-	defer func() { _ = session.Close() }()
+	defer func() {
+		_ = session.Close()
+		if closeIdle != nil {
+			closeIdle()
+		}
+	}()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: input})
 	if err != nil {
 		return nil, sandbox, err
@@ -427,6 +437,12 @@ func (h *headerInjector) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Header.Set(key, value)
 	}
 	return h.next.RoundTrip(out)
+}
+
+func (h *headerInjector) CloseIdleConnections() {
+	if closer, ok := h.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // stdioSandbox owns the child process defenses: command allowlist, env

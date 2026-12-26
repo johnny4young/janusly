@@ -10,6 +10,7 @@ package executors
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -104,7 +105,7 @@ func FetchHTTPTarget(ctx context.Context, rawURL string, opts FetchOptions) (Fet
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil || strings.Contains(err.Error(), "Client.Timeout") {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(err.Error(), "Client.Timeout") {
 			return FetchResult{}, fmt.Errorf("HTTP request timed out after %dms", timeoutMs) //nolint:staticcheck // contract message is the wire contract
 		}
 		return FetchResult{}, err

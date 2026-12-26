@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -606,9 +607,19 @@ func safeDbError(err error, redactedValues ...string) string {
 		return "database query failed"
 	}
 	if len(scrubbed) > 300 {
-		return scrubbed[:300] + "…"
+		return truncateUTF8(scrubbed, 300) + "…"
 	}
 	return scrubbed
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
 }
 
 /* --------------------------- catalog entries --------------------------- */
