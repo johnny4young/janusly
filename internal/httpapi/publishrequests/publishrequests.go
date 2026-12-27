@@ -95,11 +95,11 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 		OrgID: rc.OrgID, FilterStatus: publishgate.OptionalText(status),
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	v, err := s.newViewer(ctx, rc, rows)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	requests := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
@@ -119,20 +119,20 @@ func (s *service) get(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return notFound()
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	draft, err := q.GetWorkflowDraft(ctx, store.GetWorkflowDraftParams{OrgID: rc.OrgID, ID: request.DraftID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	receipt, err := q.GetDraftQualification(ctx, store.GetDraftQualificationParams{OrgID: rc.OrgID, ID: request.QualificationID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	proposed := document(draft.Document)
 	v, err := s.newViewer(ctx, rc, []store.PublishRequest{request})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	wf, _ := domain.Parse(draft.Document)
 	data := map[string]any{
@@ -152,7 +152,7 @@ func (s *service) get(r *http.Request, rc httpkit.Request) httpkit.Result {
 			data["changes"] = shrinkView(publishgate.Shrinks(live, wf))
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
-		return internalError()
+		return httpkit.InternalError()
 	}
 	data["request"] = v.view(request)
 	return httpkit.OK(data)
@@ -160,8 +160,8 @@ func (s *service) get(r *http.Request, rc httpkit.Request) httpkit.Result {
 
 func shrinkView(shrink publishgate.Shrink) map[string]any {
 	return map[string]any{
-		"triggersChanged": nonNil(shrink.TriggersChanged), "stepsRemoved": nonNil(shrink.StepsRemoved),
-		"outputsRemoved": nonNil(shrink.OutputsRemoved),
+		"triggersChanged": httpkit.NonNilStrings(shrink.TriggersChanged), "stepsRemoved": httpkit.NonNilStrings(shrink.StepsRemoved),
+		"outputsRemoved": httpkit.NonNilStrings(shrink.OutputsRemoved),
 	}
 }
 
@@ -283,11 +283,11 @@ func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string,
 		return notFound()
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	defer conn.Release()
 	// One lock per workflow, shared with superseding: two decisions, or a
@@ -295,7 +295,7 @@ func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string,
 	key := "publish_workflow:" + rc.OrgID + ":" + found.WorkflowID
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, key).Scan(&locked); err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if !locked {
 		return httpkit.Error(http.StatusConflict, "publish_request_busy", "another decision for this workflow is in progress", nil)
@@ -304,11 +304,11 @@ func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string,
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key)
 	}()
 	if err := q.ExpirePublishRequest(ctx, store.ExpirePublishRequestParams{OrgID: rc.OrgID, ID: id}); err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	request, err := q.GetPublishRequest(ctx, store.GetPublishRequestParams{OrgID: rc.OrgID, ID: id})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if request.Status != "pending" {
 		return httpkit.Error(http.StatusConflict, "publish_request_settled", "this request is already "+request.Status, nil)
@@ -326,16 +326,16 @@ func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string,
 	}
 	draft, err := q.GetWorkflowDraft(ctx, store.GetWorkflowDraftParams{OrgID: rc.OrgID, ID: request.DraftID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	receipt, err := q.GetDraftQualification(ctx, store.GetDraftQualificationParams{OrgID: rc.OrgID, ID: request.QualificationID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if _, err := s.gate.UsableReceipt(ctx, draft, receipt); errors.Is(err, publishgate.ErrReceiptNotUsable) {
 		return httpkit.Error(http.StatusConflict, "publish_request_stale", "the qualification expired; the agent must qualify again", nil)
 	} else if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	tag := ""
 	if request.ScopeTag.Valid && slices.Contains(request.Reasons, "first_publish") {
@@ -353,7 +353,7 @@ func (s *service) decideByID(ctx context.Context, rc httpkit.Request, id string,
 	case errors.Is(err, engine.ErrWorkflowSaveNotFound), errors.Is(err, engine.ErrWorkflowSaveIDTaken):
 		return httpkit.Error(http.StatusConflict, "workflow_unavailable", "the workflow no longer exists; reject this request", nil)
 	case err != nil:
-		return internalError()
+		return httpkit.InternalError()
 	}
 	extra := map[string]any{"versionId": saved.VersionID, "version": saved.Version}
 	maps.Copy(extra, extraAudit)
@@ -366,7 +366,7 @@ func (s *service) settle(ctx context.Context, rc httpkit.Request, request store.
 		DecisionReason: publishgate.OptionalText(reason),
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	action := audit.Action("publish_request.rejected")
 	if status == "published" {
@@ -410,7 +410,7 @@ func (s *service) secondPerson(ctx context.Context, rc httpkit.Request, request 
 			return &result
 		}
 		if err != nil {
-			result := internalError()
+			result := httpkit.InternalError()
 			return &result
 		}
 		accountable[client.CreatedBy] = true
@@ -546,7 +546,7 @@ func (v *viewer) view(row store.PublishRequest) map[string]any {
 	refusal := v.refusal(row, status)
 	out := map[string]any{
 		"id": row.ID, "workflowId": row.WorkflowID, "workflowName": nil, "proposedName": nil, "draftId": row.DraftID, "qualificationId": row.QualificationID,
-		"reasons": nonNil(row.Reasons), "requestedBy": row.RequestedBy, "requesterName": v.agentName(row.RequestedBy),
+		"reasons": httpkit.NonNilStrings(row.Reasons), "requestedBy": row.RequestedBy, "requesterName": v.agentName(row.RequestedBy),
 		"onBehalfOf": row.OnBehalfOf, "draftedBy": row.DraftedBy, "drafterName": v.agentName(row.DraftedBy), "status": status,
 		"createdAt": row.CreatedAt.UTC().Format(time.RFC3339), "expiresAt": row.ExpiresAt.UTC().Format(time.RFC3339),
 		"decidedBy": nil, "decidedAt": nil, "decisionReason": nil, "publishedVersionId": nil,
@@ -579,17 +579,6 @@ func (v *viewer) view(row store.PublishRequest) map[string]any {
 	return out
 }
 
-func nonNil(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return values
-}
-
 func notFound() httpkit.Result {
 	return httpkit.Error(http.StatusNotFound, "publish_request_not_found", "publish request not found", nil)
-}
-
-func internalError() httpkit.Result {
-	return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 }

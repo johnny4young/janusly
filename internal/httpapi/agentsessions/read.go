@@ -77,10 +77,6 @@ func Mount(mux *http.ServeMux, deps Deps) {
 	})
 }
 
-func internalError() httpkit.Result {
-	return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
-}
-
 // holds reports whether the viewer's live grant includes permission at the
 // given rank, resolved the way the route gate resolves it.
 func holds(r *http.Request, pool *pgxpool.Pool, rc httpkit.Request, permission string, rank auth.Role) bool {
@@ -124,7 +120,7 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 		OrgID: rc.OrgID, BeforeAt: beforeAt, BeforeID: beforeID, PageLimit: int32(limit + 1),
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	var next any
 	if len(rows) > limit {
@@ -154,13 +150,13 @@ func (s *service) sessionMap(r *http.Request, rc httpkit.Request) httpkit.Result
 		return httpkit.Error(http.StatusNotFound, "agent_session_not_found", "agent session not found", nil)
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	rows, err := q.ListAgentSessionEvents(r.Context(), store.ListAgentSessionEventsParams{
 		OrgID: rc.OrgID, SessionID: row.ID, RowLimit: agentsession.MaxStoredPerSession,
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	events := make([]agentsession.EventRow, 0, len(rows))
 	for _, event := range rows {
@@ -177,12 +173,12 @@ func (s *service) sessionMap(r *http.Request, rc httpkit.Request) httpkit.Result
 		OrgID: rc.OrgID, AgentClientID: row.AgentClientID, RunIds: graph.Refs.RunIDs,
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	graph.Refs.RunIDs = append([]string{}, verified...)
 	gates, err := s.pendingGates(r, rc, row.ID, row.ClientCreatedBy)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	return httpkit.OK(map[string]any{
 		"session": sessionView(row, s.now()), "lanes": graph.Lanes, "totals": graph.Totals,
@@ -196,26 +192,12 @@ func (s *service) sessionMap(r *http.Request, rc httpkit.Request) httpkit.Result
 func sessionView(row store.GetAgentSessionRow, now time.Time) map[string]any {
 	return map[string]any{
 		"id": row.ID, "agentClientId": row.AgentClientID, "agentClientName": row.AgentClientName,
-		"runtime": row.Runtime, "project": optionalText(row.Project), "model": optionalText(row.Model),
+		"runtime": row.Runtime, "project": httpkit.TextOrNull(row.Project), "model": httpkit.TextOrNull(row.Model),
 		"status":    agentsession.ReadStatus(row.Status, row.LastEventAt, now),
 		"truncated": row.Truncated, "eventCount": row.EventCount,
 		"startedAt": row.StartedAt.UTC().Format(time.RFC3339Nano), "lastEventAt": row.LastEventAt.UTC().Format(time.RFC3339Nano),
-		"endedAt": optionalTime(row.EndedAt),
+		"endedAt": httpkit.FormatTimeOrNull(row.EndedAt, time.RFC3339Nano),
 	}
-}
-
-func optionalText(value pgtype.Text) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.String
-}
-
-func optionalTime(value *time.Time) any {
-	if value == nil {
-		return nil
-	}
-	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func optionalInt(value pgtype.Int8) *int64 {
@@ -264,7 +246,7 @@ func (s *service) toDraft(r *http.Request, rc httpkit.Request) httpkit.Result {
 	case errors.Is(err, sessiondraft.ErrNotConvertible), errors.Is(err, sessiondraft.ErrTooManyAgents):
 		return httpkit.Error(http.StatusUnprocessableEntity, "agent_session_not_convertible", err.Error(), nil)
 	case err != nil:
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if saved.Unchanged {
 		return httpkit.OK(sessiondraft.View(saved, ""))

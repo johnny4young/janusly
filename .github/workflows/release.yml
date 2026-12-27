@@ -1,0 +1,173 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional tag or version label (defaults to short SHA when dispatched from a branch)
+        required: false
+        type: string
+      publish_release:
+        description: Create a GitHub Release with generated notes (tag builds always publish)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build & publish multi-arch OCI image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build provenance and release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          commit=$(git rev-parse --verify HEAD)
+          tree=$(git rev-parse --verify 'HEAD^{tree}')
+          short_sha=$(git rev-parse --short HEAD)
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            version="${INPUT_TAG}"
+          else
+            version="sha-${short_sha}"
+          fi
+          {
+            echo "commit=${commit}"
+            echo "tree=${tree}"
+            echo "short_sha=${short_sha}"
+            echo "version=${version}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: docker-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker-meta.outputs.tags }}
+          labels: ${{ steps.docker-meta.outputs.labels }}
+          build-args: |
+            JANUSLY_BUILD_COMMIT=${{ steps.meta.outputs.commit }}
+            JANUSLY_BUILD_TREE=${{ steps.meta.outputs.tree }}
+            JANUSLY_BUILD_ID=${{ steps.meta.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Write release checksums and provenance summary
+        env:
+          IMAGE_TAGS: ${{ steps.docker-meta.outputs.tags }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          BUILD_COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_TREE: ${{ steps.meta.outputs.tree }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p artifacts/release
+          jq -n \
+            --arg version "$VERSION" \
+            --arg commit "$BUILD_COMMIT" \
+            --arg tree "$BUILD_TREE" \
+            --arg digest "$IMAGE_DIGEST" \
+            --arg tags "$IMAGE_TAGS" \
+            '{
+              version: $version,
+              commit: $commit,
+              tree: $tree,
+              image: {
+                digest: $digest,
+                platforms: ["linux/amd64", "linux/arm64"],
+                tags: ($tags | split("\n") | map(select(length > 0)))
+              }
+            }' > artifacts/release/release-manifest.json
+          (cd artifacts/release && sha256sum release-manifest.json > SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ steps.meta.outputs.version }}
+          path: artifacts/release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          notes=$(mktemp)
+          trap 'rm -f -- "$notes"' EXIT
+          cat > "$notes" <<EOF
+## Container image
+
+Multi-arch (\`linux/amd64\`, \`linux/arm64\`) image published to GitHub Container Registry with BuildKit SLSA provenance and SPDX SBOM attestations:
+
+\`\`\`bash
+docker pull ghcr.io/${GITHUB_REPOSITORY}:${VERSION}
+# Immutable digest:
+# ghcr.io/${GITHUB_REPOSITORY}@${IMAGE_DIGEST}
+\`\`\`
+
+### Local quickstart
+
+\`\`\`bash
+JANUSLY_IMAGE=ghcr.io/${GITHUB_REPOSITORY}:${VERSION} \\
+  docker compose -f docker-compose.quickstart.yml up -d
+\`\`\`
+EOF
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" artifacts/release/release-manifest.json artifacts/release/SHA256SUMS --clobber
+          else
+            gh release create "$VERSION" \
+              artifacts/release/release-manifest.json \
+              artifacts/release/SHA256SUMS \
+              --title "Janusly ${VERSION}" \
+              --generate-notes \
+              --notes-file "$notes"
+          fi

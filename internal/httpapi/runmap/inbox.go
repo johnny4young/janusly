@@ -67,8 +67,8 @@ func (e inboxEntry) render(names actornames.Names) map[string]any {
 	view["title"] = e.title
 	view["workflowName"] = optionalString(e.workflowName)
 	view["requester"] = names.Actor(e.requester)
-	view["since"] = optionalTime(e.since)
-	view["expiresAt"] = optionalTime(e.expiresAt)
+	view["since"] = httpkit.FormatTimeOrNull(e.since, time.RFC3339Nano)
+	view["expiresAt"] = httpkit.FormatTimeOrNull(e.expiresAt, time.RFC3339Nano)
 	view["onTimeout"] = optionalString(e.onTimeout)
 	if e.askedBy != "" {
 		view["askedBy"] = names.Actor(e.askedBy)
@@ -113,7 +113,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	} {
 		found, err := collect(r, rc, scope)
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		entries = append(entries, found...)
 	}
@@ -123,7 +123,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	names, err := actornames.Load(r.Context(), store.New(s.pool), rc.OrgID, scope.permissions, requesters)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	slices.SortStableFunc(entries, byDeadline)
 	items := make([]map[string]any, 0, len(entries))
@@ -134,7 +134,7 @@ func (s *service) needsYou(r *http.Request, rc httpkit.Request) httpkit.Result {
 		OrgID: rc.OrgID, Viewer: rc.UserID, Since: since,
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	return httpkit.OK(map[string]any{"items": items, "decidedToday": map[string]any{
 		"since": since.Format(time.RFC3339), "byYou": decided.ByYou, "byOthers": decided.ByOthers,

@@ -20,7 +20,7 @@ const pageTitle = title ?? copy.meta.title;
 const pageDescription = description ?? copy.meta.description;
 const canonicalHref = canonicalUrl(locale, Astro.url.pathname);
 const alternates = alternateLinks(Astro.url.pathname);
-const ogImage = new URL('/og-default.svg', SITE.url).toString();
+const ogImage = new URL('/og-default.png', SITE.url).toString();
 const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN as string | undefined;
 const organization = {
   '@context': 'https://schema.org',
@@ -50,6 +50,10 @@ const organization = {
     <meta property="og:description" content={pageDescription} />
     <meta property="og:url" content={canonicalHref} />
     <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={pageTitle} />
     <meta property="og:site_name" content={SITE.name} />
     <meta property="og:locale" content={localeMeta.ogLocale} />
     <meta name="twitter:card" content="summary_large_image" />

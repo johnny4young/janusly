@@ -94,7 +94,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return httpkit.Error(http.StatusNotFound, "run_not_found", "run not found", nil)
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	var snapshot workflowSnapshot
 	_ = json.Unmarshal(run.InputJson, &snapshot)
@@ -108,11 +108,11 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	nodes, err := q.ListRunMapNodes(ctx, store.ListRunMapNodesParams{OrgID: rc.OrgID, RunID: runID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	costs, err := q.ListRunNodeCosts(ctx, store.ListRunNodeCostsParams{OrgID: rc.OrgID, RunID: pgtype.Text{String: runID, Valid: true}})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	costByNode := map[string]store.ListRunNodeCostsRow{}
 	totals := map[string]any{"costUsd": 0.0, "tokens": int64(0)}
@@ -129,7 +129,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	pending, err := q.ListPendingToolApprovalRequesters(ctx, store.ListPendingToolApprovalRequestersParams{OrgID: rc.OrgID, RunID: runID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	approvalSecondPerson, err := orgconfig.LoadApprovalsRequireSecondPerson(ctx, s.pool, rc.OrgID)
 	if err != nil {
@@ -158,11 +158,11 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	var policy map[string]bool
 	if len(writeSteps) > 0 {
 		if policy, err = orgconfig.LoadToolApprovalPolicy(ctx, s.pool, rc.OrgID); err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		spent, err := q.ListRunWriteAttempts(ctx, store.ListRunWriteAttemptsParams{OrgID: rc.OrgID, RunID: runID})
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		for _, row := range spent {
 			attempts[row.NodeID] = row.Attempts
@@ -179,14 +179,14 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	lanes, err := s.lanes(r, rc, runID, types)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	// Sessions name agent clients, so only viewers with agents.read see them.
 	var linked []store.ListAgentSessionsForRunRow
 	if granted["agents.read"] {
 		linked, err = q.ListAgentSessionsForRun(ctx, store.ListAgentSessionsForRunParams{OrgID: rc.OrgID, RunID: runID})
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 	}
 	sessions := make([]map[string]any, 0, len(linked))
@@ -197,11 +197,11 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	origin, err := q.GetRunOrigin(ctx, store.GetRunOriginParams{OrgID: rc.OrgID, RunID: runID})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	names, err := actornames.Load(ctx, q, rc.OrgID, granted, []string{origin.StartedBy, origin.VersionSavedBy})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	var version any
 	if origin.Version > 0 {
@@ -214,7 +214,7 @@ func (s *service) runMap(r *http.Request, rc httpkit.Request) httpkit.Result {
 	return httpkit.OK(map[string]any{
 		"run": map[string]any{
 			"id": run.ID, "status": run.Status, "workflowVersionId": run.WorkflowVersionID,
-			"parentRunId": optionalText(run.ParentRunID), "startedBy": names.RunEventActor(origin.StartedBy),
+			"parentRunId": httpkit.NonEmptyTextOrNull(run.ParentRunID), "startedBy": names.RunEventActor(origin.StartedBy),
 			"triggerKind": optionalString(origin.TriggerKind), "version": version,
 		},
 		"nodes": views, "lanes": lanes, "totals": totals, "sessions": sessions,
@@ -266,7 +266,7 @@ func (s *service) nodeView(node store.ListRunMapNodesRow, nodeType string, cost 
 	}
 	view := map[string]any{
 		"nodeId": node.NodeID, "type": nodeType, "status": node.Status, "attempts": node.Attempts,
-		"startedAt": optionalTime(node.StartedAt), "finishedAt": optionalTime(finishedAt),
+		"startedAt": httpkit.FormatTimeOrNull(node.StartedAt, time.RFC3339Nano), "finishedAt": httpkit.FormatTimeOrNull(finishedAt, time.RFC3339Nano),
 		"elapsedMs": nil, "costUsd": cost.CostUsd, "tokens": cost.Tokens,
 		"stuck": false, "needsYou": false, "waitingKind": nil, "childRunId": nil,
 	}
@@ -362,7 +362,7 @@ func (s *service) lanes(r *http.Request, rc httpkit.Request, runID string, types
 func laneStep(event store.ListRunAgentEventsRow) map[string]any {
 	var payload map[string]any
 	_ = json.Unmarshal(event.Payload, &payload)
-	step := map[string]any{"type": event.Type, "at": optionalTime(event.CreatedAt)}
+	step := map[string]any{"type": event.Type, "at": httpkit.FormatTimeOrNull(event.CreatedAt, time.RFC3339Nano)}
 	for _, key := range []string{"tool", "status", "agent", "name"} {
 		if value, ok := payload[key].(string); ok && value != "" {
 			step[key] = value
@@ -380,24 +380,6 @@ func laneStep(event store.ListRunAgentEventsRow) map[string]any {
 		}
 	}
 	return step
-}
-
-func optionalText(value pgtype.Text) any {
-	if !value.Valid || value.String == "" {
-		return nil
-	}
-	return value.String
-}
-
-func optionalTime(at *time.Time) any {
-	if at == nil {
-		return nil
-	}
-	return at.UTC().Format(time.RFC3339Nano)
-}
-
-func internalError() httpkit.Result {
-	return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 }
 
 // Step states before a step finishes, and the waiting kinds a person decides.

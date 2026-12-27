@@ -71,6 +71,10 @@ test('Base layout, Footer, CSP headers, and deploy workflow expose RSS and Turns
   ]);
 
   assert.match(baseLayout, /rel="alternate"\s+type="application\/rss\+xml"\s+title="Janusly Releases"/);
+  assert.match(baseLayout, /new URL\('\/og-default\.png', SITE\.url\)/);
+  assert.match(baseLayout, /property="og:image:width"\s+content="1200"/);
+  assert.match(baseLayout, /property="og:image:height"\s+content="630"/);
+  assert.doesNotMatch(baseLayout, /og-default\.svg/);
   assert.match(footer, /href=\{SITE\.rssPath\}/);
 
   assert.match(headers, /script-src[^;]*https:\/\/challenges\.cloudflare\.com/);

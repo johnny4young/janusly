@@ -25,6 +25,7 @@ import (
 	"github.com/johnny4young/janusly/internal/config"
 	"github.com/johnny4young/janusly/internal/domain"
 	"github.com/johnny4young/janusly/internal/grammar"
+	"github.com/johnny4young/janusly/internal/ratelimit"
 	"github.com/johnny4young/janusly/internal/store"
 	"github.com/johnny4young/janusly/internal/tools"
 
@@ -39,6 +40,7 @@ type Engine struct {
 	persistence grammar.Persister
 	audit       audit.Writer
 	dbPools     *tools.DBPools
+	limiter     *ratelimit.Limiter
 	reaper      config.Reaper
 	pool        *pgxpool.Pool
 	newID       func() string
@@ -80,6 +82,12 @@ func WithDBPools(pools *tools.DBPools) Option {
 	return func(e *Engine) { e.dbPools = pools }
 }
 
+// WithRateLimiter shares the process-wide tracked rate limiter so engine and
+// worker rate-limit failures surface in /health and degradation telemetry.
+func WithRateLimiter(limiter *ratelimit.Limiter) Option {
+	return func(e *Engine) { e.limiter = limiter }
+}
+
 // newEventID returns UUIDv7 ids, which ascend in generation order. Run events
 // sort by (created_at, id) at millisecond precision, so a random id could put
 // a step's same-millisecond events out of sequence.
@@ -98,7 +106,21 @@ func New(pool *pgxpool.Pool, options ...Option) *Engine {
 	for _, option := range options {
 		option(e)
 	}
+	if e.limiter == nil && pool != nil {
+		limiter := ratelimit.New(pool, ratelimit.Hooks{})
+		limiter.SetNow(func() time.Time { return e.now() })
+		e.limiter = limiter
+	}
 	return e
+}
+
+func (e *Engine) rateLimiter() *ratelimit.Limiter {
+	if e.limiter != nil {
+		return e.limiter
+	}
+	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
+	limiter.SetNow(func() time.Time { return e.now() })
+	return limiter
 }
 
 // InputValidationError reports a run-start payload that does not satisfy the

@@ -124,7 +124,7 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 		OrgID: rc.OrgID, BeforeCreatedAt: beforeAt, BeforeID: beforeID, PageLimit: int32(limit + 1),
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	var next any
 	if len(rows) > limit {
@@ -138,7 +138,7 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 	}
 	creators, err := loadCreatorGrants(r.Context(), q, rc.OrgID, users)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	held := creators.held[rc.UserID]
 	now := s.now()
@@ -162,7 +162,7 @@ func (s *service) list(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if held["agents.write"] && held["members.read"] {
 		members, err := agentclient.GateDeciders(r.Context(), q, rc.OrgID, rc.UserID)
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		for _, member := range members {
 			deciders = append(deciders, map[string]any{"id": member.UserID, "name": cmp.Or(member.Email.String, member.UserID)})
@@ -189,11 +189,11 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return httpkit.Error(http.StatusNotFound, "agent_client_not_found", "agent client not found", nil)
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	creators, err := loadCreatorGrants(r.Context(), q, rc.OrgID, []string{row.CreatedBy})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	access, held := creators.access(row), creators.held[row.CreatedBy]
 	parsed, _ := agentclient.ParseCapabilities(row.Capabilities)
@@ -201,13 +201,13 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 	for _, capability := range parsed {
 		ceiling := agentclient.CeilingTools([]agentclient.Capability{capability})
 		capabilities = append(capabilities, map[string]any{
-			"name": string(capability), "tools": nonNil(slices.Sorted(maps.Keys(ceiling))), "writeTools": nonNil(writeTools(ceiling)),
+			"name": string(capability), "tools": httpkit.NonNilStrings(slices.Sorted(maps.Keys(ceiling))), "writeTools": httpkit.NonNilStrings(writeTools(ceiling)),
 			"missingPermissions": agentclient.MissingPermissions([]agentclient.Capability{capability}, held),
 		})
 	}
 	caller, admin, err := callerGrant(r, q, rc)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	// Calls come from the audit log, which only admins read, and requests
 	// name workflows: each shows only to someone who could read it elsewhere.
@@ -218,7 +218,7 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 	if (person && row.CreatedBy == rc.UserID) || (admin && caller["org.config.write"]) {
 		calls, err := q.ListAgentClientToolCalls(r.Context(), store.ListAgentClientToolCallsParams{OrgID: rc.OrgID, Actor: "agent:" + row.ID})
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		rows := make([]map[string]any, 0, len(calls))
 		for _, call := range calls {
@@ -226,7 +226,7 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 				Allowed bool `json:"allowed"`
 			}
 			_ = json.Unmarshal(call.Metadata, &decision)
-			rows = append(rows, map[string]any{"tool": call.TargetID.String, "allowed": decision.Allowed, "at": optionalTime(call.CreatedAt)})
+			rows = append(rows, map[string]any{"tool": call.TargetID.String, "allowed": decision.Allowed, "at": httpkit.FormatTimeOrNull(call.CreatedAt, time.RFC3339)})
 		}
 		recent = rows
 	}
@@ -235,12 +235,12 @@ func (s *service) detail(r *http.Request, rc httpkit.Request) httpkit.Result {
 			OrgID: rc.OrgID, Actor: "agent:" + row.ID,
 		})
 		if err != nil {
-			return internalError()
+			return httpkit.InternalError()
 		}
 		rows := make([]map[string]any, 0, len(requests))
 		for _, request := range requests {
 			rows = append(rows, map[string]any{
-				"id": request.ID, "workflowId": request.WorkflowID, "reasons": nonNil(request.Reasons),
+				"id": request.ID, "workflowId": request.WorkflowID, "reasons": httpkit.NonNilStrings(request.Reasons),
 				"createdAt": request.CreatedAt.UTC().Format(time.RFC3339), "expiresAt": request.ExpiresAt.UTC().Format(time.RFC3339),
 			})
 		}
@@ -383,7 +383,7 @@ func (s *service) create(r *http.Request, rc httpkit.Request) httpkit.Result {
 	q := store.New(s.pool)
 	held, err := agentclient.CreatorPermissions(r.Context(), q, rc.OrgID, rc.UserID)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if held == nil {
 		return httpkit.Error(http.StatusForbidden, "membership_required",
@@ -407,7 +407,7 @@ func (s *service) create(r *http.Request, rc httpkit.Request) httpkit.Result {
 			"scope":        map[string]any{"workflowIds": issued.Client.ScopeWorkflowIds, "tags": issued.Client.ScopeTags},
 			"expiresAt":    issued.Client.ExpiresAt.UTC().Format(time.RFC3339),
 			"gateTools":    issued.Client.GateTools, "captureContent": issued.Client.CaptureContent,
-			"gateAssignee": optionalText(issued.Client.GateAssignee), "gateEscalateTo": optionalText(issued.Client.GateEscalateTo),
+			"gateAssignee": httpkit.TextOrNull(issued.Client.GateAssignee), "gateEscalateTo": httpkit.TextOrNull(issued.Client.GateEscalateTo),
 			"escalateAfterSeconds": optionalInt(issued.Client.GateEscalateAfterSeconds),
 		},
 	})
@@ -467,7 +467,7 @@ func (s *service) revoke(r *http.Request, rc httpkit.Request) httpkit.Result {
 		return revokedConflict()
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	s.audit.Write(r.Context(), s.pool, rc.Auth, "agent_client.revoked", audit.Options{
 		TargetType: "agent_client", TargetID: existing.ID,
@@ -489,7 +489,7 @@ func (s *service) managed(r *http.Request, rc httpkit.Request, adminMay bool) (s
 		return store.AgentClient{}, &result
 	}
 	if err != nil {
-		result := internalError()
+		result := httpkit.InternalError()
 		return store.AgentClient{}, &result
 	}
 	if row.CreatedBy == rc.UserID {
@@ -502,7 +502,7 @@ func (s *service) managed(r *http.Request, rc httpkit.Request, adminMay bool) (s
 	}
 	role, err := auth.ResolveRoleFromMembership(r.Context(), q, rc.OrgID, rc.Auth.MembershipRole, rc.Auth.Mode)
 	if err != nil {
-		result := internalError()
+		result := httpkit.InternalError()
 		return store.AgentClient{}, &result
 	}
 	if role == nil || role.InheritsFrom != auth.RoleAdmin {
@@ -522,15 +522,11 @@ func inputFailure(err error) (httpkit.Result, bool) {
 		maps.Copy(params, input.Params)
 		return httpkit.Error(http.StatusBadRequest, input.Code, input.Message, params), true
 	}
-	return internalError(), true
+	return httpkit.InternalError(), true
 }
 
 func revokedConflict() httpkit.Result {
 	return httpkit.Error(http.StatusConflict, "agent_client_revoked", "agent client is already revoked", nil)
-}
-
-func internalError() httpkit.Result {
-	return httpkit.Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
 }
 
 func view(row store.AgentClient, now time.Time) map[string]any {
@@ -544,10 +540,10 @@ func view(row store.AgentClient, now time.Time) map[string]any {
 	return map[string]any{
 		"id": row.ID, "name": row.Name, "status": status,
 		"capabilities":       row.Capabilities,
-		"scope":              map[string]any{"workflowIds": nonNil(row.ScopeWorkflowIds), "tags": nonNil(row.ScopeTags)},
+		"scope":              map[string]any{"workflowIds": httpkit.NonNilStrings(row.ScopeWorkflowIds), "tags": httpkit.NonNilStrings(row.ScopeTags)},
 		"rateLimitPerMinute": row.RateLimitPerMinute,
-		"gateTools":          nonNil(row.GateTools), "captureContent": row.CaptureContent,
-		"gateAssignee": optionalText(row.GateAssignee), "gateEscalateTo": optionalText(row.GateEscalateTo),
+		"gateTools":          httpkit.NonNilStrings(row.GateTools), "captureContent": row.CaptureContent,
+		"gateAssignee": httpkit.TextOrNull(row.GateAssignee), "gateEscalateTo": httpkit.TextOrNull(row.GateEscalateTo),
 		"escalateAfterSeconds": optionalInt(row.GateEscalateAfterSeconds),
 		"origin":               map[bool]string{true: "oauth", false: "static"}[row.OauthClientID.Valid],
 		"tokenLast4":           row.TokenLast4,
@@ -555,23 +551,9 @@ func view(row store.AgentClient, now time.Time) map[string]any {
 		"createdAt":            row.CreatedAt.UTC().Format(time.RFC3339),
 		"tokenIssuedAt":        row.TokenIssuedAt.UTC().Format(time.RFC3339),
 		"expiresAt":            row.ExpiresAt.UTC().Format(time.RFC3339),
-		"revokedAt":            optionalTime(row.RevokedAt),
-		"lastUsedAt":           optionalTime(row.LastUsedAt),
+		"revokedAt":            httpkit.FormatTimeOrNull(row.RevokedAt, time.RFC3339),
+		"lastUsedAt":           httpkit.FormatTimeOrNull(row.LastUsedAt, time.RFC3339),
 	}
-}
-
-func optionalTime(at *time.Time) any {
-	if at == nil {
-		return nil
-	}
-	return at.UTC().Format(time.RFC3339)
-}
-
-func optionalText(value pgtype.Text) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.String
 }
 
 func optionalInt(value pgtype.Int4) any {
@@ -579,13 +561,6 @@ func optionalInt(value pgtype.Int4) any {
 		return nil
 	}
 	return value.Int32
-}
-
-func nonNil(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return values
 }
 
 // writeTools lists, sorted, the tools of a ceiling that are business writes.

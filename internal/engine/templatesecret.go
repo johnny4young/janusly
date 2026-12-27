@@ -108,9 +108,7 @@ func (e *Engine) resolveHTTPCredential(ctx context.Context, orgID, name string, 
 		return "", fmt.Errorf("credential secret missing or too short for %s", name)
 	}
 	if limit := e.rateLimitPerMin(ctx, orgID, "http", defaultHTTPRateLimitPerMin); limit > 0 {
-		limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
-		limiter.SetNow(e.now)
-		if err := limiter.Enforce(ctx, orgID, ratelimit.Options{
+		if err := e.rateLimiter().Enforce(ctx, orgID, ratelimit.Options{
 			Name: "http.auth." + name, Max: limit, Window: time.Minute,
 		}); err != nil {
 			if limitErr, ok := errors.AsType[*ratelimit.LimitError](err); ok {

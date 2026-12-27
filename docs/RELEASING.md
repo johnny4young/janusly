@@ -5,7 +5,7 @@ two release surfaces that ship independently:
 
 | Surface | What ships | Where it goes |
 |---|---|---|
-| Product | One `janusly` executable inside a non-root OCI image (API, React assets, workers, maintenance) | Nowhere yet: no registry, no hosted environment |
+| Product | One `janusly` executable inside a non-root multi-arch OCI image (`linux/amd64`, `linux/arm64`) | `ghcr.io/johnny4young/janusly` via `.github/workflows/release.yml` (on `v*.*.*` tags or manual dispatch); no hosted environment yet |
 | Marketing site | `website/` (Astro, standalone npm package) | Cloudflare Pages project `janusly-web` (janusly.app) |
 
 The product has never had a formal release: there are no Git tags, no GitHub
@@ -146,14 +146,15 @@ step above cannot run.
 - **Tags and GitHub Releases.** None exist. Decide whether a release is a
   signed or annotated tag, whether a GitHub Release carries notes and the
   supply-chain bundle, and who may create them.
-- **Release workflow.** No workflow builds, signs or publishes a release; the
-  CI **Artifact** job only uploads 14-day workflow artifacts. Decide whether
-  the release build runs in CI (tag-triggered or dispatched) or locally.
-- **Container registry.** No registry or image naming exists. Decide the
-  registry and an immutable tag convention.
-- **Signing and attestations.** The supply-chain bundle is deliberately
-  unsigned. Decide whether images and SBOMs are signed and how the key or
-  keyless identity is managed.
+- **Release workflow.** `.github/workflows/release.yml` builds and pushes
+  multi-arch (`linux/amd64`, `linux/arm64`) OCI images with BuildKit provenance
+  and SPDX SBOM attestations to `ghcr.io/johnny4young/janusly` on `v*.*.*` tag
+  pushes or manual `workflow_dispatch`, and publishes a GitHub Release with
+  `release-manifest.json` and `SHA256SUMS`. Local zero-toolchain evaluation uses
+  `docker-compose.quickstart.yml`.
+- **Signing and attestations.** BuildKit provenance and SPDX SBOM attestations
+  are attached to pushed GHCR images; Cosign signing and key/keyless policy are
+  still open decisions.
 - **Environment-specific image.** The browser bundle embeds
   `VITE_SUPABASE_URL`, the Supabase publishable key and optional
   `VITE_DOCS_URL` at build time. `make build` and `make supply-chain` do not

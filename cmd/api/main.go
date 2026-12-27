@@ -262,7 +262,17 @@ func run() error {
 		return err
 	}
 	auditWriter := audit.NewWriter(persistence)
-	eng := engine.New(workerPool, engine.WithReaper(cfg.Reaper), engine.WithPersistence(persistence), engine.WithDBPools(dbPools))
+	rateLimitTracker := ratelimit.NewTracker(pool, auditWriter)
+	rateLimiter := ratelimit.New(pool, ratelimit.Hooks{
+		OnError: rateLimitTracker.RecordError, OnSuccess: rateLimitTracker.RecordRecovery,
+	})
+	eng := engine.New(
+		workerPool,
+		engine.WithReaper(cfg.Reaper),
+		engine.WithPersistence(persistence),
+		engine.WithDBPools(dbPools),
+		engine.WithRateLimiter(rateLimiter),
+	)
 	prometheus.MustRegister(engine.NewQueueDepthCollector(pool))
 	prometheus.MustRegister(engine.NewDeadLetterCollector(pool))
 	prometheus.MustRegister(boot.NewPoolStatsCollector("api", pool))
@@ -336,10 +346,6 @@ func run() error {
 	var mcpHandler, hookHandler, gateOpenHandler, gatePollHandler http.Handler
 	oauthIssuer := ""
 	if cfg.MCPHTTP.Enabled {
-		mcpTracker := ratelimit.NewTracker(pool, auditWriter)
-		mcpLimiter := ratelimit.New(pool, ratelimit.Hooks{
-			OnError: mcpTracker.RecordError, OnSuccess: mcpTracker.RecordRecovery,
-		})
 		agentHTTP := mcpserver.HTTPOptions{
 			AllowedHosts: cfg.MCPHTTP.AllowedHosts, RefuseForwardedHTTP: cfg.MCPHTTP.RefuseForwardedHTTP, Logger: logger,
 		}
@@ -349,7 +355,7 @@ func run() error {
 		}
 		mcpHandler = mcpserver.NewHTTPHandler(mcpserver.Deps{
 			Audit: auditWriter, Engine: eng, Pool: pool, NewID: uuid.NewString,
-			CatalogSource: mcpclient.New(pool, mcpLimiter, auditWriter), Limiter: mcpLimiter,
+			CatalogSource: mcpclient.New(pool, rateLimiter, auditWriter), Limiter: rateLimiter,
 			WebBaseURL: os.Getenv("JANUSLY_WEB_BASE_URL"),
 		}, agentHTTP)
 		// The hooks bridge is the same remote agent surface: same switch,
@@ -358,9 +364,9 @@ func run() error {
 		runner.Go("agent-gate-hub", func(ctx context.Context) {
 			gateHub.Listen(ctx, pool)
 		})
-		hookAuth := mcpserver.Deps{Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Transport: "hooks", Logger: logger}
+		hookAuth := mcpserver.Deps{Audit: auditWriter, Pool: pool, Limiter: rateLimiter, Transport: "hooks", Logger: logger}
 		hookDeps := agentsessions.IngestDeps{
-			Audit: auditWriter, Pool: pool, Limiter: mcpLimiter, Logger: logger, NewID: uuid.NewString,
+			Audit: auditWriter, Pool: pool, Limiter: rateLimiter, Logger: logger, NewID: uuid.NewString,
 			ShutdownCtx: streamCtx, GateHub: gateHub,
 			DispatchAlert: eng.DispatchAlert,
 		}
@@ -384,6 +390,8 @@ func run() error {
 		FeedbackMemoryTaskTimeout:   cfg.FeedbackMemoryTaskTimeout,
 		Logger:                      logger,
 		Supervise:                   runner.Go,
+		Limiter:                     rateLimiter,
+		LimiterTracker:              rateLimitTracker,
 	})
 	if err != nil {
 		return err

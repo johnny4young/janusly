@@ -116,7 +116,7 @@ func (t *Tracker) RecordRecovery(bucket, _ string) {
 		degradedBuckets.Add(-1)
 	}
 	t.mu.Unlock()
-	if !ok {
+	if !ok || t.pool == nil {
 		return
 	}
 	// Bounded: this hook fires exactly when infrastructure is misbehaving,
@@ -139,6 +139,9 @@ const degradationAuditTimeout = 5 * time.Second
 // writeDegradedAudit dedupes against the DB before inserting: a prior
 // replica may already have written today's row for this bucket.
 func (t *Tracker) writeDegradedAudit(bucket, key, message, firstObservedAt, today string) {
+	if t.pool == nil {
+		return
+	}
 	// Same bound as the recovery path: degraded infrastructure must not
 	// turn a best-effort audit into an unbounded wait.
 	ctx, cancel := context.WithTimeout(context.Background(), degradationAuditTimeout)

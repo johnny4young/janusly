@@ -145,7 +145,7 @@ func (e *Engine) NewDispatcher(opts grammar.RenderOptions) *Dispatcher {
 	if opts.LookupEnv == nil {
 		opts.LookupEnv = secretstore.LookupAllowedEnv
 	}
-	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
+	limiter := e.rateLimiter()
 	return &Dispatcher{
 		engine: e, registry: executors.Registry(), renderOpts: opts,
 		mcp: mcpclient.New(e.pool, limiter, e.audit), aiLimiter: limiter,

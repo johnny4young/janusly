@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,7 +32,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 		return httpkit.Error(http.StatusNotFound, "tool_approval_not_found", "Tool approval not found", nil)
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	workflow, err := engine.WorkflowSnapshot(row.Workflow)
 	if err != nil {
@@ -60,7 +61,7 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 
 	approvers, known, err := engine.EligibleApproversForPolicy(ctx, q, rc.OrgID, row.RequesterIds, requireSecondPerson)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	ids := append([]string{row.StartedBy, row.DecidedBy.String}, row.RequesterIds...)
 	for _, member := range approvers {
@@ -70,14 +71,14 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 		OrgID: rc.OrgID, WorkflowID: row.WorkflowID, NodeID: row.NodeID, ID: row.ID,
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	for _, decision := range recent {
 		ids = append(ids, decision.DecidedBy)
 	}
 	names, err := actornames.Load(ctx, q, rc.OrgID, permissions, ids)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	// The roster of who may decide is member data.
 	var approverViews any
@@ -90,11 +91,11 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 	}
 	creators, err := s.creatorsOf(ctx, rc.OrgID, row.RequesterIds)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	steps, total, err := s.priorSteps(r, rc, row, workflow)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	var decidedBy any
 	if row.DecidedBy.Valid {
@@ -109,8 +110,8 @@ func (s *service) toolApprovalDecision(r *http.Request, rc httpkit.Request) http
 			"id": row.ID, "runId": row.RunID, "nodeId": row.NodeID, "workflowId": row.WorkflowID,
 			"workflowName": optionalString(row.WorkflowName), "title": cmp.Or(row.StepLabel, row.Tool),
 			"tool": row.Tool, "status": status, "params": params.Values, "maskedPaths": params.Masked,
-			"paramsDigest": row.ParamsDigest, "createdAt": optionalTime(&row.CreatedAt), "expiresAt": optionalTime(&row.ExpiresAt),
-			"onTimeout": domain.ToolApprovalOnTimeout, "decidedAt": optionalTime(row.DecidedAt), "decidedBy": decidedBy,
+			"paramsDigest": row.ParamsDigest, "createdAt": httpkit.FormatTimeOrNull(&row.CreatedAt, time.RFC3339Nano), "expiresAt": httpkit.FormatTimeOrNull(&row.ExpiresAt, time.RFC3339Nano),
+			"onTimeout": domain.ToolApprovalOnTimeout, "decidedAt": httpkit.FormatTimeOrNull(row.DecidedAt, time.RFC3339Nano), "decidedBy": decidedBy,
 			"requester": names.Actor(cmp.Or(row.ServicePrincipal, row.StartedBy)),
 		},
 		"canDecide":        canDecideNow,
@@ -133,7 +134,7 @@ func earlierDecisions(rows []store.ListEarlierToolDecisionsRow, names actornames
 	for _, row := range rows {
 		recent = append(recent, map[string]any{
 			"runId": row.RunID, "status": row.Status, "decidedBy": names.Actor(row.DecidedBy),
-			"decidedAt": optionalTime(&row.DecidedAt),
+			"decidedAt": httpkit.FormatTimeOrNull(&row.DecidedAt, time.RFC3339Nano),
 		})
 	}
 	return map[string]any{"approved": approved, "denied": denied, "recent": recent}
@@ -195,7 +196,7 @@ func (s *service) priorSteps(r *http.Request, rc httpkit.Request, row store.GetT
 		node := nodes[step.NodeID]
 		view := map[string]any{
 			"nodeId": step.NodeID, "title": cmp.Or(strings.TrimSpace(node.Label), step.NodeID), "tool": nil,
-			"writes": false, "status": step.Status, "finishedAt": optionalTime(step.FinishedAt),
+			"writes": false, "status": step.Status, "finishedAt": httpkit.FormatTimeOrNull(step.FinishedAt, time.RFC3339Nano),
 		}
 		if tool, input := stepTool(node); tool != "" {
 			view["tool"] = tool

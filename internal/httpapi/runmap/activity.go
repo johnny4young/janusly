@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,7 +25,7 @@ func (s *service) runActivity(r *http.Request, rc httpkit.Request) httpkit.Resul
 	if _, err := q.GetRunWorkflowForOrg(ctx, store.GetRunWorkflowForOrgParams{OrgID: rc.OrgID, ID: runID}); errors.Is(err, pgx.ErrNoRows) {
 		return httpkit.Error(http.StatusNotFound, "run_not_found", "run not found", nil)
 	} else if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	// MCP calls name agent clients, so only viewers with agents.read see them.
 	permissions, _ := s.grant(r, rc)
@@ -32,7 +33,7 @@ func (s *service) runActivity(r *http.Request, rc httpkit.Request) httpkit.Resul
 		IncludeMcp: permissions["agents.read"], OrgID: rc.OrgID, RunID: runID, PageLimit: maxActivityEntries + 1,
 	})
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	truncated := len(rows) > maxActivityEntries
 	if truncated {
@@ -48,7 +49,7 @@ func (s *service) runActivity(r *http.Request, rc httpkit.Request) httpkit.Resul
 	}
 	names, err := actornames.Load(ctx, q, rc.OrgID, permissions, ids)
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	for _, row := range rows {
 		entries = append(entries, activityEntry(row, names))
@@ -64,7 +65,7 @@ func activityEntry(row store.ListRunActivityRow, names actornames.Names) map[str
 	}
 	_ = json.Unmarshal(row.Metadata, &metadata)
 	entry := map[string]any{
-		"id": row.ID, "at": optionalTime(row.CreatedAt), "kind": domain.RunActivityMCPCall,
+		"id": row.ID, "at": httpkit.FormatTimeOrNull(row.CreatedAt, time.RFC3339Nano), "kind": domain.RunActivityMCPCall,
 		"actor": names.Actor(row.UserID), "tool": nil, "write": nil, "allowed": nil,
 		"askedBy": nil, "mode": nil,
 	}

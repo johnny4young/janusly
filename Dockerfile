@@ -1,4 +1,4 @@
-FROM node:26-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS web-deps
+FROM --platform=$BUILDPLATFORM node:26-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS web-deps
 WORKDIR /src/web
 # Node 25+ no longer bundles corepack; it fetches pnpm from packageManager, hash included.
 RUN npm install -g corepack@0.36.0 && corepack enable
@@ -19,18 +19,20 @@ RUN JANUSLY_BUILD_ID="${JANUSLY_BUILD_ID}" \
     VITE_DOCS_URL="${VITE_DOCS_URL}" \
     pnpm build
 
-FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,id=janusly-mod,target=/go/pkg/mod go mod download
 COPY . .
 RUN rm -rf internal/webdist/dist
 COPY --from=web-build /src/web/dist/ internal/webdist/dist/
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG JANUSLY_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG JANUSLY_BUILD_TREE=0000000000000000000000000000000000000000
 RUN --mount=type=cache,id=janusly-mod,target=/go/pkg/mod \
     --mount=type=cache,id=janusly-build,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \
       -ldflags="-s -w -X github.com/johnny4young/janusly/internal/buildinfo.buildCommit=${JANUSLY_BUILD_COMMIT} -X github.com/johnny4young/janusly/internal/buildinfo.buildTree=${JANUSLY_BUILD_TREE}" \
       -o /out/janusly ./cmd/api
 

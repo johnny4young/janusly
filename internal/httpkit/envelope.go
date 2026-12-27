@@ -40,6 +40,11 @@ func Error(status int, code, message string, params map[string]any) Result {
 	return Result{Status: status, Code: code, Message: message, Params: params}
 }
 
+// InternalError returns the standard 500 internal_error Result.
+func InternalError() Result {
+	return Error(http.StatusInternalServerError, "internal_error", "Internal error", nil)
+}
+
 // PublicErrorFields is the final defense against reflecting database,
 // provider, or evidence details through a generic 500. Callers should still
 // pass the stable literal, but both encoders normalize it so a direct Result

@@ -119,7 +119,7 @@ func (e *Engine) rateLimitPerMin(ctx context.Context, orgID, family string, fall
 
 // buildIntegrationDeps wires the chokepoint for one node execution.
 func (e *Engine) buildIntegrationDeps(orgID, runID, nodeID string) *tools.IntegrationDeps {
-	limiter := ratelimit.New(e.pool, ratelimit.Hooks{})
+	limiter := e.rateLimiter()
 	deps := &tools.IntegrationDeps{DBPools: e.dbPools}
 	deps.Gate = func(ctx context.Context, tool, credentialKind, credentialName string, rateLimitPerMin int) (string, string) {
 		q := store.New(e.pool)

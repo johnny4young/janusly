@@ -296,7 +296,7 @@ func (e *Engine) llmHealingPatch(ctx context.Context, orgID string, row store.Li
 	if gate := aibudget.Gate(ctx, e.pool, e.audit, orgID, "system:auto-healing", "auto_healing.llm_proposed"); !gate.Allowed {
 		return nil, 0
 	}
-	if err := ratelimit.New(e.pool, ratelimit.Hooks{}).Enforce(ctx, orgID, ratelimit.Options{
+	if err := e.rateLimiter().Enforce(ctx, orgID, ratelimit.Options{
 		Name: "ai", Max: settings.RateLimitPerMin, Window: time.Minute,
 	}); err != nil {
 		return nil, 0

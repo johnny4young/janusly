@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const DIST_DIR = resolve(process.cwd(), 'dist');
@@ -61,7 +61,21 @@ async function main() {
     assert.ok(sitemap.includes(`<loc>${url}</loc>`), `sitemap-0.xml is missing ${url}`);
   }
 
-  console.log('[verify-dist] Verified header routing, canonicals, and sitemap routes for EN/ES pages.');
+  const ogPng = await stat(join(DIST_DIR, 'og-default.png'));
+  assert.ok(ogPng.size > 1000, `dist/og-default.png is unexpectedly small (${ogPng.size} bytes)`);
+  for (const [route, html] of [
+    ['/', enHome],
+    ['/es', esHome],
+    ['/moving-off-n8n', enN8n],
+    ['/es/moving-off-n8n', esN8n],
+  ]) {
+    assert.ok(
+      html.includes('content="https://janusly.app/og-default.png"'),
+      `${route}: missing raster og-default.png meta tag`,
+    );
+  }
+
+  console.log('[verify-dist] Verified header routing, canonicals, sitemap routes, and OG PNG for EN/ES pages.');
 }
 
 await main();

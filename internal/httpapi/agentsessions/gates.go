@@ -426,7 +426,7 @@ func DecideGateByActor(
 		return gateNotFound()
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	if gate.ClientCreatedBy == userID && orgconfig.AgentCreatorExcluded(ctx, q, orgID) {
 		return httpkit.Error(http.StatusForbidden, "agent_gate_self_decision",
@@ -444,7 +444,7 @@ func DecideGateByActor(
 		return httpkit.Error(http.StatusConflict, "agent_gate_settled", "this gate was already decided or has expired", nil)
 	}
 	if err != nil {
-		return internalError()
+		return httpkit.InternalError()
 	}
 	// Best-effort wake-up for any long-poller waiting on this gate.
 	_, _ = pool.Exec(ctx, "SELECT pg_notify($1, $2)", gateNotifyChannel, decided.ID)
@@ -493,7 +493,7 @@ func (s *service) pendingGates(r *http.Request, rc httpkit.Request, sessionID, c
 			input = content.Input
 		}
 		gates = append(gates, map[string]any{
-			"id": row.ID, "tool": row.Tool, "mcpServer": optionalText(row.McpServer), "agentId": optionalText(row.AgentID),
+			"id": row.ID, "tool": row.Tool, "mcpServer": httpkit.TextOrNull(row.McpServer), "agentId": httpkit.TextOrNull(row.AgentID),
 			"contentCaptured": len(row.Content) > 0, "input": input,
 			"createdAt": row.CreatedAt.UTC().Format(time.RFC3339Nano),
 			"expiresAt": row.ExpiresAt.UTC().Format(time.RFC3339Nano), "needsYou": canDecide,

@@ -11,6 +11,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -102,6 +103,9 @@ func (c *queueHealthCache) get(ctx context.Context) *queueSnapshot {
 }
 
 func (s *V1Server) readQueueSnapshot(ctx context.Context) (*queueSnapshot, error) {
+	if s.pool == nil {
+		return nil, errors.New("queue health pool unavailable")
+	}
 	row, err := store.New(s.pool).QueryQueueHealth(ctx)
 	if err != nil {
 		return nil, err

@@ -47,7 +47,15 @@ async function main() {
     throw new Error('[screens] No responsive WebP assets generated');
   }
 
-  console.log(`[screens] Wrote ${count} responsive WebP asset(s) to dist/screens`);
+  // Rasterize the Open Graph card to 1200x630 PNG: X, Slack, Discord, and iMessage ignore SVG og:image.
+  const ogSrc = path.join(ROOT, 'public', 'og-default.svg');
+  const ogOut = path.join(ROOT, 'dist', 'og-default.png');
+  await sharp(ogSrc, { density: 144 })
+    .resize(1200, 630)
+    .png({ compressionLevel: 9 })
+    .toFile(ogOut);
+
+  console.log(`[screens] Wrote ${count} responsive WebP asset(s) to dist/screens and dist/og-default.png`);
 }
 
 main().catch((err) => {

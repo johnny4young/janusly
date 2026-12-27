@@ -4,6 +4,12 @@ Janusly is the AI operator for business workflows. It combines workflow design,
 execution, recovery, integrations, external agent governance, and operations in
 one deployable runtime.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="website/public/screens/home-dark.jpg">
+  <source media="(prefers-color-scheme: light)" srcset="website/public/screens/home.jpg">
+  <img alt="Janusly Home showing live workflow runs, recovery queue, and agent governance" src="website/public/screens/home.jpg">
+</picture>
+
 ## Agent Platform
 
 Alongside business workflow execution, Janusly includes a governed Agent Platform
@@ -99,6 +105,22 @@ other schema generation are not upgradeable. `make db-reset` refuses to remove
 the Compose volume unless `CONFIRM=reset` is supplied.
 
 ## Run the container
+
+### Quickstart (Docker only, no Go/Node toolchain)
+
+Once a release image is published to GHCR (or using a locally built `JANUSLY_IMAGE`),
+boot PostgreSQL 18, apply the baseline migration, and launch Janusly on loopback in
+one command:
+
+```bash
+docker compose -f docker-compose.quickstart.yml up -d
+```
+
+Open <http://127.0.0.1:3001>. The quickstart file binds to `127.0.0.1` and enables
+development auth/signing flags strictly for local evaluation; `JANUSLY_ENV=production`
+remains fail-closed.
+
+### Build and run from source
 
 A new database must be migrated before the service starts:
 

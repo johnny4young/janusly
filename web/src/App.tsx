@@ -51,6 +51,8 @@ import { currentSessionOrganization } from './identity-context'
 import { canOpenTab, firstOpenTab } from './tab-permissions'
 
 const EMPTY_PERMISSIONS: readonly string[] = Object.freeze([])
+const WORKSPACE_ENV: 'sandbox' | 'production' =
+  (import.meta as { env?: { PROD?: boolean } }).env?.PROD ? 'production' : 'sandbox'
 
 export default function App() {
   const appStore = useAppStore()
@@ -92,7 +94,6 @@ export default function App() {
     openRecoveryCase,
     setWorkflowName,
     initializeWorkflowName,
-    hydrateWorkflow,
     selectNode,
     selectEdge,
     updateSelectedNodeConfig,
@@ -389,7 +390,6 @@ export default function App() {
     beginWorkflowCreation,
     cancelActiveRun,
     clearActiveRun,
-    confirmReplaceCanvas,
     createCredential,
     revokeCredential,
     createNewWorkflow,
@@ -421,7 +421,7 @@ export default function App() {
     suggestWorkflowImprovement,
     updateEdgeCondition,
     updateEdgeOnError,
-    useTemplate,
+    useTemplate: applyTemplate,
     validateWorkflow,
   } = useAppCommands({
     store: appStore,
@@ -498,6 +498,337 @@ export default function App() {
     [deadLetters],
   )
 
+  const openSnippetMenu = useCallback(() => setSnippetMenuOpen(true), [])
+  const openAiStudio = useCallback(() => openAiAuthoringAction('generate'), [openAiAuthoringAction])
+  const openPalette = useCallback(() => setPaletteOpen(true), [])
+  const cancelRunInput = useCallback(() => setRunInputOpen(false), [])
+  const startRecoveryDrill = useMemo(
+    () => (canInstallPacks ? () => injectPackFailure('failed-payment-recovery', 'billing_secret_unbound') : undefined),
+    [canInstallPacks, injectPackFailure],
+  )
+  const paletteOnNew = useCallback(() => { void createNewWorkflow() }, [createNewWorkflow])
+  const paletteOnOpenRun = useCallback((id: string) => { void openRun(id) }, [openRun])
+  const paletteOnOpenWorkflow = useCallback((id: string) => { void openWorkflow(id) }, [openWorkflow])
+  const paletteOnOpenRecipe = useCallback((id: string) => {
+    const template = templates.find(candidate => candidate.id === id)
+    if (template) applyTemplate(template.workflow)
+  }, [applyTemplate, templates])
+
+  const currentOrganizationLabel = currentOrganization?.name ?? orgId ?? 'default'
+  const currentRoleBase = currentOrganization?.roleBase ?? null
+  const currentWorkflowVersionNumber = currentWorkflowVersion?.version ?? null
+  const canReadRuns = tenantPermissions.includes('runs.read')
+  const canReadMembers = tenantPermissions.includes('members.read')
+
+  const headerProps = useMemo(() => ({
+    environment: WORKSPACE_ENV,
+    organizationLabel: currentOrganizationLabel,
+    workflowName: currentWorkflowName,
+    workflowSaved: currentWorkflowSaved,
+    workflowId: currentWorkflowId,
+    workflowVersion: currentWorkflowVersionNumber,
+    aiHealth,
+    streamStatus,
+    openRecoveryCount: openDlqCount,
+    activeRunCount,
+  }), [
+    activeRunCount,
+    aiHealth,
+    currentOrganizationLabel,
+    currentWorkflowId,
+    currentWorkflowName,
+    currentWorkflowSaved,
+    currentWorkflowVersionNumber,
+    openDlqCount,
+    streamStatus,
+  ])
+
+  const authoringProps = useMemo(() => ({
+    aiHealth,
+    runNodes,
+    selectedNode,
+    selectedEdge,
+    workflowNodes: nodes,
+    workflowEdges: edges,
+    validationIssues,
+    readinessResult,
+    aiReviewIssues,
+    tools,
+    workflows: savedWorkflows,
+    currentWorkflowId,
+    currentWorkflowName,
+    currentWorkflowInputs,
+    currentWorkflowOutputs,
+    onUpdateNodeConfig: updateSelectedNodeConfig,
+    onUpdateNodeType: updateSelectedNodeType,
+    onUpdateEdgeCondition: updateEdgeCondition,
+    onUpdateEdgeOnError: updateEdgeOnError,
+    onValidateWorkflow: validateWorkflow,
+    onInsertSnippet: openSnippetMenu,
+    onLoadAuthoringCapabilities: loadAuthoringCapabilities,
+    onCompileWorkflowBrief: compileWorkflowBrief,
+    onProposeWorkflow: proposeWorkflow,
+    onApplyWorkflowProposal: applyWorkflowProposal,
+    onExplainWorkflow: explainWorkflow,
+    onReviewWorkflow: reviewWorkflow,
+    aiActionRequest,
+    onSuggestWorkflowImprovement: suggestWorkflowImprovement,
+    onApplyWorkflowImprovement: applyWorkflowImprovement,
+  }), [
+    aiActionRequest,
+    aiHealth,
+    aiReviewIssues,
+    applyWorkflowImprovement,
+    applyWorkflowProposal,
+    compileWorkflowBrief,
+    currentWorkflowId,
+    currentWorkflowInputs,
+    currentWorkflowName,
+    currentWorkflowOutputs,
+    edges,
+    explainWorkflow,
+    loadAuthoringCapabilities,
+    nodes,
+    openSnippetMenu,
+    proposeWorkflow,
+    readinessResult,
+    reviewWorkflow,
+    runNodes,
+    savedWorkflows,
+    selectedEdge,
+    selectedNode,
+    suggestWorkflowImprovement,
+    tools,
+    updateEdgeCondition,
+    updateEdgeOnError,
+    updateSelectedNodeConfig,
+    updateSelectedNodeType,
+    validateWorkflow,
+    validationIssues,
+  ])
+
+  const catalogProps = useMemo(() => ({
+    tools,
+    templates,
+    solutionPacks,
+    credentials,
+    credentialsKnown,
+    workflows: savedWorkflows,
+    onOpenWorkflow: openWorkflow,
+    onOpenWorkflowVersion: openWorkflowVersion,
+    onCreateWorkflow: beginWorkflowCreation,
+    onUseTemplate: applyTemplate,
+    onInstallPlugin: installPlugin,
+    onInstallPack: installPack,
+    onSampleRunPack: sampleRunPack,
+    onInjectPackFailure: injectPackFailure,
+    onCreateCredential: createCredential,
+    onRevokeCredential: revokeCredential,
+  }), [
+    beginWorkflowCreation,
+    createCredential,
+    credentials,
+    credentialsKnown,
+    injectPackFailure,
+    installPack,
+    installPlugin,
+    openWorkflow,
+    openWorkflowVersion,
+    revokeCredential,
+    sampleRunPack,
+    savedWorkflows,
+    solutionPacks,
+    templates,
+    tools,
+    applyTemplate,
+  ])
+
+  const executionProps = useMemo(() => ({
+    events,
+    eventsHasMore,
+    onLoadOlderEvents: loadOlderEvents,
+    runNodes,
+    runs: projectedRuns,
+    deadLetters,
+    workflows: savedWorkflows,
+    activeRunId: runId,
+    activeRecoveryId: activityRecoveryId,
+    usage,
+    onOpenRun: openRun,
+    onRefreshPlatform: refreshPlatform,
+    onApproveNode: approveNode,
+    onSubmitHumanForm: submitHumanForm,
+    onReplayNode: replayNode,
+    onRedriveNode: redriveNode,
+    onCancelActiveRun: cancelActiveRun,
+    onSelectRecovery: setActivityRecoveryId,
+    onClearActiveRun: clearActiveRun,
+    onReplayDeadLetter: replayDeadLetter,
+    onResolveDeadLetter: resolveDeadLetter,
+  }), [
+    activityRecoveryId,
+    approveNode,
+    cancelActiveRun,
+    clearActiveRun,
+    deadLetters,
+    events,
+    eventsHasMore,
+    loadOlderEvents,
+    openRun,
+    projectedRuns,
+    redriveNode,
+    refreshPlatform,
+    replayDeadLetter,
+    replayNode,
+    resolveDeadLetter,
+    runId,
+    runNodes,
+    savedWorkflows,
+    submitHumanForm,
+    usage,
+  ])
+
+  const navigationProps = useMemo(() => ({
+    onOpenTab: setActiveTab,
+    onOpenAiAction: openAiAuthoringAction,
+    activeRecoveryCaseId,
+  }), [activeRecoveryCaseId, openAiAuthoringAction, setActiveTab])
+
+  const rightPanelProps = useMemo(() => ({
+    roleBase: currentRoleBase,
+    authoring: authoringProps,
+    catalog: catalogProps,
+    execution: executionProps,
+    navigation: navigationProps,
+  }), [authoringProps, catalogProps, currentRoleBase, executionProps, navigationProps])
+
+  const canvasProps = useMemo(() => ({
+    activated: canvasActivated,
+    nodes: visibleNodes,
+    edges: visibleEdges,
+    onNodesChange,
+    onEdgesChange,
+    onConnect: connect,
+    onNodeClick: handleNodeClick,
+    onEdgeClick: handleEdgeClick,
+    onAddNode: addWorkflowNode,
+    onOpenAiStudio: openAiStudio,
+    readOnly: !canWriteWorkflows,
+    workflowId: currentWorkflowId ?? 'workflow-canvas',
+    viewportWorkflowId: currentWorkflowSaved ? (currentWorkflowId ?? undefined) : undefined,
+  }), [
+    addWorkflowNode,
+    canWriteWorkflows,
+    canvasActivated,
+    connect,
+    currentWorkflowId,
+    currentWorkflowSaved,
+    handleEdgeClick,
+    handleNodeClick,
+    onEdgesChange,
+    onNodesChange,
+    openAiStudio,
+    visibleEdges,
+    visibleNodes,
+  ])
+
+  const homeDraftReview = useMemo(() => ({
+    canReadMembers,
+    onOpenWorkflow: openWorkflow,
+    onOpenWorkflowVersion: openWorkflowVersion,
+  }), [canReadMembers, openWorkflow, openWorkflowVersion])
+
+  const homeProps = useMemo(() => ({
+    runs: projectedRuns,
+    runNodes,
+    canReadRuns,
+    deadLetters,
+    onOpenTab: openHomeTab,
+    onOpenRecoveryCase: openRecoveryCase,
+    onOpenRun: openRun,
+    onOpenRecoveryQueue: openRecoveryQueue,
+    onStartRecoveryDrill: startRecoveryDrill,
+    draftReview: homeDraftReview,
+  }), [
+    canReadRuns,
+    deadLetters,
+    homeDraftReview,
+    openHomeTab,
+    openRecoveryCase,
+    openRecoveryQueue,
+    openRun,
+    projectedRuns,
+    runNodes,
+    startRecoveryDrill,
+  ])
+
+  const runInputProps = useMemo(() => (runInputOpen && currentWorkflowInputs ? {
+    inputs: currentWorkflowInputs,
+    workflowName: currentWorkflowName,
+    serverErrors: runInputServerErrors,
+    submitting: runInputSubmitting,
+    onSubmit: submitRunInput,
+    onCancel: cancelRunInput,
+    ...(runInputPresets !== undefined ? {
+      presets: runInputPresets,
+      onSavePreset: saveRunInputPreset,
+      onDeletePreset: deleteRunInputPreset,
+    } : {}),
+  } : null), [
+    cancelRunInput,
+    currentWorkflowInputs,
+    currentWorkflowName,
+    deleteRunInputPreset,
+    runInputOpen,
+    runInputPresets,
+    runInputServerErrors,
+    runInputSubmitting,
+    saveRunInputPreset,
+    submitRunInput,
+  ])
+
+  const paletteProps = useMemo(() => ({
+    visible: paletteOpen,
+    open: paletteOpen,
+    onClose: closePalette,
+    openTab: setActiveTab,
+    onValidate: validateWorkflow,
+    onSave: saveWorkflow,
+    onStart: startWorkflow,
+    onNew: paletteOnNew,
+    onSignOut: fireSignOut,
+    docsUrl: DOCS_URL,
+    onInsertSnippet: openSnippetMenu,
+    permissions: tenantPermissions,
+    roleBase: currentRoleBase,
+    workflows: paletteWorkflows,
+    recipes: paletteRecipes,
+    onOpenRun: paletteOnOpenRun,
+    recoveryTargets: paletteRecoveryTargets,
+    onOpenRecovery: openRecoveryQueue,
+    onOpenWorkflow: paletteOnOpenWorkflow,
+    onOpenRecipe: paletteOnOpenRecipe,
+  }), [
+    closePalette,
+    currentRoleBase,
+    fireSignOut,
+    openRecoveryQueue,
+    openSnippetMenu,
+    paletteOnNew,
+    paletteOnOpenRecipe,
+    paletteOnOpenRun,
+    paletteOnOpenWorkflow,
+    paletteOpen,
+    paletteRecipes,
+    paletteRecoveryTargets,
+    paletteWorkflows,
+    saveWorkflow,
+    setActiveTab,
+    startWorkflow,
+    tenantPermissions,
+    validateWorkflow,
+  ])
+
   const invite = usePendingInvite(identityContext, identityReady, () => addToast(t('auth.workspace.inviteNotForAccount'), 'info'))
   if (!authReady || (userId !== null && !identityReady)) return (
     <div className="boot-screen" role="status" aria-live="polite">
@@ -518,185 +849,18 @@ export default function App() {
     )
   }
 
-  const env: 'sandbox' | 'production' = (import.meta as { env?: { PROD?: boolean } }).env?.PROD ? 'production' : 'sandbox'
-  const currentOrganizationLabel = currentOrganization?.name ?? orgId ?? 'default'
-
   return (
     <AppWorkspace
       activeTab={activeTab}
       permissions={tenantPermissions}
-      header={{
-        environment: env,
-        organizationLabel: currentOrganizationLabel,
-        workflowName: currentWorkflowName,
-        workflowSaved: currentWorkflowSaved,
-        workflowId: currentWorkflowId,
-        workflowVersion: currentWorkflowVersion?.version ?? null,
-        aiHealth,
-        streamStatus,
-        openRecoveryCount: openDlqCount,
-        activeRunCount,
-      }}
-      rightPanel={{
-        roleBase: currentOrganization?.roleBase ?? null,
-        authoring: {
-          aiHealth,
-          runNodes,
-          selectedNode,
-          selectedEdge,
-          workflowNodes: nodes,
-          workflowEdges: edges,
-          validationIssues,
-          readinessResult,
-          aiReviewIssues,
-          tools,
-          workflows: savedWorkflows,
-          currentWorkflowId,
-          currentWorkflowName,
-          currentWorkflowInputs,
-          currentWorkflowOutputs,
-          onUpdateNodeConfig: updateSelectedNodeConfig,
-          onUpdateNodeType: updateSelectedNodeType,
-          onUpdateEdgeCondition: updateEdgeCondition,
-          onUpdateEdgeOnError: updateEdgeOnError,
-          onValidateWorkflow: validateWorkflow,
-          onInsertSnippet: () => setSnippetMenuOpen(true),
-          onLoadAuthoringCapabilities: loadAuthoringCapabilities,
-          onCompileWorkflowBrief: compileWorkflowBrief,
-          onProposeWorkflow: proposeWorkflow,
-          onApplyWorkflowProposal: applyWorkflowProposal,
-          onExplainWorkflow: explainWorkflow,
-          onReviewWorkflow: reviewWorkflow,
-          aiActionRequest,
-          onSuggestWorkflowImprovement: suggestWorkflowImprovement,
-          onApplyWorkflowImprovement: applyWorkflowImprovement,
-        },
-        catalog: {
-          tools,
-          templates,
-          solutionPacks,
-          credentials,
-          credentialsKnown,
-          workflows: savedWorkflows,
-          onOpenWorkflow: openWorkflow,
-          onOpenWorkflowVersion: openWorkflowVersion,
-          onCreateWorkflow: beginWorkflowCreation,
-          onUseTemplate: useTemplate,
-          onInstallPlugin: installPlugin,
-          onInstallPack: installPack,
-          onSampleRunPack: sampleRunPack,
-          onInjectPackFailure: injectPackFailure,
-          onCreateCredential: createCredential,
-          onRevokeCredential: revokeCredential,
-        },
-        execution: {
-          events,
-          eventsHasMore,
-          onLoadOlderEvents: loadOlderEvents,
-          runNodes,
-          runs: projectedRuns,
-          deadLetters,
-          workflows: savedWorkflows,
-          activeRunId: runId,
-          activeRecoveryId: activityRecoveryId,
-          usage,
-          onOpenRun: openRun,
-          onRefreshPlatform: refreshPlatform,
-          onApproveNode: approveNode,
-          onSubmitHumanForm: submitHumanForm,
-          onReplayNode: replayNode,
-          onRedriveNode: redriveNode,
-          onCancelActiveRun: cancelActiveRun,
-          onSelectRecovery: setActivityRecoveryId,
-          onClearActiveRun: clearActiveRun,
-          onReplayDeadLetter: replayDeadLetter,
-          onResolveDeadLetter: resolveDeadLetter,
-        },
-        navigation: {
-          onOpenTab: setActiveTab,
-          onOpenAiAction: openAiAuthoringAction,
-          activeRecoveryCaseId,
-        },
-      }}
-      canvas={{
-        activated: canvasActivated,
-        nodes: visibleNodes,
-        edges: visibleEdges,
-        onNodesChange,
-        onEdgesChange,
-        onConnect: connect,
-        onNodeClick: handleNodeClick,
-        onEdgeClick: handleEdgeClick,
-        onAddNode: addWorkflowNode,
-        onOpenAiStudio: () => openAiAuthoringAction('generate'),
-        readOnly: !canWriteWorkflows,
-        workflowId: currentWorkflowId ?? 'workflow-canvas',
-        viewportWorkflowId: currentWorkflowSaved ? (currentWorkflowId ?? undefined) : undefined,
-      }}
-      home={{
-        runs: projectedRuns,
-        runNodes,
-        canReadRuns: tenantPermissions.includes('runs.read'),
-        deadLetters,
-        onOpenTab: openHomeTab,
-        onOpenRecoveryCase: openRecoveryCase,
-        onOpenRun: openRun,
-        onOpenRecoveryQueue: openRecoveryQueue,
-        onStartRecoveryDrill: canInstallPacks
-          ? () => injectPackFailure('failed-payment-recovery', 'billing_secret_unbound')
-          : undefined,
-        draftReview: {
-          canReadMembers: tenantPermissions.includes('members.read'),
-          onOpenWorkflow: openWorkflow,
-          onOpenWorkflowVersion: openWorkflowVersion,
-        },
-      }}
+      header={headerProps}
+      rightPanel={rightPanelProps}
+      canvas={canvasProps}
+      home={homeProps}
       observedRun={observedRun}
       runNodes={runNodes}
-      runInput={runInputOpen && currentWorkflowInputs ? {
-        inputs: currentWorkflowInputs,
-        workflowName: currentWorkflowName,
-        serverErrors: runInputServerErrors,
-        submitting: runInputSubmitting,
-        onSubmit: submitRunInput,
-        onCancel: () => setRunInputOpen(false),
-        ...(runInputPresets !== undefined ? {
-          presets: runInputPresets,
-          onSavePreset: saveRunInputPreset,
-          onDeletePreset: deleteRunInputPreset,
-        } : {}),
-      } : null}
-      palette={{
-        visible: paletteOpen,
-        open: paletteOpen,
-        onClose: closePalette,
-        openTab: setActiveTab,
-        onValidate: validateWorkflow,
-        onSave: saveWorkflow,
-        onStart: startWorkflow,
-        onNew: () => { void createNewWorkflow() },
-        onSignOut: fireSignOut,
-        docsUrl: DOCS_URL,
-        onInsertSnippet: () => setSnippetMenuOpen(true),
-        permissions: tenantPermissions,
-        roleBase: currentOrganization?.roleBase ?? null,
-        workflows: paletteWorkflows,
-        recipes: paletteRecipes,
-        onOpenRun: (id) => { void openRun(id) },
-        recoveryTargets: paletteRecoveryTargets,
-        onOpenRecovery: openRecoveryQueue,
-        onOpenWorkflow: (id) => { void openWorkflow(id) },
-        onOpenRecipe: (id) => {
-          const template = templates.find(candidate => candidate.id === id)
-          if (!template) return
-          void (async () => {
-            if (!await confirmReplaceCanvas()) return
-            hydrateWorkflow(template.workflow, { saved: false, dirty: true })
-            setValidationIssues([])
-            setActiveTab('inspector')
-          })()
-        },
-      }}
+      runInput={runInputProps}
+      palette={paletteProps}
       shortcutsOpen={shortcutsOpen}
       snippetMenuOpen={snippetMenuOpen}
       onWorkflowNameChange={setWorkflowName}
@@ -708,7 +872,7 @@ export default function App() {
       onRecoverRunNode={recoverRunNode}
       onCloseRun={closeRunPage}
       onReadinessResult={handleReadinessResult}
-      onOpenPalette={() => setPaletteOpen(true)}
+      onOpenPalette={openPalette}
       onCloseShortcuts={closeShortcuts}
       onCloseSnippetMenu={closeSnippetMenu}
     />

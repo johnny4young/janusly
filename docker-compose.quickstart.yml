@@ -1,0 +1,61 @@
+# Zero-toolchain loopback quickstart for local Docker Compose evaluation.
+# Production requires JANUSLY_ENV=production, real secrets, and Supabase Auth.
+name: ${COMPOSE_PROJECT_NAME:-janusly-quickstart}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18@sha256:12a379b47ad65289572ea0756efc11b7c241a6662833e8af7038cd3b73d647e0
+    init: true
+    environment:
+      POSTGRES_USER: janusly
+      POSTGRES_PASSWORD: ${JANUSLY_QUICKSTART_DB_PASSWORD:-janusly-quickstart}
+      POSTGRES_DB: janusly
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U janusly -d janusly"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - quickstart_postgres_data:/var/lib/postgresql
+
+  migrate:
+    image: ${JANUSLY_IMAGE:-ghcr.io/johnny4young/janusly:latest}
+    command: ["migrate"]
+    environment:
+      JANUSLY_DATABASE_URL: postgres://janusly:${JANUSLY_QUICKSTART_DB_PASSWORD:-janusly-quickstart}@postgres:5432/janusly?sslmode=disable
+      JANUSLY_ENV: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  janusly:
+    image: ${JANUSLY_IMAGE:-ghcr.io/johnny4young/janusly:latest}
+    healthcheck:
+      test: ["CMD", "/janusly", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    environment:
+      JANUSLY_DATABASE_URL: postgres://janusly:${JANUSLY_QUICKSTART_DB_PASSWORD:-janusly-quickstart}@postgres:5432/janusly?sslmode=disable
+      JANUSLY_ENV: development
+      PORT: "3001"
+      JANUSLY_PORT: "3001"
+      JANUSLY_HTTP_HOST: "0.0.0.0"
+      JANUSLY_INTERNAL_HOST: "127.0.0.1"
+      JANUSLY_INTERNAL_PORT: "9464"
+      # Local loopback evaluation defaults only; production refuses both flags.
+      JANUSLY_ALLOW_DEV_SIGNING_SECRET: "true"
+      ALLOW_DEV_AUTH_HEADERS: "true"
+      ALLOW_DEV_AUTH_HEADERS_ON_NETWORK: "true"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${JANUSLY_HOST_PORT:-3001}:3001"
+    restart: unless-stopped
+
+volumes:
+  quickstart_postgres_data:

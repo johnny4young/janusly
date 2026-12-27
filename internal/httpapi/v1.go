@@ -149,6 +149,11 @@ type V1ServerOptions struct {
 	// ShutdownCtx, when cancelled, signals long-lived SSE streams to exit cleanly
 	// so http.Server.Shutdown does not block until its deadline.
 	ShutdownCtx context.Context
+	// Limiter and LimiterTracker, when set, share the process-wide rate limiter
+	// and degradation tracker across API, engine, and MCP surfaces. Nil creates
+	// server-local defaults.
+	Limiter        *ratelimit.Limiter
+	LimiterTracker *ratelimit.Tracker
 	// rateLimitNow is the package-local fixed-window clock seam for tests.
 	rateLimitNow func() time.Time
 }
@@ -206,10 +211,18 @@ func newV1HandlerWithWorkOS(
 			OrgID: input.OrgID, UserID: input.UserID, Email: input.Email, Mode: input.Mode,
 		}).Allowed
 	})
-	server.limiterTracker = ratelimit.NewTracker(pool, options.Audit)
-	server.limiter = ratelimit.New(pool, ratelimit.Hooks{
-		OnError: server.limiterTracker.RecordError, OnSuccess: server.limiterTracker.RecordRecovery,
-	})
+	if options.LimiterTracker != nil {
+		server.limiterTracker = options.LimiterTracker
+	} else {
+		server.limiterTracker = ratelimit.NewTracker(pool, options.Audit)
+	}
+	if options.Limiter != nil {
+		server.limiter = options.Limiter
+	} else {
+		server.limiter = ratelimit.New(pool, ratelimit.Hooks{
+			OnError: server.limiterTracker.RecordError, OnSuccess: server.limiterTracker.RecordRecovery,
+		})
+	}
 	if options.rateLimitNow != nil {
 		server.limiter.SetNow(options.rateLimitNow)
 	}

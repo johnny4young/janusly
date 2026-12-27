@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/johnny4young/janusly/internal/agentclient"
+	"github.com/johnny4young/janusly/internal/httpkit"
 )
 
 func registerAgentTools(server *mcp.Server, deps Deps) {
@@ -47,16 +48,9 @@ func (d Deps) agentInfo(ctx context.Context) (*mcp.CallToolResult, any, error) {
 		"permissions":        PermissionKeys(principal.Permissions),
 		"missingPermissions": missing,
 		"scope": map[string]any{
-			"workflowIds": nonNil(principal.ScopeWorkflowIDs), "tags": nonNil(principal.ScopeTags),
+			"workflowIds": httpkit.NonNilStrings(principal.ScopeWorkflowIDs), "tags": httpkit.NonNilStrings(principal.ScopeTags),
 		},
 		"expiresAt":          principal.ExpiresAt.UTC().Format(time.RFC3339),
 		"rateLimitPerMinute": principal.RateLimitPerMinute,
 	})
-}
-
-func nonNil(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return values
 }
