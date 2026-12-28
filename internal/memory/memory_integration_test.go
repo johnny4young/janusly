@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -146,6 +147,177 @@ func TestMemoryConsentAndRecall(t *testing.T) {
 	if entries := Recall(ctx, pool, RecallInput{OrgID: org, Kind: "workflow_vector", Query: "y"}); len(entries) != 0 {
 		t.Fatalf("dead ollama recall must empty: %d", len(entries))
 	}
+}
+
+// Vectors from another model are never compared, even at the same dimension,
+// and the workflow tier fills the rest of the page without duplicates.
+func TestRecallIsolatesEmbeddingModelAndFillsWorkflowTier(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_HTTP_TARGETS", "true")
+	t.Setenv("JANUSLY_MEMORY_ENABLED", "true")
+	pool := testPool(t)
+	ctx := context.Background()
+	org := fmt.Sprintf("org-mem-model-%d", time.Now().UnixNano())
+	seed := func(key, valueJSON, valueType string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO org_configs
+			(id, org_id, key, value_json, category, description, value_type)
+			VALUES ($1, $2, $3, $4, 'memory', 'test', $5)`,
+			org+"-"+key, org, key, valueJSON, valueType); err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
+	}
+	seed("memory.enabled", "true", "boolean")
+	seed("memory.allowedKinds", `"workflow_vector"`, "string")
+	seed("memory.recallMaxEntries", "3", "number")
+	seed("memory.embeddingModel", `"model-a"`, "string")
+	ollama := fakeOllama(t)
+	seed("memory.embeddingBaseUrl", fmt.Sprintf("%q", ollama.URL), "string")
+
+	for _, entry := range []struct{ workflowID, content string }{
+		{"workflow-current", "a distant note from this workflow"},
+		{"workflow-other", "retry with backoff"},
+		{"workflow-other", "retry with backoff twice"},
+		{"", "organization wide note about billing"},
+	} {
+		if result := Commit(ctx, pool, CommitInput{
+			OrgID: org, WorkflowID: entry.workflowID, Kind: "workflow_vector", Content: entry.content,
+		}); !result.OK {
+			t.Fatalf("commit: %+v", result)
+		}
+	}
+
+	input := RecallInput{
+		OrgID: org, WorkflowID: "workflow-current", Kind: "workflow_vector",
+		Query: "retry with backoff", PreferWorkflow: true,
+	}
+	entries := Recall(ctx, pool, input)
+	if len(entries) != 3 || entries[0].WorkflowID != "workflow-current" {
+		t.Fatalf("workflow tier first, then a full page: %+v", entries)
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if seen[entry.ID] {
+			t.Fatalf("duplicate entry: %+v", entries)
+		}
+		seen[entry.ID] = true
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE org_configs SET value_json = '"model-b"'
+		WHERE org_id = $1 AND key = 'memory.embeddingModel'`, org); err != nil {
+		t.Fatalf("switch model: %v", err)
+	}
+	if got := Recall(ctx, pool, input); len(got) != 0 {
+		t.Fatalf("model-a entries must not be recalled under model-b: %+v", got)
+	}
+}
+
+// The first-pass query must stay servable by the HNSW index, and the fallback
+// must stay exact.
+func TestRecallQueryPlans(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// A near-empty test table would otherwise always favor a btree plus sort.
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off;
+		SET LOCAL enable_bitmapscan = off; SET LOCAL enable_sort = off;`+recallScanSettings); err != nil {
+		t.Fatalf("settings: %v", err)
+	}
+	vector := make([]float64, embeddingDimension)
+	vector[0] = 1
+	explain := func(query, workflowID string) string {
+		t.Helper()
+		rows, err := tx.Query(ctx, "EXPLAIN "+query, "org-plan", "workflow_vector",
+			vectorLiteral(vector), "bge-m3", embeddingDimension, 8, workflowID, []string{})
+		if err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("explain rows: %v", err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	const index = "memory_entries_embedding_hnsw_idx"
+	for _, workflowID := range []string{"", "workflow-current"} {
+		if plan := explain(recallANNQuery, workflowID); !strings.Contains(plan, index) {
+			t.Fatalf("ANN query (workflow %q) must use %s:\n%s", workflowID, index, plan)
+		}
+	}
+	if plan := explain(recallExactQuery, ""); strings.Contains(plan, index) {
+		t.Fatalf("exact fallback must not use %s:\n%s", index, plan)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN "+recallProbeQuery, "org-plan", "workflow_vector",
+		"bge-m3", embeddingDimension, "", []string{}, recallExactMaxRows+1)
+	if err != nil {
+		t.Fatalf("explain probe: %v", err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("explain probe rows: %v", err)
+	}
+	if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "memory_entries_org_kind_created_idx") {
+		t.Fatalf("probe must use the tenant index:\n%s", plan)
+	}
+}
+
+// vectorQueries counts the distance queries a pool sends.
+type vectorQueries struct{ count int }
+
+func (q *vectorQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "<=>") {
+		q.count++
+	}
+	return ctx
+}
+
+func (*vectorQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestRecallVectorQueriesStayBoundedForSmallSlices(t *testing.T) {
+	ctx := context.Background()
+	config := testPool(t).Config()
+	tracer := &vectorQueries{}
+	config.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	org := fmt.Sprintf("org-mem-small-%d", time.Now().UnixNano())
+	vector := make([]float64, embeddingDimension)
+	vector[0] = 1
+	scope := recallScope{
+		orgID: org, kind: "workflow_vector", vector: vectorLiteral(vector),
+		model: "bge-m3", preferredWorkflowID: "workflow-current", limit: 8,
+	}
+	recall := func(wantRows, wantQueries int) {
+		t.Helper()
+		tracer.count = 0
+		found, err := recallCandidates(ctx, pool, scope)
+		if err != nil || len(found) != wantRows || tracer.count != wantQueries {
+			t.Fatalf("rows=%d queries=%d err=%v, want %d and %d", len(found), tracer.count, err, wantRows, wantQueries)
+		}
+	}
+
+	recall(0, 0)
+	for i, workflowID := range []string{"workflow-current", "workflow-other"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO memory_entries
+			(id, org_id, workflow_id, kind, content, embedding, embedding_provider,
+			 embedding_model, embedding_dimension, retain_until)
+			VALUES ($1, $2, $3, 'workflow_vector', 'entry', $4::vector, 'ollama', 'bge-m3', 1024,
+			 now() + interval '1 day')`,
+			fmt.Sprintf("%s-%d", org, i), org, workflowID, scope.vector); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	// Short pages: one exact scan per tier.
+	recall(2, 2)
+	scope.model = "model-b"
+	recall(0, 0)
 }
 
 func TestAgentEpisodeRecallAppliesWorkflowTierBeforeLimit(t *testing.T) {

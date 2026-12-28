@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Memory recall no longer mixes embedding models.** Only entries written with
+  the current embedding model and dimension are recalled; after a model change,
+  older entries stay stored but hidden until they are re-embedded
+  (docs/memory-policy.md). Recall can now use the vector index, and a small
+  organization no longer gets a short page because larger ones share that index.
+
 - **The SCIM directory and Schedule panels work again.** Both read a response
   shape the server does not send: a connected SCIM directory was never listed,
   so it could not be disconnected nor its groups mapped to roles, and the

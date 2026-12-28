@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/johnny4young/janusly/internal/aiguidance"
@@ -300,26 +301,21 @@ func Recall(ctx context.Context, pool *pgxpool.Pool, input RecallInput) []Recall
 	if err != nil {
 		return fail("embedding_failed")
 	}
-	rows, err := pool.Query(ctx, `SELECT id, kind, content, COALESCE(workflow_id, ''),
-		  COALESCE(run_id, ''), 1 - (embedding <=> $3::vector) AS similarity, metadata
-		FROM memory_entries
-		WHERE org_id = $1 AND kind = $2 AND retain_until > now()
-		  AND (hold_until IS NULL OR hold_until <= now())
-		ORDER BY CASE WHEN $4::boolean AND workflow_id = NULLIF($5::text, '') THEN 0 ELSE 1 END,
-		         embedding <=> $3::vector, id
-		LIMIT $6`, input.OrgID, input.Kind, vectorLiteral(embedding), input.PreferWorkflow, input.WorkflowID, maxEntries)
+	preferred := ""
+	if input.PreferWorkflow {
+		preferred = input.WorkflowID
+	}
+	candidates, err := recallCandidates(ctx, pool, recallScope{
+		orgID: input.OrgID, kind: input.Kind, vector: vectorLiteral(embedding),
+		model: model, preferredWorkflowID: preferred, limit: maxEntries,
+	})
 	if err != nil {
 		return fail("query_failed")
 	}
-	defer rows.Close()
 	var entries []RecallEntry
 	totalBytes := 0
-	for rows.Next() {
-		var entry RecallEntry
-		var metadataRaw []byte
-		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.Content, &entry.WorkflowID, &entry.RunID, &entry.Similarity, &metadataRaw); err != nil {
-			continue
-		}
+	for _, candidate := range candidates {
+		entry, metadataRaw := candidate.entry, candidate.metadata
 		if len(entry.Content) > memoryTextMaxBytes {
 			continue
 		}
@@ -333,15 +329,127 @@ func Recall(ctx context.Context, pool *pgxpool.Pool, input RecallInput) []Recall
 		totalBytes += len(encoded)
 		entries = append(entries, entry)
 	}
-	if rows.Err() != nil {
-		return fail("query_failed")
-	}
 	fireMemoryUsage(ctx, pool, "memory.recall", input.OrgID, input.RunID, input.WorkflowID,
 		input.Kind, provider, model, true, "", time.Since(startedAt))
 	if entries == nil {
 		entries = []RecallEntry{}
 	}
 	return entries
+}
+
+// Both queries share one filter: only vectors from the same model and dimension
+// are comparable. An empty $7 means any workflow.
+const recallSelect = `SELECT id, kind, content, COALESCE(workflow_id, '') AS workflow_id,
+	  COALESCE(run_id, '') AS run_id, 1 - (embedding <=> $3::vector) AS similarity, metadata
+	FROM memory_entries
+	WHERE org_id = $1 AND kind = $2 AND retain_until > now()
+	  AND (hold_until IS NULL OR hold_until <= now())
+	  AND embedding_model = $4 AND embedding_dimension = $5
+	  AND ($7::text = '' OR workflow_id = $7::text)
+	  AND id <> ALL($8::text[])`
+
+const (
+	// The inner ORDER BY is the bare distance so the HNSW index can serve it.
+	recallANNQuery = `SELECT * FROM (` + recallSelect + `
+		ORDER BY embedding <=> $3::vector LIMIT $6) AS candidates
+		ORDER BY similarity DESC, id`
+	// "+ 0" keeps the planner off the HNSW index, making this an exact scan.
+	recallExactQuery = recallSelect + `
+		ORDER BY (embedding <=> $3::vector) + 0, id LIMIT $6`
+	// The HNSW index is shared by all tenants, so filtered scans must iterate.
+	recallScanSettings = `SET LOCAL hnsw.iterative_scan = strict_order;
+		SET LOCAL hnsw.max_scan_tuples = 20000`
+	// Counts the matching slice, stopping at $7; the ORDER BY steers the planner
+	// to the tenant's (org_id, kind, created_at) index.
+	recallProbeQuery = `SELECT count(*) FROM (SELECT 1 FROM memory_entries
+		WHERE org_id = $1 AND kind = $2 AND retain_until > now()
+		  AND (hold_until IS NULL OR hold_until <= now())
+		  AND embedding_model = $3 AND embedding_dimension = $4
+		  AND ($5::text = '' OR workflow_id = $5::text)
+		  AND id <> ALL($6::text[])
+		ORDER BY created_at DESC NULLS LAST LIMIT $7) AS slice`
+	// Slices up to this size are cheaper and more reliable to scan exactly.
+	recallExactMaxRows = 1000
+)
+
+type recallScope struct {
+	orgID, kind, vector, model, preferredWorkflowID string
+	limit                                           int
+}
+
+type recallCandidate struct {
+	entry    RecallEntry
+	metadata []byte
+}
+
+// recallCandidates returns the preferred workflow's nearest rows first, then
+// fills the remaining slots from the whole organization.
+func recallCandidates(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, scope recallScope) ([]recallCandidate, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, recallScanSettings); err != nil {
+		return nil, err
+	}
+
+	found := []recallCandidate{}
+	excluded := []string{} // must stay non-nil: ALL(NULL) matches no row
+	if scope.preferredWorkflowID != "" {
+		found, err = nearest(ctx, tx, scope, scope.preferredWorkflowID, scope.limit, excluded)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range found {
+			excluded = append(excluded, candidate.entry.ID)
+		}
+	}
+	if remaining := scope.limit - len(found); remaining > 0 {
+		rest, err := nearest(ctx, tx, scope, "", remaining, excluded)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, rest...)
+	}
+	return found, nil
+}
+
+// nearest sizes the slice first: empty ones run no vector query and small ones
+// one exact scan. Only large slices use the shared HNSW index, falling back to
+// exact when its scan cap returns a short page.
+func nearest(ctx context.Context, tx pgx.Tx, scope recallScope, workflowID string, limit int, excluded []string) ([]recallCandidate, error) {
+	var size int
+	if err := tx.QueryRow(ctx, recallProbeQuery, scope.orgID, scope.kind, scope.model,
+		embeddingDimension, workflowID, excluded, recallExactMaxRows+1).Scan(&size); err != nil {
+		return nil, err
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	run := func(query string) ([]recallCandidate, error) {
+		rows, err := tx.Query(ctx, query, scope.orgID, scope.kind, scope.vector,
+			scope.model, embeddingDimension, limit, workflowID, excluded)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (recallCandidate, error) {
+			var c recallCandidate
+			err := row.Scan(&c.entry.ID, &c.entry.Kind, &c.entry.Content, &c.entry.WorkflowID,
+				&c.entry.RunID, &c.entry.Similarity, &c.metadata)
+			return c, err
+		})
+	}
+	if size <= recallExactMaxRows {
+		return run(recallExactQuery)
+	}
+	found, err := run(recallANNQuery)
+	if err != nil || len(found) >= limit {
+		return found, err
+	}
+	return run(recallExactQuery)
 }
 
 // embeddingConfig resolves the supported Ollama model/base URL from the

@@ -29,6 +29,20 @@ rather than semantically truncated. Raw secret-like material and exact
 secret/environment values resolved for the current execution are scrubbed
 before provider calls, storage, and recall output.
 
+Recall only compares entries whose stored `embedding_model` and
+`embedding_dimension` match the current ones. The model id is matched exactly, so
+`bge-m3` and `bge-m3:latest` are different models. After changing
+`memory.embeddingModel` or `JANUSLY_EMBEDDING_MODEL`, older entries stay stored
+but are not recalled. Janusly has no built-in backfill: to keep them, re-embed
+each entry's `content` with the new model and update `embedding`,
+`embedding_model`, and `embedding_dimension` together, or switch back to the
+previous model.
+
+The HNSW index is shared across organizations, so recall first counts the
+organization's matching entries: none skips the vector query, and up to 1,000
+are scanned exactly. Larger sets use pgvector 0.8+ iterative index scans, with
+an exact scan if the index returns a short page.
+
 Recalled text is framed as untrusted data. It cannot override permissions,
 write consent, workflow validation, recovery policy, or system instructions.
 

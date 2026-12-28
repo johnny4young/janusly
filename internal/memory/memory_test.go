@@ -6,9 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/johnny4young/janusly/internal/grammar"
 )
@@ -80,6 +84,138 @@ func TestSafeMemoryMetadataRejectsPathologicalInputWithoutPreview(t *testing.T) 
 	}, nil)
 	if string(raw) != `{"__truncated":true}` || strings.Contains(string(raw), secret) {
 		t.Fatalf("pathological metadata must become a preview-free sentinel: %s", raw)
+	}
+}
+
+// recallTx records recall's statements and answers each query with the next
+// batch of row IDs, so the query contract is checked without a database.
+type recallTx struct {
+	pgx.Tx
+	sizes    []int // one per slice probe
+	probes   int
+	batches  [][]string
+	settings string
+	queries  []string
+	args     [][]any
+}
+
+func (tx *recallTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+func (tx *recallTx) Rollback(context.Context) error        { return nil }
+
+func (tx *recallTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	tx.settings += sql
+	return pgconn.CommandTag{}, nil
+}
+
+func (tx *recallTx) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows := &recallRows{}
+	if len(tx.queries) < len(tx.batches) {
+		rows.ids = tx.batches[len(tx.queries)]
+	}
+	tx.queries = append(tx.queries, sql)
+	tx.args = append(tx.args, args)
+	return rows, nil
+}
+
+func (tx *recallTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	size := recallSize(tx.sizes[tx.probes])
+	tx.probes++
+	return size
+}
+
+type recallSize int
+
+func (s recallSize) Scan(dest ...any) error {
+	*dest[0].(*int) = int(s)
+	return nil
+}
+
+type recallRows struct {
+	pgx.Rows
+	ids  []string
+	next int
+}
+
+func (r *recallRows) Next() bool { r.next++; return r.next <= len(r.ids) }
+func (r *recallRows) Close()     {}
+func (r *recallRows) Err() error { return nil }
+func (r *recallRows) Scan(dest ...any) error {
+	*dest[0].(*string) = r.ids[r.next-1]
+	return nil
+}
+
+func TestRecallCandidatesIsolatesModelAndStaysIndexOrdered(t *testing.T) {
+	// Both slices are large. Workflow pass: ANN short, exact short. Organization
+	// pass: ANN full.
+	tx := &recallTx{
+		sizes:   []int{recallExactMaxRows + 1, recallExactMaxRows + 1},
+		batches: [][]string{{"own"}, {"own"}, {"other-1", "other-2"}},
+	}
+	found, err := recallCandidates(context.Background(), tx, recallScope{
+		orgID: "org", kind: "workflow_vector", vector: "[1]", model: "model-b",
+		preferredWorkflowID: "workflow-current", limit: 3,
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	var ids []string
+	for _, candidate := range found {
+		ids = append(ids, candidate.entry.ID)
+	}
+	if !slices.Equal(ids, []string{"own", "other-1", "other-2"}) {
+		t.Fatalf("workflow rows first, then the fill: %v", ids)
+	}
+	if !strings.Contains(tx.settings, "hnsw.iterative_scan") || !strings.Contains(tx.settings, "hnsw.max_scan_tuples") {
+		t.Fatalf("scan settings missing: %q", tx.settings)
+	}
+	if len(tx.queries) != 3 {
+		t.Fatalf("queries = %d, want 3", len(tx.queries))
+	}
+	for i, query := range tx.queries {
+		if !strings.Contains(query, "embedding_model = $4") || !strings.Contains(query, "embedding_dimension = $5") ||
+			tx.args[i][3] != "model-b" || tx.args[i][4] != embeddingDimension {
+			t.Fatalf("query %d must filter by model and dimension: %s %v", i, query, tx.args[i])
+		}
+		if strings.Contains(query, "ORDER BY CASE") {
+			t.Fatalf("query %d cannot use the vector index: %s", i, query)
+		}
+	}
+	if !strings.Contains(tx.queries[0], "ORDER BY embedding <=> $3::vector LIMIT") {
+		t.Fatalf("first pass must order by bare distance: %s", tx.queries[0])
+	}
+	excluded, _ := tx.args[2][7].([]string)
+	if tx.args[2][5] != 2 || tx.args[2][6] != "" || !slices.Equal(excluded, []string{"own"}) {
+		t.Fatalf("fill pass must take the remaining slots and skip found rows: %v", tx.args[2])
+	}
+}
+
+func TestRecallCandidatesBoundsQueriesForSmallSlices(t *testing.T) {
+	for name, test := range map[string]struct {
+		sizes   []int
+		batches [][]string
+		exact   int
+	}{
+		"empty tenant":                 {sizes: []int{0, 0}},
+		"empty workflow, small tenant": {sizes: []int{0, 2}, batches: [][]string{{"a", "b"}}, exact: 1},
+		"short pages":                  {sizes: []int{1, 1}, batches: [][]string{{"own"}, {"other"}}, exact: 2},
+		"at the exact threshold":       {sizes: []int{recallExactMaxRows, 0}, batches: [][]string{{"own"}}, exact: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := &recallTx{sizes: test.sizes, batches: test.batches}
+			if _, err := recallCandidates(context.Background(), tx, recallScope{
+				preferredWorkflowID: "workflow-current", limit: 8,
+			}); err != nil {
+				t.Fatalf("recall: %v", err)
+			}
+			if tx.probes != 2 || len(tx.queries) != test.exact {
+				t.Fatalf("probes=%d vector queries=%d, want 2 and %d", tx.probes, len(tx.queries), test.exact)
+			}
+			for _, query := range tx.queries {
+				if query != recallExactQuery {
+					t.Fatalf("small slices must not probe the shared index: %s", query)
+				}
+			}
+		})
 	}
 }
 
