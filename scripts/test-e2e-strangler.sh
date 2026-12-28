@@ -125,9 +125,11 @@ else
     e2e/workflow-folders.spec.ts
     e2e/workflow-tags.spec.ts
     e2e/workflow-trash.spec.ts
+    e2e/agent-clients.spec.ts
   )
 fi
 
+COMPOSE_PROJECT_NAME="$project" \
 JANUSLY_SMOKE=1 \
 JANUSLY_E2E_PRIVATE_HTTP=1 \
 E2E_API_URL="$rust_origin" \

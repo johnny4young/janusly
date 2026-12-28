@@ -592,6 +592,14 @@ else
   failures=$((failures + 1))
 fi
 
+# Agent clients (unversioned + v1): list, validation errors, detail 404
+run_case "native-agent-clients-list" "GET" "/agent-clients" "$allowed_origin" "parity-ac-list" "auth"
+run_case "native-v1-agent-clients-list" "GET" "/v1/agent-clients" "$allowed_origin" "parity-ac-v1-list" "auth"
+run_case "native-agent-clients-bad-limit-400" "GET" "/agent-clients?limit=999" "$allowed_origin" "parity-ac-400" "auth"
+run_case "native-agent-clients-bad-cursor-400" "GET" "/v1/agent-clients?cursor=not-valid" "$allowed_origin" "parity-ac-cur-400" "auth"
+run_case "native-agent-clients-detail-404" "GET" "/agent-clients/nonexistent-client" "$allowed_origin" "parity-ac-404" "auth"
+run_case "native-v1-agent-clients-detail-404" "GET" "/v1/agent-clients/nonexistent-client" "$allowed_origin" "parity-ac-v1-404" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

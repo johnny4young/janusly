@@ -1,3 +1,4 @@
+pub mod agent_clients;
 pub mod alerts;
 pub mod audit;
 pub mod auth_context;
@@ -188,6 +189,33 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/upstream/sources/{id}/check",
             post(upstream_health::check_source),
+        )
+        // Agent clients (unversioned and v1)
+        .route(
+            "/agent-clients",
+            get(agent_clients::list_unversioned).post(agent_clients::create_unversioned),
+        )
+        .route(
+            "/v1/agent-clients",
+            get(agent_clients::list_v1).post(agent_clients::create_v1),
+        )
+        .route("/agent-clients/{id}", get(agent_clients::detail_unversioned))
+        .route("/v1/agent-clients/{id}", get(agent_clients::detail_v1))
+        .route(
+            "/agent-clients/{id}/rotate",
+            post(agent_clients::rotate_unversioned),
+        )
+        .route(
+            "/v1/agent-clients/{id}/rotate",
+            post(agent_clients::rotate_v1),
+        )
+        .route(
+            "/agent-clients/{id}/revoke",
+            post(agent_clients::revoke_unversioned),
+        )
+        .route(
+            "/v1/agent-clients/{id}/revoke",
+            post(agent_clients::revoke_v1),
         )
 }
 
