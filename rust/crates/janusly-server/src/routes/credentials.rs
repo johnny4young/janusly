@@ -1290,7 +1290,7 @@ fn parse_future_expiry(val: Option<&Value>) -> Result<Option<DateTime<Utc>>, ()>
     }
 }
 
-fn parse_mcp_env_refs(raw: &str) -> Result<Vec<String>, ()> {
+pub(crate) fn parse_mcp_env_refs(raw: &str) -> Result<Vec<String>, ()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return Ok(Vec::new());

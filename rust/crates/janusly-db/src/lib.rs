@@ -28,6 +28,7 @@ pub mod system_ops;
 pub mod upstream;
 pub mod usage;
 pub mod wave3_extra;
+pub mod workflow_health;
 pub mod workflow_lifecycle;
 pub mod workflow_meta;
 pub mod workflows;

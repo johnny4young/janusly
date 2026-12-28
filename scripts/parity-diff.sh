@@ -1112,6 +1112,19 @@ run_case "native-v1-workflow-pause-404" "POST" "/v1/workflows/missing-wf/pause" 
 run_case "native-workflow-pause-bad-reason-400" "POST" "/workflows/missing-wf/pause" "$allowed_origin" "parity-wfp-r400" "auth" '{"reason":123}'
 run_case "native-v1-authoring-capabilities" "GET" "/v1/authoring/capabilities" "$allowed_origin" "parity-auth-cap" "auth"
 
+# Workflow health rollup and before/after delta
+run_case "native-workflow-health-missing-id-400" "GET" "/workflows/health" "$allowed_origin" "parity-wh-400" "auth"
+run_case "native-v1-workflow-health-missing-id-400" "GET" "/v1/workflows/health" "$allowed_origin" "parity-wh-v1400" "auth"
+run_case "native-workflow-health-404" "GET" "/workflows/health?workflowId=missing-wf" "$allowed_origin" "parity-wh-404" "auth"
+run_case "native-workflow-health-delta-bad-ver-400" "GET" "/workflows/health/delta?workflowId=missing-wf&afterVersion=0" "$allowed_origin" "parity-whd-400" "auth"
+run_case "native-v1-workflow-health-delta-404" "GET" "/v1/workflows/health/delta?workflowId=missing-wf&afterVersion=1" "$allowed_origin" "parity-whd-404" "auth"
+if [[ -n "${sched_wf_id:-}" ]]; then
+  run_case "native-workflow-health-200" "GET" "/workflows/health?workflowId=$sched_wf_id" "$allowed_origin" "parity-wh-200" "auth"
+  run_case "native-v1-workflow-health-200" "GET" "/v1/workflows/health?workflowId=$sched_wf_id" "$allowed_origin" "parity-wh-v1200" "auth"
+  run_case "native-workflow-health-delta-200" "GET" "/workflows/health/delta?workflowId=$sched_wf_id&afterVersion=1" "$allowed_origin" "parity-whd-200" "auth"
+  run_case "native-v1-workflow-health-delta-200" "GET" "/v1/workflows/health/delta?workflowId=$sched_wf_id&afterVersion=1&priorFailureSignature=http:500" "$allowed_origin" "parity-whd-v1200" "auth"
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

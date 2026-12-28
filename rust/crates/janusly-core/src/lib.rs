@@ -28,3 +28,4 @@ pub mod tools;
 pub mod upstream_feed;
 pub mod webhooksig;
 pub mod wire;
+pub mod workflow;

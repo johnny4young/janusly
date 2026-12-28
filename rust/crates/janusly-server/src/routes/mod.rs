@@ -32,6 +32,7 @@ pub mod stream;
 pub mod system_ops;
 pub mod upstream_health;
 pub mod usage;
+pub mod workflow_health;
 pub mod workflow_lifecycle;
 pub mod workflow_meta;
 pub mod workflows;
@@ -668,6 +669,23 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/authoring/capabilities",
             get(workflow_lifecycle::get_authoring_capabilities_v1),
+        )
+        // Workflow health rollup & before/after delta
+        .route(
+            "/workflows/health",
+            get(workflow_health::get_workflow_health_unversioned),
+        )
+        .route(
+            "/v1/workflows/health",
+            get(workflow_health::get_workflow_health_v1),
+        )
+        .route(
+            "/workflows/health/delta",
+            get(workflow_health::get_workflow_health_delta_unversioned),
+        )
+        .route(
+            "/v1/workflows/health/delta",
+            get(workflow_health::get_workflow_health_delta_v1),
         );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
