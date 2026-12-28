@@ -621,6 +621,64 @@ run_case "native-publish-requests-reject-404" "POST" "/publish-requests/nonexist
 run_case "native-v1-publish-requests-reject-404" "POST" "/v1/publish-requests/nonexistent-pr/reject" "$allowed_origin" "parity-pr-v1-rej-404" "auth" '{"reason":"no"}'
 run_case "native-publish-requests-reject-bad-reason-400" "POST" "/publish-requests/nonexistent-pr/reject" "$allowed_origin" "parity-pr-rej-400" "auth" '{"reason":"bad\u0007bell"}'
 
+# External MCP connections (admin + read routes)
+run_case "native-mcp-connections-list" "GET" "/mcp/connections" "$allowed_origin" "parity-mcp-list" "auth"
+run_case "native-mcp-tools-404" "GET" "/mcp/connections/missing-alias/tools" "$allowed_origin" "parity-mcp-tools-404" "auth"
+run_case "native-mcp-enable-bad-400" "POST" "/mcp/connections/missing-alias" "$allowed_origin" "parity-mcp-en-400" "auth" '{"enabled":"yes"}'
+run_case "native-mcp-enable-404" "POST" "/mcp/connections/missing-alias" "$allowed_origin" "parity-mcp-en-404" "auth" '{"enabled":false}'
+run_case "native-mcp-delete-404" "DELETE" "/mcp/connections/missing-alias" "$allowed_origin" "parity-mcp-del-404" "auth"
+run_case "native-mcp-tool-flags-empty-400" "POST" "/mcp/connections/missing-alias/tools/t1" "$allowed_origin" "parity-mcp-tf-400" "auth" '{}'
+run_case "native-mcp-tool-flags-404" "POST" "/mcp/connections/missing-alias/tools/t1" "$allowed_origin" "parity-mcp-tf-404" "auth" '{"enabled":true}'
+
+# Slack interaction connections CRUD
+run_case "native-slack-interactions-list" "GET" "/integrations/slack/interactions" "$allowed_origin" "parity-slk-list" "auth"
+run_case "native-slack-interactions-bad-400" "POST" "/integrations/slack/interactions" "$allowed_origin" "parity-slk-400" "auth" '{"name":"","teamId":"bad team"}'
+run_case "native-slack-interactions-missing-cred-400" "POST" "/integrations/slack/interactions" "$allowed_origin" "parity-slk-cred-400" "auth" '{"name":"Ops","teamId":"T12345","signingCredentialName":"no_such_secret"}'
+run_case "native-slack-interactions-delete-404" "DELETE" "/integrations/slack/interactions/nonexistent-slk" "$allowed_origin" "parity-slk-del-404" "auth"
+
+# Org catalog (types, entries sync, bounded 2-hop lookup, secret redaction, conflict)
+run_case "native-catalog-types-empty" "GET" "/v1/catalog/types" "$allowed_origin" "parity-cat-types" "auth"
+run_case "native-catalog-entries-404" "GET" "/v1/catalog/types/missing_type/entries" "$allowed_origin" "parity-cat-404" "auth"
+run_case "native-catalog-entries-bad-slug-400" "GET" "/v1/catalog/types/BadSlug/entries" "$allowed_origin" "parity-cat-slug-400" "auth"
+run_case "native-catalog-lookup-miss" "GET" "/v1/catalog/lookup?type=services&key=missing" "$allowed_origin" "parity-cat-miss" "auth"
+run_case "native-catalog-lookup-hops-400" "GET" "/v1/catalog/lookup?type=services&key=a&path=a.b.c.d" "$allowed_origin" "parity-cat-hops-400" "auth"
+
+checked=$((checked + 1))
+cat_ok=false
+t1_slug=$(curl -fsS -X PUT "$rust_base/v1/catalog/types/teams" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"name":"Teams","description":"Owning teams"}' | jq -r '.data.type.slug // empty')
+t2_slug=$(curl -fsS -X PUT "$rust_base/v1/catalog/types/services" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"name":"Services","description":"Production services"}' | jq -r '.data.type.slug // empty')
+if [[ "$t1_slug" == "teams" && "$t2_slug" == "services" ]]; then
+  s1_up=$(curl -fsS -X PUT "$rust_base/v1/catalog/types/teams/entries/sync" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"source":"ci","entries":[{"externalKey":"core","name":"Core Platform","attributes":{"channel":"#core-ops"}}]}' \
+    | jq -r '.data.upserted // 0')
+  s2_json=$(curl -fsS -X PUT "$rust_base/v1/catalog/types/services/entries/sync" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"source":"ci","entries":[{"externalKey":"checkout","name":"Checkout API","attributes":{"tier":"p0","routing_key":"pd-123"},"links":[{"relation":"owner","targetType":"teams","targetKey":"core"}]}]}')
+  s2_up=$(printf '%s' "$s2_json" | jq -r '.data.upserted // 0')
+  s2_red=$(printf '%s' "$s2_json" | jq -r '.data.redactedFields // 0')
+  if [[ "$s1_up" == "1" && "$s2_up" == "1" && "$s2_red" == "1" ]]; then
+    run_case "native-catalog-types-populated" "GET" "/v1/catalog/types" "$allowed_origin" "parity-cat-types-pop" "auth"
+    run_case "native-catalog-entries-populated" "GET" "/v1/catalog/types/services/entries" "$allowed_origin" "parity-cat-ent-pop" "auth"
+    run_case "native-catalog-lookup-entry" "GET" "/v1/catalog/lookup?type=services&key=checkout" "$allowed_origin" "parity-cat-lkp-ent" "auth"
+    run_case "native-catalog-lookup-hop" "GET" "/v1/catalog/lookup?type=services&key=checkout&path=owner.channel" "$allowed_origin" "parity-cat-lkp-hop" "auth"
+    run_case "native-catalog-lookup-coalesce" "GET" "/v1/catalog/lookup?type=services&key=unknown&fallbackKey=checkout&path=owner.name" "$allowed_origin" "parity-cat-lkp-coal" "auth"
+    run_case "native-catalog-source-conflict-409" "PUT" "/v1/catalog/types/services/entries/sync" "$allowed_origin" "parity-cat-409" "auth" '{"source":"other","entries":[{"externalKey":"checkout","name":"Checkout"}]}'
+    cat_ok=true
+  fi
+fi
+if [[ "$cat_ok" == true ]]; then
+  printf 'PASS [cross-runtime-org-catalog-sync-and-lookup]\n'
+else
+  printf 'FAIL [cross-runtime-org-catalog-sync-and-lookup] t1=%s t2=%s s1=%s s2=%s red=%s\n' \
+    "${t1_slug:-}" "${t2_slug:-}" "${s1_up:-}" "${s2_up:-}" "${s2_red:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

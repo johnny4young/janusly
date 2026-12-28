@@ -1122,7 +1122,7 @@ async fn create_secret_version_tx(
     Ok(credential_secret_ref(&id))
 }
 
-async fn has_credential_secret_ref(
+pub(crate) async fn has_credential_secret_ref(
     pool: &PgPool,
     master_keys: Option<&CredentialMasterKeyRing>,
     org_id: &str,

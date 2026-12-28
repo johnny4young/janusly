@@ -5,11 +5,14 @@ pub mod audit;
 pub mod auth_context;
 pub mod credentials;
 pub mod dlq;
+pub mod mcp;
 pub mod members;
+pub mod org_catalog;
 pub mod org_config;
 pub mod publish_requests;
 pub mod roles;
 pub mod runs;
+pub mod slack_interactions;
 pub mod status_page;
 pub mod stream;
 pub mod upstream_health;
@@ -19,7 +22,7 @@ pub mod workflows;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, Uri};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use janusly_core::orgconfig::AGENTS_REQUIRE_SECOND_PERSON_KEY;
 use janusly_db::org_admin as db_org;
@@ -252,6 +255,39 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/publish-requests/{id}/reject",
             post(publish_requests::reject_v1),
         )
+        // External MCP connections admin and read routes
+        .route("/mcp/connections", get(mcp::list_connections))
+        .route("/mcp/connections/{alias}/tools", get(mcp::list_tools))
+        .route(
+            "/mcp/connections/{alias}",
+            post(mcp::set_connection_enabled).delete(mcp::delete_connection),
+        )
+        .route(
+            "/mcp/connections/{alias}/tools/{toolName}",
+            post(mcp::set_tool_flags),
+        )
+        // Slack interaction connections CRUD
+        .route(
+            "/integrations/slack/interactions",
+            get(slack_interactions::list_connections).post(slack_interactions::create_connection),
+        )
+        .route(
+            "/integrations/slack/interactions/{id}",
+            post(slack_interactions::update_connection)
+                .delete(slack_interactions::delete_connection),
+        )
+        // Org catalog types, entries sync, and bounded lookup
+        .route("/v1/catalog/types", get(org_catalog::list_types))
+        .route("/v1/catalog/types/{slug}", put(org_catalog::upsert_type))
+        .route(
+            "/v1/catalog/types/{slug}/entries",
+            get(org_catalog::list_entries),
+        )
+        .route(
+            "/v1/catalog/types/{slug}/entries/sync",
+            put(org_catalog::sync_entries),
+        )
+        .route("/v1/catalog/lookup", get(org_catalog::lookup))
 }
 
 pub async fn authenticate_and_gate(
