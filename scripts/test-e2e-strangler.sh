@@ -78,6 +78,7 @@ go_pid=$!
   JANUSLY_HTTP_HOST=127.0.0.1 \
   JANUSLY_PORT="$app_port" \
   JANUSLY_GO_UPSTREAM_URL="http://127.0.0.1:$go_port" \
+  ALLOW_PRIVATE_HTTP_TARGETS=true \
   JANUSLY_CREDENTIAL_MASTER_KEY="$e2e_master_key" \
   JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
   OLLAMA_BASE_URL=http://127.0.0.1:1 \

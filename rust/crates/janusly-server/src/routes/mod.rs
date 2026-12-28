@@ -9,6 +9,7 @@ pub mod roles;
 pub mod runs;
 pub mod status_page;
 pub mod stream;
+pub mod upstream_health;
 pub mod usage;
 pub mod workflow_meta;
 pub mod workflows;
@@ -175,6 +176,19 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(alerts::update_alert_policy).delete(alerts::delete_alert_policy),
         )
         .route("/alerts/recent", get(alerts::recent_alert_dispatches))
+        // Upstream health sources & SSRF-safe check-now
+        .route(
+            "/upstream/sources",
+            get(upstream_health::list_sources).post(upstream_health::create_source),
+        )
+        .route(
+            "/upstream/sources/{id}",
+            post(upstream_health::update_source).delete(upstream_health::delete_source),
+        )
+        .route(
+            "/upstream/sources/{id}/check",
+            post(upstream_health::check_source),
+        )
 }
 
 pub async fn authenticate_and_gate(

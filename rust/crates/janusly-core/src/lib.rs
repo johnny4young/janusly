@@ -5,5 +5,7 @@ pub mod orgconfig;
 pub mod rbac;
 pub mod secretstore;
 pub mod signedtoken;
+pub mod ssrf;
 pub mod tokenhmac;
+pub mod upstream_feed;
 pub mod wire;

@@ -558,6 +558,40 @@ else
   failures=$((failures + 1))
 fi
 
+# Upstream health sources CRUD + SSRF-safe live check-now parity
+run_case "native-upstream-sources-list" "GET" "/upstream/sources" "$allowed_origin" "parity-up-list" "auth"
+run_case "native-upstream-sources-delete-404" "DELETE" "/upstream/sources/nonexistent-src" "$allowed_origin" "parity-up-404" "auth"
+
+checked=$((checked + 1))
+up_ok=false
+up_id=$(curl -fsS -X POST "$rust_base/upstream/sources" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"source\":{\"name\":\"Parity Probe $$\",\"kind\":\"http_probe\",\"url\":\"$go_base/healthz\",\"checkIntervalSeconds\":60,\"failureThreshold\":2,\"enabled\":true}}" \
+  | jq -r '.source.id // empty')
+if [[ -n "$up_id" ]]; then
+  chk_status=$(curl -fsS -X POST "$rust_base/upstream/sources/$up_id/check" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.status // empty')
+  run_case "native-upstream-sources-populated" "GET" "/upstream/sources" "$allowed_origin" "parity-up-pop" "auth"
+  upd_disabled=$(curl -fsS -X POST "$rust_base/upstream/sources/$up_id" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"source\":{\"name\":\"Parity Probe $$\",\"kind\":\"http_probe\",\"url\":\"$go_base/healthz\",\"checkIntervalSeconds\":60,\"failureThreshold\":2,\"enabled\":false}}" \
+    | jq -r '.source.enabled')
+  chk_disabled_code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/upstream/sources/$up_id/check" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id")
+  del_up=$(curl -fsS -X DELETE "$rust_base/upstream/sources/$up_id" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$chk_status" == "operational" && "$upd_disabled" == "false" && "$chk_disabled_code" == "409" && "$del_up" == "true" ]]; then
+    up_ok=true
+  fi
+fi
+if [[ "$up_ok" == true ]]; then
+  printf 'PASS [cross-runtime-upstream-sources-crud-and-check]\n'
+else
+  printf 'FAIL [cross-runtime-upstream-sources-crud-and-check] id=%s chk=%s dis=%s dis_code=%s del=%s\n' \
+    "${up_id:-}" "${chk_status:-}" "${upd_disabled:-}" "${chk_disabled_code:-}" "${del_up:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod outbound_http;
 pub mod proxy;
 pub mod ratelimit;
 pub mod response;

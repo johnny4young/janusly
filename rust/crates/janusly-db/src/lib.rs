@@ -5,6 +5,7 @@ pub mod dlq;
 pub mod org_admin;
 pub mod ratelimit;
 pub mod runs;
+pub mod upstream;
 pub mod usage;
 pub mod wave3_extra;
 pub mod workflow_meta;
