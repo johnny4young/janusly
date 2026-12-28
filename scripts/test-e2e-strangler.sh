@@ -80,6 +80,7 @@ go_pid=$!
   JANUSLY_GO_UPSTREAM_URL="http://127.0.0.1:$go_port" \
   JANUSLY_CREDENTIAL_MASTER_KEY="$e2e_master_key" \
   JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
+  OLLAMA_BASE_URL=http://127.0.0.1:1 \
     exec "$root/rust/target/debug/janusly-server"
 ) &
 rust_pid=$!
@@ -120,6 +121,8 @@ else
     e2e/credential-revoke.spec.ts
     e2e/credential-rotation-focus.spec.ts
     e2e/auth-policy.spec.ts
+    e2e/workflow-folders.spec.ts
+    e2e/workflow-tags.spec.ts
   )
 fi
 

@@ -1,4 +1,4 @@
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
@@ -21,6 +21,29 @@ pub fn format_rfc3339_nano_go(dt: DateTime<Utc>) -> String {
         let frac = format!("{nanos:09}");
         let trimmed = frac.trim_end_matches('0');
         format!("{base}.{trimmed}Z")
+    }
+}
+
+/// Formats a timestamp matching Go's `encoding/json` marshaling of a `pgx`-scanned `time.Time`
+/// (which carries `time.Local` offset and strips trailing fractional zeros).
+pub fn format_rfc3339_nano_go_local(dt: DateTime<Utc>) -> String {
+    let local = dt.with_timezone(&Local);
+    let base = local.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let nanos = local.timestamp_subsec_nanos();
+    let offset = local.offset().local_minus_utc();
+    let tz = if offset == 0 {
+        "Z".to_owned()
+    } else {
+        let sign = if offset < 0 { '-' } else { '+' };
+        let abs = offset.abs();
+        format!("{sign}{:02}:{:02}", abs / 3600, (abs % 3600) / 60)
+    };
+    if nanos == 0 {
+        format!("{base}{tz}")
+    } else {
+        let frac = format!("{nanos:09}");
+        let trimmed = frac.trim_end_matches('0');
+        format!("{base}.{trimmed}{tz}")
     }
 }
 

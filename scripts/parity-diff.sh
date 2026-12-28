@@ -365,6 +365,113 @@ fi
 run_case "native-org-roles-post-roundtrip" "GET" "/org/roles" "$allowed_origin" "parity-roles-post" "auth"
 run_case "native-members-invitations-post-roundtrip" "GET" "/members/invitations" "$allowed_origin" "parity-inv-post" "auth"
 
+# Wave 3 part 3: Org config full 72-key catalog parity + validation + write roundtrip
+run_case "native-org-config-list" "GET" "/org/config" "$allowed_origin" "parity-orgcfg-1" "auth"
+
+checked=$((checked + 1))
+orgcfg_ok=false
+cfg_save_status=$(curl -sS -o "$tmp/orgcfg-save.body" -w '%{http_code}' -X POST "$rust_base/org/config" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"key":"auth.sessionTtlSeconds","value":3600}')
+cfg_conflict_status=$(curl -sS -o "$tmp/orgcfg-409.body" -w '%{http_code}' -X POST "$rust_base/org/config" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"key":"tools.approvalRequired","value":"http.request"}')
+cfg_model_status=$(curl -sS -o "$tmp/orgcfg-model.body" -w '%{http_code}' -X POST "$rust_base/org/config" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"key":"ai.anthropic.model","value":"claude-unpriced-99"}')
+cfg_go_val=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/org/config" \
+  | jq -r '.config[] | select(.key == "auth.sessionTtlSeconds") | "\(.source):\(.value)"')
+if [[ "$cfg_save_status" == "200" && "$cfg_conflict_status" == "409" && "$cfg_model_status" == "400" && "$cfg_go_val" == "tenant:3600" ]]; then
+  orgcfg_ok=true
+fi
+if [[ "$orgcfg_ok" == true ]]; then
+  printf 'PASS [cross-runtime-org-config-write-and-guards]\n'
+else
+  printf 'FAIL [cross-runtime-org-config-write-and-guards] save=%s conflict=%s model=%s go_val=%s\n' \
+    "$cfg_save_status" "$cfg_conflict_status" "$cfg_model_status" "$cfg_go_val" >&2
+  failures=$((failures + 1))
+fi
+run_case "native-org-config-post-write" "GET" "/org/config" "$allowed_origin" "parity-orgcfg-post" "auth"
+
+# Wave 3 part 3: Workflow metadata, folders, tags, SLO, and input presets
+run_case "native-workflows-tags" "GET" "/workflows/tags" "$allowed_origin" "parity-wftags-1" "auth"
+run_case "native-workflows-folders" "GET" "/workflows/folders" "$allowed_origin" "parity-wffolders-1" "auth"
+run_case "native-workflow-metadata-404" "GET" "/workflows/nonexistent-wf/metadata" "$allowed_origin" "parity-wfmeta-404" "auth"
+run_case "native-workflow-input-presets-404" "GET" "/workflows/nonexistent-wf/input-presets" "$allowed_origin" "parity-wfpreset-404" "auth"
+
+if [[ -n "$first_wf_id" ]]; then
+  run_case "native-workflow-metadata-live" "GET" "/workflows/$first_wf_id/metadata" "$allowed_origin" "parity-wfmeta-ok" "auth"
+  run_case "native-workflow-input-presets-live" "GET" "/workflows/$first_wf_id/input-presets" "$allowed_origin" "parity-wfpreset-ok" "auth"
+
+  checked=$((checked + 1))
+  wfmeta_ok=false
+  tmp_folder="parity-folder-$$"
+  tmp_folder2="parity-folder2-$$"
+  tmp_tag="parity-tag-$$"
+  tmp_tag2="parity-tag2-$$"
+  if curl -fsS -X POST "$rust_base/workflows/$first_wf_id/folder" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"folder\":\"$tmp_folder\"}" >/dev/null \
+    && curl -fsS -X POST "$rust_base/workflows/folders/rename" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"from\":\"$tmp_folder\",\"to\":\"$tmp_folder2\"}" >/dev/null \
+    && curl -fsS -X POST "$rust_base/workflows/$first_wf_id/tags" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"tags\":[\"$tmp_tag\"]}" >/dev/null \
+    && curl -fsS -X POST "$rust_base/workflows/tags/rename" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"from\":\"$tmp_tag\",\"to\":\"$tmp_tag2\"}" >/dev/null; then
+    go_meta=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/workflows/$first_wf_id/metadata")
+    go_folder=$(printf '%s' "$go_meta" | jq -r '.metadata.folder // empty')
+    go_tags=$(printf '%s' "$go_meta" | jq -r '.metadata.tags | join(",")')
+    if [[ "$go_folder" == "$tmp_folder2" && "$go_tags" == "$tmp_tag2" ]]; then
+      wfmeta_ok=true
+    fi
+    curl -fsS -X POST "$rust_base/workflows/folders/delete" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"folder\":\"$tmp_folder2\"}" >/dev/null || true
+    curl -fsS -X POST "$rust_base/workflows/tags/delete" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"tag\":\"$tmp_tag2\"}" >/dev/null || true
+  fi
+  if [[ "$wfmeta_ok" == true ]]; then
+    printf 'PASS [cross-runtime-workflow-folders-and-tags-roundtrip]\n'
+  else
+    printf 'FAIL [cross-runtime-workflow-folders-and-tags-roundtrip]\n' >&2
+    failures=$((failures + 1))
+  fi
+
+  checked=$((checked + 1))
+  preset_ok=false
+  preset_name="parity-preset-$$"
+  synthetic_secret="sk-ant-$(printf '0%.0s' {1..24})"
+  secret_status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$rust_base/workflows/$first_wf_id/input-presets" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"name\":\"bad\",\"input\":{\"token\":\"$synthetic_secret\"}}")
+  save_preset_status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$rust_base/workflows/$first_wf_id/input-presets" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"name\":\"$preset_name\",\"input\":{\"env\":\"staging\",\"count\":3}}")
+  go_preset_count=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/workflows/$first_wf_id/input-presets" \
+    | jq -r --arg n "$preset_name" '[.presets[] | select(.name == $n)] | length')
+  if [[ "$secret_status" == "422" && "$save_preset_status" == "200" && "$go_preset_count" == "1" ]]; then
+    run_case "native-workflow-input-presets-populated" "GET" "/workflows/$first_wf_id/input-presets" "$allowed_origin" "parity-wfpreset-pop" "auth"
+    del_preset_status=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$rust_base/workflows/$first_wf_id/input-presets/$preset_name" \
+      -H "x-org-id: $org_id" -H "x-user-id: $user_id")
+    if [[ "$del_preset_status" == "200" ]]; then
+      preset_ok=true
+    fi
+  fi
+  if [[ "$preset_ok" == true ]]; then
+    printf 'PASS [cross-runtime-workflow-input-presets-roundtrip]\n'
+  else
+    printf 'FAIL [cross-runtime-workflow-input-presets-roundtrip] secret=%s save=%s go_count=%s\n' \
+      "$secret_status" "$save_preset_status" "$go_preset_count" >&2
+    failures=$((failures + 1))
+  fi
+
+  run_case "native-workflow-metadata-post-roundtrip" "GET" "/workflows/$first_wf_id/metadata" "$allowed_origin" "parity-wfmeta-post" "auth"
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

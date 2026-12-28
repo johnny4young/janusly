@@ -3,10 +3,12 @@ pub mod auth_context;
 pub mod credentials;
 pub mod dlq;
 pub mod members;
+pub mod org_config;
 pub mod roles;
 pub mod runs;
 pub mod stream;
 pub mod usage;
+pub mod workflow_meta;
 pub mod workflows;
 
 use axum::body::Body;
@@ -87,6 +89,65 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/members/role", post(members::set_member_role))
         .route("/organizations/owner", post(members::transfer_owner))
+        // Wave 3 (part 3): Org config, workflow metadata/folders/tags/SLO/upstream, input presets
+        .route(
+            "/org/config",
+            get(org_config::list_org_config).post(org_config::update_org_config),
+        )
+        .route("/workflows/tags", get(workflow_meta::list_workflow_tags))
+        .route("/workflows/folders", get(workflow_meta::list_workflow_folders))
+        .route(
+            "/workflows/folders/rename",
+            post(workflow_meta::rename_workflow_folder_bulk),
+        )
+        .route(
+            "/workflows/folders/delete",
+            post(workflow_meta::delete_workflow_folder_bulk),
+        )
+        .route(
+            "/workflows/folders/assign",
+            post(workflow_meta::assign_workflow_folder_bulk),
+        )
+        .route(
+            "/workflows/tags/assign",
+            post(workflow_meta::assign_workflow_tags_bulk),
+        )
+        .route(
+            "/workflows/tags/rename",
+            post(workflow_meta::rename_workflow_tag_bulk),
+        )
+        .route(
+            "/workflows/tags/delete",
+            post(workflow_meta::delete_workflow_tag_bulk),
+        )
+        .route(
+            "/workflows/{workflowId}/metadata",
+            get(workflow_meta::get_workflow_metadata).post(workflow_meta::post_workflow_metadata),
+        )
+        .route(
+            "/workflows/{workflowId}/slo",
+            post(workflow_meta::post_workflow_slo),
+        )
+        .route(
+            "/workflows/{workflowId}/upstream-sources",
+            post(workflow_meta::post_workflow_upstream_sources),
+        )
+        .route(
+            "/workflows/{workflowId}/folder",
+            post(workflow_meta::post_workflow_folder),
+        )
+        .route(
+            "/workflows/{workflowId}/tags",
+            post(workflow_meta::post_workflow_tags),
+        )
+        .route(
+            "/workflows/{workflowId}/input-presets",
+            get(workflow_meta::list_input_presets).put(workflow_meta::put_input_preset),
+        )
+        .route(
+            "/workflows/{workflowId}/input-presets/{name}",
+            delete(workflow_meta::delete_input_preset),
+        )
 }
 
 pub async fn authenticate_and_gate(

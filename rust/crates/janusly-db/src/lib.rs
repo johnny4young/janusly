@@ -6,6 +6,7 @@ pub mod org_admin;
 pub mod ratelimit;
 pub mod runs;
 pub mod usage;
+pub mod workflow_meta;
 pub mod workflows;
 
 use std::time::Duration;
