@@ -17,6 +17,7 @@ pub mod ratelimit;
 pub mod recovery;
 pub mod recovery_extra;
 pub mod reports;
+pub mod runmap;
 pub mod runs;
 pub mod schedule;
 pub mod scim;

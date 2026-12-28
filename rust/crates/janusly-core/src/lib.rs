@@ -14,6 +14,7 @@ pub mod prompts;
 pub mod rbac;
 pub mod recovery;
 pub mod reports;
+pub mod runmap;
 pub mod scim;
 pub mod secretstore;
 pub mod signature;

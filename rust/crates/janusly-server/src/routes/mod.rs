@@ -20,6 +20,7 @@ pub mod recovery_extra;
 pub mod reports;
 pub mod roles;
 pub mod run_comparison;
+pub mod runmap;
 pub mod runs;
 pub mod schedule;
 pub mod scim;
@@ -545,7 +546,28 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/reports/value-dashboard",
             get(reports::get_value_dashboard_report),
         )
-        .route("/v1/operations/brief", get(reports::get_operations_brief));
+        .route("/v1/operations/brief", get(reports::get_operations_brief))
+        // RunMap, Run Activity, Decision Inbox, and Tool Approval Decision
+        .route("/runs/{runId}/map", get(runmap::get_run_map_unversioned))
+        .route("/v1/runs/{runId}/map", get(runmap::get_run_map_v1))
+        .route(
+            "/runs/{runId}/activity",
+            get(runmap::get_run_activity_unversioned),
+        )
+        .route(
+            "/v1/runs/{runId}/activity",
+            get(runmap::get_run_activity_v1),
+        )
+        .route("/needs-you", get(runmap::get_needs_you_unversioned))
+        .route("/v1/needs-you", get(runmap::get_needs_you_v1))
+        .route(
+            "/needs-you/tool-approvals/{approvalId}",
+            get(runmap::get_tool_approval_decision_unversioned),
+        )
+        .route(
+            "/v1/needs-you/tool-approvals/{approvalId}",
+            get(runmap::get_tool_approval_decision_v1),
+        );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

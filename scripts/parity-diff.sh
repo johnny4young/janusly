@@ -1039,6 +1039,24 @@ run_case "native-recovery-evidence-export-bad-fmt-400" "POST" "/recovery/items/m
 run_case "native-recovery-evidence-export-404" "POST" "/recovery/items/missing-ri/evidence" "$allowed_origin" "parity-ree-404" "auth"
 run_case_strip_timestamps "native-v1-operations-brief" "GET" "/v1/operations/brief" "$allowed_origin" "parity-opb-v1" "auth"
 
+# RunMap, Run Activity, Decision Inbox, and Tool Approval Decision
+run_case "native-run-map-404" "GET" "/runs/missing-run/map" "$allowed_origin" "parity-rmap-404" "auth"
+run_case "native-v1-run-map-404" "GET" "/v1/runs/missing-run/map" "$allowed_origin" "parity-rmap-v1404" "auth"
+run_case "native-run-activity-404" "GET" "/runs/missing-run/activity" "$allowed_origin" "parity-ract-404" "auth"
+run_case "native-v1-run-activity-404" "GET" "/v1/runs/missing-run/activity" "$allowed_origin" "parity-ract-v1404" "auth"
+if [[ -n "${first_run_id:-}" ]]; then
+  run_case "native-run-map-200" "GET" "/runs/$first_run_id/map" "$allowed_origin" "parity-rmap-200" "auth"
+  run_case "native-v1-run-map-200" "GET" "/v1/runs/$first_run_id/map" "$allowed_origin" "parity-rmap-v1200" "auth"
+  run_case "native-run-activity-200" "GET" "/runs/$first_run_id/activity" "$allowed_origin" "parity-ract-200" "auth"
+  run_case "native-v1-run-activity-200" "GET" "/v1/runs/$first_run_id/activity" "$allowed_origin" "parity-ract-v1200" "auth"
+fi
+run_case "native-needs-you-default" "GET" "/needs-you" "$allowed_origin" "parity-ny-u" "auth"
+run_case "native-v1-needs-you-default" "GET" "/v1/needs-you" "$allowed_origin" "parity-ny-v1" "auth"
+run_case "native-needs-you-bad-day-start-400" "GET" "/needs-you?dayStart=not-a-date" "$allowed_origin" "parity-ny-b400" "auth"
+run_case "native-v1-needs-you-old-day-start-400" "GET" "/v1/needs-you?dayStart=2020-01-01T00:00:00Z" "$allowed_origin" "parity-ny-o400" "auth"
+run_case "native-tool-approval-decision-404" "GET" "/needs-you/tool-approvals/missing-ta" "$allowed_origin" "parity-tad-404" "auth"
+run_case "native-v1-tool-approval-decision-404" "GET" "/v1/needs-you/tool-approvals/missing-ta" "$allowed_origin" "parity-tad-v1404" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
