@@ -684,7 +684,7 @@ struct LoopNodeConfig {
     tool: String,
 }
 
-async fn dlq_entry_detail_core(pool: &PgPool, org_id: &str, id: &str) -> OpResult {
+pub(crate) async fn dlq_entry_detail_core(pool: &PgPool, org_id: &str, id: &str) -> OpResult {
     let row = match db_ps::get_dead_letter_detail(pool, org_id, id).await {
         Ok(Some(r)) => r,
         Ok(None) => {

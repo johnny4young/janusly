@@ -1101,6 +1101,17 @@ fi
 run_case "native-v1-openapi-json" "GET" "/v1/openapi.json" "$allowed_origin" "parity-openapi" "none"
 run_case "native-ai-health" "GET" "/ai/health" "$allowed_origin" "parity-ai-health" "auth"
 
+# Built-in tools catalog, unversioned DLQ list/detail, workflow delete/pause, authoring capabilities
+run_case "native-tools-unversioned" "GET" "/tools" "$allowed_origin" "parity-tools-u" "auth"
+run_case "native-v1-tools" "GET" "/v1/tools" "$allowed_origin" "parity-tools-v1" "auth"
+run_case "native-dlq-unversioned-list" "GET" "/dlq" "$allowed_origin" "parity-dlq-u" "auth"
+run_case "native-dlq-unversioned-detail-404" "GET" "/dlq?id=missing-dlq" "$allowed_origin" "parity-dlq-ud404" "auth"
+run_case "native-workflow-delete-404" "DELETE" "/workflows/missing-wf" "$allowed_origin" "parity-wfd-404" "auth"
+run_case "native-workflow-pause-404" "POST" "/workflows/missing-wf/pause" "$allowed_origin" "parity-wfp-404" "auth" '{}'
+run_case "native-v1-workflow-pause-404" "POST" "/v1/workflows/missing-wf/pause" "$allowed_origin" "parity-wfp-v1404" "auth" '{}'
+run_case "native-workflow-pause-bad-reason-400" "POST" "/workflows/missing-wf/pause" "$allowed_origin" "parity-wfp-r400" "auth" '{"reason":123}'
+run_case "native-v1-authoring-capabilities" "GET" "/v1/authoring/capabilities" "$allowed_origin" "parity-auth-cap" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

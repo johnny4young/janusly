@@ -72,6 +72,34 @@ pub async fn list_dlq_v1(
     write_versioned(&req_id, list_dlq_core(&state, &uri, &ctx).await)
 }
 
+pub async fn get_dlq_unversioned(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_READ_GATE).await {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(resolver) = state.auth.as_ref() else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let pairs = query_pairs(&uri);
+    if let Some(id) = query_first(&pairs, "id")
+        && !id.is_empty()
+    {
+        return write_unversioned(
+            crate::routes::productsurface::dlq_entry_detail_core(resolver.pool(), &ctx.org_id, id)
+                .await,
+        );
+    }
+    write_unversioned(
+        crate::routes::recovery::dlq_list_items_core(resolver.pool(), &ctx, &uri).await,
+    )
+}
+
 pub async fn dlq_counts_unversioned(
     State(state): State<AppState>,
     Extension(RequestId(req_id)): Extension<RequestId>,

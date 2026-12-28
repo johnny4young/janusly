@@ -32,6 +32,7 @@ pub mod stream;
 pub mod system_ops;
 pub mod upstream_health;
 pub mod usage;
+pub mod workflow_lifecycle;
 pub mod workflow_meta;
 pub mod workflows;
 
@@ -643,7 +644,31 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(system_ops::get_workflow_trigger_events_v1),
         )
         .route("/v1/openapi.json", get(system_ops::serve_openapi))
-        .route("/ai/health", get(system_ops::get_ai_health));
+        .route("/ai/health", get(system_ops::get_ai_health))
+        // Built-in tools catalog, unversioned DLQ list/detail, workflow delete/pause, authoring capabilities
+        .route("/tools", get(workflow_lifecycle::get_tools_unversioned))
+        .route("/v1/tools", get(workflow_lifecycle::get_tools_v1))
+        .route("/dlq", get(dlq::get_dlq_unversioned))
+        // Keep single-segment GET/POST under /workflows/{workflowId} proxied so unported
+        // /workflows/{health,save,rollback,readiness,import-pack} do not hit Axum 405.
+        .route(
+            "/workflows/{workflowId}",
+            delete(workflow_lifecycle::delete_workflow)
+                .get(crate::proxy_fallback_handler)
+                .post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/workflows/{id}/pause",
+            post(workflow_lifecycle::pause_workflow_unversioned),
+        )
+        .route(
+            "/v1/workflows/{id}/pause",
+            post(workflow_lifecycle::pause_workflow_v1),
+        )
+        .route(
+            "/v1/authoring/capabilities",
+            get(workflow_lifecycle::get_authoring_capabilities_v1),
+        );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

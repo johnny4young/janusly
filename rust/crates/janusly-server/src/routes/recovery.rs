@@ -88,6 +88,98 @@ pub(crate) fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
     })
 }
 
+pub(crate) async fn dlq_list_items_core(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    uri: &Uri,
+) -> OpResult {
+    let pairs = query_pairs(uri);
+    let status = query_first(&pairs, "status").unwrap_or("");
+    if !status.is_empty() && !recovery::is_valid_dlq_status(status) {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "dlq_invalid_status",
+            "Invalid DLQ status",
+            None,
+        );
+    }
+    let severity = query_first(&pairs, "severity").unwrap_or("");
+    if !severity.is_empty() && !recovery::is_valid_severity(severity) {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "dlq_invalid_severity",
+            "Invalid severity",
+            None,
+        );
+    }
+    let raw_sort = query_first(&pairs, "sort").unwrap_or("");
+    if !raw_sort.is_empty() && !recovery::is_valid_queue_sort(raw_sort) {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "dlq_invalid_sort",
+            "Invalid sort",
+            None,
+        );
+    }
+    let sort = if raw_sort.is_empty() {
+        "newest"
+    } else {
+        raw_sort
+    };
+    let owner_owned = query_first(&pairs, "owner")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s == "me" {
+                ctx.user_id.clone()
+            } else {
+                s.to_owned()
+            }
+        });
+    let search_owned = match parse_text_search_query(
+        query_first(&pairs, "search").unwrap_or(""),
+        "search",
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            return OpResult::error(
+                StatusCode::BAD_REQUEST,
+                err.code,
+                err.message,
+                Some(err.params),
+            );
+        }
+    };
+    let search_like = (!search_owned.is_empty())
+        .then(|| format!("%{}%", escape_like_pattern(&search_owned)));
+    let mut limit: i64 = 100;
+    if let Some(raw_limit) = query_first(&pairs, "limit")
+        && let Ok(parsed) = raw_limit.parse::<i64>()
+        && parsed > 0
+    {
+        limit = parsed.min(200);
+    }
+    let filter = RecoveryQueueFilter {
+        status: (!status.is_empty()).then_some(status),
+        severity: (!severity.is_empty()).then_some(severity),
+        owner: owner_owned.as_deref(),
+        search_like_pattern: search_like.as_deref(),
+        day_range: None,
+        sort,
+        cursor: None,
+        limit,
+    };
+    let rows = match db_rec::list_recovery_queue(pool, &ctx.org_id, &filter).await {
+        Ok(r) => r,
+        Err(_) => return OpResult::internal_error(),
+    };
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| queue_row_view(&ctx.org_id, row))
+        .collect();
+    OpResult::ok(&items)
+}
+
 pub async fn get_dlq_queue(
     State(state): State<AppState>,
     Extension(request_id): Extension<RequestId>,

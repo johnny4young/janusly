@@ -24,6 +24,7 @@ pub mod ssostate;
 pub mod ssrf;
 pub mod system_ops;
 pub mod tokenhmac;
+pub mod tools;
 pub mod upstream_feed;
 pub mod webhooksig;
 pub mod wire;

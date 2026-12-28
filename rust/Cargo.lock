@@ -939,6 +939,7 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "unicode-normalization",
  "url",
  "uuid",
  "zeroize",
