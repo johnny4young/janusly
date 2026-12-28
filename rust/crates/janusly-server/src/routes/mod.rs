@@ -17,6 +17,7 @@ pub mod prompts;
 pub mod publish_requests;
 pub mod recovery;
 pub mod recovery_extra;
+pub mod reports;
 pub mod roles;
 pub mod run_comparison;
 pub mod runs;
@@ -440,10 +441,9 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/recovery/items/{id}/children",
             get(recovery::get_recovery_item_children),
         )
-        // Keep POST /recovery/items/{id}/evidence proxied to Go until evidence export lands.
         .route(
             "/recovery/items/{id}/evidence",
-            post(crate::proxy_fallback_handler),
+            post(reports::post_recovery_evidence),
         )
         .route(
             "/recovery/items/{id}/{action}",
@@ -533,7 +533,19 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/recovery/evidence/verify",
             post(recovery_extra::verify_evidence_v1),
-        );
+        )
+        // Reports exports and Operations Brief
+        .route("/reports/run-explain", get(reports::get_run_explain))
+        .route("/v1/reports/run-explain", get(reports::get_run_explain))
+        .route(
+            "/reports/recovery-validation",
+            get(reports::get_recovery_validation_report),
+        )
+        .route(
+            "/reports/value-dashboard",
+            get(reports::get_value_dashboard_report),
+        )
+        .route("/v1/operations/brief", get(reports::get_operations_brief));
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

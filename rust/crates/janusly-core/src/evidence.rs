@@ -3,10 +3,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Serialize;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::orgconfig::scrub_secret_shapes;
+use crate::orgcatalog::is_sensitive_key;
+use crate::orgconfig::{get_definition, scrub_secret_shapes};
+use crate::signature::{self, SignatureContext};
 use crate::tokenhmac::SigningKeyRing;
 
 pub const RECOVERY_EVIDENCE_HASH_ALGORITHM: &str = "sha256";
@@ -14,6 +17,18 @@ pub const RECOVERY_EVIDENCE_HMAC_PURPOSE_PREFIX: &str = "janusly.recovery-eviden
 pub const RECOVERY_EVIDENCE_VERIFY_MAX_BYTES: usize = 10 << 20;
 pub const MAX_EVIDENCE_JSON_DEPTH: usize = 64;
 pub const MAX_EVIDENCE_JSON_VALUES: usize = 500_000;
+pub const DEFAULT_EVIDENCE_AUDIT_TRAIL_LIMIT: i32 = 1000;
+pub const MAX_EVIDENCE_TRAIL_BYTES: usize = 8 << 20;
+
+static FORBIDDEN_NAME_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(secret|token|password|api[_-]?key|authorization|cookie|private[_-]?key|database[_-]?url|redis[_-]?url|supabase|service[_-]?role|service[_-]?token)",
+    )
+    .unwrap()
+});
+
+static CREDENTIAL_NAME_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){CREDENTIAL_NAME}")).unwrap());
 
 const CREDENTIAL_NAME: &str = r"[\w.-]*(?:password|passwd|pwd|passphrase|secret|token|jwt|credential|cookie|authorization|(?:api|access|account|auth|encryption|private|secret|signing|subscription)[ _-]?key)[\w.-]*";
 const AUTH_SCHEME: &str = r"(?:(?:basic|bearer)\s+)";
@@ -839,6 +854,195 @@ pub fn verify_recovery_evidence(
         expected_sha256: reported_expected,
         actual_sha256,
     })
+}
+
+pub fn scrub_stored_signature(input: &str) -> String {
+    let adjusted = if let Some(cut) = input.strip_suffix('…') {
+        let keep = cut
+            .rfind([' ', '\t', '\r', '\n'])
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        format!("{}…", &cut[..keep])
+    } else {
+        input.to_owned()
+    };
+    scrub_evidence_text(&adjusted)
+}
+
+pub fn scrub_failure_text(raw: Option<&str>) -> Option<String> {
+    let text = raw?;
+    let mut parsed: Value = serde_json::from_str(text).ok()?;
+    match &mut parsed {
+        Value::String(s) => {
+            *s = scrub_evidence_text(s);
+        }
+        Value::Object(map) => {
+            for key in ["message", "error", "code"] {
+                if let Some(Value::String(s)) = map.get_mut(key) {
+                    *s = scrub_evidence_text(s);
+                }
+            }
+        }
+        _ => {}
+    }
+    serde_json::to_string(&parsed).ok()
+}
+
+pub fn safe_failure_signature(error_raw: Option<&str>, ctx: SignatureContext<'_>) -> String {
+    let mut result = signature::normalize_json(error_raw, ctx.clone());
+    match result.category {
+        "http_error" | "network_timeout" | "ai_provider" | "parse_error" => {}
+        _ => {
+            let scrubbed = scrub_failure_text(error_raw);
+            result = signature::normalize_json(scrubbed.as_deref(), ctx);
+        }
+    }
+    let trimmed = result.signature.trim_end_matches('…');
+    scrub_evidence_text(trimmed)
+}
+
+pub fn earliest_evidence_rows(limit: i32) -> i32 {
+    limit - limit / 2
+}
+
+pub fn fit_evidence_trail(mut trail: Vec<Value>, max_bytes: usize) -> Vec<Value> {
+    while trail.len() > 2 {
+        let Ok(raw) = serde_json::to_vec(&trail) else {
+            break;
+        };
+        if raw.len() <= max_bytes {
+            break;
+        }
+        let keep = trail.len() / 2;
+        let first = earliest_evidence_rows(keep as i32) as usize;
+        let tail_start = trail.len() - (keep - first);
+        let mut next = Vec::with_capacity(keep);
+        next.extend_from_slice(&trail[..first]);
+        next.extend_from_slice(&trail[tail_start..]);
+        trail = next;
+    }
+    trail
+}
+
+fn redact_evidence_field(key: &str, value: &Value) -> bool {
+    if key == "serviceTokenSuffix" || !FORBIDDEN_NAME_PATTERN.is_match(key) {
+        return false;
+    }
+    match value {
+        Value::Null | Value::Bool(_) => false,
+        Value::Number(_) => is_sensitive_key(key),
+        _ => true,
+    }
+}
+
+fn names_credential(pair: &Map<String, Value>, value: &Value) -> bool {
+    if matches!(value, Value::Bool(_) | Value::Null) {
+        return false;
+    }
+    let is_number = value.is_number();
+    for (key, name) in pair {
+        let Some(text) = name.as_str() else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("name") && !key.eq_ignore_ascii_case("key") {
+            continue;
+        }
+        if get_definition(text).is_some() {
+            continue;
+        }
+        let counter = is_number && text.to_ascii_lowercase().contains("token");
+        if redact_evidence_field(text, value)
+            || (!counter && CREDENTIAL_NAME_PATTERN.is_match(text))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn scrub_evidence_value(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(scrub_evidence_text(s)),
+        Value::Array(items) => Value::Array(items.iter().map(scrub_evidence_value).collect()),
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, item) in map {
+                let clean_key = scrub_evidence_text(key);
+                if redact_evidence_field(key, item)
+                    || (key.eq_ignore_ascii_case("value") && names_credential(map, item))
+                {
+                    out.insert(clean_key, Value::String("[redacted]".to_owned()));
+                    continue;
+                }
+                if let Some(text) = item.as_str()
+                    && key.to_ascii_lowercase().ends_with("signature")
+                {
+                    out.insert(clean_key, Value::String(scrub_stored_signature(text)));
+                    continue;
+                }
+                out.insert(clean_key, scrub_evidence_value(item));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+pub fn scrub_evidence_metadata(raw: Option<&str>) -> Value {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Value::Null;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return Value::Null;
+    };
+    if parsed.is_null() {
+        return Value::Null;
+    }
+    scrub_evidence_value(&parsed)
+}
+
+pub fn seal_recovery_evidence_value(
+    keys: &SigningKeyRing,
+    org_id: &str,
+    payload: &Value,
+) -> Result<RecoveryEvidenceSeal, &'static str> {
+    let raw = serde_json::to_vec(payload).map_err(|_| "failed to serialize evidence payload")?;
+    let parsed = parse_strict_evidence_json(&raw)
+        .map_err(|_| "evidence payload must serialize to a strict JSON object")?;
+    seal_recovery_evidence(keys, org_id, &parsed)
+}
+
+/// Formats a serde_json::Value identically to Go's `fmt.Sprint` (`%v`) on decoded JSON.
+pub fn format_go_sprint(value: &Value) -> String {
+    match value {
+        Value::Null => "<nil>".to_owned(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else if let Some(f) = n.as_f64() {
+                format_go_float_g(f)
+            } else {
+                n.to_string()
+            }
+        }
+        Value::String(s) => s.clone(),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(format_go_sprint).collect();
+            format!("[{}]", parts.join(" "))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{k}:{}", format_go_sprint(&map[k])))
+                .collect();
+            format!("map[{}]", parts.join(" "))
+        }
+    }
 }
 
 #[cfg(test)]

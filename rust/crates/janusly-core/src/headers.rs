@@ -71,6 +71,12 @@ impl BrowserHeadersPolicy {
         request_id: &str,
     ) {
         let extra_vary = collect_non_origin_vary(headers);
+        let custom_expose = headers
+            .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .iter()
+            .next_back()
+            .filter(|v| !v.is_empty())
+            .cloned();
 
         headers.remove(header::ACCESS_CONTROL_ALLOW_ORIGIN);
         headers.remove(header::ACCESS_CONTROL_ALLOW_CREDENTIALS);
@@ -100,7 +106,7 @@ impl BrowserHeadersPolicy {
         );
         headers.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static(EXPOSE_HEADERS_VALUE),
+            custom_expose.unwrap_or_else(|| HeaderValue::from_static(EXPOSE_HEADERS_VALUE)),
         );
         if let Ok(req_id_val) = HeaderValue::from_str(request_id) {
             headers.insert(X_REQUEST_ID.clone(), req_id_val);

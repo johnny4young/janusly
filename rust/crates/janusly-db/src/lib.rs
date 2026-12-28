@@ -16,6 +16,7 @@ pub mod publish_requests;
 pub mod ratelimit;
 pub mod recovery;
 pub mod recovery_extra;
+pub mod reports;
 pub mod runs;
 pub mod schedule;
 pub mod scim;

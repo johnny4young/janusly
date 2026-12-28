@@ -254,7 +254,7 @@ pub async fn get_dlq_queue(
 
 /* ----------------------------- recovery items ----------------------------- */
 
-fn recovery_item_view(row: &RecoveryItemRow) -> Value {
+pub(crate) fn recovery_item_view(row: &RecoveryItemRow) -> Value {
     json!({
         "id": row.id,
         "orgId": row.org_id,

@@ -211,7 +211,7 @@ run_case_strip_timestamps() {
 import json, re, sys, difflib
 
 label, go_path, rust_path = sys.argv[1:4]
-iso_ms = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+iso_ms = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$")
 
 def strip_ts(obj):
     if isinstance(obj, dict):
@@ -1020,6 +1020,24 @@ run_case "native-recovery-evidence-verify-dup-key-400" "POST" "/recovery/evidenc
 run_case "native-recovery-evidence-verify-non-obj-400" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-arr" "auth" '[1,2]'
 run_case "native-recovery-evidence-verify-trailing-400" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-trl" "auth" '{"a":1} {"b":2}'
 run_case "native-v1-recovery-evidence-verify-invalid-400" "POST" "/v1/recovery/evidence/verify" "$allowed_origin" "parity-rev-inv" "auth" 'not-json'
+
+# Reports exports (run-explain, recovery-validation, value-dashboard, incident evidence) and Operations Brief
+run_case "native-reports-run-explain-missing-id-400" "GET" "/reports/run-explain" "$allowed_origin" "parity-rre-400" "auth"
+run_case "native-reports-run-explain-bad-fmt-400" "GET" "/reports/run-explain?runId=missing&format=xml" "$allowed_origin" "parity-rre-f400" "auth"
+run_case "native-reports-run-explain-404" "GET" "/reports/run-explain?runId=missing-run" "$allowed_origin" "parity-rre-404" "auth"
+run_case "native-v1-reports-run-explain-404" "GET" "/v1/reports/run-explain?runId=missing-run" "$allowed_origin" "parity-rre-v1404" "auth"
+if [[ -n "${first_run_id:-}" ]]; then
+  run_case_strip_timestamps "native-reports-run-explain-json" "GET" "/reports/run-explain?runId=$first_run_id&format=json" "$allowed_origin" "parity-rre-json" "auth"
+  run_case_strip_timestamps "native-v1-reports-run-explain-json" "GET" "/v1/reports/run-explain?runId=$first_run_id&format=json" "$allowed_origin" "parity-rre-v1j" "auth"
+fi
+run_case "native-reports-recovery-validation-bad-fmt-400" "GET" "/reports/recovery-validation?format=csv" "$allowed_origin" "parity-rrv-400" "auth"
+run_case_strip_timestamps "native-reports-recovery-validation-json" "GET" "/reports/recovery-validation?format=json&windowDays=7" "$allowed_origin" "parity-rrv-json" "auth"
+run_case "native-reports-value-dashboard-bad-fmt-400" "GET" "/reports/value-dashboard?format=csv" "$allowed_origin" "parity-rvd-400" "auth"
+run_case "native-reports-value-dashboard-json" "GET" "/reports/value-dashboard?format=json&windowDays=30" "$allowed_origin" "parity-rvd-json" "auth"
+run_case "native-reports-value-dashboard-md" "GET" "/reports/value-dashboard?format=markdown&windowDays=30" "$allowed_origin" "parity-rvd-md" "auth"
+run_case "native-recovery-evidence-export-bad-fmt-400" "POST" "/recovery/items/missing-ri/evidence?format=xml" "$allowed_origin" "parity-ree-400" "auth"
+run_case "native-recovery-evidence-export-404" "POST" "/recovery/items/missing-ri/evidence" "$allowed_origin" "parity-ree-404" "auth"
+run_case_strip_timestamps "native-v1-operations-brief" "GET" "/v1/operations/brief" "$allowed_origin" "parity-opb-v1" "auth"
 
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2

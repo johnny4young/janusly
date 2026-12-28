@@ -13,6 +13,7 @@ pub mod orgconfig;
 pub mod prompts;
 pub mod rbac;
 pub mod recovery;
+pub mod reports;
 pub mod scim;
 pub mod secretstore;
 pub mod signature;
