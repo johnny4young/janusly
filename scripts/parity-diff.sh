@@ -702,6 +702,50 @@ run_case "native-invitations-accept-no-email-403" "POST" "/auth/invitations/acce
 run_case "native-plugins-installed" "GET" "/plugins/installed" "$allowed_origin" "parity-plug-list" "auth"
 run_case "native-plugins-install-bad-400" "POST" "/plugins/install" "$allowed_origin" "parity-plug-400" "auth" '{"pluginId":""}'
 
+# Prompts registry, memory consent status, calibrations, handoff reads, templates, and AI usage costs
+run_case "native-prompts-list" "GET" "/prompts" "$allowed_origin" "parity-prmt-list" "auth"
+run_case "native-prompts-bad-name-400" "POST" "/prompts" "$allowed_origin" "parity-prmt-400" "auth" '{"name":".hidden"}'
+run_case "native-prompts-version-404" "POST" "/prompts/missing_prompt/versions" "$allowed_origin" "parity-prmt-v404" "auth" '{"templateText":"hello"}'
+run_case "native-prompts-pin-bad-ver-400" "POST" "/prompts/missing_prompt/versions/0/pin" "$allowed_origin" "parity-prmt-p400" "auth" '{}'
+run_case "native-memory-consent-status" "GET" "/memory/consent-status" "$allowed_origin" "parity-mem-st" "auth"
+run_case "native-v1-memory-consent-status" "GET" "/v1/memory/consent-status" "$allowed_origin" "parity-mem-v1-st" "auth"
+run_case "native-recovery-calibrations" "GET" "/recovery/calibrations" "$allowed_origin" "parity-cal-list" "auth"
+run_case "native-recovery-calibration-status" "GET" "/recovery/calibration-status" "$allowed_origin" "parity-cal-st" "auth"
+run_case "native-handoffs-404" "GET" "/handoffs/missing-handoff" "$allowed_origin" "parity-ho-404" "auth"
+run_case "native-v1-handoffs-404" "GET" "/v1/handoffs/missing-handoff" "$allowed_origin" "parity-ho-v1-404" "auth"
+run_case "native-templates" "GET" "/templates" "$allowed_origin" "parity-tpl-u" "auth"
+run_case "native-v1-templates" "GET" "/v1/templates" "$allowed_origin" "parity-tpl-v1" "auth"
+run_case "native-v1-usage-costs" "GET" "/v1/usage/costs" "$allowed_origin" "parity-uc-v1" "auth"
+run_case "native-v1-usage-costs-params" "GET" "/v1/usage/costs?windowDays=7&limit=10" "$allowed_origin" "parity-uc-v1-p" "auth"
+
+checked=$((checked + 1))
+prompt_ok=false
+pr_name="parity-prompt-$$"
+pr_id=$(curl -fsS -X POST "$rust_base/prompts" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"$pr_name\",\"description\":\"Parity test prompt\"}" | jq -r '.prompt.id // empty')
+if [[ -n "$pr_id" ]]; then
+  pv_id=$(curl -fsS -X POST "$rust_base/prompts/$pr_name/versions" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"templateText":"Triage {{var.topic}}","variables":[{"name":"topic","required":true}]}' \
+    | jq -r '.version.id // empty')
+  pin_id=$(curl -fsS -X POST "$rust_base/prompts/$pr_name/versions/1/pin" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{}' | jq -r '.pinnedVersionId // empty')
+  if [[ -n "$pv_id" && "$pin_id" == "$pv_id" ]]; then
+    run_case "native-prompts-populated" "GET" "/prompts" "$allowed_origin" "parity-prmt-pop" "auth"
+    run_case "native-prompts-dup-409" "POST" "/prompts" "$allowed_origin" "parity-prmt-409" "auth" "{\"name\":\"$pr_name\"}"
+    prompt_ok=true
+  fi
+fi
+if [[ "$prompt_ok" == true ]]; then
+  printf 'PASS [cross-runtime-prompts-create-version-pin]\n'
+else
+  printf 'FAIL [cross-runtime-prompts-create-version-pin] id=%s pv=%s pin=%s\n' \
+    "${pr_id:-}" "${pv_id:-}" "${pin_id:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

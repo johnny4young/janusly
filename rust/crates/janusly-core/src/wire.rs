@@ -68,7 +68,7 @@ pub fn raw_or_null(raw: Option<Box<RawValue>>) -> Box<RawValue> {
 /// Strips insignificant JSON whitespace outside strings (matching Go's
 /// `json.Marshal(json.RawMessage)` over Postgres `jsonb`) without re-parsing
 /// or reordering object keys or reformatting numbers.
-fn compact_json_preserving_order(input: &str) -> String {
+pub fn compact_json_preserving_order(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_string = false;
     let mut escaped = false;

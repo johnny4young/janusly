@@ -5,6 +5,7 @@ pub mod config;
 pub mod headers;
 pub mod orgcatalog;
 pub mod orgconfig;
+pub mod prompts;
 pub mod rbac;
 pub mod secretstore;
 pub mod signedtoken;

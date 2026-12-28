@@ -130,6 +130,8 @@ else
     e2e/publish-requests.spec.ts
     e2e/settings-inventory.spec.ts
     e2e/budget.spec.ts
+    e2e/memory-governance.spec.ts
+    e2e/demo-templates.spec.ts
   )
 fi
 

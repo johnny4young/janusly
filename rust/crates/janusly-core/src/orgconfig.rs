@@ -350,11 +350,27 @@ pub fn price_override_env_key(model: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ModelPriceTier {
+    pub threshold_tokens: i64,
+    pub input_usd_per_1m: f64,
+    pub output_usd_per_1m: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedModelPrice {
+    pub input_usd_per_1m: f64,
+    pub output_usd_per_1m: f64,
+    pub long_context: Option<ModelPriceTier>,
+}
+
 #[derive(Clone, Copy)]
 struct StaticModelPrice {
     input: f64,
+    output: f64,
     cache_write: f64,
     cache_read: f64,
+    long_context: Option<ModelPriceTier>,
 }
 
 fn cache_read_multiplier(model: &str) -> f64 {
@@ -375,138 +391,182 @@ fn cache_read_multiplier(model: &str) -> f64 {
 }
 
 fn static_model_price(model: &str) -> Option<StaticModelPrice> {
-    let input = match model {
-        "claude-haiku-4-5-20251001" | "claude-haiku-4-5" => 1.0,
-        "claude-haiku-5-5" => 0.10,
-        "claude-sonnet-4-5-20250929" | "claude-sonnet-4-5" | "claude-sonnet-4-6" => 3.0,
-        "claude-sonnet-5" | "claude-sonnet-5-5" => 2.0,
+    let (input, output, long_context) = match model {
+        "claude-haiku-4-5-20251001" | "claude-haiku-4-5" => (1.0, 5.0, None),
+        "claude-haiku-5-5" => (
+            0.10,
+            0.50,
+            Some(ModelPriceTier {
+                threshold_tokens: 100_000,
+                input_usd_per_1m: 0.50,
+                output_usd_per_1m: 2.50,
+            }),
+        ),
+        "claude-sonnet-4-5-20250929" | "claude-sonnet-4-5" | "claude-sonnet-4-6" => {
+            (3.0, 15.0, None)
+        }
+        "claude-sonnet-5" | "claude-sonnet-5-5" => (2.0, 10.0, None),
         "claude-opus-4-5-20251101"
         | "claude-opus-4-5"
         | "claude-opus-4-6"
         | "claude-opus-4-7"
         | "claude-opus-4-8"
-        | "claude-opus-5" => 5.0,
-        "claude-opus-5-5" => 4.0,
-        "claude-fable-5" | "claude-fable-5-1" | "claude-mythos-5-1" => 10.0,
-        "claude-fable-5-2" | "claude-mythos-5-2" => 8.0,
+        | "claude-opus-5" => (5.0, 25.0, None),
+        "claude-opus-5-5" => (4.0, 20.0, None),
+        "claude-fable-5" | "claude-fable-5-1" | "claude-mythos-5-1" => (10.0, 50.0, None),
+        "claude-fable-5-2" | "claude-mythos-5-2" => (8.0, 40.0, None),
         _ => return None,
     };
     Some(StaticModelPrice {
         input,
+        output,
         cache_write: input * 1.25,
         cache_read: input * cache_read_multiplier(model),
+        long_context,
     })
 }
 
-fn parse_rate_quad(raw: &str, static_price: Option<StaticModelPrice>) -> bool {
+fn parse_rate_quad(raw: &str, static_price: Option<StaticModelPrice>) -> Option<(f64, f64)> {
     let parts: Vec<&str> = raw.split(',').collect();
     if parts.len() != 2 && parts.len() != 4 {
-        return false;
+        return None;
     }
     let mut rates = Vec::with_capacity(parts.len());
     for part in parts {
-        let Ok(v) = part.trim().parse::<f64>() else {
-            return false;
-        };
+        let v = part.trim().parse::<f64>().ok()?;
         if !v.is_finite() || v <= 0.0 {
-            return false;
+            return None;
         }
         rates.push(v);
     }
     if rates.len() == 4 {
-        return true;
+        return Some((rates[0], rates[1]));
     }
-    let Some(sp) = static_price else {
-        return false;
-    };
+    let sp = static_price?;
     if sp.input <= 0.0 {
-        return false;
+        return None;
     }
     let cw = rates[0] * (sp.cache_write / sp.input);
     let cr = rates[0] * (sp.cache_read / sp.input);
-    cw.is_finite() && cw > 0.0 && cr.is_finite() && cr > 0.0
+    if cw.is_finite() && cw > 0.0 && cr.is_finite() && cr > 0.0 {
+        Some((rates[0], rates[1]))
+    } else {
+        None
+    }
 }
 
-fn parse_model_price_override(raw: &str, static_price: Option<StaticModelPrice>) -> bool {
+fn parse_model_price_override(
+    raw: &str,
+    static_price: Option<StaticModelPrice>,
+) -> Option<ResolvedModelPrice> {
     let (base_raw, tier_opt) = match raw.split_once('@') {
         Some((b, t)) => {
             if t.contains('@') {
-                return false;
+                return None;
             }
             (b, Some(t))
         }
         None => (raw, None),
     };
-    if !parse_rate_quad(base_raw, static_price) {
-        return false;
-    }
+    let (input, output) = parse_rate_quad(base_raw, static_price)?;
     let Some(tier_raw) = tier_opt else {
-        return true;
+        return Some(ResolvedModelPrice {
+            input_usd_per_1m: input,
+            output_usd_per_1m: output,
+            long_context: None,
+        });
     };
-    let Some((threshold_raw, long_rates_raw)) = tier_raw.split_once(':') else {
-        return false;
-    };
+    let (threshold_raw, long_rates_raw) = tier_raw.split_once(':')?;
     if long_rates_raw.contains(':') {
-        return false;
+        return None;
     }
     let trimmed_threshold = threshold_raw.trim();
     if trimmed_threshold.starts_with('+') {
-        return false;
+        return None;
     }
-    let Ok(threshold) = trimmed_threshold.parse::<i64>() else {
-        return false;
-    };
+    let threshold = trimmed_threshold.parse::<i64>().ok()?;
     if threshold <= 0 {
-        return false;
+        return None;
     }
-    parse_rate_quad(long_rates_raw, static_price)
+    let (long_in, long_out) = parse_rate_quad(long_rates_raw, static_price)?;
+    Some(ResolvedModelPrice {
+        input_usd_per_1m: input,
+        output_usd_per_1m: output,
+        long_context: Some(ModelPriceTier {
+            threshold_tokens: threshold,
+            input_usd_per_1m: long_in,
+            output_usd_per_1m: long_out,
+        }),
+    })
 }
 
-fn has_model_price<F: Fn(&str) -> Option<String>>(model: &str, lookup_env: &F) -> bool {
+pub fn resolve_model_price<F: Fn(&str) -> Option<String>>(
+    model: &str,
+    lookup_env: &F,
+) -> Option<ResolvedModelPrice> {
     let trimmed = model.trim();
     if trimmed.len() > MAX_MODEL_ID_BYTES {
-        return false;
+        return None;
     }
-    let Some(normalized) = normalize_model_id(&trimmed.to_ascii_lowercase()) else {
-        return false;
-    };
+    let normalized = normalize_model_id(&trimmed.to_ascii_lowercase())?;
     let override_key = price_override_env_key(&normalized);
     let sp = static_model_price(&normalized);
     if let Some(raw) = lookup_env(&override_key)
         && !raw.is_empty()
-        && parse_model_price_override(&raw, sp)
+        && let Some(price) = parse_model_price_override(&raw, sp)
     {
-        return true;
+        return Some(price);
     }
-    sp.is_some()
+    sp.map(|p| ResolvedModelPrice {
+        input_usd_per_1m: p.input,
+        output_usd_per_1m: p.output,
+        long_context: p.long_context,
+    })
 }
 
-fn simulator_valid<F: Fn(&str) -> Option<String>>(lookup_env: &F) -> bool {
-    if lookup_env("JANUSLY_LOCAL_STACK").as_deref() != Some("true")
-        || lookup_env("JANUSLY_LOCAL_INTEGRATION_SIMULATOR").as_deref() != Some("true")
-    {
-        return false;
-    }
+fn has_model_price<F: Fn(&str) -> Option<String>>(model: &str, lookup_env: &F) -> bool {
+    resolve_model_price(model, lookup_env).is_some()
+}
+
+fn simulator_endpoint_state<F: Fn(&str) -> Option<String>>(lookup_env: &F) -> (bool, bool) {
+    let local_stack = lookup_env("JANUSLY_LOCAL_STACK").as_deref() == Some("true");
+    let sim_enabled = lookup_env("JANUSLY_LOCAL_INTEGRATION_SIMULATOR").as_deref() == Some("true");
     let providers = lookup_env("JANUSLY_LLM_SIMULATED_PROVIDERS").unwrap_or_default();
-    if !providers.split(',').any(|p| p.trim() == "anthropic") {
-        return false;
+    let anthropic_sim = providers.split(',').any(|p| p.trim() == "anthropic");
+    let requested = local_stack && sim_enabled && anthropic_sim;
+    if !requested {
+        return (false, false);
     }
     let base_url = lookup_env("JANUSLY_LLM_SIMULATOR_BASE_URL").unwrap_or_default();
     let trimmed = base_url.trim();
     let Ok(parsed) = Url::parse(trimmed) else {
-        return false;
+        return (true, false);
     };
     if (parsed.scheme() != "http" && parsed.scheme() != "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
-        return false;
+        return (true, false);
     }
     let Some(host) = parsed.host_str() else {
-        return false;
+        return (true, false);
     };
     let lower = host.to_ascii_lowercase();
-    !(lower == "anthropic.com" || lower.ends_with(".anthropic.com"))
+    let valid = !(lower == "anthropic.com" || lower.ends_with(".anthropic.com"));
+    (true, valid)
+}
+
+fn simulator_valid<F: Fn(&str) -> Option<String>>(lookup_env: &F) -> bool {
+    let (requested, valid) = simulator_endpoint_state(lookup_env);
+    requested && valid
+}
+
+pub fn ai_provider_configured<F: Fn(&str) -> Option<String>>(lookup_env: &F) -> bool {
+    let (requested, valid) = simulator_endpoint_state(lookup_env);
+    if requested {
+        return valid;
+    }
+    lookup_env("ANTHROPIC_API_KEY").is_some_and(|k| !k.is_empty())
 }
 
 pub fn validate_model_for_save<F: Fn(&str) -> Option<String>>(

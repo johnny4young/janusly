@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod members;
 pub mod org_catalog;
 pub mod org_config;
+pub mod prompts;
 pub mod publish_requests;
 pub mod roles;
 pub mod runs;
@@ -319,6 +320,40 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/plugins/install", post(identity::post_plugin_install))
         .route("/plugins/installed", get(identity::get_plugins_installed))
+        // Prompts registry, memory governance, calibrations, handoff reads, templates, and AI usage costs
+        .route(
+            "/prompts",
+            get(prompts::list_prompts).post(prompts::create_prompt),
+        )
+        .route(
+            "/prompts/{name}/versions",
+            post(prompts::create_prompt_version),
+        )
+        .route(
+            "/prompts/{name}/versions/{version}/pin",
+            post(prompts::pin_prompt_version),
+        )
+        .route(
+            "/memory/consent-status",
+            get(prompts::get_memory_consent_status_unversioned),
+        )
+        .route(
+            "/v1/memory/consent-status",
+            get(prompts::get_memory_consent_status_v1),
+        )
+        .route("/recovery/calibrations", get(prompts::list_calibrations))
+        .route(
+            "/recovery/calibration-status",
+            get(prompts::get_calibration_status),
+        )
+        .route(
+            "/handoffs/{handoffId}",
+            get(prompts::get_handoff_unversioned),
+        )
+        .route("/v1/handoffs/{handoffId}", get(prompts::get_handoff_v1))
+        .route("/templates", get(prompts::get_templates_unversioned))
+        .route("/v1/templates", get(prompts::get_templates_v1))
+        .route("/v1/usage/costs", get(prompts::get_usage_costs_v1))
 }
 
 pub async fn authenticate_and_gate(
