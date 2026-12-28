@@ -14,6 +14,7 @@ pub mod org_catalog;
 pub mod prompts;
 pub mod publish_requests;
 pub mod ratelimit;
+pub mod recovery;
 pub mod runs;
 pub mod schedule;
 pub mod scim;

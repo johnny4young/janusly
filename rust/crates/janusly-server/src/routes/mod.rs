@@ -15,6 +15,7 @@ pub mod org_catalog;
 pub mod org_config;
 pub mod prompts;
 pub mod publish_requests;
+pub mod recovery;
 pub mod roles;
 pub mod run_comparison;
 pub mod runs;
@@ -427,7 +428,53 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/oauth/requests/{requestId}/decision",
             post(oauth::decide_consent_request),
-        );
+        )
+        // Recovery queue, items, ledger, my-wins, cases list, metrics, clusters, and causal replay
+        .route("/dlq/queue", get(recovery::get_dlq_queue))
+        .route("/dlq/clusters", get(recovery::get_dlq_clusters_unversioned))
+        .route("/v1/dlq/clusters", get(recovery::get_dlq_clusters_v1))
+        .route("/recovery/items", get(recovery::list_recovery_items))
+        .route("/recovery/items/{id}", get(recovery::get_recovery_item))
+        .route(
+            "/recovery/items/{id}/children",
+            get(recovery::get_recovery_item_children),
+        )
+        // Keep POST /recovery/items/{id}/evidence proxied to Go until evidence export lands.
+        .route(
+            "/recovery/items/{id}/evidence",
+            post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/recovery/items/{id}/{action}",
+            post(recovery::post_recovery_item_action),
+        )
+        .route(
+            "/recovery/cases",
+            get(recovery::list_recovery_cases_unversioned),
+        )
+        .route("/v1/recovery/cases", get(recovery::list_recovery_cases_v1))
+        .route(
+            "/recovery/ledger",
+            get(recovery::get_recovery_ledger_unversioned),
+        )
+        .route("/v1/recovery/ledger", get(recovery::get_recovery_ledger_v1))
+        .route(
+            "/recovery/my-wins",
+            get(recovery::get_recovery_my_wins_unversioned),
+        )
+        .route(
+            "/v1/recovery/my-wins",
+            get(recovery::get_recovery_my_wins_v1),
+        )
+        .route(
+            "/recovery/metrics",
+            get(recovery::get_recovery_metrics_unversioned),
+        )
+        .route(
+            "/v1/recovery/metrics",
+            get(recovery::get_recovery_metrics_v1),
+        )
+        .route("/causal", get(recovery::get_causal));
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

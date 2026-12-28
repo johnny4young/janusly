@@ -900,6 +900,32 @@ run_case "native-oauth-request-missing-404" "GET" "/oauth/requests/$missing_uuid
 run_case "native-oauth-decision-missing-404" "POST" "/oauth/requests/$missing_uuid/decision" "$allowed_origin" "parity-oa-d404" "auth" '{"approve":false}'
 run_case "native-oauth-decision-bad-body-400" "POST" "/oauth/requests/$missing_uuid/decision" "$allowed_origin" "parity-oa-d400" "auth" 'not-json'
 
+# Recovery queue, items, cases list, ledger, my-wins, metrics, clusters, and causal replay
+run_case "native-dlq-queue-default" "GET" "/dlq/queue" "$allowed_origin" "parity-dq-def" "auth"
+run_case "native-dlq-queue-filtered" "GET" "/dlq/queue?status=open&sort=severity&limit=10" "$allowed_origin" "parity-dq-flt" "auth"
+run_case "native-dlq-queue-bad-status-400" "GET" "/dlq/queue?status=bogus" "$allowed_origin" "parity-dq-b400" "auth"
+run_case "native-dlq-queue-bad-sort-400" "GET" "/dlq/queue?sort=bogus" "$allowed_origin" "parity-dq-s400" "auth"
+run_case "native-dlq-clusters" "GET" "/dlq/clusters" "$allowed_origin" "parity-dc-u" "auth"
+run_case "native-v1-dlq-clusters" "GET" "/v1/dlq/clusters?windowDays=7" "$allowed_origin" "parity-dc-v1" "auth"
+run_case "native-recovery-items-list" "GET" "/recovery/items" "$allowed_origin" "parity-ri-list" "auth"
+run_case "native-recovery-items-404" "GET" "/recovery/items/missing-ri" "$allowed_origin" "parity-ri-404" "auth"
+run_case "native-recovery-items-children-404" "GET" "/recovery/items/missing-ri/children" "$allowed_origin" "parity-ric-404" "auth"
+run_case "native-recovery-items-action-404" "POST" "/recovery/items/missing-ri/acknowledge" "$allowed_origin" "parity-ria-404" "auth" '{}'
+run_case "native-recovery-items-handoff-bad-400" "POST" "/recovery/items/missing-ri/handoff" "$allowed_origin" "parity-rih-400" "auth" '{"destination":"pager"}'
+run_case "native-recovery-cases" "GET" "/recovery/cases" "$allowed_origin" "parity-rc-u" "auth"
+run_case "native-v1-recovery-cases" "GET" "/v1/recovery/cases?openOnly=false&limit=20" "$allowed_origin" "parity-rc-v1" "auth"
+run_case "native-recovery-ledger" "GET" "/recovery/ledger" "$allowed_origin" "parity-rl-u" "auth"
+run_case "native-v1-recovery-ledger" "GET" "/v1/recovery/ledger" "$allowed_origin" "parity-rl-v1" "auth"
+run_case "native-recovery-my-wins" "GET" "/recovery/my-wins" "$allowed_origin" "parity-rmw-u" "auth"
+run_case "native-v1-recovery-my-wins" "GET" "/v1/recovery/my-wins?days=7" "$allowed_origin" "parity-rmw-v1" "auth"
+run_case "native-recovery-metrics" "GET" "/recovery/metrics" "$allowed_origin" "parity-rm-u" "auth"
+run_case "native-v1-recovery-metrics" "GET" "/v1/recovery/metrics?windowDays=7" "$allowed_origin" "parity-rm-v1" "auth"
+run_case "native-causal-missing-params-400" "GET" "/causal" "$allowed_origin" "parity-cau-400" "auth"
+run_case "native-causal-missing-run-403" "GET" "/causal?runId=missing-run&eventId=e1&nodeId=n1" "$allowed_origin" "parity-cau-403" "auth"
+if [[ -n "${first_run_id:-}" ]]; then
+  run_case "native-causal-no-event-404" "GET" "/causal?runId=$first_run_id&eventId=missing-evt&nodeId=n1" "$allowed_origin" "parity-cau-404" "auth"
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

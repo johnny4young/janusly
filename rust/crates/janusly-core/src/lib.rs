@@ -1,6 +1,7 @@
 pub mod agentclient;
 pub mod agentsession;
 pub mod browsersession;
+pub mod causal;
 pub mod config;
 pub mod cron;
 pub mod evidence;
@@ -10,8 +11,10 @@ pub mod orgcatalog;
 pub mod orgconfig;
 pub mod prompts;
 pub mod rbac;
+pub mod recovery;
 pub mod scim;
 pub mod secretstore;
+pub mod signature;
 pub mod signedtoken;
 pub mod ssostate;
 pub mod ssrf;

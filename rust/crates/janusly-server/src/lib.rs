@@ -131,7 +131,7 @@ async fn readyz_handler(State(state): State<AppState>) -> Response<Body> {
     }
 }
 
-async fn proxy_fallback_handler(
+pub(crate) async fn proxy_fallback_handler(
     State(state): State<AppState>,
     req: Request<Body>,
 ) -> Response<Body> {
