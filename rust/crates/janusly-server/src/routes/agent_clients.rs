@@ -14,7 +14,6 @@ use janusly_core::agentclient::{
     MAX_ESCALATE_AFTER_SECONDS, MAX_EXPIRY_DAYS, MAX_GATE_TOOLS, MAX_RATE_PER_MINUTE,
     MAX_SCOPE_TAGS, MAX_SCOPE_WORKFLOW_IDS, MIN_ESCALATE_AFTER_SECONDS,
 };
-use janusly_core::orgconfig::AGENTS_REQUIRE_SECOND_PERSON_KEY;
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::wire::format_rfc3339_nano_go;
 use janusly_db::agent_clients::{self as db_ac, AgentClientRow, NewAgentClient};
@@ -26,7 +25,10 @@ use uuid::Uuid;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
 use crate::response::{write_unversioned, write_versioned, OpResult};
-use crate::routes::{authenticate_and_gate, query_first, query_pairs};
+use crate::routes::{
+    agent_creator_excluded as shared_agent_creator_excluded, authenticate_and_gate, query_first,
+    query_pairs,
+};
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 16 << 10;
@@ -1038,12 +1040,7 @@ async fn caller_grant(
 }
 
 async fn agent_creator_excluded(resolver: &AuthResolver, org_id: &str) -> bool {
-    match db_org::get_org_config_value(resolver.pool(), org_id, AGENTS_REQUIRE_SECOND_PERSON_KEY)
-        .await
-    {
-        Ok(Some(raw)) => serde_json::from_str::<bool>(raw.0.get()).unwrap_or(false),
-        _ => false,
-    }
+    shared_agent_creator_excluded(resolver.pool(), org_id).await
 }
 
 async fn gate_decider_refusal(

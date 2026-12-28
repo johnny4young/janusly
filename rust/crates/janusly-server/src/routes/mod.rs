@@ -1,4 +1,5 @@
 pub mod agent_clients;
+pub mod agent_sessions;
 pub mod alerts;
 pub mod audit;
 pub mod auth_context;
@@ -6,6 +7,7 @@ pub mod credentials;
 pub mod dlq;
 pub mod members;
 pub mod org_config;
+pub mod publish_requests;
 pub mod roles;
 pub mod runs;
 pub mod status_page;
@@ -19,6 +21,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, Uri};
 use axum::routing::{delete, get, post};
 use axum::Router;
+use janusly_core::orgconfig::AGENTS_REQUIRE_SECOND_PERSON_KEY;
+use janusly_db::org_admin as db_org;
+use sqlx::PgPool;
 
 use crate::auth::{check_session_csrf, AuthContext, RouteGate};
 use crate::response::{write_unversioned, write_v1_unauthorized, write_versioned, OpResult};
@@ -26,7 +31,7 @@ use crate::AppState;
 
 pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
     router
-        // Wave 1: Auth context, workflows, runs
+        // Auth context, workflows, and runs reads
         .route("/auth/context", get(auth_context::get_auth_context))
         .route("/v1/workflows", get(workflows::list_workflows_v1))
         .route("/workflows", get(workflows::list_workflows_unversioned))
@@ -44,7 +49,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/run", get(runs::get_run_unversioned))
         .route("/v1/status", get(runs::get_run_v1))
         .route("/status", get(runs::get_run_unversioned))
-        // Wave 2: Live SSE stream, DLQ reads, audit reads, run usage
+        // Live SSE stream, DLQ reads, audit reads, run usage
         .route("/runs/{runId}/stream", get(stream::stream_run))
         .route("/v1/dlq", get(dlq::list_dlq_v1))
         .route("/dlq/counts", get(dlq::dlq_counts_unversioned))
@@ -53,7 +58,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/v1/audit/activity", get(audit::get_audit_activity_v1))
         .route("/v1/run/usage", get(usage::get_run_usage_v1))
         .route("/run/usage", get(usage::get_run_usage_unversioned))
-        // Wave 3: Credentials CRUD, rotation, expiry, and health
+        // Credentials CRUD, rotation, expiry, and health
         .route(
             "/credentials",
             get(credentials::list_credentials).post(credentials::create_credential),
@@ -71,7 +76,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/credentials/{name}/expiry",
             post(credentials::set_credential_expiry),
         )
-        // Wave 3 (part 2): Org roles, permission catalog, members, invitations, owner transfer
+        // Org roles, permission catalog, members, invitations, owner transfer
         .route("/org/permissions/catalog", get(roles::get_permissions_catalog))
         .route(
             "/org/roles",
@@ -93,7 +98,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/members/role", post(members::set_member_role))
         .route("/organizations/owner", post(members::transfer_owner))
-        // Wave 3 (part 3): Org config, workflow metadata/folders/tags/SLO/upstream, input presets
+        // Org config, workflow metadata/folders/tags/SLO/upstream, input presets
         .route(
             "/org/config",
             get(org_config::list_org_config).post(org_config::update_org_config),
@@ -152,7 +157,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/workflows/{workflowId}/input-presets/{name}",
             delete(workflow_meta::delete_input_preset),
         )
-        // Wave 3 (part 4 - final): Trash read, status pages, tool-approval-policy, alerts CRUD
+        // Workflow trash, status pages, tool-approval-policy, alerts CRUD
         .route("/workflows/trash", get(workflow_meta::list_workflow_trash))
         .route(
             "/workflows/{workflowId}/status-page",
@@ -217,6 +222,36 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/agent-clients/{id}/revoke",
             post(agent_clients::revoke_v1),
         )
+        // Observed agent sessions and human gate decisions
+        .route("/agent-sessions", get(agent_sessions::list_unversioned))
+        .route("/v1/agent-sessions", get(agent_sessions::list_v1))
+        .route(
+            "/agent-sessions/{sessionId}/map",
+            get(agent_sessions::map_unversioned),
+        )
+        .route(
+            "/v1/agent-sessions/{sessionId}/map",
+            get(agent_sessions::map_v1),
+        )
+        .route(
+            "/agent-sessions/gates/{gateId}/decide",
+            post(agent_sessions::decide_gate_unversioned),
+        )
+        .route(
+            "/v1/agent-sessions/gates/{gateId}/decide",
+            post(agent_sessions::decide_gate_v1),
+        )
+        // Publish requests list and reject
+        .route("/publish-requests", get(publish_requests::list_unversioned))
+        .route("/v1/publish-requests", get(publish_requests::list_v1))
+        .route(
+            "/publish-requests/{id}/reject",
+            post(publish_requests::reject_unversioned),
+        )
+        .route(
+            "/v1/publish-requests/{id}/reject",
+            post(publish_requests::reject_v1),
+        )
 }
 
 pub async fn authenticate_and_gate(
@@ -280,4 +315,20 @@ pub fn query_first<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a s
         .iter()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
+}
+
+// Fail-closed reader matching orgconfig.LoadAgentsRequireSecondPerson: missing
+// row returns Some(false); DB or JSON error returns None so callers refuse self-approval.
+pub async fn load_agents_require_second_person(pool: &PgPool, org_id: &str) -> Option<bool> {
+    match db_org::get_org_config_value(pool, org_id, AGENTS_REQUIRE_SECOND_PERSON_KEY).await {
+        Ok(None) => Some(false),
+        Ok(Some(raw)) => serde_json::from_str::<bool>(raw.0.get()).ok(),
+        Err(_) => None,
+    }
+}
+
+pub async fn agent_creator_excluded(pool: &PgPool, org_id: &str) -> bool {
+    load_agents_require_second_person(pool, org_id)
+        .await
+        .unwrap_or(true)
 }

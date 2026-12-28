@@ -1,4 +1,5 @@
 pub mod agentclient;
+pub mod agentsession;
 pub mod browsersession;
 pub mod config;
 pub mod headers;

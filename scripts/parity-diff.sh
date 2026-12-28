@@ -600,6 +600,27 @@ run_case "native-agent-clients-bad-cursor-400" "GET" "/v1/agent-clients?cursor=n
 run_case "native-agent-clients-detail-404" "GET" "/agent-clients/nonexistent-client" "$allowed_origin" "parity-ac-404" "auth"
 run_case "native-v1-agent-clients-detail-404" "GET" "/v1/agent-clients/nonexistent-client" "$allowed_origin" "parity-ac-v1-404" "auth"
 
+# Agent sessions and gate decisions (unversioned + v1)
+missing_uuid=$(python3 -c 'import uuid; print(uuid.uuid4())')
+run_case "native-agent-sessions-list" "GET" "/agent-sessions" "$allowed_origin" "parity-as-list" "auth"
+run_case "native-v1-agent-sessions-list" "GET" "/v1/agent-sessions" "$allowed_origin" "parity-as-v1-list" "auth"
+run_case "native-agent-sessions-bad-limit-400" "GET" "/agent-sessions?limit=500" "$allowed_origin" "parity-as-400" "auth"
+run_case "native-v1-agent-sessions-bad-cursor-400" "GET" "/v1/agent-sessions?cursor=bad" "$allowed_origin" "parity-as-cur-400" "auth"
+run_case "native-agent-sessions-map-bad-id-404" "GET" "/agent-sessions/not-a-uuid/map" "$allowed_origin" "parity-as-map-bad" "auth"
+run_case "native-v1-agent-sessions-map-404" "GET" "/v1/agent-sessions/$missing_uuid/map" "$allowed_origin" "parity-as-map-404" "auth"
+run_case "native-agent-gate-decide-bad-400" "POST" "/agent-sessions/gates/$missing_uuid/decide" "$allowed_origin" "parity-ag-400" "auth" '{"decision":"maybe"}'
+run_case "native-v1-agent-gate-decide-404" "POST" "/v1/agent-sessions/gates/$missing_uuid/decide" "$allowed_origin" "parity-ag-404" "auth" '{"decision":"approve","reason":"ok"}'
+
+# Publish requests list and reject (unversioned + v1)
+run_case "native-publish-requests-list" "GET" "/publish-requests" "$allowed_origin" "parity-pr-list" "auth"
+run_case "native-v1-publish-requests-list" "GET" "/v1/publish-requests" "$allowed_origin" "parity-pr-v1-list" "auth"
+run_case "native-publish-requests-pending" "GET" "/publish-requests?status=pending" "$allowed_origin" "parity-pr-pend" "auth"
+run_case "native-v1-publish-requests-expired" "GET" "/v1/publish-requests?status=expired" "$allowed_origin" "parity-pr-exp" "auth"
+run_case "native-publish-requests-bad-status-400" "GET" "/publish-requests?status=bogus" "$allowed_origin" "parity-pr-400" "auth"
+run_case "native-publish-requests-reject-404" "POST" "/publish-requests/nonexistent-pr/reject" "$allowed_origin" "parity-pr-rej-404" "auth" '{"reason":"no"}'
+run_case "native-v1-publish-requests-reject-404" "POST" "/v1/publish-requests/nonexistent-pr/reject" "$allowed_origin" "parity-pr-v1-rej-404" "auth" '{"reason":"no"}'
+run_case "native-publish-requests-reject-bad-reason-400" "POST" "/publish-requests/nonexistent-pr/reject" "$allowed_origin" "parity-pr-rej-400" "auth" '{"reason":"bad\u0007bell"}'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

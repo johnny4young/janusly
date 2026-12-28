@@ -1,9 +1,11 @@
 pub mod agent_clients;
+pub mod agent_sessions;
 pub mod audit;
 pub mod auth;
 pub mod credentials;
 pub mod dlq;
 pub mod org_admin;
+pub mod publish_requests;
 pub mod ratelimit;
 pub mod runs;
 pub mod upstream;

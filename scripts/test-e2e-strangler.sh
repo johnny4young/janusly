@@ -126,6 +126,8 @@ else
     e2e/workflow-tags.spec.ts
     e2e/workflow-trash.spec.ts
     e2e/agent-clients.spec.ts
+    e2e/agent-sessions.spec.ts
+    e2e/publish-requests.spec.ts
   )
 fi
 
