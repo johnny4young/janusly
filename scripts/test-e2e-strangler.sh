@@ -123,6 +123,7 @@ else
     e2e/auth-policy.spec.ts
     e2e/workflow-folders.spec.ts
     e2e/workflow-tags.spec.ts
+    e2e/workflow-trash.spec.ts
   )
 fi
 

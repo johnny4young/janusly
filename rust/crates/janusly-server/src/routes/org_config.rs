@@ -5,14 +5,16 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::Utc;
 use janusly_core::orgconfig::{
-    get_definition, json_number, normalize, objectstore_configured, resolve_all, resolve_one,
-    validate_model_for_save, Definition, RETENTION_ARCHIVE_RUN_EVENTS_KEY,
-    TOOL_APPROVAL_POLICY_KEY,
+    get_definition, is_builtin_tool, json_number, normalize, objectstore_configured,
+    parse_tool_approval_policy, resolve_all, resolve_one, validate_model_for_save, Definition,
+    RETENTION_ARCHIVE_RUN_EVENTS_KEY, TOOL_APPROVAL_POLICY_KEY,
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::wave3_extra as db_extra;
 use janusly_db::workflow_meta::{self as db_meta, UpsertOrgConfig};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -350,4 +352,162 @@ fn org_config_entry_view(
         map.insert("fractional".to_owned(), Value::Bool(true));
     }
     Value::Object(map)
+}
+
+pub async fn set_tool_approval_policy(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        ORG_CONFIG_WRITE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    write_unversioned(set_tool_approval_policy_core(&state, &ctx, body).await)
+}
+
+async fn set_tool_approval_policy_core(
+    state: &AppState,
+    ctx: &AuthContext,
+    body: Body,
+) -> OpResult {
+    let Some(resolver) = state.auth.as_ref() else {
+        return OpResult::internal_error();
+    };
+    #[derive(Deserialize)]
+    struct PolicyBody {
+        #[serde(default)]
+        tool: Option<String>,
+        required: Option<bool>,
+    }
+    let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        );
+    };
+    let Ok(PolicyBody {
+        tool: raw_tool,
+        required: Some(required),
+    }) = serde_json::from_slice::<PolicyBody>(&bytes)
+    else {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        );
+    };
+    let tool = raw_tool.unwrap_or_default();
+    let enforceable = !tool.is_empty()
+        && parse_tool_approval_policy(&tool)
+            .ok()
+            .is_some_and(|set| !set.is_empty() && set.iter().all(|name| is_builtin_tool(name)));
+    if !enforceable {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "tool_approval_unenforceable",
+            format!(
+                "Approval cannot be enforced for {tool:?} yet; only built-in tools and http requests can require it"
+            ),
+            None,
+        );
+    }
+    let Some(def) = get_definition(TOOL_APPROVAL_POLICY_KEY) else {
+        return OpResult::internal_error();
+    };
+
+    let pool = resolver.pool();
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return OpResult::internal_error(),
+    };
+    let lock_key = format!("org-config:{}:{}", ctx.org_id, def.key);
+    if db_extra::acquire_advisory_lock_tx(&mut tx, &lock_key)
+        .await
+        .is_err()
+    {
+        return OpResult::internal_error();
+    }
+    let current = match db_extra::get_org_config_value_tx(&mut tx, &ctx.org_id, def.key).await {
+        Ok(Some(v)) => v.0.as_str().unwrap_or("").to_owned(),
+        Ok(None) => String::new(),
+        Err(_) => return OpResult::internal_error(),
+    };
+    let mut names = parse_tool_approval_policy(&current).unwrap_or_default();
+    if required {
+        names.insert(tool.clone());
+    } else {
+        names.remove(&tool);
+    }
+    let mut listed: Vec<String> = names.into_iter().collect();
+    listed.sort();
+    let value = listed.join(", ");
+    let normalized = match normalize(def, &Value::String(value.clone())) {
+        Ok(v) => v,
+        Err(msg) => {
+            return OpResult::error(StatusCode::BAD_REQUEST, "org_config_invalid", msg, None);
+        }
+    };
+
+    let row_id = Uuid::new_v4().to_string();
+    let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    if db_extra::upsert_org_config_value_tx(
+        &mut tx,
+        UpsertOrgConfig {
+            id: &row_id,
+            org_id: &ctx.org_id,
+            key: def.key,
+            value_json: &normalized,
+            category: def.category,
+            description: def.description,
+            value_type: def.value_type.as_str(),
+            updated_by: actor_id,
+        },
+    )
+    .await
+    .is_err()
+    {
+        return OpResult::internal_error();
+    }
+    if tx.commit().await.is_err() {
+        return OpResult::internal_error();
+    }
+
+    let audit_id = Uuid::new_v4().to_string();
+    let meta = serde_json::json!({
+        "key": def.key,
+        "value": value,
+        "tool": tool,
+        "required": required,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor_id,
+            action: "org.config.updated",
+            target_type: Some("org_config"),
+            target_id: Some(def.key),
+            metadata: &meta,
+        },
+    )
+    .await;
+
+    OpResult::ok(&serde_json::json!({ "tools": listed }))
 }

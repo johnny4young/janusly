@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod audit;
 pub mod auth_context;
 pub mod credentials;
@@ -6,6 +7,7 @@ pub mod members;
 pub mod org_config;
 pub mod roles;
 pub mod runs;
+pub mod status_page;
 pub mod stream;
 pub mod usage;
 pub mod workflow_meta;
@@ -148,6 +150,31 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/workflows/{workflowId}/input-presets/{name}",
             delete(workflow_meta::delete_input_preset),
         )
+        // Wave 3 (part 4 - final): Trash read, status pages, tool-approval-policy, alerts CRUD
+        .route("/workflows/trash", get(workflow_meta::list_workflow_trash))
+        .route(
+            "/workflows/{workflowId}/status-page",
+            get(status_page::get_status_page)
+                .post(status_page::rotate_status_page)
+                .delete(status_page::revoke_status_page),
+        )
+        .route(
+            "/public/status/{token}",
+            get(status_page::serve_public_status_page),
+        )
+        .route(
+            "/org/tool-approval-policy",
+            post(org_config::set_tool_approval_policy),
+        )
+        .route(
+            "/alerts/policies",
+            get(alerts::list_alert_policies).post(alerts::create_alert_policy),
+        )
+        .route(
+            "/alerts/policies/{id}",
+            post(alerts::update_alert_policy).delete(alerts::delete_alert_policy),
+        )
+        .route("/alerts/recent", get(alerts::recent_alert_dispatches))
 }
 
 pub async fn authenticate_and_gate(

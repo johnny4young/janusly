@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use crate::auth::AuthResolver;
 use crate::proxy::ReverseProxy;
 use crate::ratelimit::RateLimiter;
+use crate::routes::status_page::StatusPageCache;
 use crate::stream_hub::StreamHub;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -44,6 +45,7 @@ pub struct AppState {
     pub auth: Option<AuthResolver>,
     pub master_keys: Option<CredentialMasterKeyRing>,
     pub limiter: Option<RateLimiter>,
+    pub status_pages: StatusPageCache,
     pub stream_hub: StreamHub,
     pub shutdown_rx: watch::Receiver<bool>,
 }

@@ -470,6 +470,92 @@ if [[ -n "$first_wf_id" ]]; then
   fi
 
   run_case "native-workflow-metadata-post-roundtrip" "GET" "/workflows/$first_wf_id/metadata" "$allowed_origin" "parity-wfmeta-post" "auth"
+
+  # Wave 3 part 4: Status page lifecycle + byte-for-byte public HTML parity
+  run_case "native-status-page-disabled" "GET" "/workflows/$first_wf_id/status-page" "$allowed_origin" "parity-sp-off" "auth"
+  checked=$((checked + 1))
+  sp_ok=false
+  sp_token=$(curl -fsS -X POST "$rust_base/workflows/$first_wf_id/status-page" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.token // empty')
+  if [[ -n "$sp_token" ]]; then
+    run_case "native-status-page-enabled" "GET" "/workflows/$first_wf_id/status-page" "$allowed_origin" "parity-sp-on" "auth"
+    run_case "native-public-status-page-html" "GET" "/public/status/$sp_token" "$allowed_origin" "parity-sp-html" ""
+    rev_enabled=$(curl -fsS -X DELETE "$rust_base/workflows/$first_wf_id/status-page" \
+      -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.enabled')
+    post_rev_status=$(curl -sS -o /dev/null -w '%{http_code}' "$rust_base/public/status/$sp_token")
+    if [[ "$rev_enabled" == "false" && "$post_rev_status" == "404" ]]; then
+      sp_ok=true
+    fi
+  fi
+  if [[ "$sp_ok" == true ]]; then
+    printf 'PASS [cross-runtime-status-page-mint-html-revoke]\n'
+  else
+    printf 'FAIL [cross-runtime-status-page-mint-html-revoke] token=%s rev=%s post=%s\n' \
+      "${sp_token:-}" "${rev_enabled:-}" "${post_rev_status:-}" >&2
+    failures=$((failures + 1))
+  fi
+fi
+
+# Wave 3 part 4: Trash, public status 404, tool-approval-policy, and alerts CRUD
+run_case "native-workflows-trash" "GET" "/workflows/trash" "$allowed_origin" "parity-wftrash-1" "auth"
+run_case "native-status-page-404" "GET" "/workflows/nonexistent-wf/status-page" "$allowed_origin" "parity-sp-404" "auth"
+run_case "native-public-status-bad-token-404" "GET" "/public/status/not-a-valid-token" "$allowed_origin" "parity-sp-bad" ""
+run_case "native-alerts-policies-list" "GET" "/alerts/policies" "$allowed_origin" "parity-alerts-list" "auth"
+run_case "native-alerts-recent" "GET" "/alerts/recent" "$allowed_origin" "parity-alerts-recent" "auth"
+run_case "native-alerts-delete-404" "DELETE" "/alerts/policies/nonexistent-policy" "$allowed_origin" "parity-alerts-404" "auth"
+
+# Cross-runtime tool-approval-policy lock + org_config parity
+checked=$((checked + 1))
+tap_ok=false
+tap_bad=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/org/tool-approval-policy" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"tool":"mcp.not_builtin","required":true}')
+tap_add=$(curl -fsS -X POST "$rust_base/org/tool-approval-policy" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"tool":"http.request","required":true}' | jq -r '.tools | join(",")')
+tap_go_val=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/org/config" \
+  | jq -r '.config[] | select(.key == "tools.approvalRequired") | .value')
+tap_del=$(curl -fsS -X POST "$rust_base/org/tool-approval-policy" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"tool":"http.request","required":false}' | jq -r '.tools | length')
+if [[ "$tap_bad" == "400" && "$tap_add" == "http.request" && "$tap_go_val" == "http.request" && "$tap_del" == "0" ]]; then
+  tap_ok=true
+fi
+if [[ "$tap_ok" == true ]]; then
+  printf 'PASS [cross-runtime-tool-approval-policy-roundtrip]\n'
+else
+  printf 'FAIL [cross-runtime-tool-approval-policy-roundtrip] bad=%s add=%s go=%s del=%s\n' \
+    "$tap_bad" "$tap_add" "$tap_go_val" "$tap_del" >&2
+  failures=$((failures + 1))
+fi
+
+# Cross-runtime alert policy validation + CRUD roundtrip
+checked=$((checked + 1))
+alert_ok=false
+alert_bad=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/alerts/policies" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"name":"Bad Policy","trigger":"bogus.trigger","channels":[]}')
+alert_id=$(curl -fsS -X POST "$rust_base/alerts/policies" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"Parity Alert $$\",\"trigger\":\"dlq.entry_created\",\"channels\":[{\"type\":\"webhook\",\"params\":{\"url\":\"https://hooks.example.com/janusly\"}}],\"cooldownSeconds\":300}" \
+  | jq -r '.policy.id // empty')
+if [[ "$alert_bad" == "422" && -n "$alert_id" ]]; then
+  run_case "native-alerts-policies-populated" "GET" "/alerts/policies" "$allowed_origin" "parity-alerts-pop" "auth"
+  upd_enabled=$(curl -fsS -X POST "$rust_base/alerts/policies/$alert_id" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"enabled":false,"cooldownSeconds":600}' | jq -r '.policy.enabled')
+  del_ok=$(curl -fsS -X DELETE "$rust_base/alerts/policies/$alert_id" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$upd_enabled" == "false" && "$del_ok" == "true" ]]; then
+    alert_ok=true
+  fi
+fi
+if [[ "$alert_ok" == true ]]; then
+  printf 'PASS [cross-runtime-alerts-policy-crud-roundtrip]\n'
+else
+  printf 'FAIL [cross-runtime-alerts-policy-crud-roundtrip] bad=%s id=%s upd=%s del=%s\n' \
+    "$alert_bad" "${alert_id:-}" "${upd_enabled:-}" "${del_ok:-}" >&2
+  failures=$((failures + 1))
 fi
 
 if (( checked == 0 )); then

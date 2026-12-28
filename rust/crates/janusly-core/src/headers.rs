@@ -126,10 +126,12 @@ impl BrowserHeadersPolicy {
             headers.remove(header::STRICT_TRANSPORT_SECURITY);
         }
         headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-        headers.insert(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
-        );
+        if !headers.contains_key(header::REFERRER_POLICY) {
+            headers.insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("strict-origin-when-cross-origin"),
+            );
+        }
         headers.insert(
             PERMISSIONS_POLICY.clone(),
             HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),

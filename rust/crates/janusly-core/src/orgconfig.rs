@@ -106,6 +106,72 @@ pub const MEMORY_KINDS: &[&str] = &[
     "agent_episode",
 ];
 
+/// Exact 36 built-in tool names registered in Go's `executors.SharedToolRegistry()`.
+pub const BUILTIN_TOOL_NAMES: &[&str] = &[
+    "catalog.lookup",
+    "csv.fetch",
+    "csv.filter",
+    "csv.parse",
+    "csv.stringify",
+    "db.query.read",
+    "db.query.transaction",
+    "db.query.write",
+    "db.schema.describe",
+    "email.send",
+    "github.add_labels",
+    "github.create_comment",
+    "github.create_issue",
+    "github.get_pull_request",
+    "github.list_commits",
+    "github.list_issues",
+    "github.list_pull_requests",
+    "http.request",
+    "json.merge",
+    "json.parse",
+    "json.pick",
+    "json.set",
+    "pagerduty.incident.acknowledge",
+    "pagerduty.incident.get",
+    "pagerduty.incident.snooze",
+    "pagerduty.outcome.verify",
+    "pagerduty.policy.evaluate",
+    "pdf.generate",
+    "sheet.append",
+    "slack.post",
+    "text.uppercase",
+    "time.now",
+    "time.window",
+    "vector.search",
+    "vector.upsert",
+    "webhook.send",
+];
+
+pub fn is_builtin_tool(name: &str) -> bool {
+    BUILTIN_TOOL_NAMES.binary_search(&name).is_ok()
+}
+
+pub fn parse_tool_approval_policy(text: &str) -> Result<HashSet<String>, String> {
+    let mut names = HashSet::new();
+    for entry in text.split(',') {
+        let name = entry.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if name.len() > 80 || !TOOL_NAME_PATTERN.is_match(name) {
+            return Err(format!(
+                "{TOOL_APPROVAL_POLICY_KEY} entry {name:?} is not a tool name"
+            ));
+        }
+        names.insert(name.to_owned());
+    }
+    if names.len() > 64 {
+        return Err(format!(
+            "{TOOL_APPROVAL_POLICY_KEY} lists more than 64 tools"
+        ));
+    }
+    Ok(names)
+}
+
 fn max_memory_retention_days(kind: &str) -> Option<i64> {
     match kind {
         "recovery_rationale" => Some(730),

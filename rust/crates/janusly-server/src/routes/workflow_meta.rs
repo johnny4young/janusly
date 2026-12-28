@@ -1,10 +1,15 @@
 use axum::body::{to_bytes, Body};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
+use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::orgconfig::matches_forbidden_value;
 use janusly_core::rbac::Role;
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go_local, raw_or_null};
+use janusly_core::wire::{
+    format_millis_utc, format_rfc3339_nano_go_local, parse_events_cursor, raw_or_null,
+    BEFORE_ID_SENTINEL,
+};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::wave3_extra as db_extra;
 use janusly_db::workflow_meta::{self as db_meta, UpsertWorkflowMeta, WorkflowMetadataRow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,7 +17,7 @@ use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::response::{write_unversioned, OpResult};
-use crate::routes::authenticate_and_gate;
+use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -65,6 +70,86 @@ struct WorkflowSloBody {
     budget_blocks_per_window: Option<i64>,
     stuck_waiting_nodes_max: Option<i64>,
     window_days: i64,
+}
+
+pub async fn list_workflow_trash(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(resolver) = state.auth.as_ref() else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let pairs = query_pairs(&uri);
+    let mut limit: i32 = 100;
+    if let Some(raw) = query_first(&pairs, "limit")
+        && let Ok(n) = raw.parse::<i32>()
+        && (1..=200).contains(&n)
+    {
+        limit = n;
+    }
+    let mut before_deleted_at = Utc::now() + ChronoDuration::hours(1);
+    let mut before_id = BEFORE_ID_SENTINEL.to_owned();
+    if let Some(cursor) = query_first(&pairs, "before")
+        && !cursor.is_empty()
+        && let Some((at, id)) = parse_events_cursor(cursor)
+    {
+        before_deleted_at = at;
+        before_id = id;
+    }
+
+    let rows = match db_extra::list_deleted_workflow_rows(
+        resolver.pool(),
+        &ctx.org_id,
+        before_deleted_at,
+        &before_id,
+        limit,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return write_unversioned(OpResult::internal_error()),
+    };
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let last_run_status = if row.last_run_status.is_empty() {
+                Value::Null
+            } else {
+                Value::String(row.last_run_status)
+            };
+            let tags = match row.tags.0 {
+                Value::Array(arr) => Value::Array(arr),
+                _ => Value::Array(Vec::new()),
+            };
+            serde_json::json!({
+                "bufferedTriggerCount": row.buffered_trigger_count,
+                "createdAt": row.created_at.map(format_millis_utc),
+                "createdBy": row.created_by,
+                "deletedAt": row.deleted_at.map(format_millis_utc),
+                "folder": row.folder,
+                "id": row.id,
+                "lastRunStatus": last_run_status,
+                "name": row.name,
+                "orgId": row.org_id,
+                "pausedReason": row.paused_reason,
+                "runCount": row.run_count,
+                "status": row.status,
+                "tags": tags,
+            })
+        })
+        .collect();
+
+    write_unversioned(OpResult::ok(&items))
 }
 
 pub async fn get_workflow_metadata(

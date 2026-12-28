@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::proxy::ReverseProxy;
 use janusly_server::ratelimit::RateLimiter;
+use janusly_server::routes::status_page::StatusPageCache;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
@@ -167,6 +169,7 @@ async fn run_server() -> Result<(), String> {
         auth,
         master_keys,
         limiter,
+        status_pages: StatusPageCache::new(),
         stream_hub,
         shutdown_rx: shutdown_rx.clone(),
     };
@@ -186,7 +189,10 @@ async fn run_server() -> Result<(), String> {
     );
 
     let app = build_router(state);
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             let _ = shutdown_tx.send(true);

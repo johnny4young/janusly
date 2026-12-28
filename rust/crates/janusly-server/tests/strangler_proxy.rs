@@ -11,6 +11,7 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use janusly_core::headers::{BrowserHeadersPolicy, ALLOW_HEADERS_VALUE, ALLOW_METHODS_VALUE, EXPOSE_HEADERS_VALUE, X_REQUEST_ID};
 use janusly_server::proxy::ReverseProxy;
+use janusly_server::routes::status_page::StatusPageCache;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
@@ -33,6 +34,7 @@ fn test_state(
         auth: None,
         master_keys: None,
         limiter: None,
+        status_pages: StatusPageCache::new(),
         stream_hub: StreamHub::new(),
         shutdown_rx,
     }
