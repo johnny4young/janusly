@@ -31,6 +31,8 @@ fn test_state(
         readiness_timeout,
         proxy,
         auth: None,
+        master_keys: None,
+        limiter: None,
         stream_hub: StreamHub::new(),
         shutdown_rx,
     }

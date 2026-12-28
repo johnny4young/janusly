@@ -8,9 +8,11 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use janusly_core::config::ServerConfig;
 use janusly_core::headers::BrowserHeadersPolicy;
+use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::proxy::ReverseProxy;
+use janusly_server::ratelimit::RateLimiter;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
@@ -95,6 +97,12 @@ async fn run_server() -> Result<(), String> {
     let auth_cfg = AuthConfig::from_env();
     auth_cfg.boot_error()?;
 
+    let master_keys = CredentialMasterKeyRing::from_env_optional()
+        .map_err(|e| format!("credential root key: {e}"))?;
+    if master_keys.is_none() {
+        tracing::info!("credential root key not configured; managed secrets disabled (environment refs only)");
+    }
+
     let proxy_only = std::env::var("JANUSLY_PROXY_ONLY").as_deref() == Ok("true");
     if cfg.production && proxy_only {
         return Err("JANUSLY_PROXY_ONLY must not be set when JANUSLY_ENV=production".to_owned());
@@ -125,6 +133,7 @@ async fn run_server() -> Result<(), String> {
     let auth = pool
         .clone()
         .map(|db| AuthResolver::new(db, auth_cfg, signing_keys));
+    let limiter = pool.clone().map(RateLimiter::new);
 
     let proxy = cfg.upstream_url.clone().map(ReverseProxy::new);
 
@@ -156,6 +165,8 @@ async fn run_server() -> Result<(), String> {
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy,
         auth,
+        master_keys,
+        limiter,
         stream_hub,
         shutdown_rx: shutdown_rx.clone(),
     };

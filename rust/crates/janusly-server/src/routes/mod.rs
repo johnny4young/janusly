@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod auth_context;
+pub mod credentials;
 pub mod dlq;
 pub mod runs;
 pub mod stream;
@@ -8,7 +9,7 @@ pub mod workflows;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, Uri};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::Router;
 
 use crate::auth::{check_session_csrf, AuthContext, RouteGate};
@@ -44,6 +45,24 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/v1/audit/activity", get(audit::get_audit_activity_v1))
         .route("/v1/run/usage", get(usage::get_run_usage_v1))
         .route("/run/usage", get(usage::get_run_usage_unversioned))
+        // Wave 3: Credentials CRUD, rotation, expiry, and health
+        .route(
+            "/credentials",
+            get(credentials::list_credentials).post(credentials::create_credential),
+        )
+        .route("/credentials/health", get(credentials::credential_health))
+        .route(
+            "/credentials/{name}/bulk-update",
+            post(credentials::bulk_update_credential),
+        )
+        .route(
+            "/credentials/{name}",
+            delete(credentials::delete_credential),
+        )
+        .route(
+            "/credentials/{name}/expiry",
+            post(credentials::set_credential_expiry),
+        )
 }
 
 pub async fn authenticate_and_gate(

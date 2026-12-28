@@ -78,6 +78,7 @@ go_pid=$!
   JANUSLY_HTTP_HOST=127.0.0.1 \
   JANUSLY_PORT="$app_port" \
   JANUSLY_GO_UPSTREAM_URL="http://127.0.0.1:$go_port" \
+  JANUSLY_CREDENTIAL_MASTER_KEY="$e2e_master_key" \
   JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
     exec "$root/rust/target/debug/janusly-server"
 ) &
@@ -112,7 +113,13 @@ cd "$root/web"
 if [[ $# -gt 0 ]]; then
   specs=("$@")
 else
-  specs=(e2e/janusly-smoke.spec.ts e2e/api-contract-v1.spec.ts e2e/web-control-plane-contract.spec.ts)
+  specs=(
+    e2e/janusly-smoke.spec.ts
+    e2e/api-contract-v1.spec.ts
+    e2e/web-control-plane-contract.spec.ts
+    e2e/credential-revoke.spec.ts
+    e2e/credential-rotation-focus.spec.ts
+  )
 fi
 
 JANUSLY_SMOKE=1 \

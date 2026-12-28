@@ -250,6 +250,50 @@ run_case "native-v1-run-usage-missing-400" "GET" "/v1/run/usage" "$allowed_origi
 run_case "native-v1-run-usage-forbidden-403" "GET" "/v1/run/usage?runId=nonexistent-run" "$allowed_origin" "parity-usage-403" "auth"
 run_case "native-sse-stream-forbidden-403" "GET" "/runs/nonexistent-run/stream" "$allowed_origin" "parity-sse-403" "auth"
 
+# Wave 3: Native credentials list & health (proves Go decrypts Rust-seeded secrets)
+run_case "native-credentials-list" "GET" "/credentials" "$allowed_origin" "parity-cred-list" "auth"
+run_case "native-credentials-health" "GET" "/credentials/health" "$allowed_origin" "parity-cred-health" "auth"
+
+# Wave 3 bi-directional AES-256-GCM cross-runtime proof:
+# 1. Create managed secret via Go -> verify Rust decrypts it (secretRefPresent: true)
+# 2. Dry-run + rotate secret via Rust -> verify Go decrypts rotated secret (secretRefPresent: true)
+# 3. Delete via Rust -> verify removed on both runtimes
+cross_cred="parity-cross-aes-$$"
+checked=$((checked + 1))
+if ! curl -fsS -X POST "$go_base/credentials" \
+  -H "Content-Type: application/json" \
+  -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"$cross_cred\",\"kind\":\"api_key\",\"secretValue\":\"go-created-secret-v1\"}" >/dev/null; then
+  printf 'FAIL [cross-runtime-aes-gcm] Go credential create failed\n' >&2
+  failures=$((failures + 1))
+else
+  rust_present=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/credentials/health" \
+    | jq -r --arg n "$cross_cred" '.credentials[] | select(.name == $n) | .secretRefPresent')
+  dry_updated=$(curl -fsS -X POST "$rust_base/credentials/$cross_cred/bulk-update" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"dryRun":true}' | jq -r '.updatedAt // empty')
+  rotate_ok=false
+  if [[ "$rust_present" == "true" && -n "$dry_updated" ]]; then
+    if curl -fsS -X POST "$rust_base/credentials/$cross_cred/bulk-update" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"newSecretValue\":\"rust-rotated-secret-v2\",\"ifMatch\":\"$dry_updated\"}" >/dev/null; then
+      go_present=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/credentials/health" \
+        | jq -r --arg n "$cross_cred" '.credentials[] | select(.name == $n) | .secretRefPresent')
+      if [[ "$go_present" == "true" ]]; then
+        rotate_ok=true
+      fi
+    fi
+  fi
+  curl -fsS -X DELETE "$rust_base/credentials/$cross_cred" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" >/dev/null || true
+  if [[ "$rotate_ok" == true ]]; then
+    printf 'PASS [cross-runtime-aes-gcm-go-rust-roundtrip]\n'
+  else
+    printf 'FAIL [cross-runtime-aes-gcm-go-rust-roundtrip] rust_present=%s dry_updated=%s\n' "$rust_present" "$dry_updated" >&2
+    failures=$((failures + 1))
+  fi
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod proxy;
+pub mod ratelimit;
 pub mod response;
 pub mod routes;
 pub mod stream_hub;
@@ -18,10 +19,12 @@ use axum::middleware::{self, Next};
 use axum::routing::get;
 use axum::Router;
 use janusly_core::headers::{resolve_request_id, BrowserHeadersPolicy, X_REQUEST_ID};
+use janusly_core::secretstore::CredentialMasterKeyRing;
 use tokio::sync::watch;
 
 use crate::auth::AuthResolver;
 use crate::proxy::ReverseProxy;
+use crate::ratelimit::RateLimiter;
 use crate::stream_hub::StreamHub;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -39,6 +42,8 @@ pub struct AppState {
     pub readiness_timeout: Duration,
     pub proxy: Option<ReverseProxy>,
     pub auth: Option<AuthResolver>,
+    pub master_keys: Option<CredentialMasterKeyRing>,
+    pub limiter: Option<RateLimiter>,
     pub stream_hub: StreamHub,
     pub shutdown_rx: watch::Receiver<bool>,
 }
