@@ -133,7 +133,7 @@ PY
 }
 
 run_case() {
-  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 auth_mode=$6
+  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 auth_mode=$6 body=${7:-}
   checked=$((checked + 1))
 
   local go_hdr="$tmp/go-$checked.hdr"
@@ -142,6 +142,9 @@ run_case() {
   local rust_body="$tmp/rust-$checked.body"
 
   local curl_args=(-sS -X "$method")
+  if [[ -n "$body" ]]; then
+    curl_args+=(-H "Content-Type: application/json" -d "$body")
+  fi
   if [[ -n "$origin" ]]; then
     curl_args+=(-H "Origin: $origin")
   fi
@@ -678,6 +681,26 @@ else
     "${t1_slug:-}" "${t2_slug:-}" "${s1_up:-}" "${s2_up:-}" "${s2_red:-}" >&2
   failures=$((failures + 1))
 fi
+
+# Billing usage, breakdown, CSV export, and budgets
+run_case "native-billing-usage-flat" "GET" "/billing/usage" "$allowed_origin" "parity-bill-flat" "auth"
+run_case "native-billing-usage-breakdown" "GET" "/billing/usage?breakdown=provider,model,day" "$allowed_origin" "parity-bill-bd" "auth"
+run_case "native-billing-usage-bad-dim-400" "GET" "/billing/usage?breakdown=bogus" "$allowed_origin" "parity-bill-400" "auth"
+run_case "native-billing-usage-export-csv" "GET" "/billing/usage/export" "$allowed_origin" "parity-bill-csv" "auth"
+run_case "native-billing-budget-org" "GET" "/billing/budget" "$allowed_origin" "parity-bill-bgt" "auth"
+run_case "native-workflow-budget-404" "POST" "/workflows/nonexistent-wf/budget" "$allowed_origin" "parity-wf-bgt-404" "auth" '{"monthlyUsd":25}'
+
+# Browser sessions, organizations, profile, invitation accept, and plugins
+run_case "native-auth-session-unauth" "GET" "/auth/session" "$allowed_origin" "parity-sess-unauth" "none"
+run_case "native-auth-session-dev" "GET" "/auth/session" "$allowed_origin" "parity-sess-dev" "auth"
+run_case "native-auth-session-logout-csrf-403" "POST" "/auth/session/logout" "$allowed_origin" "parity-sess-csrf" "none" '{}'
+run_case "native-auth-session-org-401" "POST" "/auth/session/organization" "$allowed_origin" "parity-sess-org-401" "auth" '{"organizationId":"default"}'
+run_case "native-organizations-list" "GET" "/organizations" "$allowed_origin" "parity-orgs-list" "auth"
+run_case "native-organizations-create-bad-400" "POST" "/organizations" "$allowed_origin" "parity-orgs-400" "auth" '{"name":"x"}'
+run_case "native-users-me-bad-400" "POST" "/users/me" "$allowed_origin" "parity-me-400" "auth" '{"name":"a"}'
+run_case "native-invitations-accept-no-email-403" "POST" "/auth/invitations/accept" "$allowed_origin" "parity-inv-acc-403" "auth" '{"invitationId":"inv-1"}'
+run_case "native-plugins-installed" "GET" "/plugins/installed" "$allowed_origin" "parity-plug-list" "auth"
+run_case "native-plugins-install-bad-400" "POST" "/plugins/install" "$allowed_origin" "parity-plug-400" "auth" '{"pluginId":""}'
 
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2

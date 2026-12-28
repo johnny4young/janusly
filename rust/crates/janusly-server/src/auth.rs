@@ -144,6 +144,10 @@ impl AuthResolver {
         &self.pool
     }
 
+    pub fn signing_keys(&self) -> &SigningKeyRing {
+        &self.signing_keys
+    }
+
     pub async fn resolve_identity(&self, headers: &HeaderMap) -> Result<Option<Identity>, sqlx::Error> {
         let Some(p) = self.extract(headers).await? else {
             return Ok(None);

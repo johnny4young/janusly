@@ -3,8 +3,10 @@ pub mod agent_sessions;
 pub mod alerts;
 pub mod audit;
 pub mod auth_context;
+pub mod billing;
 pub mod credentials;
 pub mod dlq;
+pub mod identity;
 pub mod mcp;
 pub mod members;
 pub mod org_catalog;
@@ -288,6 +290,35 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             put(org_catalog::sync_entries),
         )
         .route("/v1/catalog/lookup", get(org_catalog::lookup))
+        // Billing usage, CSV export, and AI budgets
+        .route("/billing/usage", get(billing::get_billing_usage))
+        .route("/billing/usage/export", get(billing::export_billing_usage))
+        .route("/billing/budget", get(billing::get_billing_budget))
+        .route(
+            "/workflows/{workflowId}/budget",
+            post(billing::set_workflow_budget),
+        )
+        // Browser sessions, organizations, profile, invitation accept, and plugins
+        .route("/auth/session", get(identity::get_browser_session))
+        .route(
+            "/auth/session/logout",
+            post(identity::post_browser_session_logout),
+        )
+        .route(
+            "/auth/session/organization",
+            post(identity::post_browser_session_organization),
+        )
+        .route(
+            "/organizations",
+            get(identity::list_organizations).post(identity::create_organization),
+        )
+        .route("/users/me", post(identity::post_users_me))
+        .route(
+            "/auth/invitations/accept",
+            post(identity::post_accept_invitation),
+        )
+        .route("/plugins/install", post(identity::post_plugin_install))
+        .route("/plugins/installed", get(identity::get_plugins_installed))
 }
 
 pub async fn authenticate_and_gate(

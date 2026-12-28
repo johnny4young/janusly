@@ -129,6 +129,7 @@ else
     e2e/agent-sessions.spec.ts
     e2e/publish-requests.spec.ts
     e2e/settings-inventory.spec.ts
+    e2e/budget.spec.ts
   )
 fi
 

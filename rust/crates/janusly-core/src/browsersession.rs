@@ -77,6 +77,36 @@ pub fn require_csrf(headers: &HeaderMap, policy: &BrowserHeadersPolicy) -> Resul
     }
 }
 
+pub fn session_cookie(token: &str, ttl_seconds: i64) -> String {
+    cookie_value(token, ttl_seconds.max(0), secure_cookie())
+}
+
+pub fn clear_cookie() -> String {
+    cookie_value("", 0, secure_cookie())
+}
+
+pub fn secure_cookie() -> bool {
+    match std::env::var("JANUSLY_SESSION_COOKIE_SECURE").ok().as_deref() {
+        Some("true") => return true,
+        Some("false") => return false,
+        _ => {}
+    }
+    std::env::var("JANUSLY_WEB_BASE_URL")
+        .ok()
+        .and_then(|raw| url::Url::parse(&raw).ok())
+        .is_some_and(|u| u.scheme() == "https")
+}
+
+fn cookie_value(token: &str, ttl_seconds: i64, secure: bool) -> String {
+    let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
+    let mut value =
+        format!("{COOKIE_NAME}={encoded}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_seconds}");
+    if secure {
+        value.push_str("; Secure");
+    }
+    value
+}
+
 fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     for val in headers.get_all(header::COOKIE) {
         let Ok(raw) = val.to_str() else {
@@ -132,6 +162,18 @@ mod tests {
         assert_eq!(
             read_session_id(&ring, &headers).as_deref(),
             Some("sess-cross-1")
+        );
+    }
+
+    #[test]
+    fn cookie_formatting_matches_go_attributes() {
+        assert_eq!(
+            cookie_value("", 0, false),
+            "janusly_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        );
+        assert_eq!(
+            cookie_value("v1.a.b", 3600, true),
+            "janusly_session=v1.a.b; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600; Secure"
         );
     }
 }

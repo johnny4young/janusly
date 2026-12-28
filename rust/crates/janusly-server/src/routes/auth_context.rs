@@ -1,11 +1,11 @@
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, Method, Response};
+use axum::http::{HeaderMap, Method, Response, StatusCode};
 use janusly_core::rbac::Mode;
 use janusly_db::auth as db_auth;
 use serde::Serialize;
 
-use crate::auth::check_session_csrf;
+use crate::auth::{check_session_csrf, AuthResolver, Identity};
 use crate::response::{write_identity_unauthorized, write_unversioned, OpResult};
 use crate::AppState;
 
@@ -109,12 +109,20 @@ pub async fn get_auth_context(
         return write_unversioned(csrf_err);
     }
 
+    write_unversioned(build_auth_context(resolver, identity, StatusCode::OK).await)
+}
+
+pub(crate) async fn build_auth_context(
+    resolver: &AuthResolver,
+    identity: Identity,
+    status: StatusCode,
+) -> OpResult {
     let pool = resolver.pool();
     let mut rows = match db_auth::list_identity_memberships(pool, &identity.user_id).await {
         Ok(r) => r,
         Err(err) => {
             tracing::error!(error = %err, "list_identity_memberships failed");
-            return write_unversioned(OpResult::internal_error());
+            return OpResult::internal_error();
         }
     };
 
@@ -130,14 +138,14 @@ pub async fn get_auth_context(
             .await
         {
             Ok(r) => r,
-            Err(_) => return write_unversioned(OpResult::internal_error()),
+            Err(_) => return OpResult::internal_error(),
         };
         let perms = match resolver
             .effective_permissions(&row.org_id, resolved.as_ref())
             .await
         {
             Ok(p) => p,
-            Err(_) => return write_unversioned(OpResult::internal_error()),
+            Err(_) => return OpResult::internal_error(),
         };
         let mut perm_keys: Vec<String> = perms.into_iter().collect();
         perm_keys.sort();
@@ -168,14 +176,14 @@ pub async fn get_auth_context(
                 .await
             {
                 Ok(r) => r,
-                Err(_) => return write_unversioned(OpResult::internal_error()),
+                Err(_) => return OpResult::internal_error(),
             };
             let perms = match resolver
                 .effective_permissions(&identity.org_hint, resolved.as_ref())
                 .await
             {
                 Ok(p) => p,
-                Err(_) => return write_unversioned(OpResult::internal_error()),
+                Err(_) => return OpResult::internal_error(),
             };
             let mut perm_keys: Vec<String> = perms.into_iter().collect();
             perm_keys.sort();
@@ -212,7 +220,7 @@ pub async fn get_auth_context(
             }
         }
         Ok(None) => {}
-        Err(_) => return write_unversioned(OpResult::internal_error()),
+        Err(_) => return OpResult::internal_error(),
     }
 
     let mut invitations = Vec::new();
@@ -233,7 +241,7 @@ pub async fn get_auth_context(
                     });
                 }
             }
-            Err(_) => return write_unversioned(OpResult::internal_error()),
+            Err(_) => return OpResult::internal_error(),
         }
     }
 
@@ -274,5 +282,9 @@ pub async fn get_auth_context(
         truncated,
     };
 
-    write_unversioned(OpResult::ok(&payload))
+    let mut res = OpResult::ok(&payload);
+    if res.data_raw.is_some() {
+        res.status = status;
+    }
+    res
 }
