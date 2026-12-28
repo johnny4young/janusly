@@ -27,6 +27,7 @@ use crate::auth::AuthResolver;
 use crate::proxy::ReverseProxy;
 use crate::ratelimit::RateLimiter;
 use crate::routes::status_page::StatusPageCache;
+use crate::routes::system_ops::QueueHealthCache;
 use crate::stream_hub::StreamHub;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -47,6 +48,7 @@ pub struct AppState {
     pub master_keys: Option<CredentialMasterKeyRing>,
     pub limiter: Option<RateLimiter>,
     pub status_pages: StatusPageCache,
+    pub queue_health: QueueHealthCache,
     pub stream_hub: StreamHub,
     pub shutdown_rx: watch::Receiver<bool>,
 }

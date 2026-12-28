@@ -29,6 +29,7 @@ pub mod slack_interactions;
 pub mod sso;
 pub mod status_page;
 pub mod stream;
+pub mod system_ops;
 pub mod upstream_health;
 pub mod usage;
 pub mod workflow_meta;
@@ -616,7 +617,33 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/webhooks/external-runtimes/{id}",
             post(productsurface::external_runtime_callback),
-        );
+        )
+        // System queue/workers, DLQ cluster-members & resolve/bulk-resolve, trigger events, OpenAPI, AI health
+        .route("/system/queue", get(system_ops::get_system_queue))
+        .route("/system/workers", get(system_ops::get_system_workers))
+        .route(
+            "/dlq/cluster-members",
+            get(system_ops::get_dlq_cluster_members),
+        )
+        .route(
+            "/dlq/resolve",
+            post(system_ops::post_dlq_resolve_unversioned),
+        )
+        .route("/v1/dlq/resolve", post(system_ops::post_dlq_resolve_v1))
+        .route(
+            "/dlq/bulk-resolve",
+            post(system_ops::post_dlq_bulk_resolve),
+        )
+        .route(
+            "/workflows/{id}/trigger-events",
+            get(system_ops::get_workflow_trigger_events_unversioned),
+        )
+        .route(
+            "/v1/workflows/{id}/trigger-events",
+            get(system_ops::get_workflow_trigger_events_v1),
+        )
+        .route("/v1/openapi.json", get(system_ops::serve_openapi))
+        .route("/ai/health", get(system_ops::get_ai_health));
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

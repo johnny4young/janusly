@@ -15,6 +15,7 @@ use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::proxy::ReverseProxy;
 use janusly_server::ratelimit::RateLimiter;
 use janusly_server::routes::status_page::StatusPageCache;
+use janusly_server::routes::system_ops::QueueHealthCache;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
@@ -170,6 +171,7 @@ async fn run_server() -> Result<(), String> {
         master_keys,
         limiter,
         status_pages: StatusPageCache::new(),
+        queue_health: QueueHealthCache::new(),
         stream_hub,
         shutdown_rx: shutdown_rx.clone(),
     };

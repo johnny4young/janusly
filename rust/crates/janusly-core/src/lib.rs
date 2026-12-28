@@ -22,6 +22,7 @@ pub mod signature;
 pub mod signedtoken;
 pub mod ssostate;
 pub mod ssrf;
+pub mod system_ops;
 pub mod tokenhmac;
 pub mod upstream_feed;
 pub mod webhooksig;

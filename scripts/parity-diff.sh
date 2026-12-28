@@ -1078,6 +1078,29 @@ run_case "native-ext-runtimes-update-404" "POST" "/integrations/external-runtime
 run_case "native-ext-runtimes-delete-404" "DELETE" "/integrations/external-runtimes/missing-ext" "$allowed_origin" "parity-ext-d404" "auth"
 run_case "native-ext-runtimes-callback-404" "POST" "/webhooks/external-runtimes/missing-ext" "$allowed_origin" "parity-ext-cb404" "" '{}'
 
+# System queue/workers, DLQ cluster-members & resolve/bulk-resolve, trigger events, OpenAPI, AI health
+run_case "native-system-queue" "GET" "/system/queue" "$allowed_origin" "parity-sys-q" "auth"
+run_case "native-system-workers" "GET" "/system/workers" "$allowed_origin" "parity-sys-w" "auth"
+run_case "native-dlq-cluster-members-400" "GET" "/dlq/cluster-members" "$allowed_origin" "parity-dcm-400" "auth"
+run_case "native-dlq-cluster-members-200" "GET" "/dlq/cluster-members?signature=http:500&windowDays=999&limit=500" "$allowed_origin" "parity-dcm-200" "auth"
+run_case "native-dlq-resolve-missing-id-400" "POST" "/dlq/resolve" "$allowed_origin" "parity-dr-400" "auth" '{}'
+run_case "native-v1-dlq-resolve-missing-id-400" "POST" "/v1/dlq/resolve" "$allowed_origin" "parity-dr-v1400" "auth" '{}'
+run_case "native-dlq-resolve-bad-reason-400" "POST" "/dlq/resolve" "$allowed_origin" "parity-dr-r400" "auth" '{"id":"missing-dlq","reason":"   "}'
+run_case "native-dlq-resolve-404" "POST" "/dlq/resolve" "$allowed_origin" "parity-dr-404" "auth" '{"id":"missing-dlq","reason":"accepted loss"}'
+run_case "native-v1-dlq-resolve-404" "POST" "/v1/dlq/resolve" "$allowed_origin" "parity-dr-v1404" "auth" '{"id":"missing-dlq"}'
+run_case "native-dlq-bulk-resolve-empty-400" "POST" "/dlq/bulk-resolve" "$allowed_origin" "parity-dbr-e400" "auth" '{"deadLetterIds":[]}'
+run_case "native-dlq-bulk-resolve-bad-entry-400" "POST" "/dlq/bulk-resolve" "$allowed_origin" "parity-dbr-b400" "auth" '{"deadLetterIds":["ok",""]}'
+run_case "native-dlq-bulk-resolve-bad-reason-400" "POST" "/dlq/bulk-resolve" "$allowed_origin" "parity-dbr-r400" "auth" '{"deadLetterIds":["missing-1"],"reason":123}'
+run_case "native-dlq-bulk-resolve-partial-200" "POST" "/dlq/bulk-resolve" "$allowed_origin" "parity-dbr-200" "auth" '{"deadLetterIds":["missing-1","missing-2"],"reason":"accepted"}'
+run_case "native-trigger-events-404" "GET" "/workflows/missing-wf/trigger-events" "$allowed_origin" "parity-te-404" "auth"
+run_case "native-v1-trigger-events-404" "GET" "/v1/workflows/missing-wf/trigger-events" "$allowed_origin" "parity-te-v1404" "auth"
+if [[ -n "${sched_wf_id:-}" ]]; then
+  run_case "native-trigger-events-200" "GET" "/workflows/$sched_wf_id/trigger-events?limit=10" "$allowed_origin" "parity-te-200" "auth"
+  run_case "native-v1-trigger-events-200" "GET" "/v1/workflows/$sched_wf_id/trigger-events?limit=10" "$allowed_origin" "parity-te-v1200" "auth"
+fi
+run_case "native-v1-openapi-json" "GET" "/v1/openapi.json" "$allowed_origin" "parity-openapi" "none"
+run_case "native-ai-health" "GET" "/ai/health" "$allowed_origin" "parity-ai-health" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
