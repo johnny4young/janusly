@@ -802,6 +802,98 @@ else
   failures=$((failures + 1))
 fi
 
+# WorkOS SSO admin + public start/callback
+run_case "native-sso-connections-list" "GET" "/org/sso/connections" "$allowed_origin" "parity-sso-list" "auth"
+run_case "native-sso-bad-provider-400" "POST" "/org/sso/connections" "$allowed_origin" "parity-sso-prov" "auth" '{"provider":"okta","providerConnectionId":"conn_1"}'
+run_case "native-sso-missing-conn-400" "POST" "/org/sso/connections" "$allowed_origin" "parity-sso-conn" "auth" '{"provider":"workos","providerConnectionId":"   "}'
+run_case "native-sso-update-empty-400" "POST" "/org/sso/connections/missing-sso" "$allowed_origin" "parity-sso-u400" "auth" '{}'
+run_case "native-sso-update-404" "POST" "/org/sso/connections/missing-sso" "$allowed_origin" "parity-sso-u404" "auth" '{"enforcedSso":true}'
+run_case "native-sso-delete-404" "DELETE" "/org/sso/connections/missing-sso" "$allowed_origin" "parity-sso-d404" "auth"
+run_case "native-sso-start-missing-org-400" "GET" "/auth/sso/start" "$allowed_origin" "parity-sso-s400" "none"
+run_case "native-sso-start-unconfigured-500" "GET" "/auth/sso/start?orgId=default" "$allowed_origin" "parity-sso-s500" "none"
+run_case "native-sso-callback-unconfigured-500" "GET" "/auth/sso/callback" "$allowed_origin" "parity-sso-c500" "none"
+
+checked=$((checked + 1))
+sso_ok=false
+sso_org_id=$(curl -fsS -X POST "$rust_base/organizations" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"SSO Parity Org $$\"}" | jq -r '.currentOrganizationId // empty')
+if [[ -n "$sso_org_id" ]]; then
+  sso_id=$(curl -fsS -X POST "$rust_base/org/sso/connections" \
+    -H "Content-Type: application/json" -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" \
+    -d '{"provider":"workos","providerConnectionId":"conn_parity_123","enforcedSso":false}' \
+    | jq -r '.id // empty')
+  if [[ -n "$sso_id" ]]; then
+    sso_dup=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/org/sso/connections" \
+      -H "Content-Type: application/json" -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" \
+      -d '{"provider":"workos","providerConnectionId":"conn_parity_456"}')
+    sso_upd=$(curl -fsS -X POST "$rust_base/org/sso/connections/$sso_id" \
+      -H "Content-Type: application/json" -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" \
+      -d '{"providerConnectionId":"conn_parity_456"}' | jq -r '.providerConnectionId')
+    sso_go_list=$(curl -fsS -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" "$go_base/org/sso/connections")
+    sso_rs_list=$(curl -fsS -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" "$rust_base/org/sso/connections")
+    sso_rev=$(curl -fsS -X DELETE "$rust_base/org/sso/connections/$sso_id" \
+      -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+    sso_go_status=$(curl -fsS -H "x-org-id: $sso_org_id" -H "x-user-id: $user_id" "$go_base/org/sso/connections" | jq -r '.[0].status')
+    if [[ "$sso_dup" == "409" && "$sso_upd" == "conn_parity_456" && "$sso_go_list" == "$sso_rs_list" && "$sso_rev" == "true" && "$sso_go_status" == "revoked" ]]; then
+      sso_ok=true
+    fi
+  fi
+fi
+if [[ "$sso_ok" == true ]]; then
+  printf 'PASS [cross-runtime-sso-connection-crud-and-revoke]\n'
+else
+  printf 'FAIL [cross-runtime-sso-connection-crud-and-revoke] org=%s id=%s dup=%s upd=%s rev=%s st=%s\n' \
+    "${sso_org_id:-}" "${sso_id:-}" "${sso_dup:-}" "${sso_upd:-}" "${sso_rev:-}" "${sso_go_status:-}" >&2
+  failures=$((failures + 1))
+fi
+
+# SCIM directories, groups, group-role mappings, resync, and WorkOS webhook
+run_case "native-scim-directories-list" "GET" "/org/scim/directories" "$allowed_origin" "parity-scim-list" "auth"
+run_case "native-scim-directories-bad-id-400" "POST" "/org/scim/directories" "$allowed_origin" "parity-scim-id400" "auth" '{"providerDirectoryId":" "}'
+run_case "native-scim-directories-bad-role-400" "POST" "/org/scim/directories" "$allowed_origin" "parity-scim-r400" "auth" '{"providerDirectoryId":"dir_1","defaultRole":"owner"}'
+run_case "native-scim-directories-upd-status-400" "POST" "/org/scim/directories/missing-dir" "$allowed_origin" "parity-scim-us400" "auth" '{"status":"revoked"}'
+run_case "native-scim-directories-upd-empty-400" "POST" "/org/scim/directories/missing-dir" "$allowed_origin" "parity-scim-ue400" "auth" '{}'
+run_case "native-scim-directories-upd-404" "POST" "/org/scim/directories/missing-dir" "$allowed_origin" "parity-scim-u404" "auth" '{"defaultRole":"editor"}'
+run_case "native-scim-directories-del-404" "DELETE" "/org/scim/directories/missing-dir" "$allowed_origin" "parity-scim-d404" "auth"
+run_case "native-scim-groups-unattached" "GET" "/org/scim/groups" "$allowed_origin" "parity-scim-grp" "auth"
+run_case "native-scim-mappings-unattached" "GET" "/org/scim/group-role-mappings" "$allowed_origin" "parity-scim-map" "auth"
+run_case "native-scim-mappings-create-unattached-409" "POST" "/org/scim/group-role-mappings" "$allowed_origin" "parity-scim-m409" "auth" '{"providerGroupId":"grp_1","role":"editor"}'
+run_case "native-scim-mappings-upd-bad-role-400" "POST" "/org/scim/group-role-mappings/missing-map" "$allowed_origin" "parity-scim-mr400" "auth" '{"role":"owner"}'
+run_case "native-scim-mappings-upd-404" "POST" "/org/scim/group-role-mappings/missing-map" "$allowed_origin" "parity-scim-mu404" "auth" '{"role":"editor"}'
+run_case "native-scim-mappings-del-404" "DELETE" "/org/scim/group-role-mappings/missing-map" "$allowed_origin" "parity-scim-md404" "auth"
+run_case "native-scim-resync-unattached-409" "POST" "/org/scim/resync" "$allowed_origin" "parity-scim-rs409" "auth" '{}'
+run_case "native-scim-webhook-unsigned-401" "POST" "/webhooks/workos/directory" "$allowed_origin" "parity-scim-wh401" "none" '{"id":"evt_1"}'
+
+checked=$((checked + 1))
+scim_ok=false
+scim_dir_id=$(curl -fsS -X POST "$rust_base/org/scim/directories" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"providerDirectoryId\":\"directory_parity_$$\",\"directoryType\":\"okta_scim_v2_0\",\"defaultRole\":\"viewer\"}" \
+  | jq -r '.directory.id // empty')
+if [[ -n "$scim_dir_id" ]]; then
+  run_case "native-scim-directories-populated" "GET" "/org/scim/directories" "$allowed_origin" "parity-scim-pop" "auth"
+  run_case "native-scim-directories-dup-409" "POST" "/org/scim/directories" "$allowed_origin" "parity-scim-dup" "auth" "{\"providerDirectoryId\":\"directory_parity_dup_$$\"}"
+  scim_upd=$(curl -fsS -X POST "$rust_base/org/scim/directories/$scim_dir_id" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"defaultRole":"editor"}' | jq -r '.directory.defaultRole')
+  run_case "native-scim-groups-attached" "GET" "/org/scim/groups" "$allowed_origin" "parity-scim-grp-a" "auth"
+  run_case "native-scim-mappings-unknown-group-404" "POST" "/org/scim/group-role-mappings" "$allowed_origin" "parity-scim-mg404" "auth" '{"providerGroupId":"grp_missing","role":"admin"}'
+  run_case "native-scim-resync-attached" "POST" "/org/scim/resync" "$allowed_origin" "parity-scim-rs-ok" "auth" '{}'
+  scim_del=$(curl -fsS -X DELETE "$rust_base/org/scim/directories/$scim_dir_id" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$scim_upd" == "editor" && "$scim_del" == "true" ]]; then
+    scim_ok=true
+  fi
+fi
+if [[ "$scim_ok" == true ]]; then
+  printf 'PASS [cross-runtime-scim-directory-crud-and-resync]\n'
+else
+  printf 'FAIL [cross-runtime-scim-directory-crud-and-resync] id=%s upd=%s del=%s\n' \
+    "${scim_dir_id:-}" "${scim_upd:-}" "${scim_del:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

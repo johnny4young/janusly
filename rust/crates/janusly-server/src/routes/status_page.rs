@@ -433,7 +433,7 @@ fn status_page_token_digest(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn client_address(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+pub(crate) fn client_address(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     if std::env::var("JANUSLY_TRUSTED_PROXY").as_deref() == Ok("true")
         && let Some(last) = headers.get_all("x-forwarded-for").iter().next_back()
         && let Ok(raw) = last.to_str()

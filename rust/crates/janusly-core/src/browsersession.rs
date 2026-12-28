@@ -107,7 +107,7 @@ fn cookie_value(token: &str, ttl_seconds: i64, secure: bool) -> String {
     value
 }
 
-fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     for val in headers.get_all(header::COOKIE) {
         let Ok(raw) = val.to_str() else {
             continue;

@@ -18,7 +18,9 @@ pub mod roles;
 pub mod run_comparison;
 pub mod runs;
 pub mod schedule;
+pub mod scim;
 pub mod slack_interactions;
+pub mod sso;
 pub mod status_page;
 pub mod stream;
 pub mod upstream_health;
@@ -385,6 +387,40 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/experiments", get(evals::list_experiments))
         .route("/experiments/{id}", get(evals::get_experiment))
+        // WorkOS SSO admin + public start/callback
+        .route(
+            "/org/sso/connections",
+            get(sso::list_sso_connections).post(sso::create_sso_connection),
+        )
+        .route(
+            "/org/sso/connections/{id}",
+            post(sso::update_sso_connection).delete(sso::revoke_sso_connection),
+        )
+        .route("/auth/sso/start", get(sso::start_sso))
+        .route("/auth/sso/callback", get(sso::callback_sso))
+        // SCIM directory sync admin, group-role mappings, bulk resync, and WorkOS webhook
+        .route(
+            "/org/scim/directories",
+            get(scim::list_directories).post(scim::create_directory),
+        )
+        .route(
+            "/org/scim/directories/{id}",
+            post(scim::update_directory).delete(scim::delete_directory),
+        )
+        .route("/org/scim/groups", get(scim::list_groups))
+        .route(
+            "/org/scim/group-role-mappings",
+            get(scim::list_group_role_mappings).post(scim::create_group_role_mapping),
+        )
+        .route(
+            "/org/scim/group-role-mappings/{id}",
+            post(scim::update_group_role_mapping).delete(scim::delete_group_role_mapping),
+        )
+        .route("/org/scim/resync", post(scim::resync_directory))
+        .route(
+            "/webhooks/workos/directory",
+            post(scim::workos_directory_webhook),
+        )
 }
 
 pub async fn authenticate_and_gate(
