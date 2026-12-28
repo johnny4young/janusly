@@ -176,6 +176,74 @@ run_case() {
   fi
 }
 
+run_case_strip_timestamps() {
+  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 auth_mode=$6 body=${7:-}
+  checked=$((checked + 1))
+
+  local go_hdr="$tmp/go-$checked.hdr"
+  local go_body="$tmp/go-$checked.body"
+  local rust_hdr="$tmp/rust-$checked.hdr"
+  local rust_body="$tmp/rust-$checked.body"
+
+  local curl_args=(-sS -X "$method")
+  if [[ -n "$body" ]]; then
+    curl_args+=(-H "Content-Type: application/json" -d "$body")
+  fi
+  if [[ -n "$origin" ]]; then
+    curl_args+=(-H "Origin: $origin")
+  fi
+  if [[ -n "$req_id" ]]; then
+    curl_args+=(-H "x-request-id: $req_id")
+  fi
+  if [[ "$auth_mode" == "auth" ]]; then
+    curl_args+=(-H "x-org-id: $org_id" -H "x-user-id: $user_id")
+  fi
+
+  curl "${curl_args[@]}" -D "$go_hdr" -o "$go_body" "$go_base$path"
+  curl "${curl_args[@]}" -D "$rust_hdr" -o "$rust_body" "$rust_base$path"
+
+  if ! compare_headers "$label" "$go_hdr" "$rust_hdr"; then
+    failures=$((failures + 1))
+    return
+  fi
+
+  if ! python3 - "$label" "$go_body" "$rust_body" <<'PY'
+import json, re, sys, difflib
+
+label, go_path, rust_path = sys.argv[1:4]
+iso_ms = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+def strip_ts(obj):
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k == "generatedAt":
+                if not (isinstance(v, str) and iso_ms.match(v)):
+                    raise ValueError(f"invalid generatedAt: {v!r}")
+                out[k] = "<generatedAt>"
+            else:
+                out[k] = strip_ts(v)
+        return out
+    if isinstance(obj, list):
+        return [strip_ts(x) for x in obj]
+    return obj
+
+go_json = strip_ts(json.loads(open(go_path, "rb").read()))
+rust_json = strip_ts(json.loads(open(rust_path, "rb").read()))
+if go_json != rust_json:
+    go_pretty = json.dumps(go_json, indent=2, sort_keys=True).splitlines(True)
+    rust_pretty = json.dumps(rust_json, indent=2, sort_keys=True).splitlines(True)
+    print(f"FAIL [{label}] JSON payload mismatch:", file=sys.stderr)
+    sys.stderr.writelines(difflib.unified_diff(go_pretty, rust_pretty, fromfile="go", tofile="rust"))
+    sys.exit(1)
+PY
+  then
+    failures=$((failures + 1))
+  else
+    printf 'PASS [%s]\n' "$label"
+  fi
+}
+
 # Wave 0: Operational health, CORS preflight, proxied baseline
 run_case "healthz" "GET" "/healthz" "$allowed_origin" "parity-healthz-1" ""
 run_case "readyz" "GET" "/readyz" "$allowed_origin" "parity-readyz-1" ""
@@ -925,6 +993,33 @@ run_case "native-causal-missing-run-403" "GET" "/causal?runId=missing-run&eventI
 if [[ -n "${first_run_id:-}" ]]; then
   run_case "native-causal-no-event-404" "GET" "/causal?runId=$first_run_id&eventId=missing-evt&nodeId=n1" "$allowed_origin" "parity-cau-404" "auth"
 fi
+
+# Drills, validation dossier, coalesced recovery home, campaigns, playbooks, evidence verify
+run_case "native-drill-outcome-missing-param-400" "GET" "/recovery/drills/outcome" "$allowed_origin" "parity-do-400" "auth"
+run_case "native-drill-outcome-missing-404" "GET" "/recovery/drills/outcome?deadLetterId=missing-dlq" "$allowed_origin" "parity-do-404" "auth"
+run_case_strip_timestamps "native-drill-dossier" "GET" "/recovery/drills/dossier" "$allowed_origin" "parity-dd-def" "auth"
+run_case_strip_timestamps "native-recovery-validation-7d" "GET" "/recovery/validation?windowDays=7" "$allowed_origin" "parity-rv-7d" "auth"
+run_case_strip_timestamps "native-recovery-validation-clamp" "GET" "/recovery/validation?windowDays=999" "$allowed_origin" "parity-rv-999" "auth"
+run_case_strip_timestamps "native-recovery-home-full" "GET" "/recovery/home" "$allowed_origin" "parity-rh-full" "auth"
+run_case_strip_timestamps "native-recovery-home-impact" "GET" "/recovery/home?scope=impact" "$allowed_origin" "parity-rh-imp" "auth"
+run_case_strip_timestamps "native-v1-recovery-home-full" "GET" "/v1/recovery/home" "$allowed_origin" "parity-rh-v1" "auth"
+run_case_strip_timestamps "native-v1-recovery-home-impact" "GET" "/v1/recovery/home?scope=impact" "$allowed_origin" "parity-rh-v1i" "auth"
+run_case "native-recovery-campaigns-list" "GET" "/recovery/campaigns" "$allowed_origin" "parity-rcamp-l" "auth"
+run_case "native-recovery-campaigns-list-limit" "GET" "/recovery/campaigns?limit=5" "$allowed_origin" "parity-rcamp-l5" "auth"
+run_case "native-recovery-campaigns-404" "GET" "/recovery/campaigns/missing-camp" "$allowed_origin" "parity-rcamp-404" "auth"
+run_case "native-recovery-campaigns-cancel-404" "POST" "/recovery/campaigns/missing-camp/cancel" "$allowed_origin" "parity-rcamp-c404" "auth"
+run_case "proxied-recovery-campaigns-preview-400" "POST" "/recovery/campaigns/preview" "$allowed_origin" "parity-rcamp-p400" "auth" '{}'
+run_case "proxied-recovery-campaigns-create-400" "POST" "/recovery/campaigns" "$allowed_origin" "parity-rcamp-cr400" "auth" '{}'
+run_case "native-recovery-playbooks-match-400" "GET" "/recovery/playbooks/match" "$allowed_origin" "parity-rpb-m400" "auth"
+run_case "native-recovery-playbooks-match-404" "GET" "/recovery/playbooks/match?deadLetterId=missing-dlq" "$allowed_origin" "parity-rpb-m404" "auth"
+run_case "native-recovery-playbooks-activate-404" "POST" "/recovery/playbooks/missing-pb/activate" "$allowed_origin" "parity-rpb-a404" "auth"
+run_case "native-recovery-playbooks-retire-404" "POST" "/recovery/playbooks/missing-pb/retire" "$allowed_origin" "parity-rpb-r404" "auth"
+run_case "native-recovery-evidence-verify-canonical" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-can" "auth" '{"z":1e6,"a":-0.0,"b":1.50,"c":"<>&","d":123456.789,"e":0.00001,"integrity":{"algorithm":"sha256","sha256":"0000000000000000000000000000000000000000000000000000000000000000","hmacSha256":"deadbeef"}}'
+run_case "native-v1-recovery-evidence-verify-canonical" "POST" "/v1/recovery/evidence/verify" "$allowed_origin" "parity-rev-v1" "auth" '{"generatedAt":"2026-09-21T12:00:00.000Z","count":3}'
+run_case "native-recovery-evidence-verify-dup-key-400" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-dup" "auth" '{"a":1,"a":2}'
+run_case "native-recovery-evidence-verify-non-obj-400" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-arr" "auth" '[1,2]'
+run_case "native-recovery-evidence-verify-trailing-400" "POST" "/recovery/evidence/verify" "$allowed_origin" "parity-rev-trl" "auth" '{"a":1} {"b":2}'
+run_case "native-v1-recovery-evidence-verify-invalid-400" "POST" "/v1/recovery/evidence/verify" "$allowed_origin" "parity-rev-inv" "auth" 'not-json'
 
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2

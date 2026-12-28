@@ -16,6 +16,7 @@ pub mod org_config;
 pub mod prompts;
 pub mod publish_requests;
 pub mod recovery;
+pub mod recovery_extra;
 pub mod roles;
 pub mod run_comparison;
 pub mod runs;
@@ -474,7 +475,65 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/recovery/metrics",
             get(recovery::get_recovery_metrics_v1),
         )
-        .route("/causal", get(recovery::get_causal));
+        .route("/causal", get(recovery::get_causal))
+        // Drills, validation dossier, coalesced recovery home, campaigns reads/cancel, playbooks match/lifecycle, evidence verify
+        .route(
+            "/recovery/drills/outcome",
+            get(recovery_extra::get_drill_outcome),
+        )
+        .route(
+            "/recovery/drills/dossier",
+            get(recovery_extra::get_recovery_validation),
+        )
+        .route(
+            "/recovery/validation",
+            get(recovery_extra::get_recovery_validation),
+        )
+        .route(
+            "/recovery/home",
+            get(recovery_extra::get_recovery_home_unversioned),
+        )
+        .route(
+            "/v1/recovery/home",
+            get(recovery_extra::get_recovery_home_v1),
+        )
+        // Keep POST /recovery/campaigns and /recovery/campaigns/preview proxied until domain.Parse lands.
+        .route(
+            "/recovery/campaigns",
+            get(recovery_extra::list_campaigns).post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/recovery/campaigns/preview",
+            post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/recovery/campaigns/{id}",
+            get(recovery_extra::get_campaign),
+        )
+        .route(
+            "/recovery/campaigns/{id}/cancel",
+            post(recovery_extra::cancel_campaign),
+        )
+        .route(
+            "/recovery/playbooks/match",
+            get(recovery_extra::match_playbook),
+        )
+        .route(
+            "/recovery/playbooks/{id}/activate",
+            post(recovery_extra::activate_playbook),
+        )
+        .route(
+            "/recovery/playbooks/{id}/retire",
+            post(recovery_extra::retire_playbook),
+        )
+        .route(
+            "/recovery/evidence/verify",
+            post(recovery_extra::verify_evidence_unversioned),
+        )
+        .route(
+            "/v1/recovery/evidence/verify",
+            post(recovery_extra::verify_evidence_v1),
+        );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

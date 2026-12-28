@@ -1,8 +1,19 @@
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::orgconfig::scrub_secret_shapes;
+use crate::tokenhmac::SigningKeyRing;
+
+pub const RECOVERY_EVIDENCE_HASH_ALGORITHM: &str = "sha256";
+pub const RECOVERY_EVIDENCE_HMAC_PURPOSE_PREFIX: &str = "janusly.recovery-evidence.v1:";
+pub const RECOVERY_EVIDENCE_VERIFY_MAX_BYTES: usize = 10 << 20;
+pub const MAX_EVIDENCE_JSON_DEPTH: usize = 64;
+pub const MAX_EVIDENCE_JSON_VALUES: usize = 500_000;
 
 const CREDENTIAL_NAME: &str = r"[\w.-]*(?:password|passwd|pwd|passphrase|secret|token|jwt|credential|cookie|authorization|(?:api|access|account|auth|encryption|private|secret|signing|subscription)[ _-]?key)[\w.-]*";
 const AUTH_SCHEME: &str = r"(?:(?:basic|bearer)\s+)";
@@ -306,6 +317,530 @@ pub fn truncate_prompt(prompt: &str, max_chars: usize) -> (String, bool) {
     (prompt.chars().take(max_chars).collect(), true)
 }
 
+/* --------------------- strict recovery evidence JSON --------------------- */
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EvidenceValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    String(String),
+    Array(Vec<EvidenceValue>),
+    Object(BTreeMap<String, EvidenceValue>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceJsonError {
+    DuplicateKey,
+    NotObject,
+    InvalidSyntax,
+    DepthExceeded,
+    BudgetExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryEvidenceSeal {
+    pub algorithm: String,
+    pub sha256: String,
+    pub hmac_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryEvidenceVerifyResult {
+    pub valid: bool,
+    pub sha256_match: bool,
+    pub hmac_match: bool,
+    pub expected_sha256: String,
+    pub actual_sha256: String,
+}
+
+struct StrictJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    budget: usize,
+}
+
+impl<'a> StrictJsonParser<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            budget: MAX_EVIDENCE_JSON_VALUES,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<EvidenceValue, EvidenceJsonError> {
+        if self.budget == 0 {
+            return Err(EvidenceJsonError::BudgetExceeded);
+        }
+        self.budget -= 1;
+        if depth > MAX_EVIDENCE_JSON_DEPTH {
+            return Err(EvidenceJsonError::DepthExceeded);
+        }
+        self.skip_ws();
+        let b = self.peek().ok_or(EvidenceJsonError::InvalidSyntax)?;
+        match b {
+            b'{' => self.parse_object(depth),
+            b'[' => self.parse_array(depth),
+            b'"' => self.parse_string().map(EvidenceValue::String),
+            b't' => self.parse_literal(b"true", EvidenceValue::Bool(true)),
+            b'f' => self.parse_literal(b"false", EvidenceValue::Bool(false)),
+            b'n' => self.parse_literal(b"null", EvidenceValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number().map(EvidenceValue::Number),
+            _ => Err(EvidenceJsonError::InvalidSyntax),
+        }
+    }
+
+    fn parse_literal(
+        &mut self,
+        lit: &[u8],
+        val: EvidenceValue,
+    ) -> Result<EvidenceValue, EvidenceJsonError> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(EvidenceJsonError::InvalidSyntax)
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<EvidenceValue, EvidenceJsonError> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut map = BTreeMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(EvidenceValue::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err(EvidenceJsonError::InvalidSyntax);
+            }
+            let key = self.parse_string()?;
+            if map.contains_key(&key) {
+                return Err(EvidenceJsonError::DuplicateKey);
+            }
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(EvidenceJsonError::InvalidSyntax);
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth + 1)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(EvidenceValue::Object(map));
+                }
+                _ => return Err(EvidenceJsonError::InvalidSyntax),
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<EvidenceValue, EvidenceJsonError> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(EvidenceValue::Array(items));
+        }
+        loop {
+            let val = self.parse_value(depth + 1)?;
+            items.push(val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(EvidenceValue::Array(items));
+                }
+                _ => return Err(EvidenceJsonError::InvalidSyntax),
+            }
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, EvidenceJsonError> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or(EvidenceJsonError::InvalidSyntax)?;
+        let s = std::str::from_utf8(slice).map_err(|_| EvidenceJsonError::InvalidSyntax)?;
+        let val = u16::from_str_radix(s, 16).map_err(|_| EvidenceJsonError::InvalidSyntax)?;
+        self.pos += 4;
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, EvidenceJsonError> {
+        self.pos += 1; // '"'
+        let mut out = String::new();
+        let mut chunk_start = self.pos;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                let tail = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                    .map_err(|_| EvidenceJsonError::InvalidSyntax)?;
+                out.push_str(tail);
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b < 0x20 {
+                return Err(EvidenceJsonError::InvalidSyntax);
+            }
+            if b == b'\\' {
+                let prefix = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                    .map_err(|_| EvidenceJsonError::InvalidSyntax)?;
+                out.push_str(prefix);
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or(EvidenceJsonError::InvalidSyntax)?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            // High surrogate: check for paired low surrogate; replace lone surrogate with U+FFFD like Go encoding/json.
+                            if self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u") {
+                                let saved = self.pos;
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let combined = 0x10000
+                                        + (((u32::from(code) - 0xD800) << 10)
+                                            | (u32::from(low) - 0xDC00));
+                                    out.push(char::from_u32(combined).unwrap_or('\u{FFFD}'));
+                                } else {
+                                    self.pos = saved;
+                                    out.push('\u{FFFD}');
+                                }
+                            } else {
+                                out.push('\u{FFFD}');
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            out.push('\u{FFFD}');
+                        } else {
+                            out.push(char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}'));
+                        }
+                    }
+                    _ => return Err(EvidenceJsonError::InvalidSyntax),
+                }
+                chunk_start = self.pos;
+            } else {
+                self.pos += 1;
+            }
+        }
+        Err(EvidenceJsonError::InvalidSyntax)
+    }
+
+    fn parse_number(&mut self) -> Result<String, EvidenceJsonError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(EvidenceJsonError::InvalidSyntax),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(EvidenceJsonError::InvalidSyntax);
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(EvidenceJsonError::InvalidSyntax);
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| EvidenceJsonError::InvalidSyntax)?;
+        Ok(s.to_owned())
+    }
+}
+
+pub fn parse_strict_evidence_json(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, EvidenceValue>, EvidenceJsonError> {
+    let mut parser = StrictJsonParser::new(bytes);
+    let value = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(EvidenceJsonError::InvalidSyntax);
+    }
+    match value {
+        EvidenceValue::Object(map) => Ok(map),
+        _ => Err(EvidenceJsonError::NotObject),
+    }
+}
+
+fn format_go_float_g(f: f64) -> String {
+    if f == 0.0 {
+        return "0".to_owned();
+    }
+    let neg = f.is_sign_negative();
+    let abs = f.abs();
+    let sci = format!("{abs:e}");
+    let (mantissa, exp_str) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp_str.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(|&c| c != '.').collect();
+
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if (-4..6).contains(&exp) {
+        if exp < 0 {
+            out.push_str("0.");
+            for _ in 0..(-exp - 1) {
+                out.push('0');
+            }
+            out.push_str(&digits);
+        } else {
+            let int_len = (exp + 1) as usize;
+            if int_len >= digits.len() {
+                out.push_str(&digits);
+                for _ in 0..(int_len - digits.len()) {
+                    out.push('0');
+                }
+            } else {
+                out.push_str(&digits[..int_len]);
+                out.push('.');
+                out.push_str(&digits[int_len..]);
+            }
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        if exp >= 0 {
+            out.push('+');
+        } else {
+            out.push('-');
+        }
+        let abs_exp = exp.unsigned_abs();
+        if abs_exp < 10 {
+            out.push('0');
+        }
+        out.push_str(&abs_exp.to_string());
+    }
+    out
+}
+
+fn canonical_evidence_number(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return i.to_string();
+    }
+    if let Ok(u) = trimmed.parse::<u64>() {
+        return u.to_string();
+    }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && f.is_finite()
+    {
+        return format_go_float_g(f);
+    }
+    trimmed.to_owned()
+}
+
+fn write_go_json_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_canonical_value(out: &mut String, value: &EvidenceValue) {
+    match value {
+        EvidenceValue::Null => out.push_str("null"),
+        EvidenceValue::Bool(true) => out.push_str("true"),
+        EvidenceValue::Bool(false) => out.push_str("false"),
+        EvidenceValue::Number(raw) => out.push_str(&canonical_evidence_number(raw)),
+        EvidenceValue::String(s) => write_go_json_string(out, s),
+        EvidenceValue::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_value(out, item);
+            }
+            out.push(']');
+        }
+        EvidenceValue::Object(map) => {
+            out.push('{');
+            let mut first = true;
+            for (key, val) in map {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_go_json_string(out, key);
+                out.push(':');
+                write_canonical_value(out, val);
+            }
+            out.push('}');
+        }
+    }
+}
+
+pub fn canonical_decoded_evidence(payload: &BTreeMap<String, EvidenceValue>) -> Vec<u8> {
+    let mut out = String::new();
+    out.push('{');
+    let mut first = true;
+    for (key, val) in payload {
+        if key == "integrity" {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        write_go_json_string(&mut out, key);
+        out.push(':');
+        write_canonical_value(&mut out, val);
+    }
+    out.push('}');
+    out.into_bytes()
+}
+
+pub fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && hex::decode(value).is_ok()
+}
+
+pub fn seal_recovery_evidence(
+    keys: &SigningKeyRing,
+    org_id: &str,
+    payload: &BTreeMap<String, EvidenceValue>,
+) -> Result<RecoveryEvidenceSeal, &'static str> {
+    if org_id.trim().is_empty() {
+        return Err("recovery evidence sealing requires orgID");
+    }
+    let canonical = canonical_decoded_evidence(payload);
+    let digest = hex::encode(Sha256::digest(&canonical));
+    let purpose = format!("{RECOVERY_EVIDENCE_HMAC_PURPOSE_PREFIX}{org_id}");
+    let mac = keys.digest_hex(&purpose, &canonical);
+    Ok(RecoveryEvidenceSeal {
+        algorithm: RECOVERY_EVIDENCE_HASH_ALGORITHM.to_owned(),
+        sha256: digest,
+        hmac_sha256: mac,
+    })
+}
+
+pub fn verify_recovery_evidence(
+    keys: &SigningKeyRing,
+    org_id: &str,
+    payload: &BTreeMap<String, EvidenceValue>,
+) -> Result<RecoveryEvidenceVerifyResult, &'static str> {
+    if org_id.trim().is_empty() {
+        return Err("recovery evidence verification requires orgID");
+    }
+    let canonical = canonical_decoded_evidence(payload);
+    let actual_sha256 = hex::encode(Sha256::digest(&canonical));
+
+    let (algorithm, expected_sha256, expected_hmac) =
+        if let Some(EvidenceValue::Object(integrity)) = payload.get("integrity") {
+            let alg = match integrity.get("algorithm") {
+                Some(EvidenceValue::String(s)) => s.as_str(),
+                _ => "",
+            };
+            let sha = match integrity.get("sha256") {
+                Some(EvidenceValue::String(s)) => s.as_str(),
+                _ => "",
+            };
+            let mac = match integrity.get("hmacSha256") {
+                Some(EvidenceValue::String(s)) => s.as_str(),
+                _ => "",
+            };
+            (alg, sha, mac)
+        } else {
+            ("", "", "")
+        };
+
+    let purpose = format!("{RECOVERY_EVIDENCE_HMAC_PURPOSE_PREFIX}{org_id}");
+    let hmac_valid = keys.verify_digest_hex(&purpose, &canonical, expected_hmac);
+    let algorithm_ok = algorithm == RECOVERY_EVIDENCE_HASH_ALGORITHM;
+    let sha256_match = algorithm_ok
+        && !expected_sha256.is_empty()
+        && expected_sha256.len() == actual_sha256.len()
+        && bool::from(expected_sha256.as_bytes().ct_eq(actual_sha256.as_bytes()));
+    let hmac_match = algorithm_ok && !expected_hmac.is_empty() && hmac_valid;
+    let reported_expected = if is_valid_sha256_hex(expected_sha256) {
+        expected_sha256.to_owned()
+    } else {
+        String::new()
+    };
+
+    Ok(RecoveryEvidenceVerifyResult {
+        valid: sha256_match && hmac_match,
+        sha256_match,
+        hmac_match,
+        expected_sha256: reported_expected,
+        actual_sha256,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +886,89 @@ mod tests {
         let (same, not_truncated) = truncate_prompt("short", 10);
         assert_eq!(same, "short");
         assert!(!not_truncated);
+    }
+
+    #[test]
+    fn strict_evidence_json_rejects_duplicates_non_objects_depth_and_trailing() {
+        assert_eq!(
+            parse_strict_evidence_json(br#"{"a":1,"a":2}"#),
+            Err(EvidenceJsonError::DuplicateKey)
+        );
+        assert_eq!(
+            parse_strict_evidence_json(br#"{"outer":{"k":1,"k":2}}"#),
+            Err(EvidenceJsonError::DuplicateKey)
+        );
+        assert_eq!(
+            parse_strict_evidence_json(br#"[1,2,3]"#),
+            Err(EvidenceJsonError::NotObject)
+        );
+        assert_eq!(
+            parse_strict_evidence_json(br#"null"#),
+            Err(EvidenceJsonError::NotObject)
+        );
+        assert_eq!(
+            parse_strict_evidence_json(br#"{"a":1} {"b":2}"#),
+            Err(EvidenceJsonError::InvalidSyntax)
+        );
+        let deep = format!("{}{}", "[".repeat(70), "]".repeat(70));
+        assert_eq!(
+            parse_strict_evidence_json(deep.as_bytes()),
+            Err(EvidenceJsonError::DepthExceeded)
+        );
+    }
+
+    #[test]
+    fn canonical_evidence_matches_go_number_and_string_formatting() {
+        let parsed = parse_strict_evidence_json(
+            br#"{"z":1e6,"a":-0.0,"b":1.50,"c":"<>&\b\f\u2028\u2029","d":123456.789,"e":0.00001,"integrity":{"algorithm":"sha256"}}"#,
+        )
+        .unwrap();
+        let canonical = String::from_utf8(canonical_decoded_evidence(&parsed)).unwrap();
+        assert_eq!(
+            canonical,
+            r#"{"a":0,"b":1.5,"c":"<>&\b\f\u2028\u2029","d":123456.789,"e":1e-05,"z":1e+06}"#
+        );
+    }
+
+    #[test]
+    fn seal_and_verify_recovery_evidence_roundtrip() {
+        let keys = SigningKeyRing::from_keys(vec!["test-secret-key".to_owned()]).unwrap();
+        let mut payload =
+            parse_strict_evidence_json(br#"{"generatedAt":"2026-09-21T12:00:00.000Z","count":3}"#)
+                .unwrap();
+        let seal = seal_recovery_evidence(&keys, "org-1", &payload).unwrap();
+        let mut integrity = BTreeMap::new();
+        integrity.insert(
+            "algorithm".to_owned(),
+            EvidenceValue::String(seal.algorithm.clone()),
+        );
+        integrity.insert(
+            "sha256".to_owned(),
+            EvidenceValue::String(seal.sha256.clone()),
+        );
+        integrity.insert(
+            "hmacSha256".to_owned(),
+            EvidenceValue::String(seal.hmac_sha256.clone()),
+        );
+        payload.insert("integrity".to_owned(), EvidenceValue::Object(integrity));
+
+        let ok = verify_recovery_evidence(&keys, "org-1", &payload).unwrap();
+        assert!(ok.valid);
+        assert!(ok.sha256_match);
+        assert!(ok.hmac_match);
+        assert_eq!(ok.expected_sha256, seal.sha256);
+
+        // Wrong org fails HMAC while SHA-256 still matches.
+        let wrong_org = verify_recovery_evidence(&keys, "org-2", &payload).unwrap();
+        assert!(!wrong_org.valid);
+        assert!(wrong_org.sha256_match);
+        assert!(!wrong_org.hmac_match);
+
+        // Tampered payload fails both.
+        payload.insert("count".to_owned(), EvidenceValue::Number("4".to_owned()));
+        let tampered = verify_recovery_evidence(&keys, "org-1", &payload).unwrap();
+        assert!(!tampered.valid);
+        assert!(!tampered.sha256_match);
+        assert!(!tampered.hmac_match);
     }
 }

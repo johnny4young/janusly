@@ -4,6 +4,7 @@ pub mod browsersession;
 pub mod causal;
 pub mod config;
 pub mod cron;
+pub mod drills;
 pub mod evidence;
 pub mod headers;
 pub mod oauth;

@@ -56,7 +56,7 @@ const RUNS_READ_GATE: RouteGate = RouteGate {
 
 /* ----------------------------- DLQ queue ----------------------------- */
 
-fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
+pub(crate) fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
     let recovery = row.ri_id.as_ref().map(|ri_id| {
         json!({
             "id": ri_id,
