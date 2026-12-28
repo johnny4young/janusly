@@ -46,3 +46,4 @@ docs/ROADMAP.md
 deploy/observability/cloud.env
 *.log
 *.profraw
+rust/target

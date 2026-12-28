@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Byte-for-byte differential parity oracle: compares Go upstream and Rust front-door
+# responses (status, contractual browser/CORS/security headers, and body) using a
+# pinned X-Request-Id so envelopes match verbatim.
+
+usage() {
+  cat <<'EOF'
+usage: scripts/parity-diff.sh <go_base_url> <rust_base_url>
+
+Environment:
+  PARITY_ORG_ID    Org header for authenticated checks (default: default)
+  PARITY_USER_ID   User header for authenticated checks (default: dev-user)
+  PARITY_ORIGIN    Allowed CORS origin to probe (default: http://localhost:5173)
+EOF
+}
+
+if [[ $# -ne 2 ]]; then
+  usage >&2
+  exit 2
+fi
+
+go_base=${1%/}
+rust_base=${2%/}
+org_id=${PARITY_ORG_ID:-default}
+user_id=${PARITY_USER_ID:-dev-user}
+allowed_origin=${PARITY_ORIGIN:-http://localhost:5173}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/janusly-parity-diff.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+
+checked=0
+failures=0
+
+compare_headers() {
+  local label=$1 go_hdr=$2 rust_hdr=$3
+  python3 - "$label" "$go_hdr" "$rust_hdr" <<'PY'
+import sys
+from collections import defaultdict
+
+label, go_path, rust_path = sys.argv[1:4]
+
+CONTRACT_HEADERS = [
+    "content-type",
+    "cache-control",
+    "x-request-id",
+    "vary",
+    "access-control-allow-origin",
+    "access-control-allow-credentials",
+    "access-control-allow-methods",
+    "access-control-allow-headers",
+    "access-control-expose-headers",
+    "x-content-type-options",
+    "strict-transport-security",
+    "x-frame-options",
+    "referrer-policy",
+    "permissions-policy",
+    "content-security-policy",
+]
+
+def parse_headers(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        lines = [line.rstrip("\r\n") for line in f]
+    status = lines[0].split(" ", 2)[1] if lines else ""
+    hdrs = defaultdict(list)
+    for line in lines[1:]:
+        if not line or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        hdrs[k.strip().lower()].append(v.strip())
+    return status, hdrs
+
+go_status, go_h = parse_headers(go_path)
+rust_status, rust_h = parse_headers(rust_path)
+
+errs = []
+if go_status != rust_status:
+    errs.append(f"status mismatch: go={go_status} rust={rust_status}")
+
+for name in CONTRACT_HEADERS:
+    gv = go_h.get(name, [])
+    rv = rust_h.get(name, [])
+    if name != "vary" and len(rv) > 1:
+        errs.append(f"duplicate rust header {name}: {rv}")
+    if name == "vary" and len(rv) != len(set(v.lower() for v in rv)):
+        errs.append(f"duplicate rust vary header: {rv}")
+    if gv != rv:
+        errs.append(f"header {name} mismatch:\n  go:   {gv}\n  rust: {rv}")
+
+if errs:
+    print(f"FAIL [{label}]", file=sys.stderr)
+    for e in errs:
+        print(f"  {e}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+compare_body() {
+  local label=$1 go_body=$2 rust_body=$3
+  if ! cmp -s "$go_body" "$rust_body"; then
+    printf 'FAIL [%s] body differs\n' "$label" >&2
+    diff -u "$go_body" "$rust_body" >&2 || true
+    return 1
+  fi
+}
+
+run_case() {
+  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 extra_auth=$6
+  checked=$((checked + 1))
+
+  local go_hdr="$tmp/go-$checked.hdr"
+  local go_body="$tmp/go-$checked.body"
+  local rust_hdr="$tmp/rust-$checked.hdr"
+  local rust_body="$tmp/rust-$checked.body"
+
+  local curl_args=(-sS -X "$method")
+  if [[ -n "$origin" ]]; then
+    curl_args+=(-H "Origin: $origin")
+  fi
+  if [[ -n "$req_id" ]]; then
+    curl_args+=(-H "x-request-id: $req_id")
+  fi
+  if [[ "$extra_auth" == "auth" ]]; then
+    curl_args+=(-H "x-org-id: $org_id" -H "x-user-id: $user_id")
+  fi
+
+  curl "${curl_args[@]}" -D "$go_hdr" -o "$go_body" "$go_base$path"
+  curl "${curl_args[@]}" -D "$rust_hdr" -o "$rust_body" "$rust_base$path"
+
+  if ! compare_headers "$label" "$go_hdr" "$rust_hdr" || ! compare_body "$label" "$go_body" "$rust_body"; then
+    failures=$((failures + 1))
+  else
+    printf 'PASS [%s]\n' "$label"
+  fi
+}
+
+run_case "healthz" "GET" "/healthz" "$allowed_origin" "parity-healthz-1" ""
+run_case "readyz" "GET" "/readyz" "$allowed_origin" "parity-readyz-1" ""
+run_case "preflight-allowed-origin" "OPTIONS" "/v1/runs" "$allowed_origin" "parity-opt-1" ""
+run_case "preflight-disallowed-origin" "OPTIONS" "/v1/runs" "https://evil.example" "parity-opt-2" ""
+run_case "proxied-health" "GET" "/health" "$allowed_origin" "parity-health-1" ""
+run_case "proxied-openapi" "GET" "/v1/openapi.json" "$allowed_origin" "parity-openapi-1" ""
+run_case "proxied-auth-context" "GET" "/auth/context" "$allowed_origin" "parity-authctx-1" "auth"
+run_case "proxied-workflows" "GET" "/v1/workflows" "$allowed_origin" "parity-wf-1" "auth"
+run_case "proxied-runs" "GET" "/v1/runs" "$allowed_origin" "parity-runs-1" "auth"
+
+if (( checked == 0 )); then
+  printf 'parity-diff: no cases executed\n' >&2
+  exit 2
+fi
+
+if (( failures > 0 )); then
+  printf 'parity-diff: %d/%d cases failed\n' "$failures" "$checked" >&2
+  exit 1
+fi
+
+printf 'parity-diff: all %d cases matched byte-for-byte\n' "$checked"

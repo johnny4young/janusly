@@ -1,0 +1,125 @@
+pub mod proxy;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::header::{self, HeaderValue};
+use axum::http::{Method, Request, Response, StatusCode};
+use axum::middleware::{self, Next};
+use axum::routing::get;
+use axum::Router;
+use janusly_core::headers::{resolve_request_id, BrowserHeadersPolicy, X_REQUEST_ID};
+
+use crate::proxy::ReverseProxy;
+
+pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug)]
+pub struct RequestId(pub String);
+
+pub type ProbeFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+pub type ReadinessProbe = Arc<dyn Fn() -> ProbeFuture + Send + Sync>;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub headers_policy: BrowserHeadersPolicy,
+    pub readiness_probe: Option<ReadinessProbe>,
+    pub readiness_timeout: Duration,
+    pub proxy: Option<ReverseProxy>,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let middleware_state = state.clone();
+    Router::new()
+        .route("/healthz", get(healthz_handler))
+        .route("/readyz", get(readyz_handler))
+        .fallback(proxy_fallback_handler)
+        .with_state(state)
+        .layer(middleware::from_fn_with_state(
+            middleware_state,
+            browser_headers_middleware,
+        ))
+}
+
+async fn browser_headers_middleware(
+    State(state): State<AppState>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
+    let inbound_id = req
+        .headers()
+        .get(&X_REQUEST_ID)
+        .and_then(|v| v.to_str().ok());
+    let request_id = resolve_request_id(inbound_id);
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    if req.method() == Method::OPTIONS {
+        let mut res = Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Body::empty())
+            .expect("204 preflight response must build");
+        state
+            .headers_policy
+            .apply_to_response(res.headers_mut(), origin.as_deref(), &request_id);
+        return res;
+    }
+
+    req.extensions_mut().insert(RequestId(request_id.clone()));
+    let mut res = next.run(req).await;
+    state
+        .headers_policy
+        .apply_to_response(res.headers_mut(), origin.as_deref(), &request_id);
+    res
+}
+
+fn operational_status_response(status: StatusCode, ok: bool) -> Response<Body> {
+    let body = if ok { r#"{"ok":true}"# } else { r#"{"ok":false}"# };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+        .body(Body::from(body))
+        .expect("operational status response must build")
+}
+
+async fn healthz_handler() -> Response<Body> {
+    operational_status_response(StatusCode::OK, true)
+}
+
+async fn readyz_handler(State(state): State<AppState>) -> Response<Body> {
+    let Some(probe) = state.readiness_probe.as_ref() else {
+        return operational_status_response(StatusCode::SERVICE_UNAVAILABLE, false);
+    };
+    match tokio::time::timeout(state.readiness_timeout, probe()).await {
+        Ok(Ok(())) => operational_status_response(StatusCode::OK, true),
+        Ok(Err(_)) | Err(_) => operational_status_response(StatusCode::SERVICE_UNAVAILABLE, false),
+    }
+}
+
+async fn proxy_fallback_handler(
+    State(state): State<AppState>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let request_id = req
+        .extensions()
+        .get::<RequestId>()
+        .map(|id| id.0.clone())
+        .unwrap_or_else(|| resolve_request_id(None));
+
+    match state.proxy.as_ref() {
+        Some(proxy) => proxy.forward(req, &request_id).await,
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .body(Body::from(r#"{"error":{"code":"not_found","message":"Not found"}}"#))
+            .expect("404 response must build"),
+    }
+}

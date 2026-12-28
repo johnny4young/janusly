@@ -1,0 +1,12 @@
+[package]
+name = "janusly-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+http.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
