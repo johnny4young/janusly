@@ -6,6 +6,7 @@ pub mod auth_context;
 pub mod billing;
 pub mod credentials;
 pub mod dlq;
+pub mod evals;
 pub mod identity;
 pub mod mcp;
 pub mod members;
@@ -14,7 +15,9 @@ pub mod org_config;
 pub mod prompts;
 pub mod publish_requests;
 pub mod roles;
+pub mod run_comparison;
 pub mod runs;
+pub mod schedule;
 pub mod slack_interactions;
 pub mod status_page;
 pub mod stream;
@@ -354,6 +357,34 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/templates", get(prompts::get_templates_unversioned))
         .route("/v1/templates", get(prompts::get_templates_v1))
         .route("/v1/usage/costs", get(prompts::get_usage_costs_v1))
+        // Cron schedule preview & history, run comparison, eval datasets & experiments reads
+        .route(
+            "/workflows/schedule-preview",
+            get(schedule::get_schedule_preview_unversioned),
+        )
+        .route(
+            "/v1/workflows/schedule-preview",
+            get(schedule::get_schedule_preview_v1),
+        )
+        .route(
+            "/workflows/{workflowId}/schedule-history",
+            get(schedule::get_schedule_history),
+        )
+        .route("/runs/compare", get(run_comparison::get_run_comparison))
+        .route(
+            "/eval/datasets",
+            get(evals::list_eval_datasets).post(evals::create_eval_dataset),
+        )
+        .route(
+            "/eval/datasets/{id}",
+            get(evals::get_eval_dataset).delete(evals::delete_eval_dataset),
+        )
+        .route(
+            "/eval/datasets/{id}/export",
+            get(evals::export_eval_dataset),
+        )
+        .route("/experiments", get(evals::list_experiments))
+        .route("/experiments/{id}", get(evals::get_experiment))
 }
 
 pub async fn authenticate_and_gate(

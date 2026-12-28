@@ -746,6 +746,62 @@ else
   failures=$((failures + 1))
 fi
 
+# Cron schedule preview & history, run comparison, eval datasets & experiments reads
+run_case "native-schedule-preview-valid" "GET" "/workflows/schedule-preview?cron=0%209%20*%20*%20*" "$allowed_origin" "parity-sp-ok" "auth"
+run_case "native-v1-schedule-preview-valid" "GET" "/v1/workflows/schedule-preview?cron=0%209%20*%20*%20*" "$allowed_origin" "parity-sp-v1-ok" "auth"
+run_case "native-schedule-preview-invalid" "GET" "/workflows/schedule-preview?cron=nope" "$allowed_origin" "parity-sp-bad" "auth"
+run_case "native-v1-schedule-preview-impossible" "GET" "/v1/workflows/schedule-preview?cron=0%200%2030%202%20*" "$allowed_origin" "parity-sp-v1-imp" "auth"
+run_case "native-schedule-history-missing-wf" "GET" "/workflows/nonexistent-wf/schedule-history" "$allowed_origin" "parity-sh-miss" "auth"
+sched_wf_id=$(curl -sS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/workflows?limit=1" | jq -r '.data[0].id // empty')
+if [[ -n "$sched_wf_id" ]]; then
+  run_case "native-schedule-history-seeded-wf" "GET" "/workflows/$sched_wf_id/schedule-history" "$allowed_origin" "parity-sh-seed" "auth"
+fi
+
+run_case "native-runs-compare-missing-params-400" "GET" "/runs/compare" "$allowed_origin" "parity-rc-400" "auth"
+run_case "native-runs-compare-base-404" "GET" "/runs/compare?baseRunId=missing-base&replayRunId=missing-replay" "$allowed_origin" "parity-rc-b404" "auth"
+if [[ -n "${first_run_id:-}" ]]; then
+  run_case "native-runs-compare-replay-404" "GET" "/runs/compare?baseRunId=$first_run_id&replayRunId=missing-replay" "$allowed_origin" "parity-rc-r404" "auth"
+  run_case "native-runs-compare-self" "GET" "/runs/compare?baseRunId=$first_run_id&replayRunId=$first_run_id" "$allowed_origin" "parity-rc-self" "auth"
+fi
+
+run_case "native-eval-datasets-list" "GET" "/eval/datasets" "$allowed_origin" "parity-ed-list" "auth"
+run_case "native-eval-datasets-bad-400" "POST" "/eval/datasets" "$allowed_origin" "parity-ed-400" "auth" '{"name":""}'
+run_case "native-eval-datasets-get-404" "GET" "/eval/datasets/missing-ds" "$allowed_origin" "parity-ed-g404" "auth"
+run_case "native-eval-datasets-export-bad-fmt-400" "GET" "/eval/datasets/missing-ds/export?format=xml" "$allowed_origin" "parity-ed-xfmt" "auth"
+run_case "native-eval-datasets-export-404" "GET" "/eval/datasets/missing-ds/export?format=json" "$allowed_origin" "parity-ed-x404" "auth"
+run_case "native-eval-datasets-delete-404" "DELETE" "/eval/datasets/missing-ds" "$allowed_origin" "parity-ed-d404" "auth"
+run_case "native-experiments-list" "GET" "/experiments" "$allowed_origin" "parity-exp-list" "auth"
+run_case "native-experiments-get-404" "GET" "/experiments/missing-exp" "$allowed_origin" "parity-exp-404" "auth"
+
+checked=$((checked + 1))
+eval_ok=false
+ed_name="Parity Eval Bed $$"
+ed_id=$(curl -fsS -X POST "$rust_base/eval/datasets" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"$ed_name\",\"description\":\"Regression bed\",\"retentionDays\":30}" \
+  | jq -r '.dataset.id // empty')
+if [[ -n "$ed_id" ]]; then
+  run_case "native-eval-datasets-populated" "GET" "/eval/datasets" "$allowed_origin" "parity-ed-pop" "auth"
+  run_case "native-eval-datasets-detail" "GET" "/eval/datasets/$ed_id" "$allowed_origin" "parity-ed-det" "auth"
+  run_case "native-eval-datasets-dup-409" "POST" "/eval/datasets" "$allowed_origin" "parity-ed-409" "auth" "{\"name\":\"$ed_name\"}"
+  run_case "native-eval-datasets-export-json" "GET" "/eval/datasets/$ed_id/export?format=json" "$allowed_origin" "parity-ed-xjson" "auth"
+  run_case "native-eval-datasets-export-jsonl" "GET" "/eval/datasets/$ed_id/export?format=jsonl" "$allowed_origin" "parity-ed-xjsonl" "auth"
+  ed_disp=$(curl -sS -D - -o /dev/null -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    "$rust_base/eval/datasets/$ed_id/export?format=json" | tr -d '\r' | grep -i '^content-disposition:' || true)
+  ed_del=$(curl -fsS -X DELETE "$rust_base/eval/datasets/$ed_id" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$ed_disp" == *"evals-parity-eval-bed-"*"-examples-0.json"* && "$ed_del" == "true" ]]; then
+    eval_ok=true
+  fi
+fi
+if [[ "$eval_ok" == true ]]; then
+  printf 'PASS [cross-runtime-eval-dataset-crud-and-export]\n'
+else
+  printf 'FAIL [cross-runtime-eval-dataset-crud-and-export] id=%s disp=%s del=%s\n' \
+    "${ed_id:-}" "${ed_disp:-}" "${ed_del:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

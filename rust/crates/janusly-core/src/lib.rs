@@ -2,6 +2,8 @@ pub mod agentclient;
 pub mod agentsession;
 pub mod browsersession;
 pub mod config;
+pub mod cron;
+pub mod evidence;
 pub mod headers;
 pub mod orgcatalog;
 pub mod orgconfig;

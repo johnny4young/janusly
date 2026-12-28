@@ -250,3 +250,40 @@ pub async fn list_run_events_after_seq_for_org(
     .fetch_all(pool)
     .await
 }
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunComparisonUsageRow {
+    pub run_id: String,
+    pub node_id: String,
+    pub tokens: i64,
+    pub has_cost: bool,
+    pub cost_usd: f64,
+}
+
+pub async fn list_run_comparison_usage(
+    pool: &PgPool,
+    org_id: &str,
+    run_ids: &[String],
+) -> Result<Vec<RunComparisonUsageRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunComparisonUsageRow>(
+        r#"
+        SELECT coalesce(run_id, '')::text AS run_id,
+               coalesce(metadata->>'nodeId', '')::text AS node_id,
+               coalesce(sum(quantity), 0)::bigint AS tokens,
+               count(*) FILTER (WHERE jsonb_typeof(metadata->'costUsd') = 'number') > 0 AS has_cost,
+               coalesce(sum((metadata->>'costUsd')::double precision)
+                 FILTER (WHERE jsonb_typeof(metadata->'costUsd') = 'number'), 0)::double precision AS cost_usd
+        FROM usage_events
+        WHERE org_id = $1
+          AND metric = 'llm.completion'
+          AND run_id = ANY($2::text[])
+          AND metadata->>'nodeId' IS NOT NULL
+        GROUP BY run_id, metadata->>'nodeId'
+        ORDER BY run_id, metadata->>'nodeId'
+        "#,
+    )
+    .bind(org_id)
+    .bind(run_ids)
+    .fetch_all(pool)
+    .await
+}
