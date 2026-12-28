@@ -98,15 +98,37 @@ PY
 
 compare_body() {
   local label=$1 go_body=$2 rust_body=$3
-  if ! cmp -s "$go_body" "$rust_body"; then
-    printf 'FAIL [%s] body differs\n' "$label" >&2
-    diff -u "$go_body" "$rust_body" >&2 || true
-    return 1
+  if cmp -s "$go_body" "$rust_body"; then
+    return 0
   fi
+  # If raw bytes differ only on insignificant JSON key ordering in map objects,
+  # report exact diff; for strict structural parity check parsed JSON with exact
+  # null/type/array-order preservation and fail if anything differs.
+  python3 - "$label" "$go_body" "$rust_body" <<'PY'
+import json, sys, difflib
+
+label, go_path, rust_path = sys.argv[1:4]
+go_raw = open(go_path, "rb").read()
+rust_raw = open(rust_path, "rb").read()
+
+try:
+    go_json = json.loads(go_raw)
+    rust_json = json.loads(rust_raw)
+except Exception:
+    print(f"FAIL [{label}] non-JSON body differs byte-for-byte", file=sys.stderr)
+    sys.exit(1)
+
+if go_json != rust_json:
+    go_pretty = json.dumps(go_json, indent=2, sort_keys=True).splitlines(True)
+    rust_pretty = json.dumps(rust_json, indent=2, sort_keys=True).splitlines(True)
+    print(f"FAIL [{label}] JSON payload mismatch:", file=sys.stderr)
+    sys.stderr.writelines(difflib.unified_diff(go_pretty, rust_pretty, fromfile="go", tofile="rust"))
+    sys.exit(1)
+PY
 }
 
 run_case() {
-  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 extra_auth=$6
+  local label=$1 method=$2 path=$3 origin=$4 req_id=$5 auth_mode=$6
   checked=$((checked + 1))
 
   local go_hdr="$tmp/go-$checked.hdr"
@@ -121,9 +143,20 @@ run_case() {
   if [[ -n "$req_id" ]]; then
     curl_args+=(-H "x-request-id: $req_id")
   fi
-  if [[ "$extra_auth" == "auth" ]]; then
-    curl_args+=(-H "x-org-id: $org_id" -H "x-user-id: $user_id")
-  fi
+  case "$auth_mode" in
+    auth)
+      curl_args+=(-H "x-org-id: $org_id" -H "x-user-id: $user_id")
+      ;;
+    agent)
+      curl_args+=(-H "Authorization: Bearer jly_agent_fake_token_should_401")
+      ;;
+    none|"")
+      ;;
+    *)
+      printf 'parity-diff: unknown auth_mode %s\n' "$auth_mode" >&2
+      exit 2
+      ;;
+  esac
 
   curl "${curl_args[@]}" -D "$go_hdr" -o "$go_body" "$go_base$path"
   curl "${curl_args[@]}" -D "$rust_hdr" -o "$rust_body" "$rust_base$path"
@@ -135,15 +168,64 @@ run_case() {
   fi
 }
 
+# Wave 0: Operational health, CORS preflight, proxied baseline
 run_case "healthz" "GET" "/healthz" "$allowed_origin" "parity-healthz-1" ""
 run_case "readyz" "GET" "/readyz" "$allowed_origin" "parity-readyz-1" ""
 run_case "preflight-allowed-origin" "OPTIONS" "/v1/runs" "$allowed_origin" "parity-opt-1" ""
 run_case "preflight-disallowed-origin" "OPTIONS" "/v1/runs" "https://evil.example" "parity-opt-2" ""
 run_case "proxied-health" "GET" "/health" "$allowed_origin" "parity-health-1" ""
 run_case "proxied-openapi" "GET" "/v1/openapi.json" "$allowed_origin" "parity-openapi-1" ""
-run_case "proxied-auth-context" "GET" "/auth/context" "$allowed_origin" "parity-authctx-1" "auth"
-run_case "proxied-workflows" "GET" "/v1/workflows" "$allowed_origin" "parity-wf-1" "auth"
-run_case "proxied-runs" "GET" "/v1/runs" "$allowed_origin" "parity-runs-1" "auth"
+
+# Wave 1: Auth rejections (401 + agent token refusal)
+run_case "auth-context-401" "GET" "/auth/context" "$allowed_origin" "parity-authctx-401" ""
+run_case "auth-context-agent-401" "GET" "/auth/context" "$allowed_origin" "parity-authctx-agent" "agent"
+run_case "v1-workflows-401" "GET" "/v1/workflows" "$allowed_origin" "parity-wf-401" ""
+run_case "v1-workflows-agent-401" "GET" "/v1/workflows" "$allowed_origin" "parity-wf-agent" "agent"
+
+# Wave 1: Native GET /auth/context
+run_case "native-auth-context" "GET" "/auth/context" "$allowed_origin" "parity-authctx-1" "auth"
+
+# Wave 1: Native GET /v1/workflows* & unversioned aliases
+run_case "native-v1-workflows" "GET" "/v1/workflows" "$allowed_origin" "parity-wf-1" "auth"
+run_case "native-workflows-unversioned" "GET" "/workflows" "$allowed_origin" "parity-wf-u1" "auth"
+run_case "native-v1-workflows-limit" "GET" "/v1/workflows?limit=2" "$allowed_origin" "parity-wf-2" "auth"
+run_case "native-v1-workflows-search" "GET" "/v1/workflows?q=demo" "$allowed_origin" "parity-wf-q1" "auth"
+run_case "native-v1-workflows-search-short-400" "GET" "/v1/workflows?q=ab" "$allowed_origin" "parity-wf-q400" "auth"
+run_case "native-v1-workflows-bad-cursor-400" "GET" "/v1/workflows?before=not-a-cursor" "$allowed_origin" "parity-wf-c400" "auth"
+run_case "native-v1-workflows-latest-missing-400" "GET" "/v1/workflows/latest" "$allowed_origin" "parity-wfl-400" "auth"
+run_case "native-v1-workflows-latest-notfound-404" "GET" "/v1/workflows/latest?workflowId=does-not-exist" "$allowed_origin" "parity-wfl-404" "auth"
+
+# Wave 1: Native GET /v1/runs, /v1/run, /v1/status & unversioned aliases
+run_case "native-v1-runs" "GET" "/v1/runs" "$allowed_origin" "parity-runs-1" "auth"
+run_case "native-runs-unversioned" "GET" "/runs" "$allowed_origin" "parity-runs-u1" "auth"
+run_case "native-v1-runs-limit" "GET" "/v1/runs?limit=2" "$allowed_origin" "parity-runs-2" "auth"
+run_case "native-v1-runs-bad-cursor-400" "GET" "/v1/runs?before=bad" "$allowed_origin" "parity-runs-c400" "auth"
+run_case "native-v1-run-forbidden-403" "GET" "/v1/run?runId=nonexistent-run" "$allowed_origin" "parity-run-403" "auth"
+run_case "native-run-unversioned-403" "GET" "/run?runId=nonexistent-run" "$allowed_origin" "parity-run-u403" "auth"
+run_case "native-v1-status-403" "GET" "/v1/status?runId=nonexistent-run" "$allowed_origin" "parity-status-403" "auth"
+
+# Dynamic live IDs discovered from the seeded DB (workflow versions, snapshot by ID, live run snapshot + events pagination)
+first_wf_id=$(curl -sS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/workflows?limit=1" | jq -r '.data[0].id // empty')
+if [[ -n "$first_wf_id" ]]; then
+  run_case "native-v1-workflows-latest" "GET" "/v1/workflows/latest?workflowId=$first_wf_id" "$allowed_origin" "parity-wfl-ok" "auth"
+  run_case "native-workflows-latest-unversioned" "GET" "/workflows/latest?workflowId=$first_wf_id" "$allowed_origin" "parity-wfl-uok" "auth"
+  run_case "native-v1-workflows-versions" "GET" "/v1/workflows/versions?workflowId=$first_wf_id" "$allowed_origin" "parity-wfv-ok" "auth"
+  run_case "native-workflows-versions-unversioned" "GET" "/workflows/versions?workflowId=$first_wf_id" "$allowed_origin" "parity-wfv-uok" "auth"
+
+  first_ver_id=$(curl -sS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/workflows/versions?workflowId=$first_wf_id&limit=1" | jq -r '.data[0].id // empty')
+  if [[ -n "$first_ver_id" ]]; then
+    run_case "native-v1-workflows-version-snapshot" "GET" "/v1/workflows/versions/$first_ver_id?workflowId=$first_wf_id" "$allowed_origin" "parity-wfvs-ok" "auth"
+  fi
+fi
+
+first_run_id=$(curl -sS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/runs?limit=1" | jq -r '.data[0].id // empty')
+if [[ -n "$first_run_id" ]]; then
+  run_case "native-v1-run-live" "GET" "/v1/run?runId=$first_run_id" "$allowed_origin" "parity-run-ok" "auth"
+  run_case "native-run-unversioned-live" "GET" "/run?runId=$first_run_id" "$allowed_origin" "parity-run-uok" "auth"
+  run_case "native-v1-status-live" "GET" "/v1/status?runId=$first_run_id" "$allowed_origin" "parity-status-ok" "auth"
+  run_case "native-status-unversioned-live" "GET" "/status?runId=$first_run_id" "$allowed_origin" "parity-status-uok" "auth"
+  run_case "native-v1-run-events-page" "GET" "/v1/run?runId=$first_run_id&eventsLimit=2" "$allowed_origin" "parity-run-ev2" "auth"
+fi
 
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2

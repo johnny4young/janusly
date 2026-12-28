@@ -78,6 +78,7 @@ go_pid=$!
   JANUSLY_HTTP_HOST=127.0.0.1 \
   JANUSLY_PORT="$app_port" \
   JANUSLY_GO_UPSTREAM_URL="http://127.0.0.1:$go_port" \
+  JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
     exec "$root/rust/target/debug/janusly-server"
 ) &
 rust_pid=$!

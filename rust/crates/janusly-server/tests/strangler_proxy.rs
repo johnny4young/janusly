@@ -50,6 +50,7 @@ async fn healthz_and_readyz_match_operational_contract() {
         readiness_probe: Some(ok_probe),
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: None,
+        auth: None,
     });
 
     for path in ["/healthz", "/readyz"] {
@@ -73,6 +74,7 @@ async fn healthz_and_readyz_match_operational_contract() {
         readiness_probe: Some(fail_probe),
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: None,
+        auth: None,
     });
     let res = fail_app
         .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
@@ -89,6 +91,7 @@ async fn healthz_and_readyz_match_operational_contract() {
         readiness_probe: None,
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: None,
+        auth: None,
     });
     let res = closed_app
         .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
@@ -108,6 +111,7 @@ async fn healthz_and_readyz_match_operational_contract() {
         readiness_probe: Some(slow_probe),
         readiness_timeout: Duration::from_millis(20),
         proxy: None,
+        auth: None,
     });
     let started = Instant::now();
     let res = timeout_app
@@ -127,6 +131,7 @@ async fn preflight_options_answers_204_with_exact_cors_dict() {
         readiness_probe: None,
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: None,
+        auth: None,
     });
 
     let res = app
@@ -201,6 +206,7 @@ async fn proxy_strips_duplicate_upstream_cors_and_forwards_request_id_and_cookie
         readiness_probe: None,
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: Some(ReverseProxy::new(upstream_url)),
+        auth: None,
     });
 
     let res = app
@@ -266,6 +272,7 @@ async fn proxy_streams_sse_frames_without_buffering() {
         readiness_probe: None,
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy: Some(ReverseProxy::new(upstream_url)),
+        auth: None,
     }))
     .await;
 
@@ -344,4 +351,58 @@ impl hyper::body::Body for ChannelBody {
 
 fn async_stream_body(rx: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Body {
     Body::new(ChannelBody { rx })
+}
+
+#[tokio::test]
+async fn supabase_verifier_refuses_redirects_and_caches_valid_users() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use janusly_server::supabase::SupabaseVerifier;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+
+    let mock_supabase = Router::new()
+        .route(
+            "/ok/auth/v1/user",
+            get(move |req: Request<Body>| {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(req.headers().get("apikey").unwrap(), "srv-key");
+                    assert_eq!(req.headers().get(header::AUTHORIZATION).unwrap(), "Bearer tok-1");
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"id":"u-1","email":"Alice@Example.com"}"#))
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/redir/auth/v1/user",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, "https://attacker.example/steal")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+
+    let base = spawn_axum(mock_supabase).await;
+    let verifier = SupabaseVerifier::new();
+
+    // Redirects must be rejected outright without following Location.
+    let redir_url = format!("{}redir", base.as_str());
+    assert!(verifier.verify(&redir_url, "srv-key", "tok-1").await.is_none());
+
+    // Valid response lowercases email and caches across repeated lookups.
+    let ok_url = format!("{}ok", base.as_str());
+    let u1 = verifier.verify(&ok_url, "srv-key", "tok-1").await.unwrap();
+    let u2 = verifier.verify(&ok_url, "srv-key", "tok-1").await.unwrap();
+    assert_eq!(u1.user_id, "u-1");
+    assert_eq!(u1.email, "alice@example.com");
+    assert_eq!(u2.user_id, "u-1");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

@@ -8,6 +8,8 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use janusly_core::config::ServerConfig;
 use janusly_core::headers::BrowserHeadersPolicy;
+use janusly_core::tokenhmac::SigningKeyRing;
+use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::proxy::ReverseProxy;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
@@ -84,6 +86,13 @@ async fn run_server() -> Result<(), String> {
     let cfg = ServerConfig::from_env().map_err(|e| e.to_string())?;
     let headers_policy = BrowserHeadersPolicy::from_env();
 
+    let signing_keys = SigningKeyRing::from_env().map_err(|e| e.to_string())?;
+    SigningKeyRing::validate_listener(|k| std::env::var(k).ok(), &cfg.http_host)
+        .map_err(|e| e.to_string())?;
+
+    let auth_cfg = AuthConfig::from_env();
+    auth_cfg.boot_error()?;
+
     let proxy_only = std::env::var("JANUSLY_PROXY_ONLY").as_deref() == Ok("true");
     if cfg.production && proxy_only {
         return Err("JANUSLY_PROXY_ONLY must not be set when JANUSLY_ENV=production".to_owned());
@@ -99,6 +108,10 @@ async fn run_server() -> Result<(), String> {
         )
     };
 
+    let auth = pool
+        .clone()
+        .map(|db| AuthResolver::new(db, auth_cfg, signing_keys));
+
     let proxy = cfg.upstream_url.clone().map(ReverseProxy::new);
 
     let readiness_probe: Option<ReadinessProbe> = match (pool.clone(), proxy.clone()) {
@@ -106,10 +119,7 @@ async fn run_server() -> Result<(), String> {
             let db = db.clone();
             let up = up.clone();
             Box::pin(async move {
-                let (db_res, up_res) = tokio::join!(
-                    janusly_db::ping(&db),
-                    up.probe_readyz(),
-                );
+                let (db_res, up_res) = tokio::join!(janusly_db::ping(&db), up.probe_readyz());
                 db_res.map_err(|e| format!("db: {e}"))?;
                 up_res?;
                 Ok(())
@@ -117,11 +127,7 @@ async fn run_server() -> Result<(), String> {
         })),
         (Some(db), None) => Some(Arc::new(move || {
             let db = db.clone();
-            Box::pin(async move {
-                janusly_db::ping(&db)
-                    .await
-                    .map_err(|e| format!("db: {e}"))
-            })
+            Box::pin(async move { janusly_db::ping(&db).await.map_err(|e| format!("db: {e}")) })
         })),
         (None, Some(up)) => Some(Arc::new(move || {
             let up = up.clone();
@@ -135,6 +141,7 @@ async fn run_server() -> Result<(), String> {
         readiness_probe,
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy,
+        auth,
     };
 
     let bind_addr = cfg.bind_addr();
@@ -147,6 +154,7 @@ async fn run_server() -> Result<(), String> {
         upstream = %cfg.upstream_url.as_ref().map(|u| u.as_str()).unwrap_or("none"),
         production = cfg.production,
         proxy_only = proxy_only,
+        native_wave1 = state.auth.is_some(),
         "janusly rust front-door listening"
     );
 

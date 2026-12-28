@@ -1,4 +1,8 @@
+pub mod auth;
 pub mod proxy;
+pub mod response;
+pub mod routes;
+pub mod supabase;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -14,6 +18,7 @@ use axum::routing::get;
 use axum::Router;
 use janusly_core::headers::{resolve_request_id, BrowserHeadersPolicy, X_REQUEST_ID};
 
+use crate::auth::AuthResolver;
 use crate::proxy::ReverseProxy;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -30,13 +35,22 @@ pub struct AppState {
     pub readiness_probe: Option<ReadinessProbe>,
     pub readiness_timeout: Duration,
     pub proxy: Option<ReverseProxy>,
+    pub auth: Option<AuthResolver>,
 }
 
 pub fn build_router(state: AppState) -> Router {
     let middleware_state = state.clone();
-    Router::new()
+    let mount_native = state.auth.is_some();
+
+    let mut router = Router::new()
         .route("/healthz", get(healthz_handler))
-        .route("/readyz", get(readyz_handler))
+        .route("/readyz", get(readyz_handler));
+
+    if mount_native {
+        router = routes::mount_wave1_routes(router);
+    }
+
+    router
         .fallback(proxy_fallback_handler)
         .with_state(state)
         .layer(middleware::from_fn_with_state(
