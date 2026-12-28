@@ -2,6 +2,8 @@ pub mod audit;
 pub mod auth_context;
 pub mod credentials;
 pub mod dlq;
+pub mod members;
+pub mod roles;
 pub mod runs;
 pub mod stream;
 pub mod usage;
@@ -63,6 +65,28 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/credentials/{name}/expiry",
             post(credentials::set_credential_expiry),
         )
+        // Wave 3 (part 2): Org roles, permission catalog, members, invitations, owner transfer
+        .route("/org/permissions/catalog", get(roles::get_permissions_catalog))
+        .route(
+            "/org/roles",
+            get(roles::list_roles).post(roles::create_role),
+        )
+        .route(
+            "/org/roles/{name}",
+            post(roles::update_role).delete(roles::delete_role),
+        )
+        .route(
+            "/members",
+            get(members::list_members).delete(members::remove_member),
+        )
+        .route("/members/invitations", get(members::list_invitations))
+        .route("/members/invite", post(members::invite_member))
+        .route(
+            "/members/invitations/{id}/revoke",
+            post(members::revoke_invitation),
+        )
+        .route("/members/role", post(members::set_member_role))
+        .route("/organizations/owner", post(members::transfer_owner))
 }
 
 pub async fn authenticate_and_gate(

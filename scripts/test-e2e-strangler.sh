@@ -119,6 +119,7 @@ else
     e2e/web-control-plane-contract.spec.ts
     e2e/credential-revoke.spec.ts
     e2e/credential-rotation-focus.spec.ts
+    e2e/auth-policy.spec.ts
   )
 fi
 

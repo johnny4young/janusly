@@ -2,6 +2,7 @@ pub mod audit;
 pub mod auth;
 pub mod credentials;
 pub mod dlq;
+pub mod org_admin;
 pub mod ratelimit;
 pub mod runs;
 pub mod usage;

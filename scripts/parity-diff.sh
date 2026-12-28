@@ -294,6 +294,77 @@ else
   fi
 fi
 
+# Wave 3 part 2: Native roles & members reads and deterministic error parity
+run_case "native-org-permissions-catalog" "GET" "/org/permissions/catalog" "$allowed_origin" "parity-perm-cat" "auth"
+run_case "native-org-roles-list" "GET" "/org/roles" "$allowed_origin" "parity-roles-list" "auth"
+run_case "native-org-roles-delete-missing-404" "DELETE" "/org/roles/does-not-exist" "$allowed_origin" "parity-roles-404" "auth"
+run_case "native-org-roles-delete-builtin-no-override-404" "DELETE" "/org/roles/viewer" "$allowed_origin" "parity-roles-builtin-404" "auth"
+run_case "native-members-list" "GET" "/members" "$allowed_origin" "parity-members-list" "auth"
+run_case "native-members-invitations-list" "GET" "/members/invitations" "$allowed_origin" "parity-inv-list" "auth"
+run_case "native-members-delete-missing-400" "DELETE" "/members" "$allowed_origin" "parity-mem-del-400" "auth"
+run_case "native-members-delete-self-400" "DELETE" "/members?userId=$user_id" "$allowed_origin" "parity-mem-self-400" "auth"
+run_case "native-members-inv-revoke-missing-404" "POST" "/members/invitations/nonexistent-inv/revoke" "$allowed_origin" "parity-inv-rev-404" "auth"
+
+# Wave 3 part 2 cross-runtime roundtrip: custom role + admin floor coercion + revert + delete
+custom_role="parity_role_$$"
+checked=$((checked + 1))
+role_ok=false
+if curl -fsS -X POST "$rust_base/org/roles" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"$custom_role\",\"inheritsFrom\":\"viewer\",\"description\":\"Parity check role\",\"grantedPermissions\":[\"workflows.read\",\"runs.read\"]}" >/dev/null; then
+  # Override built-in admin attempting to drop mandatory permissions (keeping members.read so GET /org/roles stays permitted); verify floor coercion
+  admin_grants=$(curl -fsS -X POST "$rust_base/org/roles/admin" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"grantedPermissions":["workflows.read","members.read"]}' | jq -r '.grantedPermissions | join(",")')
+  go_role_found=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/org/roles" \
+    | jq -r --arg n "$custom_role" '.roles[] | select(.name == $n) | .inheritsFrom')
+  reverted=$(curl -fsS -X DELETE "$rust_base/org/roles/admin" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.reverted')
+  deleted=$(curl -fsS -X DELETE "$rust_base/org/roles/$custom_role" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$go_role_found" == "viewer" && "$admin_grants" == *"org.permissions.write"* && "$admin_grants" == *"members.write"* && "$reverted" == "true" && "$deleted" == "true" ]]; then
+    role_ok=true
+  fi
+fi
+if [[ "$role_ok" == true ]]; then
+  printf 'PASS [cross-runtime-roles-crud-and-admin-floor]\n'
+else
+  printf 'FAIL [cross-runtime-roles-crud-and-admin-floor]\n' >&2
+  failures=$((failures + 1))
+fi
+
+# Wave 3 part 2 cross-runtime roundtrip: invitation advisory lock + duplicate 409 on Go + revoke on Rust
+inv_email="parity-inv-$$@example.com"
+checked=$((checked + 1))
+inv_ok=false
+inv_id=$(curl -fsS -X POST "$rust_base/members/invite" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"email\":\"$inv_email\",\"role\":\"editor\"}" | jq -r '.id // empty')
+if [[ -n "$inv_id" ]]; then
+  dup_status=$(curl -sS -o "$tmp/inv-dup.body" -w '%{http_code}' -X POST "$go_base/members/invite" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"email\":\"$inv_email\",\"role\":\"editor\"}")
+  dup_code=$(jq -r '.code // empty' "$tmp/inv-dup.body" 2>/dev/null || true)
+  rev_ok=$(curl -fsS -X POST "$rust_base/members/invitations/$inv_id/revoke" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok // empty')
+  go_rev_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/members/invitations/$inv_id/revoke" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id")
+  if [[ "$dup_status" == "409" && "$dup_code" == "invitation_pending_exists" && "$rev_ok" == "true" && "$go_rev_status" == "404" ]]; then
+    inv_ok=true
+  fi
+fi
+if [[ "$inv_ok" == true ]]; then
+  printf 'PASS [cross-runtime-invitations-lock-and-revoke]\n'
+else
+  printf 'FAIL [cross-runtime-invitations-lock-and-revoke] inv_id=%s dup=%s/%s rev=%s go_rev=%s\n' \
+    "${inv_id:-}" "${dup_status:-}" "${dup_code:-}" "${rev_ok:-}" "${go_rev_status:-}" >&2
+  failures=$((failures + 1))
+fi
+
+# Re-check list parity after mutations to ensure clean state across Go and Rust
+run_case "native-org-roles-post-roundtrip" "GET" "/org/roles" "$allowed_origin" "parity-roles-post" "auth"
+run_case "native-members-invitations-post-roundtrip" "GET" "/members/invitations" "$allowed_origin" "parity-inv-post" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
