@@ -11,8 +11,10 @@ use janusly_core::headers::BrowserHeadersPolicy;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::proxy::ReverseProxy;
+use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 const READINESS_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(3);
@@ -108,6 +110,18 @@ async fn run_server() -> Result<(), String> {
         )
     };
 
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let stream_hub = StreamHub::new();
+
+    // Supervise the PostgreSQL LISTEN loop so it drains before the DB pool closes.
+    let listener_handle = pool.clone().map(|db| {
+        let hub = stream_hub.clone();
+        let rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            hub.run_listener(db, rx).await;
+        })
+    });
+
     let auth = pool
         .clone()
         .map(|db| AuthResolver::new(db, auth_cfg, signing_keys));
@@ -142,6 +156,8 @@ async fn run_server() -> Result<(), String> {
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
         proxy,
         auth,
+        stream_hub,
+        shutdown_rx: shutdown_rx.clone(),
     };
 
     let bind_addr = cfg.bind_addr();
@@ -154,15 +170,22 @@ async fn run_server() -> Result<(), String> {
         upstream = %cfg.upstream_url.as_ref().map(|u| u.as_str()).unwrap_or("none"),
         production = cfg.production,
         proxy_only = proxy_only,
-        native_wave1 = state.auth.is_some(),
+        native_routes = state.auth.is_some(),
         "janusly rust front-door listening"
     );
 
     let app = build_router(state);
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await
         .map_err(|e| format!("serve: {e}"))?;
+
+    if let Some(handle) = listener_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+    }
 
     if let Some(db) = pool {
         db.close().await;

@@ -47,6 +47,24 @@ pub struct RunEventRow {
 }
 
 #[derive(Debug, Clone, FromRow)]
+pub struct RunEventSeqRow {
+    pub id: String,
+    pub run_id: String,
+    pub node_id: Option<String>,
+    pub r#type: String,
+    pub payload: Option<Json<Box<RawValue>>>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub seq: i64,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunOwnerRow {
+    pub org_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
 pub struct RunSummaryRow {
     pub id: String,
     pub org_id: String,
@@ -171,6 +189,63 @@ pub async fn list_run_summaries(
     .bind(before_id)
     .bind(filter_workflow_id)
     .bind(filter_status)
+    .bind(page_limit)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn get_run_owner(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<RunOwnerRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunOwnerRow>(
+        r#"
+        SELECT org_id, status FROM runs WHERE id = $1
+        "#,
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_run_event_seq_for_org(
+    pool: &PgPool,
+    event_id: &str,
+    run_id: &str,
+    org_id: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        r#"
+        SELECT seq FROM run_events
+        WHERE id = $1 AND run_id = $2 AND org_id = $3
+        "#,
+    )
+    .bind(event_id)
+    .bind(run_id)
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list_run_events_after_seq_for_org(
+    pool: &PgPool,
+    run_id: &str,
+    org_id: &str,
+    after_seq: i64,
+    page_limit: i32,
+) -> Result<Vec<RunEventSeqRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunEventSeqRow>(
+        r#"
+        SELECT id, run_id, node_id, type, payload, created_at, seq, actor
+        FROM run_events
+        WHERE run_id = $1 AND org_id = $2 AND seq > $3::bigint
+        ORDER BY seq
+        LIMIT $4
+        "#,
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .bind(after_seq)
     .bind(page_limit)
     .fetch_all(pool)
     .await

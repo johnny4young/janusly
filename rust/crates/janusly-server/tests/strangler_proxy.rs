@@ -11,11 +11,30 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use janusly_core::headers::{BrowserHeadersPolicy, ALLOW_HEADERS_VALUE, ALLOW_METHODS_VALUE, EXPOSE_HEADERS_VALUE, X_REQUEST_ID};
 use janusly_server::proxy::ReverseProxy;
+use janusly_server::stream_hub::StreamHub;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tower::ServiceExt;
 use url::Url;
+
+fn test_state(
+    headers_policy: BrowserHeadersPolicy,
+    readiness_probe: Option<ReadinessProbe>,
+    readiness_timeout: Duration,
+    proxy: Option<ReverseProxy>,
+) -> AppState {
+    let (_tx, shutdown_rx) = watch::channel(false);
+    AppState {
+        headers_policy,
+        readiness_probe,
+        readiness_timeout,
+        proxy,
+        auth: None,
+        stream_hub: StreamHub::new(),
+        shutdown_rx,
+    }
+}
 
 fn dev_policy() -> BrowserHeadersPolicy {
     let empty: HashMap<String, String> = HashMap::new();
@@ -45,13 +64,12 @@ async fn spawn_axum(router: Router) -> Url {
 #[tokio::test]
 async fn healthz_and_readyz_match_operational_contract() {
     let ok_probe: ReadinessProbe = Arc::new(|| Box::pin(async { Ok(()) }));
-    let app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: Some(ok_probe),
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: None,
-        auth: None,
-    });
+    let app = build_router(test_state(
+        dev_policy(),
+        Some(ok_probe),
+        DEFAULT_READINESS_TIMEOUT,
+        None,
+    ));
 
     for path in ["/healthz", "/readyz"] {
         let res = app
@@ -69,13 +87,12 @@ async fn healthz_and_readyz_match_operational_contract() {
     // Failing probe stays opaque.
     let fail_probe: ReadinessProbe =
         Arc::new(|| Box::pin(async { Err("postgres secret topology".to_owned()) }));
-    let fail_app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: Some(fail_probe),
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: None,
-        auth: None,
-    });
+    let fail_app = build_router(test_state(
+        dev_policy(),
+        Some(fail_probe),
+        DEFAULT_READINESS_TIMEOUT,
+        None,
+    ));
     let res = fail_app
         .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
         .await
@@ -86,13 +103,12 @@ async fn healthz_and_readyz_match_operational_contract() {
     assert_eq!(&bytes[..], br#"{"ok":false}"#);
 
     // Missing probe fails closed.
-    let closed_app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: None,
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: None,
-        auth: None,
-    });
+    let closed_app = build_router(test_state(
+        dev_policy(),
+        None,
+        DEFAULT_READINESS_TIMEOUT,
+        None,
+    ));
     let res = closed_app
         .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
         .await
@@ -106,13 +122,12 @@ async fn healthz_and_readyz_match_operational_contract() {
             Ok(())
         })
     });
-    let timeout_app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: Some(slow_probe),
-        readiness_timeout: Duration::from_millis(20),
-        proxy: None,
-        auth: None,
-    });
+    let timeout_app = build_router(test_state(
+        dev_policy(),
+        Some(slow_probe),
+        Duration::from_millis(20),
+        None,
+    ));
     let started = Instant::now();
     let res = timeout_app
         .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
@@ -126,13 +141,12 @@ async fn healthz_and_readyz_match_operational_contract() {
 
 #[tokio::test]
 async fn preflight_options_answers_204_with_exact_cors_dict() {
-    let app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: None,
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: None,
-        auth: None,
-    });
+    let app = build_router(test_state(
+        dev_policy(),
+        None,
+        DEFAULT_READINESS_TIMEOUT,
+        None,
+    ));
 
     let res = app
         .oneshot(
@@ -201,13 +215,12 @@ async fn proxy_strips_duplicate_upstream_cors_and_forwards_request_id_and_cookie
     );
 
     let upstream_url = spawn_axum(upstream).await;
-    let app = build_router(AppState {
-        headers_policy: dev_policy(),
-        readiness_probe: None,
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: Some(ReverseProxy::new(upstream_url)),
-        auth: None,
-    });
+    let app = build_router(test_state(
+        dev_policy(),
+        None,
+        DEFAULT_READINESS_TIMEOUT,
+        Some(ReverseProxy::new(upstream_url)),
+    ));
 
     let res = app
         .oneshot(
@@ -267,13 +280,12 @@ async fn proxy_streams_sse_frames_without_buffering() {
     );
 
     let upstream_url = spawn_axum(upstream).await;
-    let front_door_url = spawn_axum(build_router(AppState {
-        headers_policy: prod_policy(&[("JANUSLY_WEB_BASE_URL", "https://app.janusly.example")]),
-        readiness_probe: None,
-        readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy: Some(ReverseProxy::new(upstream_url)),
-        auth: None,
-    }))
+    let front_door_url = spawn_axum(build_router(test_state(
+        prod_policy(&[("JANUSLY_WEB_BASE_URL", "https://app.janusly.example")]),
+        None,
+        DEFAULT_READINESS_TIMEOUT,
+        Some(ReverseProxy::new(upstream_url)),
+    )))
     .await;
 
     tx.send(Ok(Bytes::from_static(b"retry: 3000\n\n")))

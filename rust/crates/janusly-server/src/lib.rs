@@ -2,6 +2,7 @@ pub mod auth;
 pub mod proxy;
 pub mod response;
 pub mod routes;
+pub mod stream_hub;
 pub mod supabase;
 
 use std::future::Future;
@@ -17,9 +18,11 @@ use axum::middleware::{self, Next};
 use axum::routing::get;
 use axum::Router;
 use janusly_core::headers::{resolve_request_id, BrowserHeadersPolicy, X_REQUEST_ID};
+use tokio::sync::watch;
 
 use crate::auth::AuthResolver;
 use crate::proxy::ReverseProxy;
+use crate::stream_hub::StreamHub;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -36,6 +39,8 @@ pub struct AppState {
     pub readiness_timeout: Duration,
     pub proxy: Option<ReverseProxy>,
     pub auth: Option<AuthResolver>,
+    pub stream_hub: StreamHub,
+    pub shutdown_rx: watch::Receiver<bool>,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -47,7 +52,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/readyz", get(readyz_handler));
 
     if mount_native {
-        router = routes::mount_wave1_routes(router);
+        router = routes::mount_native_routes(router);
     }
 
     router

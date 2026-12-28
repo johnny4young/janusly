@@ -1,5 +1,9 @@
+pub mod audit;
 pub mod auth_context;
+pub mod dlq;
 pub mod runs;
+pub mod stream;
+pub mod usage;
 pub mod workflows;
 
 use axum::body::Body;
@@ -11,8 +15,9 @@ use crate::auth::{check_session_csrf, AuthContext, RouteGate};
 use crate::response::{write_unversioned, write_v1_unauthorized, write_versioned, OpResult};
 use crate::AppState;
 
-pub fn mount_wave1_routes(router: Router<AppState>) -> Router<AppState> {
+pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
     router
+        // Wave 1: Auth context, workflows, runs
         .route("/auth/context", get(auth_context::get_auth_context))
         .route("/v1/workflows", get(workflows::list_workflows_v1))
         .route("/workflows", get(workflows::list_workflows_unversioned))
@@ -30,6 +35,15 @@ pub fn mount_wave1_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/run", get(runs::get_run_unversioned))
         .route("/v1/status", get(runs::get_run_v1))
         .route("/status", get(runs::get_run_unversioned))
+        // Wave 2: Live SSE stream, DLQ reads, audit reads, run usage
+        .route("/runs/{runId}/stream", get(stream::stream_run))
+        .route("/v1/dlq", get(dlq::list_dlq_v1))
+        .route("/dlq/counts", get(dlq::dlq_counts_unversioned))
+        .route("/v1/audit", get(audit::get_audit_v1))
+        .route("/audit", get(audit::get_audit_unversioned))
+        .route("/v1/audit/activity", get(audit::get_audit_activity_v1))
+        .route("/v1/run/usage", get(usage::get_run_usage_v1))
+        .route("/run/usage", get(usage::get_run_usage_unversioned))
 }
 
 pub async fn authenticate_and_gate(

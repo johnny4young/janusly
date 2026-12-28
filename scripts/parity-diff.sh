@@ -115,7 +115,12 @@ try:
     go_json = json.loads(go_raw)
     rust_json = json.loads(rust_raw)
 except Exception:
-    print(f"FAIL [{label}] non-JSON body differs byte-for-byte", file=sys.stderr)
+    print(f"FAIL [{label}] non-JSON body differs byte-for-byte:", file=sys.stderr)
+    sys.stderr.writelines(difflib.unified_diff(
+        go_raw.decode("utf-8", errors="replace").splitlines(True),
+        rust_raw.decode("utf-8", errors="replace").splitlines(True),
+        fromfile="go", tofile="rust",
+    ))
     sys.exit(1)
 
 if go_json != rust_json:
@@ -225,7 +230,25 @@ if [[ -n "$first_run_id" ]]; then
   run_case "native-v1-status-live" "GET" "/v1/status?runId=$first_run_id" "$allowed_origin" "parity-status-ok" "auth"
   run_case "native-status-unversioned-live" "GET" "/status?runId=$first_run_id" "$allowed_origin" "parity-status-uok" "auth"
   run_case "native-v1-run-events-page" "GET" "/v1/run?runId=$first_run_id&eventsLimit=2" "$allowed_origin" "parity-run-ev2" "auth"
+  # Wave 2: Native run usage + live SSE terminal replay
+  run_case "native-v1-run-usage" "GET" "/v1/run/usage?runId=$first_run_id" "$allowed_origin" "parity-usage-ok" "auth"
+  run_case "native-run-usage-unversioned" "GET" "/run/usage?runId=$first_run_id" "$allowed_origin" "parity-usage-uok" "auth"
+  run_case "native-sse-stream-terminal" "GET" "/runs/$first_run_id/stream" "$allowed_origin" "parity-sse-ok" "auth"
 fi
+
+# Wave 2: Native DLQ reads, audit reads, run usage errors, SSE 403
+run_case "native-v1-dlq" "GET" "/v1/dlq" "$allowed_origin" "parity-dlq-1" "auth"
+run_case "native-v1-dlq-open" "GET" "/v1/dlq?status=open&limit=10" "$allowed_origin" "parity-dlq-open" "auth"
+run_case "native-v1-dlq-bad-status-400" "GET" "/v1/dlq?status=bogus" "$allowed_origin" "parity-dlq-400" "auth"
+run_case "native-dlq-counts" "GET" "/dlq/counts" "$allowed_origin" "parity-dlq-counts" "auth"
+run_case "native-v1-audit" "GET" "/v1/audit?limit=10" "$allowed_origin" "parity-audit-1" "auth"
+run_case "native-audit-unversioned" "GET" "/audit?limit=10" "$allowed_origin" "parity-audit-u1" "auth"
+run_case "native-v1-audit-ai" "GET" "/v1/audit?actor=ai:janusly" "$allowed_origin" "parity-audit-ai" "auth"
+run_case "native-v1-audit-bad-since-400" "GET" "/v1/audit?since=not-a-date" "$allowed_origin" "parity-audit-400" "auth"
+run_case "native-v1-audit-activity-missing-400" "GET" "/v1/audit/activity" "$allowed_origin" "parity-audit-act-400" "auth"
+run_case "native-v1-run-usage-missing-400" "GET" "/v1/run/usage" "$allowed_origin" "parity-usage-400" "auth"
+run_case "native-v1-run-usage-forbidden-403" "GET" "/v1/run/usage?runId=nonexistent-run" "$allowed_origin" "parity-usage-403" "auth"
+run_case "native-sse-stream-forbidden-403" "GET" "/runs/nonexistent-run/stream" "$allowed_origin" "parity-sse-403" "auth"
 
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2

@@ -1,5 +1,8 @@
+pub mod audit;
 pub mod auth;
+pub mod dlq;
 pub mod runs;
+pub mod usage;
 pub mod workflows;
 
 use std::time::Duration;

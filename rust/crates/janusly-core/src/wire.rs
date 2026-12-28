@@ -34,9 +34,43 @@ pub fn parse_events_cursor(cursor: &str) -> Option<(DateTime<Utc>, String)> {
 
 pub fn raw_or_null(raw: Option<Box<RawValue>>) -> Box<RawValue> {
     match raw {
-        Some(v) if !v.get().is_empty() => v,
+        Some(v) if !v.get().is_empty() => {
+            let compacted = compact_json_preserving_order(v.get());
+            RawValue::from_string(compacted).unwrap_or(v)
+        }
         _ => RawValue::from_string("null".to_owned()).expect("literal null is valid JSON"),
     }
+}
+
+/// Strips insignificant JSON whitespace outside strings (matching Go's
+/// `json.Marshal(json.RawMessage)` over Postgres `jsonb`) without re-parsing
+/// or reordering object keys or reformatting numbers.
+fn compact_json_preserving_order(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_string = true;
+                    out.push(ch);
+                }
+                ' ' | '\t' | '\n' | '\r' => {}
+                other => out.push(other),
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -158,5 +192,15 @@ mod tests {
             "search_query_invalid_characters"
         );
         assert_eq!(escape_like_pattern(r"a%b_c\d"), r"a\%b\_c\\d");
+    }
+
+    #[test]
+    fn compact_json_strips_pg_jsonb_spaces_and_preserves_key_order_and_strings() {
+        let pg = r#"{"z": 1.00, "a": "hello \"world\" : , ", "nested": {"b": true, "c": null}}"#;
+        let raw = RawValue::from_string(pg.to_owned()).unwrap();
+        assert_eq!(
+            raw_or_null(Some(raw)).get(),
+            r#"{"z":1.00,"a":"hello \"world\" : , ","nested":{"b":true,"c":null}}"#
+        );
     }
 }
