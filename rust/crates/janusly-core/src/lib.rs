@@ -10,6 +10,7 @@ pub mod headers;
 pub mod oauth;
 pub mod orgcatalog;
 pub mod orgconfig;
+pub mod productsurface;
 pub mod prompts;
 pub mod rbac;
 pub mod recovery;

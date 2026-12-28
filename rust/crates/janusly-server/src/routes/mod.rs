@@ -13,6 +13,7 @@ pub mod members;
 pub mod oauth;
 pub mod org_catalog;
 pub mod org_config;
+pub mod productsurface;
 pub mod prompts;
 pub mod publish_requests;
 pub mod recovery;
@@ -567,6 +568,54 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/needs-you/tool-approvals/{approvalId}",
             get(runmap::get_tool_approval_decision_v1),
+        )
+        // Snippets (read/delete/inserted; create & update stay proxied until domain.Parse lands)
+        .route(
+            "/snippets",
+            get(productsurface::list_snippets).post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/snippets/{id}",
+            delete(productsurface::delete_snippet).post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/snippets/{id}/inserted",
+            post(productsurface::post_snippet_inserted),
+        )
+        // Solution packs catalog reads
+        .route("/solution-packs", get(productsurface::list_solution_packs))
+        .route(
+            "/solution-packs/{id}",
+            get(productsurface::get_solution_pack_handler),
+        )
+        // Onboarding progress
+        .route(
+            "/onboarding",
+            get(productsurface::get_onboarding).post(productsurface::post_onboarding),
+        )
+        // DLQ entry detail
+        .route(
+            "/dlq/entries/{deadLetterId}",
+            get(productsurface::get_dlq_entry_unversioned),
+        )
+        .route(
+            "/v1/dlq/entries/{deadLetterId}",
+            get(productsurface::get_dlq_entry_v1),
+        )
+        // External runtimes CRUD and signed CloudEvents callback
+        .route(
+            "/integrations/external-runtimes",
+            get(productsurface::list_external_runtimes)
+                .post(productsurface::create_external_runtime),
+        )
+        .route(
+            "/integrations/external-runtimes/{id}",
+            post(productsurface::update_external_runtime)
+                .delete(productsurface::delete_external_runtime),
+        )
+        .route(
+            "/webhooks/external-runtimes/{id}",
+            post(productsurface::external_runtime_callback),
         );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {

@@ -1057,6 +1057,27 @@ run_case "native-v1-needs-you-old-day-start-400" "GET" "/v1/needs-you?dayStart=2
 run_case "native-tool-approval-decision-404" "GET" "/needs-you/tool-approvals/missing-ta" "$allowed_origin" "parity-tad-404" "auth"
 run_case "native-v1-tool-approval-decision-404" "GET" "/v1/needs-you/tool-approvals/missing-ta" "$allowed_origin" "parity-tad-v1404" "auth"
 
+# Snippets, solution packs catalog, onboarding, DLQ entry detail, and external runtimes
+run_case "native-snippets-list" "GET" "/snippets" "$allowed_origin" "parity-snip-l" "auth"
+run_case "native-snippets-delete-builtin-409" "DELETE" "/snippets/builtin:retry-with-backoff" "$allowed_origin" "parity-snip-409" "auth"
+run_case "native-snippets-delete-404" "DELETE" "/snippets/missing-snip" "$allowed_origin" "parity-snip-404" "auth"
+run_case "native-snippets-inserted-builtin" "POST" "/snippets/builtin:retry-with-backoff/inserted" "$allowed_origin" "parity-snip-ins" "auth" '{"workflowId":"wf-1","insertedNodeCount":1}'
+run_case "native-snippets-inserted-404" "POST" "/snippets/missing-snip/inserted" "$allowed_origin" "parity-snip-i404" "auth" '{}'
+run_case "proxied-snippets-create-422" "POST" "/snippets" "$allowed_origin" "parity-snip-c422" "auth" '{"name":""}'
+run_case "native-solution-packs-list" "GET" "/solution-packs" "$allowed_origin" "parity-sp-list" "auth"
+run_case "native-solution-packs-detail" "GET" "/solution-packs/failed-payment-recovery" "$allowed_origin" "parity-sp-det" "auth"
+run_case "native-solution-packs-404" "GET" "/solution-packs/missing-pack" "$allowed_origin" "parity-sp-404" "auth"
+run_case "native-onboarding-get" "GET" "/onboarding" "$allowed_origin" "parity-onb-get" "auth"
+run_case "native-onboarding-bad-action-400" "POST" "/onboarding" "$allowed_origin" "parity-onb-400" "auth" '{"action":"bogus"}'
+run_case "native-dlq-entry-404" "GET" "/dlq/entries/missing-dlq" "$allowed_origin" "parity-dle-404" "auth"
+run_case "native-v1-dlq-entry-404" "GET" "/v1/dlq/entries/missing-dlq" "$allowed_origin" "parity-dle-v1404" "auth"
+run_case "native-ext-runtimes-list" "GET" "/integrations/external-runtimes" "$allowed_origin" "parity-ext-l" "auth"
+run_case "native-ext-runtimes-create-400" "POST" "/integrations/external-runtimes" "$allowed_origin" "parity-ext-400" "auth" '{"name":""}'
+run_case "native-ext-runtimes-create-422" "POST" "/integrations/external-runtimes" "$allowed_origin" "parity-ext-422" "auth" '{"name":"Airflow","runtimeKey":"airflow.prod","signingCredentialName":"missing-cred"}'
+run_case "native-ext-runtimes-update-404" "POST" "/integrations/external-runtimes/missing-ext" "$allowed_origin" "parity-ext-u404" "auth" '{}'
+run_case "native-ext-runtimes-delete-404" "DELETE" "/integrations/external-runtimes/missing-ext" "$allowed_origin" "parity-ext-d404" "auth"
+run_case "native-ext-runtimes-callback-404" "POST" "/webhooks/external-runtimes/missing-ext" "$allowed_origin" "parity-ext-cb404" "" '{}'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

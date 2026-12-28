@@ -1122,19 +1122,17 @@ async fn create_secret_version_tx(
     Ok(credential_secret_ref(&id))
 }
 
-pub(crate) async fn has_credential_secret_ref(
+pub(crate) async fn resolve_credential_secret_ref(
     pool: &PgPool,
     master_keys: Option<&CredentialMasterKeyRing>,
     org_id: &str,
     secret_ref: &str,
-) -> bool {
+) -> Option<String> {
     if let Some(id) = parse_credential_secret_ref(secret_ref) {
-        let Some(ring) = master_keys else {
-            return false;
-        };
-        let Ok(Some(row)) = db_cred::get_credential_secret_version(pool, id, org_id).await else {
-            return false;
-        };
+        let ring = master_keys?;
+        let row = db_cred::get_credential_secret_version(pool, id, org_id)
+            .await
+            .ok()??;
         let env = StoredEnvelope {
             org_id: &row.org_id,
             credential_id: &row.credential_id,
@@ -1147,17 +1145,32 @@ pub(crate) async fn has_credential_secret_ref(
             wrap_nonce: &row.wrap_nonce,
             wrap_tag: &row.wrap_tag,
         };
-        return ring.open(&env).is_ok_and(|val| !val.is_empty());
+        return ring
+            .open(&env)
+            .ok()
+            .filter(|val| !val.is_empty())
+            .map(|z| z.to_string());
     }
     if secret_ref.starts_with(janusly_core::secretstore::SECRET_REF_PREFIX) {
-        return false;
+        return None;
     }
     if !env_ref_allowed(secret_ref) {
-        return false;
+        return None;
     }
     std::env::var(secret_ref)
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+}
+
+pub(crate) async fn has_credential_secret_ref(
+    pool: &PgPool,
+    master_keys: Option<&CredentialMasterKeyRing>,
+    org_id: &str,
+    secret_ref: &str,
+) -> bool {
+    resolve_credential_secret_ref(pool, master_keys, org_id, secret_ref)
+        .await
+        .is_some()
 }
 
 async fn resolve_credential_references(pool: &PgPool, org_id: &str, name: &str) -> Vec<String> {

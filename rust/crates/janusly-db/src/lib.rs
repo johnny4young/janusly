@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod oauth;
 pub mod org_admin;
 pub mod org_catalog;
+pub mod productsurface;
 pub mod prompts;
 pub mod publish_requests;
 pub mod ratelimit;
