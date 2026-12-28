@@ -132,6 +132,7 @@ else
     e2e/budget.spec.ts
     e2e/memory-governance.spec.ts
     e2e/demo-templates.spec.ts
+    e2e/oauth-consent.spec.ts
   )
 fi
 

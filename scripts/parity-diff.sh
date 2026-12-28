@@ -894,6 +894,12 @@ else
   failures=$((failures + 1))
 fi
 
+# OAuth 2.1 consent requests
+run_case "native-oauth-request-bad-uuid-404" "GET" "/oauth/requests/not-a-uuid" "$allowed_origin" "parity-oa-badid" "auth"
+run_case "native-oauth-request-missing-404" "GET" "/oauth/requests/$missing_uuid" "$allowed_origin" "parity-oa-404" "auth"
+run_case "native-oauth-decision-missing-404" "POST" "/oauth/requests/$missing_uuid/decision" "$allowed_origin" "parity-oa-d404" "auth" '{"approve":false}'
+run_case "native-oauth-decision-bad-body-400" "POST" "/oauth/requests/$missing_uuid/decision" "$allowed_origin" "parity-oa-d400" "auth" 'not-json'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

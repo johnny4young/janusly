@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct AgentClientRow {
@@ -162,6 +162,46 @@ pub async fn create_agent_client(
         .bind(p.gate_escalate_to)
         .bind(p.gate_escalate_after_seconds)
         .fetch_one(pool)
+        .await
+}
+
+pub async fn create_agent_client_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    p: NewAgentClient<'_>,
+) -> Result<AgentClientRow, sqlx::Error> {
+    let sql = format!(
+        r#"
+        INSERT INTO agent_clients (
+          id, org_id, name, capabilities, scope_workflow_ids, scope_tags,
+          token_digest, token_last4, rate_limit_per_minute, created_by, token_issued_at, expires_at,
+          gate_tools, capture_content, gate_assignee, gate_escalate_to, gate_escalate_after_seconds
+        ) VALUES (
+          $1, $2, $3, $4::text[], $5::text[], $6::text[],
+          $7, $8, $9, $10, $11, $12,
+          $13::text[], $14, $15, $16, $17
+        )
+        RETURNING {AGENT_CLIENT_COLS}
+        "#
+    );
+    sqlx::query_as::<_, AgentClientRow>(&sql)
+        .bind(p.id)
+        .bind(p.org_id)
+        .bind(p.name)
+        .bind(p.capabilities)
+        .bind(p.scope_workflow_ids)
+        .bind(p.scope_tags)
+        .bind(p.token_digest)
+        .bind(p.token_last4)
+        .bind(p.rate_limit_per_minute)
+        .bind(p.created_by)
+        .bind(p.token_issued_at)
+        .bind(p.expires_at)
+        .bind(p.gate_tools)
+        .bind(p.capture_content)
+        .bind(p.gate_assignee)
+        .bind(p.gate_escalate_to)
+        .bind(p.gate_escalate_after_seconds)
+        .fetch_one(&mut **tx)
         .await
 }
 

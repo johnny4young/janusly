@@ -5,6 +5,7 @@ pub mod config;
 pub mod cron;
 pub mod evidence;
 pub mod headers;
+pub mod oauth;
 pub mod orgcatalog;
 pub mod orgconfig;
 pub mod prompts;

@@ -8,6 +8,7 @@ pub mod dlq;
 pub mod evals;
 pub mod identity;
 pub mod mcp;
+pub mod oauth;
 pub mod org_admin;
 pub mod org_catalog;
 pub mod prompts;

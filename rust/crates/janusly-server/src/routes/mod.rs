@@ -10,6 +10,7 @@ pub mod evals;
 pub mod identity;
 pub mod mcp;
 pub mod members;
+pub mod oauth;
 pub mod org_catalog;
 pub mod org_config;
 pub mod prompts;
@@ -41,7 +42,7 @@ use crate::response::{write_unversioned, write_v1_unauthorized, write_versioned,
 use crate::AppState;
 
 pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
-    router
+    let router = router
         // Auth context, workflows, and runs reads
         .route("/auth/context", get(auth_context::get_auth_context))
         .route("/v1/workflows", get(workflows::list_workflows_v1))
@@ -421,6 +422,33 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/webhooks/workos/directory",
             post(scim::workos_directory_webhook),
         )
+        // OAuth 2.1 consent routes (always mounted) + public endpoints (mounted when issuer configured)
+        .route("/oauth/requests/{requestId}", get(oauth::get_consent_request))
+        .route(
+            "/oauth/requests/{requestId}/decision",
+            post(oauth::decide_consent_request),
+        );
+
+    if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
+        router
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(oauth::resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(oauth::resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(oauth::server_metadata),
+            )
+            .route("/oauth/register", post(oauth::register))
+            .route("/oauth/authorize", get(oauth::authorize))
+            .route("/oauth/token", post(oauth::token))
+    } else {
+        router
+    }
 }
 
 pub async fn authenticate_and_gate(

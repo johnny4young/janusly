@@ -232,7 +232,7 @@ fn with_no_store(mut res: Response<Body>) -> Response<Body> {
     res
 }
 
-fn is_person_mode(mode: Mode) -> bool {
+pub(crate) fn is_person_mode(mode: Mode) -> bool {
     matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
 }
 
@@ -1007,7 +1007,7 @@ async fn load_creator_grants(
     Ok(CreatorGrants { held })
 }
 
-async fn creator_permissions(
+pub(crate) async fn creator_permissions(
     resolver: &AuthResolver,
     org_id: &str,
     user_id: &str,
@@ -1294,7 +1294,7 @@ fn decode_cursor(raw: &str) -> Option<(DateTime<Utc>, String)> {
     Some((parsed, id.to_owned()))
 }
 
-fn compute_expiry(now: DateTime<Utc>, raw_days: i32) -> Result<DateTime<Utc>, OpResult> {
+pub(crate) fn compute_expiry(now: DateTime<Utc>, raw_days: i32) -> Result<DateTime<Utc>, OpResult> {
     let days = if raw_days == 0 {
         DEFAULT_EXPIRY_DAYS
     } else {
@@ -1311,7 +1311,7 @@ fn compute_expiry(now: DateTime<Utc>, raw_days: i32) -> Result<DateTime<Utc>, Op
     Ok(now + ChronoDuration::days(i64::from(days)))
 }
 
-fn sanitize_scope_values(
+pub(crate) fn sanitize_scope_values(
     values: &[String],
     limit: usize,
     max_len: usize,
@@ -1371,7 +1371,7 @@ fn sanitize_gate_tools(values: &[String]) -> Result<Vec<String>, OpResult> {
     Ok(out)
 }
 
-fn input_err(
+pub(crate) fn input_err(
     code: &str,
     field: &str,
     message: &str,
