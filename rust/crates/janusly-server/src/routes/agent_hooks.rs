@@ -1078,6 +1078,23 @@ async fn open_gate(
     };
 
     tx.commit().await.map_err(|_| GateError::Internal)?;
+    {
+        let pool_c = pool.clone();
+        let org_c = principal.org_id.clone();
+        let mut alert_payload = Map::new();
+        alert_payload.insert("dedupeKey".to_owned(), json!(format!("gate:{}", gate.id)));
+        alert_payload.insert("gateId".to_owned(), json!(gate.id));
+        alert_payload.insert("sessionId".to_owned(), json!(gate.session_id));
+        alert_payload.insert("tool".to_owned(), json!(gate.tool));
+        alert_payload.insert("expiresAt".to_owned(), json!(gate.expires_at.to_rfc3339()));
+        if let Some(ref a) = gate.assignee {
+            alert_payload.insert("assigneeUserId".to_owned(), json!(a));
+        }
+        tokio::spawn(async move {
+            crate::alerts::dispatch_alert(&pool_c, None, &org_c, "agent_gate.opened", alert_payload)
+                .await;
+        });
+    }
     Ok(gate_reply_from_row(&gate, now))
 }
 

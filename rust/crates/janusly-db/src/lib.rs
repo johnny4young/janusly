@@ -8,6 +8,7 @@ pub mod billing;
 pub mod credentials;
 pub mod dag_worker;
 pub mod dlq;
+pub mod engine_extras;
 pub mod evals;
 pub mod identity;
 pub mod mcp;

@@ -603,3 +603,445 @@ async fn store_discovered_tools(
     tx.commit().await?;
     Ok(Some(review_required))
 }
+
+/* ----------------------------- MCP Tool Call ------------------------------ */
+
+#[derive(Debug, Clone)]
+pub struct McpToolCall {
+    pub connection_alias: String,
+    pub tool_name: String,
+    pub input: serde_json::Map<String, Value>,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpToolEnvelope {
+    pub ok: bool,
+    pub error: String,
+    pub output: Value,
+    pub latency_ms: i64,
+    pub connection_alias: String,
+    pub tool_name: String,
+    pub transport: String,
+    pub write_side: bool,
+    pub sandbox_failure_code: String,
+    pub stderr_tail: String,
+}
+
+/// Executes one discovered & enabled MCP tool over stdio sandbox or HTTP/SSE transport.
+pub async fn execute_mcp_tool(
+    pool: &PgPool,
+    org_id: &str,
+    call: McpToolCall,
+    dry_run: bool,
+) -> McpToolEnvelope {
+    let started = std::time::Instant::now();
+    let fail = |transport: &str, write_side: bool, code: &str, err: String| McpToolEnvelope {
+        ok: false,
+        error: err,
+        output: json!({}),
+        latency_ms: started.elapsed().as_millis() as i64,
+        connection_alias: call.connection_alias.clone(),
+        tool_name: call.tool_name.clone(),
+        transport: transport.to_owned(),
+        write_side,
+        sandbox_failure_code: code.to_owned(),
+        stderr_tail: String::new(),
+    };
+
+    let conn = match db_mcp::get_mcp_connection_by_alias(pool, org_id, &call.connection_alias).await
+    {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return fail(
+                "",
+                false,
+                "",
+                format!("MCP connection '{}' not found", call.connection_alias),
+            )
+        }
+        Err(_) => return fail("", false, "", "MCP connection lookup failed".to_owned()),
+    };
+    if !conn.enabled {
+        return fail(
+            &conn.transport,
+            false,
+            "",
+            format!("MCP connection '{}' is disabled", conn.alias),
+        );
+    }
+
+    let descriptors = db_mcp::list_mcp_tool_descriptors_by_connection(pool, &conn.id)
+        .await
+        .unwrap_or_default();
+    let Some(desc) = descriptors.into_iter().find(|d| d.name == call.tool_name) else {
+        return fail(
+            &conn.transport,
+            false,
+            "",
+            format!(
+                "MCP tool '{}' not discovered on connection '{}'",
+                call.tool_name, conn.alias
+            ),
+        );
+    };
+    if !desc.enabled {
+        return fail(
+            &conn.transport,
+            desc.write_side,
+            "",
+            format!("MCP tool '{}' is not enabled for execution", desc.name),
+        );
+    }
+    if dry_run && desc.write_side {
+        return McpToolEnvelope {
+            ok: true,
+            error: String::new(),
+            output: json!({
+                "skipped": true,
+                "dryRun": true,
+                "reason": "validation_dry_run",
+                "connectionAlias": conn.alias,
+                "toolName": desc.name,
+            }),
+            latency_ms: started.elapsed().as_millis() as i64,
+            connection_alias: conn.alias,
+            tool_name: desc.name,
+            transport: conn.transport,
+            write_side: true,
+            sandbox_failure_code: String::new(),
+            stderr_tail: String::new(),
+        };
+    }
+
+    let resolved_env = match resolve_connection_env_refs(&conn) {
+        Ok(env) => env,
+        Err(err) => return fail(&conn.transport, desc.write_side, "", truncate_error(&err)),
+    };
+
+    let timeout_ms = if call.timeout_ms > 0 {
+        call.timeout_ms.min(120_000)
+    } else {
+        DEFAULT_TIMEOUT_MS
+    };
+
+    let call_res = match conn.transport.as_str() {
+        "streamable_http" | "sse" => {
+            call_tool_http(&conn, &call.tool_name, &call.input, &resolved_env, timeout_ms).await
+        }
+        "stdio" => {
+            call_tool_stdio(pool, &conn, &call.tool_name, &call.input, &resolved_env, timeout_ms)
+                .await
+        }
+        other => Err((String::new(), format!("unsupported MCP transport: {other}"))),
+    };
+
+    match call_res {
+        Ok(output) => McpToolEnvelope {
+            ok: true,
+            error: String::new(),
+            output,
+            latency_ms: started.elapsed().as_millis() as i64,
+            connection_alias: conn.alias,
+            tool_name: desc.name,
+            transport: conn.transport,
+            write_side: desc.write_side,
+            sandbox_failure_code: String::new(),
+            stderr_tail: String::new(),
+        },
+        Err((sandbox_code, err)) => fail(
+            &conn.transport,
+            desc.write_side,
+            &sandbox_code,
+            truncate_error(&err),
+        ),
+    }
+}
+
+async fn call_tool_http(
+    conn: &McpConnectionRow,
+    tool_name: &str,
+    input: &serde_json::Map<String, Value>,
+    resolved_env: &HashMap<String, String>,
+    timeout_ms: u64,
+) -> Result<Value, (String, String)> {
+    let raw_url = conn.url.as_deref().unwrap_or("");
+    validate_mcp_transport_url(raw_url, allow_private_mcp_urls())
+        .map_err(|e| (String::new(), e.to_owned()))?;
+    let mut headers = vec![
+        ("Content-Type".to_owned(), "application/json".to_owned()),
+        (
+            "Accept".to_owned(),
+            "application/json, text/event-stream".to_owned(),
+        ),
+    ];
+    if let Some(token) = resolved_env.get("AUTHORIZATION").or_else(|| resolved_env.get("MCP_TOKEN")) {
+        let val = if token.to_ascii_lowercase().starts_with("bearer ") {
+            token.clone()
+        } else {
+            format!("Bearer {token}")
+        };
+        headers.push(("Authorization".to_owned(), val));
+    }
+
+    let init_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "janusly", "version": "1.0" },
+        }
+    }))
+    .unwrap_or_default();
+    let _ = fetch_http_target(
+        raw_url,
+        FetchOptions {
+            method: Method::POST,
+            headers: headers.clone(),
+            body: Some(init_body),
+            timeout_ms: Some(timeout_ms),
+            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
+            max_redirects: Some(0),
+            disable_redirects: true,
+            discard_body: false,
+            extra_sensitive_headers: vec!["authorization".to_owned()],
+        },
+    )
+    .await
+    .map_err(|e| (String::new(), format!("mcp initialize failed: {e}")))?;
+
+    let call_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": tool_name,
+            "arguments": Value::Object(input.clone()),
+        }
+    }))
+    .unwrap_or_default();
+    let res = fetch_http_target(
+        raw_url,
+        FetchOptions {
+            method: Method::POST,
+            headers,
+            body: Some(call_body),
+            timeout_ms: Some(timeout_ms),
+            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
+            max_redirects: Some(0),
+            disable_redirects: true,
+            discard_body: false,
+            extra_sensitive_headers: vec!["authorization".to_owned()],
+        },
+    )
+    .await
+    .map_err(|e| (String::new(), format!("mcp tools/call failed: {e}")))?;
+    if !(200..300).contains(&res.status_code) {
+        return Err((
+            String::new(),
+            format!("mcp server returned HTTP {}", res.status_code),
+        ));
+    }
+    extract_call_result_from_rpc_body(res.body.as_bytes()).map_err(|e| (String::new(), e))
+}
+
+fn extract_call_result_from_rpc_body(body: &[u8]) -> Result<Value, String> {
+    let parse_envelope = |val: &Value| -> Result<Value, String> {
+        if let Some(err_obj) = val.get("error") {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp tool returned error");
+            return Err(msg.to_owned());
+        }
+        let result = val
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "mcp response missing result".to_owned())?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(format!("mcp tool reported error: {result}"));
+        }
+        Ok(result)
+    };
+    if let Ok(val) = serde_json::from_slice::<Value>(body) {
+        return parse_envelope(&val);
+    }
+    let text = std::str::from_utf8(body).map_err(|_| "invalid mcp utf8 response".to_owned())?;
+    for line in text.lines() {
+        if let Some(data) = line.trim().strip_prefix("data:")
+            && let Ok(val) = serde_json::from_str::<Value>(data.trim())
+            && (val.get("result").is_some() || val.get("error").is_some())
+        {
+            return parse_envelope(&val);
+        }
+    }
+    Err("invalid mcp tools/call response".to_owned())
+}
+
+async fn call_tool_stdio(
+    pool: &PgPool,
+    conn: &McpConnectionRow,
+    tool_name: &str,
+    input: &serde_json::Map<String, Value>,
+    resolved_env: &HashMap<String, String>,
+    timeout_ms: u64,
+) -> Result<Value, (String, String)> {
+    let command = conn.command.as_deref().unwrap_or("").to_owned();
+    if command.is_empty() {
+        return Err((
+            "mcp_sandbox_command_rejected".to_owned(),
+            "mcp stdio connection has no command".to_owned(),
+        ));
+    }
+    let allowlist_csv =
+        load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
+    let allowed = mcp_allowed_commands_set(&allowlist_csv);
+    if !allowed.get(&command).copied().unwrap_or(false) {
+        return Err((
+            "mcp_sandbox_command_rejected".to_owned(),
+            "command not in the stdio allowlist".to_owned(),
+        ));
+    }
+    let args: Vec<String> = conn
+        .args
+        .as_ref()
+        .and_then(|j| serde_json::from_value::<Vec<String>>(j.0.clone()).ok())
+        .unwrap_or_default();
+    let lifetime_ms = match load_mcp_org_number(pool, &conn.org_id, "mcp.stdioMaxLifetimeMs").await
+    {
+        0 => DEFAULT_STDIO_LIFETIME_MS.min(timeout_ms),
+        v => v.min(timeout_ms),
+    };
+    let tool = tool_name.to_owned();
+    let input_val = Value::Object(input.clone());
+    let env_clone = resolved_env.clone();
+
+    tokio::task::spawn_blocking(move || {
+        call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, lifetime_ms)
+    })
+    .await
+    .map_err(|e| (String::new(), format!("stdio task failed: {e}")))?
+}
+
+fn call_tool_stdio_blocking(
+    command: &str,
+    args: &[String],
+    resolved_env: &HashMap<String, String>,
+    tool_name: &str,
+    input: &Value,
+    lifetime_ms: u64,
+) -> Result<Value, (String, String)> {
+    let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-call-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir)
+        .map_err(|e| (String::new(), format!("tempdir failed: {e}")))?;
+
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .current_dir(&temp_dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, v) in resolved_env {
+        cmd.env(k, v);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return Err((String::new(), format!("failed to spawn stdio server: {e}")));
+        }
+    };
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_clone = done.clone();
+    let timed_out_clone = timed_out.clone();
+    let child_id = child.id();
+    let watchdog = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
+        while std::time::Instant::now() < deadline {
+            if done_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !done_clone.load(std::sync::atomic::Ordering::SeqCst) {
+            timed_out_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = Command::new("kill")
+                .args(["-9", &child_id.to_string()])
+                .status();
+        }
+    });
+
+    let result = (|| -> Result<Value, String> {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "stdio stdin unavailable".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "stdio stdout unavailable".to_owned())?;
+        let mut reader = BufReader::new(stdout);
+
+        let init_line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "janusly", "version": "1.0" },
+            }
+        }))
+        .unwrap_or_default();
+        writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
+        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
+
+        let call_line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": tool_name, "arguments": input },
+        }))
+        .unwrap_or_default();
+        writeln!(stdin, "{call_line}").map_err(|e| format!("stdio write failed: {e}"))?;
+        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        let resp = read_jsonrpc_response_sync(&mut reader, 2)?;
+        if let Some(err_obj) = resp.get("error") {
+            return Err(err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp tool error")
+                .to_owned());
+        }
+        let result = resp
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "mcp response missing result".to_owned())?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(format!("mcp tool reported error: {result}"));
+        }
+        Ok(result)
+    })();
+
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = watchdog;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    result.map_err(|e| {
+        if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+            ("mcp_sandbox_lifetime_exceeded".to_owned(), e)
+        } else {
+            (String::new(), e)
+        }
+    })
+}

@@ -32,6 +32,7 @@ use janusly_core::tool_validation::{validate_tool_input, InputValidationOptions}
 use janusly_core::wire::format_rfc3339_nano_go;
 use janusly_core::workflow::{parse_workflow, Node, Workflow};
 use janusly_db::dag_worker::{self as db_dw, ClaimedNodeRow, RunNodeContextRow};
+use janusly_db::engine_extras as db_ex;
 use janusly_db::mcp_server as db_mcp;
 use janusly_db::org_admin as db_org;
 use janusly_db::run_lifecycle::{self as db_rl, NewRunEventRow};
@@ -44,7 +45,14 @@ use sqlx::{PgConnection, PgPool};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use crate::ai_executors::{
+    execute_agent_loop, execute_ai_node, execute_multi_agent_node, execute_router_llm_node,
+    AgentWriteBudget,
+};
+use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
+use crate::extended_tools::{execute_extended_tool, is_extended_tool, is_write_side_tool};
 use crate::integration_tools::execute_integration_tool;
+use crate::mcp_client::{execute_mcp_tool, McpToolCall};
 use crate::outbound_http::{fetch_http_target, FetchOptions};
 use crate::routes::credentials::resolve_credential_secret_ref;
 use crate::routes::org_catalog::{lookup_coalesce, LookupError};
@@ -803,7 +811,7 @@ impl DagEngine {
                 Utc::now(),
             )?)),
             "human_form" => Ok(NodeOutcome::Waiting(execute_human_form_config(config)?)),
-            "router" => {
+            "router" | "router_llm" => {
                 let cand_ids: Vec<String> = config
                     .get("candidates")
                     .and_then(Value::as_array)
@@ -821,16 +829,91 @@ impl DagEngine {
                         .into_iter()
                         .map(|r| (r.node_id, r.mean_reward as f64))
                         .collect();
-                let plan = execute_router_deterministic(wf, node, config, run_context, &stats)?;
+                let plan = if node.node_type == "router_llm" {
+                    execute_router_llm_node(
+                        &self.pool,
+                        claim,
+                        wf,
+                        node,
+                        config,
+                        run_context,
+                        &stats,
+                        dry_run,
+                    )
+                    .await?
+                } else {
+                    execute_router_deterministic(wf, node, config, run_context, &stats)?
+                };
                 Ok(NodeOutcome::Router(plan))
+            }
+            "ai" => {
+                let out = execute_ai_node(
+                    &self.pool,
+                    self.state.as_ref(),
+                    claim,
+                    wf,
+                    config,
+                    run_context,
+                    dry_run,
+                    redacted_values,
+                )
+                .await;
+                Ok(NodeOutcome::Succeeded(out))
+            }
+            "agent" => {
+                let wb = Arc::new(AgentWriteBudget::default());
+                let dispatch = |tool_name: String, tool_input: Map<String, Value>| {
+                    Box::pin(async move {
+                        self.execute_raw_tool(claim, &tool_name, &tool_input, "require_ok", dry_run)
+                            .await
+                    }) as crate::ai_executors::ToolDispatchFuture<'_>
+                };
+                let out = execute_agent_loop(
+                    &self.pool,
+                    claim,
+                    wf,
+                    config,
+                    run_context,
+                    "agent",
+                    dry_run,
+                    redacted_values,
+                    wb,
+                    &dispatch,
+                )
+                .await?;
+                Ok(NodeOutcome::Succeeded(out))
+            }
+            "multi_agent" => {
+                let dispatch = |tool_name: String, tool_input: Map<String, Value>| {
+                    Box::pin(async move {
+                        self.execute_raw_tool(claim, &tool_name, &tool_input, "require_ok", dry_run)
+                            .await
+                    }) as crate::ai_executors::ToolDispatchFuture<'_>
+                };
+                let out = execute_multi_agent_node(
+                    &self.pool,
+                    claim,
+                    wf,
+                    config,
+                    run_context,
+                    dry_run,
+                    redacted_values,
+                    &dispatch,
+                )
+                .await?;
+                Ok(NodeOutcome::Succeeded(out))
+            }
+            "mcp_tool" => {
+                let out = self.execute_mcp_tool_node(claim, config, dry_run).await?;
+                Ok(NodeOutcome::Succeeded(out))
             }
             "http" => {
                 let out = self.execute_http_node(claim, config, dry_run).await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
             "tool" => {
-                let out = self.execute_tool_node(claim, config, dry_run).await?;
-                Ok(NodeOutcome::Succeeded(out))
+                self.execute_tool_node_outcome(claim, config, dry_run, redacted_values)
+                    .await
             }
             "loop" => {
                 let out = self
@@ -987,12 +1070,138 @@ impl DagEngine {
         }))
     }
 
-    async fn execute_tool_node(
+    async fn execute_mcp_tool_node(
         &self,
         claim: &ClaimedNodeRow,
         config: &Map<String, Value>,
         dry_run: bool,
     ) -> Result<Value, ExecError> {
+        let alias = config
+            .get("connectionAlias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ExecError::plain("mcp_tool requires config.connectionAlias"))?;
+        let tool_name = config
+            .get("toolName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ExecError::plain("mcp_tool requires config.toolName"))?;
+        let input = config
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let timeout_ms = config
+            .get("timeoutMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(30_000);
+
+        let _ = insert_single_event_best_effort(
+            &self.pool,
+            &NewRunEventRow {
+                id: new_uuid_v7(),
+                run_id: claim.run_id.clone(),
+                org_id: claim.org_id.clone(),
+                node_id: Some(claim.node_id.clone()),
+                event_type: "mcp_tool.started".to_owned(),
+                payload: json!({ "connectionAlias": alias, "toolName": tool_name }),
+                created_at: event_now(),
+                actor: ENGINE_ACTOR_ID.to_owned(),
+            },
+        )
+        .await;
+
+        let env = execute_mcp_tool(
+            &self.pool,
+            &claim.org_id,
+            McpToolCall {
+                connection_alias: alias.to_owned(),
+                tool_name: tool_name.to_owned(),
+                input,
+                timeout_ms,
+            },
+            dry_run,
+        )
+        .await;
+
+        let mut completed = Map::new();
+        completed.insert("connectionAlias".to_owned(), json!(alias));
+        completed.insert("toolName".to_owned(), json!(tool_name));
+        completed.insert("ok".to_owned(), json!(env.ok));
+        completed.insert("latencyMs".to_owned(), json!(env.latency_ms));
+        completed.insert("writeSide".to_owned(), json!(env.write_side));
+        if !env.error.is_empty() {
+            completed.insert("error".to_owned(), json!(env.error));
+        }
+        if !env.sandbox_failure_code.is_empty() {
+            completed.insert(
+                "sandboxFailureCode".to_owned(),
+                json!(env.sandbox_failure_code),
+            );
+        }
+        if !env.stderr_tail.is_empty() {
+            completed.insert("stderrTail".to_owned(), json!(env.stderr_tail));
+        }
+        let _ = insert_single_event_best_effort(
+            &self.pool,
+            &NewRunEventRow {
+                id: new_uuid_v7(),
+                run_id: claim.run_id.clone(),
+                org_id: claim.org_id.clone(),
+                node_id: Some(claim.node_id.clone()),
+                event_type: "mcp_tool.completed".to_owned(),
+                payload: Value::Object(completed),
+                created_at: event_now(),
+                actor: ENGINE_ACTOR_ID.to_owned(),
+            },
+        )
+        .await;
+
+        if !env.sandbox_failure_code.is_empty() {
+            let _ = insert_single_event_best_effort(
+                &self.pool,
+                &NewRunEventRow {
+                    id: new_uuid_v7(),
+                    run_id: claim.run_id.clone(),
+                    org_id: claim.org_id.clone(),
+                    node_id: Some(claim.node_id.clone()),
+                    event_type: "mcp.sandbox.terminated".to_owned(),
+                    payload: json!({
+                        "connectionAlias": alias,
+                        "toolName": tool_name,
+                        "reason": env.sandbox_failure_code,
+                        "stderrTail": (!env.stderr_tail.is_empty()).then_some(&env.stderr_tail),
+                        "writeSide": env.write_side,
+                    }),
+                    created_at: event_now(),
+                    actor: ENGINE_ACTOR_ID.to_owned(),
+                },
+            )
+            .await;
+        }
+
+        if !env.ok {
+            let err_txt = if env.error.is_empty() {
+                "unknown"
+            } else {
+                env.error.as_str()
+            };
+            let mut err = ExecError::plain(format!("mcp_tool failed: {err_txt}"));
+            err.write_side = env.write_side;
+            return Err(err);
+        }
+        Ok(json!({ "status": "completed", "output": env.output }))
+    }
+
+    async fn execute_tool_node_outcome(
+        &self,
+        claim: &ClaimedNodeRow,
+        config: &Map<String, Value>,
+        dry_run: bool,
+        redacted_values: &[String],
+    ) -> Result<NodeOutcome, ExecError> {
         let tool_name = config
             .get("tool")
             .and_then(Value::as_str)
@@ -1004,8 +1213,223 @@ impl DagEngine {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let result_policy = config
+            .get("resultPolicy")
+            .and_then(Value::as_str)
+            .unwrap_or("require_ok");
 
-        if let Some(res) = execute_pure_builtin_tool(tool_name, &input) {
+        // Tool-level human approval gate: node config requireApproval or org policy.
+        let explicit_require = config
+            .get("requireApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let org_requires = if let Ok(Some(raw)) =
+            db_org::get_org_config_value(&self.pool, &claim.org_id, TOOL_APPROVAL_POLICY_KEY).await
+            && let Ok(text) = serde_json::from_str::<String>(raw.0.get())
+            && let Ok(policy) = parse_tool_approval_policy(&text)
+        {
+            policy.contains(tool_name)
+        } else {
+            false
+        };
+
+        if !dry_run
+            && (explicit_require || org_requires)
+            && let Some(waiting) = self
+                .gate_tool_call(claim, tool_name, &input, redacted_values)
+                .await?
+        {
+            return Ok(NodeOutcome::Waiting(waiting));
+        }
+
+        let out = self
+            .execute_raw_tool(claim, tool_name, &input, result_policy, dry_run)
+            .await?;
+        Ok(NodeOutcome::Succeeded(out))
+    }
+
+    async fn gate_tool_call(
+        &self,
+        claim: &ClaimedNodeRow,
+        tool_name: &str,
+        input: &Map<String, Value>,
+        redacted_values: &[String],
+    ) -> Result<Option<WaitingSignal>, ExecError> {
+        let masked = redact_values(&Value::Object(input.clone()), redacted_values);
+        let params_val = json!({ "values": masked, "masked": [] });
+        let params_bytes = serde_json::to_vec(&params_val).unwrap_or_default();
+        if params_bytes.len() > 64_000 {
+            let mut err = ExecError::coded(
+                "TOOL_APPROVAL_UNREVIEWABLE",
+                "Tool parameters are too large to review",
+            );
+            err.name = "ToolApprovalError".to_owned();
+            return Err(err);
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| ExecError::plain(format!("tool approval tx: {e}")))?;
+        db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
+            .await
+            .map_err(|e| ExecError::plain(format!("tool approval lock: {e}")))?;
+
+        let mut cred_revs = Map::new();
+        if let Some(name) = input
+            .get("credential")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            match db_ex::get_credential_by_org_name_tx(&mut tx, &claim.org_id, name).await {
+                Ok(Some(row)) => {
+                    cred_revs.insert(
+                        name.to_owned(),
+                        json!([row.id, row.kind, row.secret_ref, format_rfc3339_nano_go(row.updated_at)]),
+                    );
+                }
+                Ok(None) => {
+                    cred_revs.insert(name.to_owned(), Value::Null);
+                }
+                Err(e) => return Err(ExecError::plain(format!("credential lookup: {e}"))),
+            }
+        }
+        let digest_input = serde_json::to_vec(&json!({
+            "tool": tool_name,
+            "input": input,
+            "credentials": Value::Object(cred_revs),
+        }))
+        .unwrap_or_default();
+        let digest = self
+            .signing_keys
+            .digest("janusly.tool-approval.v1", &digest_input);
+
+        let mut live = match db_ex::get_live_tool_approval_tx(&mut tx, &claim.run_id, &claim.node_id)
+            .await
+            .map_err(|e| ExecError::plain(format!("read tool approval: {e}")))?
+        {
+            Some(row) => row,
+            None => {
+                let requesters = db_ex::list_tool_approval_requesters_tx(
+                    &mut tx,
+                    &claim.run_id,
+                    &claim.node_id,
+                    32,
+                )
+                .await
+                .map_err(|e| ExecError::plain(format!("list requesters: {e}")))?;
+                db_ex::insert_tool_approval_tx(
+                    &mut tx,
+                    &Uuid::new_v4().to_string(),
+                    &claim.org_id,
+                    &claim.run_id,
+                    &claim.node_id,
+                    tool_name,
+                    &params_val,
+                    &digest,
+                    &requesters,
+                    None,
+                )
+                .await
+                .map_err(|e| ExecError::plain(format!("insert tool approval: {e}")))?
+            }
+        };
+
+        if live.status == "pending" {
+            let expired = db_ex::expire_tool_approval_tx(&mut tx, &live.id)
+                .await
+                .map_err(|e| ExecError::plain(format!("expire tool approval: {e}")))?;
+            if expired == 0 {
+                tx.commit()
+                    .await
+                    .map_err(|e| ExecError::plain(format!("commit tool approval: {e}")))?;
+                let deadline = live.expires_at;
+                let mut meta = Map::new();
+                meta.insert("kind".to_owned(), json!("tool_approval"));
+                meta.insert("approvalId".to_owned(), json!(live.id));
+                meta.insert("tool".to_owned(), json!(live.tool));
+                meta.insert(
+                    "params".to_owned(),
+                    live.params_json
+                        .0
+                        .get("values")
+                        .cloned()
+                        .unwrap_or_else(|| json!({})),
+                );
+                meta.insert(
+                    "maskedPaths".to_owned(),
+                    live.params_json
+                        .0
+                        .get("masked")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                );
+                meta.insert("paramsDigest".to_owned(), json!(live.params_digest));
+                meta.insert("requiredApprovals".to_owned(), json!(1));
+                meta.insert("requesterIds".to_owned(), json!(live.requester_ids));
+                meta.insert("deadlineAt".to_owned(), json!(format_millis_z(deadline)));
+                meta.insert("onTimeout".to_owned(), json!("fail"));
+                if let Some(el) = live.eligible_approvers {
+                    meta.insert("eligibleApprovers".to_owned(), json!(el));
+                }
+                return Ok(Some(WaitingSignal {
+                    reason: "Waiting for human approval".to_owned(),
+                    metadata: meta,
+                    wake_at: Some(deadline),
+                }));
+            }
+            live.status = "expired".to_owned();
+        }
+
+        let in_time = db_ex::consume_tool_approval_tx(&mut tx, &live.id)
+            .await
+            .map_err(|e| ExecError::plain(format!("consume tool approval: {e}")))?
+            .ok_or_else(|| ExecError::plain(format!("tool approval {} was already spent", live.id)))?;
+        tx.commit()
+            .await
+            .map_err(|e| ExecError::plain(format!("commit consume tool approval: {e}")))?;
+
+        if live.status == "denied" {
+            let mut err = ExecError::coded(
+                "TOOL_APPROVAL_DENIED",
+                "An approver denied this tool call",
+            );
+            err.name = "ToolApprovalError".to_owned();
+            return Err(err);
+        }
+        if live.status != "approved" || !in_time {
+            let mut err = ExecError::coded(
+                "TOOL_APPROVAL_EXPIRED",
+                "No approver decided before the request expired",
+            );
+            err.name = "ToolApprovalError".to_owned();
+            return Err(err);
+        }
+        if !self.signing_keys.verify_digest(
+            "janusly.tool-approval.v1",
+            &digest_input,
+            &live.params_digest,
+        ) {
+            let mut err = ExecError::coded(
+                "TOOL_APPROVAL_PARAMS_CHANGED",
+                "Tool parameters differ from the approved ones",
+            );
+            err.name = "ToolApprovalError".to_owned();
+            return Err(err);
+        }
+        Ok(None)
+    }
+
+    async fn execute_raw_tool(
+        &self,
+        claim: &ClaimedNodeRow,
+        tool_name: &str,
+        input: &Map<String, Value>,
+        result_policy: &str,
+        dry_run: bool,
+    ) -> Result<Value, ExecError> {
+        if let Some(res) = execute_pure_builtin_tool(tool_name, input) {
             return res;
         }
         if tool_name == "catalog.lookup" {
@@ -1038,10 +1462,10 @@ impl DagEngine {
             };
         }
         if tool_name == "http.request" {
-            return self.execute_http_node(claim, &input, dry_run).await;
+            return self.execute_http_node(claim, input, dry_run).await;
         }
 
-        // Integration tools (`slack.post`, `github.create_issue`, `webhook.send`)
+        // Core integration tools (`slack.post`, `github.create_issue`, `webhook.send`)
         if matches!(
             tool_name,
             "slack.post" | "github.create_issue" | "webhook.send"
@@ -1056,27 +1480,13 @@ impl DagEngine {
             }
             if let Err(err_msg) = validate_tool_input(
                 tool_name,
-                &input,
+                input,
                 InputValidationOptions {
                     require_all: true,
                     allow_whole_templates: false,
                 },
             ) {
                 return Err(ExecError::plain(err_msg));
-            }
-            // Check org tool approval policy (fail-closed)
-            if let Ok(Some(raw)) =
-                db_org::get_org_config_value(&self.pool, &claim.org_id, TOOL_APPROVAL_POLICY_KEY)
-                    .await
-                && let Ok(policy) = parse_tool_approval_policy(raw.0.get())
-                && policy.contains(tool_name)
-            {
-                let mut err = ExecError::coded(
-                    "TOOL_APPROVAL_REQUIRED",
-                    format!("Tool {tool_name} requires approval before execution"),
-                );
-                err.name = "ToolApprovalError".to_owned();
-                return Err(err);
             }
             let Some(state) = self.state.as_ref() else {
                 return Err(ExecError::plain(format!(
@@ -1090,15 +1500,11 @@ impl DagEngine {
                 &claim.run_id,
                 &claim.node_id,
                 tool_name,
-                &input,
+                input,
             )
             .await;
             let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            let policy = config
-                .get("resultPolicy")
-                .and_then(Value::as_str)
-                .unwrap_or("require_ok");
-            if !ok && policy != "envelope" {
+            if !ok && result_policy != "envelope" {
                 let msg = envelope
                     .get("error")
                     .and_then(Value::as_str)
@@ -1109,6 +1515,33 @@ impl DagEngine {
                 return Err(err);
             }
             return Ok(Value::Object(envelope));
+        }
+
+        // Extended integration/document/sheet/pagerduty/github/db/vector tools.
+        if is_extended_tool(tool_name) {
+            let envelope = execute_extended_tool(
+                self.state.as_ref(),
+                &self.pool,
+                &claim.org_id,
+                &claim.run_id,
+                &claim.node_id,
+                tool_name,
+                input,
+                dry_run,
+            )
+            .await;
+            let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if !ok && result_policy != "envelope" {
+                let msg = envelope
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool execution failed");
+                let mut err = ExecError::plain(msg);
+                err.write_side = is_write_side_tool(tool_name);
+                err.details = Some(envelope);
+                return Err(err);
+            }
+            return Ok(envelope);
         }
 
         Err(ExecError::plain(format!("Unknown tool: {tool_name}")))
@@ -1254,10 +1687,14 @@ impl DagEngine {
                         &|_| None,
                     )
                     .map_err(ExecError::plain)?;
-                    let mut tool_cfg = Map::new();
-                    tool_cfg.insert("tool".to_owned(), json!(tool_name));
-                    tool_cfg.insert("input".to_owned(), rendered.rendered);
-                    let out = self.execute_tool_node(claim, &tool_cfg, dry_run).await?;
+                    let tool_input = rendered
+                        .rendered
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    let out = self
+                        .execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
+                        .await?;
                     results.push(out);
                 }
                 let count = results.len();
@@ -2162,6 +2599,7 @@ impl DagEngine {
             .unwrap_or_else(|| json!({}));
 
         let mut events = Vec::new();
+        let mut post_commit_alert: Option<(String, String, String, String, Option<String>)> = None;
         if let Some(wf) = wf_ref
             && run.status == "running"
             && node_failure_handled(wf, &claim.node_id)
@@ -2243,6 +2681,7 @@ impl DagEngine {
                     },
                 )
                 .signature;
+                let mut created_rec_id: Option<String> = None;
                 // Isolate recovery item creation in a savepoint so a hook failure never aborts node failure.
                 if sqlx::query("SAVEPOINT recovery_item_hook")
                     .execute(&mut *tx)
@@ -2250,9 +2689,10 @@ impl DagEngine {
                     .is_ok()
                 {
                     let sla_target = failed_at + ChronoDuration::hours(24);
+                    let rec_id = Uuid::new_v4().to_string();
                     match db_dw::insert_recovery_item_tx(
                         &mut tx,
-                        &Uuid::new_v4().to_string(),
+                        &rec_id,
                         &run.org_id,
                         &dl_id,
                         wf_id_opt,
@@ -2264,6 +2704,7 @@ impl DagEngine {
                     .await
                     {
                         Ok(()) => {
+                            created_rec_id = Some(rec_id);
                             let _ = sqlx::query("RELEASE SAVEPOINT recovery_item_hook")
                                 .execute(&mut *tx)
                                 .await;
@@ -2276,6 +2717,13 @@ impl DagEngine {
                         }
                     }
                 }
+                post_commit_alert = Some((
+                    run.org_id.clone(),
+                    wf_id_opt.unwrap_or("").to_owned(),
+                    dl_id,
+                    sig,
+                    created_rec_id,
+                ));
             }
 
             events.push(NewRunEventRow {
@@ -2318,6 +2766,44 @@ impl DagEngine {
         tx.commit()
             .await
             .map_err(|e| format!("commit fail tx: {e}"))?;
+
+        if let Some((org_id, wf_id, dl_id, sig, rec_id)) = post_commit_alert {
+            let master_keys = self.state.as_ref().and_then(|s| s.master_keys.as_ref());
+            let mut dlq_payload = Map::new();
+            dlq_payload.insert("deadLetterId".to_owned(), json!(dl_id));
+            dlq_payload.insert("runId".to_owned(), json!(claim.run_id));
+            dlq_payload.insert("nodeId".to_owned(), json!(claim.node_id));
+            dlq_payload.insert("workflowId".to_owned(), json!(wf_id));
+            dlq_payload.insert("errorSignature".to_owned(), json!(sig));
+            dlq_payload.insert(
+                "dedupeKey".to_owned(),
+                json!(format!("dlq:{wf_id}:{}", claim.node_id)),
+            );
+            dispatch_alert(&self.pool, master_keys, &org_id, "dlq.entry_created", dlq_payload)
+                .await;
+
+            if let Some(item_id) = rec_id {
+                let mut rec_payload = Map::new();
+                rec_payload.insert("recoveryItemId".to_owned(), json!(item_id));
+                rec_payload.insert("deadLetterId".to_owned(), json!(dl_id));
+                rec_payload.insert("workflowId".to_owned(), json!(wf_id));
+                rec_payload.insert("severity".to_owned(), json!("p3"));
+                rec_payload.insert("errorSignature".to_owned(), json!(sig));
+                rec_payload.insert("dedupeKey".to_owned(), json!(format!("recovery:{item_id}")));
+                dispatch_alert(
+                    &self.pool,
+                    master_keys,
+                    &org_id,
+                    "recovery_item.created",
+                    rec_payload,
+                )
+                .await;
+            }
+            if !wf_id.is_empty() {
+                maybe_trip_circuit_breaker(&self.pool, master_keys, &org_id, &wf_id, &claim.run_id)
+                    .await;
+            }
+        }
         Ok(())
     }
 
@@ -2386,6 +2872,32 @@ impl DagEngine {
             Some("tool_approval") => wake_reason = "tool_approval_timeout",
             _ => {}
         }
+
+        let is_tool_approval = metadata.get("kind").and_then(Value::as_str) == Some("tool_approval");
+        let tool_alert_payload = if is_tool_approval {
+            let approval_id = metadata
+                .get("approvalId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let mut p = Map::new();
+            p.insert("dedupeKey".to_owned(), json!(format!("tool_approval:{approval_id}")));
+            p.insert("approvalId".to_owned(), json!(approval_id));
+            p.insert("runId".to_owned(), json!(claim.run_id));
+            p.insert("nodeId".to_owned(), json!(claim.node_id));
+            if let Some(t) = metadata.get("tool") {
+                p.insert("tool".to_owned(), t.clone());
+            }
+            if let Some(d) = metadata.get("paramsDigest") {
+                p.insert("paramsDigest".to_owned(), d.clone());
+            }
+            if let Some(exp) = metadata.get("deadlineAt") {
+                p.insert("expiresAt".to_owned(), exp.clone());
+            }
+            Some(p)
+        } else {
+            None
+        };
 
         let state_json = safe_persist_value(
             &json!({ "waiting": Value::Object(metadata.clone()) }),
@@ -2458,6 +2970,18 @@ impl DagEngine {
         tx.commit()
             .await
             .map_err(|e| format!("commit waiting tx: {e}"))?;
+
+        if let Some(alert_payload) = tool_alert_payload {
+            let master_keys = self.state.as_ref().and_then(|s| s.master_keys.as_ref());
+            dispatch_alert(
+                &self.pool,
+                master_keys,
+                &claim.org_id,
+                "tool_approval.requested",
+                alert_payload,
+            )
+            .await;
+        }
         Ok(())
     }
 

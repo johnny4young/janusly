@@ -3411,6 +3411,33 @@ impl<'a> McpCallContext<'a> {
         if tx.commit().await.is_err() {
             return ToolResult::Internal("commit publish request failed");
         }
+        {
+            let pool_c = self.pool.clone();
+            let keys_c = self.state.master_keys.clone();
+            let org_c = self.org_id().to_owned();
+            let mut alert_payload = Map::new();
+            alert_payload.insert(
+                "dedupeKey".to_owned(),
+                json!(format!("publish_request:{}", req_row.id)),
+            );
+            alert_payload.insert("publishRequestId".to_owned(), json!(req_row.id));
+            alert_payload.insert("workflowId".to_owned(), json!(draft.workflow_id));
+            alert_payload.insert("reasons".to_owned(), json!(reasons));
+            alert_payload.insert(
+                "expiresAt".to_owned(),
+                json!(format_rfc3339_secs(req_row.expires_at)),
+            );
+            tokio::spawn(async move {
+                crate::alerts::dispatch_alert(
+                    &pool_c,
+                    keys_c.as_ref(),
+                    &org_c,
+                    "publish_request.created",
+                    alert_payload,
+                )
+                .await;
+            });
+        }
         self.write_audit(
             "publish_request.created",
             Some("workflow"),

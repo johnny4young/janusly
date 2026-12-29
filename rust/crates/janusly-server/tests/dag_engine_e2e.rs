@@ -497,3 +497,350 @@ async fn dag_engine_executes_subworkflow_and_human_form_signed_resume() {
         json!("HELLO SUBWORKFLOW")
     );
 }
+
+#[tokio::test]
+async fn dag_engine_executes_ai_fallback_agent_multi_agent_and_router_llm() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("dag-ai-{}", Uuid::new_v4());
+    let engine = DagEngine::new(
+        pool.clone(),
+        None,
+        SigningKeyRing::load(|_| None).expect("dev ring"),
+    );
+
+    let wf_json = json!({
+        "dslVersion": "1.0",
+        "id": format!("wf-{}", Uuid::new_v4()),
+        "name": "AI + Agent + MultiAgent + RouterLLM",
+        "nodes": [
+            { "id": "summarize", "type": "ai", "config": {
+                "prompt": "Summarize {{context.input.topic}}",
+                "outputSchema": { "type": "object", "properties": { "summary": { "type": "string" } }, "required": ["summary"] }
+            }},
+            { "id": "solo", "type": "agent", "config": {
+                "name": "solo_agent",
+                "planner": "rules",
+                "goal": "uppercase text",
+                "value": "{{context.input.topic}}"
+            }},
+            { "id": "crew", "type": "multi_agent", "config": {
+                "mode": "sequential",
+                "aggregation": "last",
+                "agents": [
+                    { "name": "first", "planner": "rules", "goal": "uppercase step 1", "value": "alpha" },
+                    { "name": "second", "planner": "rules", "goal": "uppercase {{previousAgents.0.result.finalAnswer}}", "value": "{{previousAgents.0.result.finalAnswer}}" }
+                ]
+            }},
+            { "id": "route", "type": "router_llm", "config": {
+                "prompt": "Pick best path",
+                "candidates": [
+                    { "nodeId": "win", "priority": 10 },
+                    { "nodeId": "lose", "priority": 1 }
+                ]
+            }},
+            { "id": "win", "type": "noop", "config": {} },
+            { "id": "lose", "type": "noop", "config": {} }
+        ],
+        "edges": [
+            { "from": "summarize", "to": "solo" },
+            { "from": "solo", "to": "crew" },
+            { "from": "crew", "to": "route" },
+            { "from": "route", "to": "win" },
+            { "from": "route", "to": "lose" }
+        ],
+        "outputs": {
+            "aiMode": "{{context.summarize.output.mode}}",
+            "soloAnswer": "{{context.solo.output.finalAnswer}}",
+            "crewAnswer": "{{context.crew.output.finalAnswer}}"
+        }
+    });
+    let wf = parse_workflow(&serde_json::to_vec(&wf_json).unwrap()).unwrap();
+    let run_id = start_run(
+        &pool,
+        RawStartInput {
+            org_id: &org_id,
+            workflow: &wf,
+            workflow_version_id: "",
+            input: Some(json!({ "topic": "billing" })),
+            created_by: "test-user",
+            started_by: "test-user",
+            service_principal: "",
+            replay_mode: "",
+            trigger_event_id: "",
+            idempotency_key: "",
+            idempotency_request_hash: "",
+            idempotency_actor: "",
+            workflow_rollout_id: "",
+            workflow_rollout_variant: "",
+            source_trigger_event_id: "",
+            rerun: None,
+            draft_test: None,
+        },
+    )
+    .await
+    .expect("start ai run");
+
+    run_until_settled(&engine, 25).await;
+
+    let (status, out_opt): (String, Option<sqlx::types::Json<Value>>) =
+        sqlx::query_as("SELECT status, output_json FROM runs WHERE id = $1")
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "succeeded");
+    let out = out_opt.unwrap().0;
+    assert_eq!(out["aiMode"], json!("fallback"));
+    assert_eq!(out["soloAnswer"], json!("BILLING"));
+    assert_eq!(out["crewAnswer"], json!("ALPHA"));
+
+    let lose_status: String =
+        sqlx::query_scalar("SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'lose'")
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(lose_status, "skipped");
+}
+
+#[tokio::test]
+async fn dag_engine_executes_pdf_sheet_and_tool_approval_pause_resume() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("dag-tools-{}", Uuid::new_v4());
+    let ring = SigningKeyRing::load(|_| None).expect("dev ring");
+    let engine = DagEngine::new(pool.clone(), None, ring);
+
+    let wf_json = json!({
+        "dslVersion": "1.0",
+        "id": format!("wf-{}", Uuid::new_v4()),
+        "name": "PDF + Sheet + Tool Approval",
+        "nodes": [
+            { "id": "make_pdf", "type": "tool", "config": {
+                "tool": "pdf.generate",
+                "input": {
+                    "template": "# Invoice {{inv}}\n\nTotal: **{{total}}**",
+                    "variables": { "inv": "INV-42", "total": "$99" },
+                    "filename": "inv-42.pdf"
+                }
+            }},
+            { "id": "log_sheet", "type": "tool", "config": {
+                "tool": "sheet.append",
+                "requireApproval": true,
+                "input": {
+                    "name": format!("ledger-{}", Uuid::new_v4()),
+                    "rows": [
+                        { "invoice": "INV-42", "amount": 99 }
+                    ]
+                }
+            }}
+        ],
+        "edges": [
+            { "from": "make_pdf", "to": "log_sheet" }
+        ],
+        "outputs": {
+            "pdfKey": "{{context.make_pdf.output.key}}",
+            "appended": "{{context.log_sheet.output.appendedRows}}"
+        }
+    });
+    let wf = parse_workflow(&serde_json::to_vec(&wf_json).unwrap()).unwrap();
+    let run_id = start_run(
+        &pool,
+        RawStartInput {
+            org_id: &org_id,
+            workflow: &wf,
+            workflow_version_id: "",
+            input: Some(json!({})),
+            created_by: "requester-user",
+            started_by: "requester-user",
+            service_principal: "",
+            replay_mode: "",
+            trigger_event_id: "",
+            idempotency_key: "",
+            idempotency_request_hash: "",
+            idempotency_actor: "",
+            workflow_rollout_id: "",
+            workflow_rollout_variant: "",
+            source_trigger_event_id: "",
+            rerun: None,
+            draft_test: None,
+        },
+    )
+    .await
+    .expect("start tools run");
+
+    run_until_settled(&engine, 15).await;
+
+    // `log_sheet` should pause waiting for human tool approval.
+    let (sheet_status, approval_id, digest): (String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT status, state_json #>> '{waiting,approvalId}', state_json #>> '{waiting,paramsDigest}' \
+             FROM run_nodes WHERE run_id = $1 AND node_id = 'log_sheet'",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sheet_status, "waiting");
+    let approval_id = approval_id.expect("approvalId");
+    let digest = digest.expect("paramsDigest");
+
+    // Approver approves tool call -> node requeues and completes.
+    janusly_server::run_engine::decide_tool_approval(
+        &pool,
+        &org_id,
+        &approval_id,
+        "approver-user",
+        &digest,
+        janusly_server::run_engine::TOOL_APPROVAL_APPROVED,
+    )
+    .await
+    .ok()
+    .expect("approve tool call");
+
+    run_until_settled(&engine, 15).await;
+
+    let (status, out_opt): (String, Option<sqlx::types::Json<Value>>) =
+        sqlx::query_as("SELECT status, output_json FROM runs WHERE id = $1")
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "succeeded");
+    let out = out_opt.unwrap().0;
+    assert!(out["pdfKey"].as_str().unwrap().ends_with("inv-42.pdf"));
+    assert_eq!(out["appended"], json!(1));
+}
+
+#[tokio::test]
+async fn dag_engine_dispatches_alert_with_cooldown_and_trips_circuit_breaker() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("dag-brk-{}", Uuid::new_v4());
+    let engine = DagEngine::new(
+        pool.clone(),
+        None,
+        SigningKeyRing::load(|_| None).expect("dev ring"),
+    );
+
+    sqlx::query("INSERT INTO organizations (id, owner_user_id, name) VALUES ($1, $2, $3)")
+        .bind(&org_id)
+        .bind("test-user")
+        .bind("Breaker Test Org")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let wf_id = format!("wf-brk-{}", Uuid::new_v4());
+    let wf_ver_id = Uuid::new_v4().to_string();
+    let wf_json = json!({
+        "dslVersion": "1.0",
+        "id": &wf_id,
+        "name": "Breaker WF",
+        "recovery": { "circuitBreaker": 2 },
+        "nodes": [
+            { "id": "boom", "type": "tool", "config": { "tool": "json.parse", "input": { "value": "{bad" } } }
+        ],
+        "edges": []
+    });
+    sqlx::query("INSERT INTO workflows (id, org_id, name) VALUES ($1, $2, $3)")
+        .bind(&wf_id)
+        .bind(&org_id)
+        .bind("Breaker WF")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) \
+         VALUES ($1, $2, $3, 1, $4)",
+    )
+    .bind(&wf_ver_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .bind(sqlx::types::Json(&wf_json))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Seed an enabled alert policy for dlq.entry_created (using an unsupported channel type
+    // so delivery settles cleanly without external network calls).
+    let policy_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO alert_policies (id, org_id, name, trigger, parameters, channels, cooldown_seconds, enabled) \
+         VALUES ($1, $2, 'DLQ Watch', 'dlq.entry_created', '{}'::jsonb, $3, 900, true)",
+    )
+    .bind(&policy_id)
+    .bind(&org_id)
+    .bind(sqlx::types::Json(json!([{ "type": "email", "params": {} }])))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let wf = parse_workflow(&serde_json::to_vec(&wf_json).unwrap()).unwrap();
+    for _ in 0..2 {
+        let _run_id = start_run(
+            &pool,
+            RawStartInput {
+                org_id: &org_id,
+                workflow: &wf,
+                workflow_version_id: &wf_ver_id,
+                input: Some(json!({})),
+                created_by: "test-user",
+                started_by: "test-user",
+                service_principal: "",
+                replay_mode: "",
+                trigger_event_id: "",
+                idempotency_key: "",
+                idempotency_request_hash: "",
+                idempotency_actor: "",
+                workflow_rollout_id: "",
+                workflow_rollout_variant: "",
+                source_trigger_event_id: "",
+                rerun: None,
+                draft_test: None,
+            },
+        )
+        .await
+        .expect("start failing run");
+        run_until_settled(&engine, 10).await;
+    }
+
+    // Cooldown dedupe holds the dedupe key so only 1 alert_dispatches row exists across both runs.
+    let dispatch_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM alert_dispatches WHERE org_id = $1 AND policy_id = $2",
+    )
+    .bind(&org_id)
+    .bind(&policy_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dispatch_count, 1);
+
+    // After 2 consecutive failures, circuit breaker pauses the workflow + writes audit log.
+    let wf_status: String =
+        sqlx::query_scalar("SELECT status FROM workflows WHERE org_id = $1 AND id = $2")
+            .bind(&org_id)
+            .bind(&wf_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(wf_status, "paused_circuit_breaker");
+
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs \
+         WHERE org_id = $1 AND target_id = $2 AND action = 'workflow.circuit_breaker.tripped'",
+    )
+    .bind(&org_id)
+    .bind(&wf_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+}

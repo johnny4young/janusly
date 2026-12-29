@@ -1,8 +1,12 @@
+pub mod ai_executors;
 pub mod ai_runtime;
+pub mod alerts;
 pub mod auth;
 pub mod dag_engine;
+pub mod extended_tools;
 pub mod integration_tools;
 pub mod mcp_client;
+pub mod objectstore;
 pub mod outbound_http;
 pub mod proxy;
 pub mod ratelimit;
