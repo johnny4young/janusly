@@ -13,6 +13,7 @@ pub mod dlq_replay;
 pub mod evals;
 pub mod identity;
 pub mod mcp;
+pub mod mcp_http;
 pub mod members;
 pub mod oauth;
 pub mod ops_rollout;
@@ -1039,6 +1040,12 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .unwrap_or(false)
     {
         router
+            .route(
+                "/mcp",
+                post(mcp_http::handle_mcp)
+                    .get(mcp_http::handle_mcp)
+                    .delete(mcp_http::handle_mcp),
+            )
             .route(
                 "/agent-sessions/events",
                 post(agent_hooks::post_agent_session_events),

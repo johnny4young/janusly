@@ -976,8 +976,25 @@ pub async fn get_operations_brief(
         Err(err) => return write_versioned(&request_id.0, err),
     };
 
+    let brief = build_operations_brief(
+        pool,
+        &ctx.org_id,
+        &permissions,
+        ctx.mode != Mode::ServiceToken,
+        ActionSurface::Api,
+    )
+    .await;
+    write_versioned(&request_id.0, OpResult::ok(&brief))
+}
+
+pub(crate) async fn build_operations_brief(
+    pool: &PgPool,
+    org_id: &str,
+    permissions: &HashSet<String>,
+    human_approval: bool,
+    surface: ActionSurface,
+) -> OperationsBrief {
     let now = Utc::now();
-    let human_approval = ctx.mode != Mode::ServiceToken;
     let mut warnings: Vec<String> = Vec::new();
     let mut candidates: Vec<RankedAction> = Vec::new();
 
@@ -985,7 +1002,7 @@ pub async fn get_operations_brief(
         let since = now - Duration::days(30);
         match db_reports::list_operator_brief_recovery_cases(
             pool,
-            &ctx.org_id,
+            org_id,
             since,
             MAX_BRIEF_SOURCE_ROWS,
         )
@@ -1008,7 +1025,7 @@ pub async fn get_operations_brief(
                     .collect();
                 candidates.extend(recovery_case_actions(
                     &inputs,
-                    &permissions,
+                    permissions,
                     now,
                     human_approval,
                 ));
@@ -1018,7 +1035,7 @@ pub async fn get_operations_brief(
     }
 
     if permissions.contains("runs.read") {
-        match db_reports::list_pending_brief_approvals(pool, &ctx.org_id).await {
+        match db_reports::list_pending_brief_approvals(pool, org_id).await {
             Ok(rows) => {
                 for row in rows {
                     candidates.push(run_approval_action(
@@ -1026,7 +1043,7 @@ pub async fn get_operations_brief(
                         &row.node_id,
                         &row.workflow_id,
                         row.created_at,
-                        &permissions,
+                        permissions,
                     ));
                 }
             }
@@ -1036,7 +1053,7 @@ pub async fn get_operations_brief(
 
     let (clusters, cluster_warnings) = load_brief_failure_clusters(
         pool,
-        &ctx.org_id,
+        org_id,
         now,
         permissions.contains("dlq.read"),
         permissions.contains("runs.read"),
@@ -1050,7 +1067,7 @@ pub async fn get_operations_brief(
         if cluster.frequency < 2 {
             continue;
         }
-        candidates.push(cluster_action(cluster, &permissions));
+        candidates.push(cluster_action(cluster, permissions));
         for sample in &cluster.samples {
             if sample.source == "dead_letter" {
                 cluster_dlq_ids.insert(sample.id.clone());
@@ -1059,7 +1076,7 @@ pub async fn get_operations_brief(
     }
 
     if permissions.contains("dlq.read") {
-        match db_reports::list_open_dead_letter_summaries(pool, &ctx.org_id, MAX_BRIEF_SOURCE_ROWS)
+        match db_reports::list_open_dead_letter_summaries(pool, org_id, MAX_BRIEF_SOURCE_ROWS)
             .await
         {
             Ok(rows) => {
@@ -1072,7 +1089,7 @@ pub async fn get_operations_brief(
                         &row.run_id,
                         &row.status,
                         row.created_at,
-                        &permissions,
+                        permissions,
                     ));
                 }
             }
@@ -1083,16 +1100,15 @@ pub async fn get_operations_brief(
     let mut actions = rank_actions(candidates);
     for action in &mut actions {
         let taken = std::mem::take(&mut action.allowed_actions);
-        action.allowed_actions = project_allowed_actions(ActionSurface::Api, taken);
+        action.allowed_actions = project_allowed_actions(surface, taken);
     }
 
-    let brief = OperationsBrief {
+    OperationsBrief {
         version: "1".to_owned(),
         generated_at: format_rfc3339_nano_go(now),
         actions,
         warnings: dedupe_sorted_warnings(warnings),
-    };
-    write_versioned(&request_id.0, OpResult::ok(&brief))
+    }
 }
 
 /* --------------------- Run Explain Delivery ------------------------------- */

@@ -1714,7 +1714,151 @@ run_case "native-report-deliver-github-owner-400" "POST" "/reports/run-explain/d
 run_case "native-report-deliver-webhook-url-400" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-400d" "auth" '{"runId":"r1","destination":{"kind":"webhook","credentialName":"c1","url":"not-a-url"}}'
 run_case "native-report-deliver-missing-run-404" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-404" "auth" '{"runId":"missing-run","destination":{"kind":"slack","credentialName":"missing-slack"}}'
 if [[ -n "${wh_run:-}" ]]; then
-  run_case "native-report-deliver-missing-cred-200" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-200" "auth" "{\"runId\":\"$wh_run\",\"destination\":{\"kind\":\"slack\",\"credentialName\":\"missing-slack\"}}"
+  checked=$((checked + 1))
+  rd_go=$(curl -fsS -X POST "$go_base/reports/run-explain/deliver" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"runId\":\"$wh_run\",\"destination\":{\"kind\":\"slack\",\"credentialName\":\"missing-slack\"}}")
+  rd_rs=$(curl -fsS -X POST "$rust_base/reports/run-explain/deliver" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"runId\":\"$wh_run\",\"destination\":{\"kind\":\"slack\",\"credentialName\":\"missing-slack\"}}")
+  rd_go_norm=$(printf '%s' "$rd_go" | jq -cS 'del(.latencyMs)')
+  rd_rs_norm=$(printf '%s' "$rd_rs" | jq -cS 'del(.latencyMs)')
+  rd_rs_lat=$(printf '%s' "$rd_rs" | jq -r '.latencyMs // -1')
+  if [[ "$rd_go_norm" == "$rd_rs_norm" && "$rd_rs_lat" -ge 0 ]]; then
+    printf 'PASS [native-report-deliver-missing-cred-200]\n'
+  else
+    printf 'FAIL [native-report-deliver-missing-cred-200] go=%s rs=%s\n' "$rd_go" "$rd_rs" >&2
+    failures=$((failures + 1))
+  fi
+fi
+
+# Remote MCP Streamable HTTP (/mcp) parity against Go when enabled
+mcp_probe_code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" \
+  -H "Content-Type: application/json" -d '{}')
+if [[ "$mcp_probe_code" == "401" ]]; then
+  # Unauthenticated, invalid token, token in query, disallowed host, browser Origin
+  checked=$((checked + 1))
+  mcp_sec_ok=true
+  for check_kind in unauth bad_token query_token origin_hdr bad_host; do
+    case "$check_kind" in
+      unauth)
+        go_st=$(curl -sS -D "$tmp/go_h" -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" -H "Content-Type: application/json" -d '{}')
+        rs_st=$(curl -sS -D "$tmp/rs_h" -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp" -H "Content-Type: application/json" -d '{}')
+        go_wa=$(grep -i '^www-authenticate:' "$tmp/go_h" | tr -d '\r' | sed 's/^[Ww][Ww][Ww]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]: *//')
+        rs_wa=$(grep -i '^www-authenticate:' "$tmp/rs_h" | tr -d '\r' | sed 's/^[Ww][Ww][Ww]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]: *//')
+        [[ "$go_st" == "401" && "$rs_st" == "401" && "$go_wa" == "$rs_wa" ]] || { mcp_sec_ok=false; printf 'FAIL [mcp-%s] go=%s(%s) rs=%s(%s)\n' "$check_kind" "$go_st" "$go_wa" "$rs_st" "$rs_wa" >&2; }
+        ;;
+      bad_token)
+        go_st=$(curl -sS -D "$tmp/go_h" -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" -H "Content-Type: application/json" -H "Authorization: Bearer jly_agent_invalid" -d '{}')
+        rs_st=$(curl -sS -D "$tmp/rs_h" -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp" -H "Content-Type: application/json" -H "Authorization: Bearer jly_agent_invalid" -d '{}')
+        go_wa=$(grep -i '^www-authenticate:' "$tmp/go_h" | tr -d '\r' | sed 's/^[Ww][Ww][Ww]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]: *//')
+        rs_wa=$(grep -i '^www-authenticate:' "$tmp/rs_h" | tr -d '\r' | sed 's/^[Ww][Ww][Ww]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]: *//')
+        [[ "$go_st" == "401" && "$rs_st" == "401" && "$go_wa" == "$rs_wa" ]] || { mcp_sec_ok=false; printf 'FAIL [mcp-%s] go=%s(%s) rs=%s(%s)\n' "$check_kind" "$go_st" "$go_wa" "$rs_st" "$rs_wa" >&2; }
+        ;;
+      query_token)
+        go_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp?access_token=abc" -H "Content-Type: application/json" -d '{}')
+        rs_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp?access_token=abc" -H "Content-Type: application/json" -d '{}')
+        [[ "$go_st" == "400" && "$rs_st" == "400" ]] || { mcp_sec_ok=false; printf 'FAIL [mcp-%s] go=%s rs=%s\n' "$check_kind" "$go_st" "$rs_st" >&2; }
+        ;;
+      origin_hdr)
+        go_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" -H "Content-Type: application/json" -H "Origin: https://attacker.example" -d '{}')
+        rs_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp" -H "Content-Type: application/json" -H "Origin: https://attacker.example" -d '{}')
+        [[ "$go_st" == "403" && "$rs_st" == "403" ]] || { mcp_sec_ok=false; printf 'FAIL [mcp-%s] go=%s rs=%s\n' "$check_kind" "$go_st" "$rs_st" >&2; }
+        ;;
+      bad_host)
+        go_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" -H "Content-Type: application/json" -H "Host: attacker.example" -d '{}')
+        rs_st=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp" -H "Content-Type: application/json" -H "Host: attacker.example" -d '{}')
+        [[ "$go_st" == "403" && "$rs_st" == "403" ]] || { mcp_sec_ok=false; printf 'FAIL [mcp-%s] go=%s rs=%s\n' "$check_kind" "$go_st" "$rs_st" >&2; }
+        ;;
+    esac
+  done
+  if [[ "$mcp_sec_ok" == true ]]; then
+    printf 'PASS [native-mcp-http-transport-and-auth-guards]\n'
+  else
+    failures=$((failures + 1))
+  fi
+
+  # Issue a real agent client in a fresh org with a live member and test Streamable HTTP JSON-RPC tools parity (Go === Rust)
+  checked=$((checked + 1))
+  mcp_rpc_ok=false
+  mcp_org_id=$(curl -fsS -X POST "$rust_base/organizations" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"name\":\"MCP Parity Org $$\"}" | jq -r '.currentOrganizationId // empty')
+  mcp_agent=$(curl -fsS -X POST "$rust_base/v1/agent-clients" \
+    -H "Content-Type: application/json" -H "x-org-id: $mcp_org_id" -H "x-user-id: $user_id" \
+    -d '{"name":"Parity MCP Agent","capabilities":["read","propose","test","publish","operate"]}')
+  mcp_tok=$(printf '%s' "$mcp_agent" | jq -r '.data.token // empty')
+  mcp_cid=$(printf '%s' "$mcp_agent" | jq -r '.data.client.id // empty')
+  if [[ -n "$mcp_tok" ]]; then
+    # GET /mcp -> 405, JSON-RPC batch -> 400
+    mcp_get_go=$(curl -sS -o /dev/null -w '%{http_code}' "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Accept: text/event-stream")
+    mcp_get_rs=$(curl -sS -o /dev/null -w '%{http_code}' "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Accept: text/event-stream")
+    mcp_bat_go=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '[{"jsonrpc":"2.0","id":1,"method":"ping"}]')
+    mcp_bat_rs=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '[{"jsonrpc":"2.0","id":1,"method":"ping"}]')
+
+    init_body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"parity","version":"1"}}}'
+    init_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$init_body" | jq -c '{pv:.result.protocolVersion,name:.result.serverInfo.name,ver:.result.serverInfo.version}')
+    init_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$init_body" | jq -c '{pv:.result.protocolVersion,name:.result.serverInfo.name,ver:.result.serverInfo.version}')
+
+    list_body='{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+    list_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$list_body" | jq -c '[.result.tools[].name] | sort')
+    list_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$list_body" | jq -c '[.result.tools[].name] | sort')
+
+    info_body='{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"agent.info","arguments":{}}}'
+    info_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$info_body" | jq -cS '.result.structuredContent')
+    info_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$info_body" | jq -cS '.result.structuredContent')
+
+    cat_body='{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"catalog.describe","arguments":{"section":"nodes"}}}'
+    cat_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$cat_body" | jq -cS '.result.structuredContent')
+    cat_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$cat_body" | jq -cS '.result.structuredContent')
+
+    wfl_body='{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"workflows.list","arguments":{"limit":5}}}'
+    wfl_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$wfl_body" | jq -cS '.result.structuredContent')
+    wfl_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$wfl_body" | jq -cS '.result.structuredContent')
+
+    cred_body='{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"credentials.request","arguments":{"name":"my_api_key","kind":"http_bearer"}}}'
+    cred_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$cred_body" | jq -cS '.result.structuredContent')
+    cred_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$cred_body" | jq -cS '.result.structuredContent')
+
+    # Save draft on Rust, read it back on both Go and Rust
+    dsave_body='{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"drafts.save","arguments":{"workflow":{"dslVersion":"1.0","name":"MCP Draft","nodes":[{"id":"step","type":"transform","config":{"mapping":{"out":"ok"}}}],"edges":[],"outputs":{"out":"{{context.step.output.out}}"}},"fixtures":[{"name":"basic","input":{},"expect":{"status":"succeeded","output":{"out":"ok"}}}]}}}'
+    dsave_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$dsave_body")
+    d_id=$(printf '%s' "$dsave_rs" | jq -r '.result.structuredContent.draftId // empty')
+    dget_go=""
+    dget_rs=""
+    if [[ -n "$d_id" ]]; then
+      dget_body="{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"drafts.get\",\"arguments\":{\"draftId\":\"$d_id\"}}}"
+      dget_go=$(curl -fsS -X POST "$go_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$dget_body" | jq -cS '.result.structuredContent')
+      dget_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$dget_body" | jq -cS '.result.structuredContent')
+    fi
+
+    sub_body='{"jsonrpc":"2.0","id":9,"method":"subscriptions/listen","params":{}}'
+    sub_rs=$(curl -fsS -X POST "$rust_base/mcp" -H "Authorization: Bearer $mcp_tok" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$sub_body" | jq -r '.error.code // empty')
+
+    if [[ "$mcp_get_go" == "405" && "$mcp_get_rs" == "405" && "$mcp_bat_go" == "400" && "$mcp_bat_rs" == "400" \
+       && "$init_go" == "$init_rs" && "$list_go" == "$list_rs" && "$info_go" == "$info_rs" \
+       && "$cat_go" == "$cat_rs" && "$wfl_go" == "$wfl_rs" && "$cred_go" == "$cred_rs" \
+       && -n "$d_id" && "$dget_go" == "$dget_rs" && "$sub_rs" == "-32601" ]]; then
+      mcp_rpc_ok=true
+    else
+      printf 'DEBUG mcp mismatch:\n get=%s/%s bat=%s/%s sub=%s\n init=%s vs %s\n list=%s vs %s\n info=%s vs %s\n cat_eq=%s wfl_eq=%s cred_eq=%s dget_eq=%s\n' \
+        "$mcp_get_go" "$mcp_get_rs" "$mcp_bat_go" "$mcp_bat_rs" "$sub_rs" \
+        "$init_go" "$init_rs" "$list_go" "$list_rs" "$info_go" "$info_rs" \
+        "$([[ "$cat_go" == "$cat_rs" ]] && echo ok || echo diff)" \
+        "$([[ "$wfl_go" == "$wfl_rs" ]] && echo ok || echo diff)" \
+        "$([[ "$cred_go" == "$cred_rs" ]] && echo ok || echo diff)" \
+        "$([[ "$dget_go" == "$dget_rs" ]] && echo ok || echo diff)" >&2
+    fi
+    # Clean up the parity agent client
+    curl -sS -X POST "$rust_base/v1/agent-clients/$mcp_cid/revoke" \
+      -H "x-org-id: $mcp_org_id" -H "x-user-id: $user_id" >/dev/null || true
+  fi
+  if [[ "$mcp_rpc_ok" == true ]]; then
+    printf 'PASS [cross-runtime-mcp-streamable-http-jsonrpc-and-tools-parity]\n'
+  else
+    printf 'FAIL [cross-runtime-mcp-streamable-http-jsonrpc-and-tools-parity]\n' >&2
+    failures=$((failures + 1))
+  fi
 fi
 
 if (( checked == 0 )); then

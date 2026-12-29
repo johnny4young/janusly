@@ -670,20 +670,24 @@ pub struct PublishFixtureRun {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishFixtureExpectation {
     #[serde(default)]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Map<String, Value>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishFixture {
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stubs: Option<Map<String, Value>>,
     #[serde(default)]
     pub expect: PublishFixtureExpectation,
 }
@@ -692,12 +696,48 @@ pub struct PublishFixture {
 #[serde(rename_all = "camelCase")]
 pub struct PublishCheck {
     pub code: String,
-    pub passed: bool,
+    #[serde(default = "default_failed_status")]
+    pub status: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fix: String,
+}
+
+fn default_failed_status() -> String {
+    "failed".to_owned()
+}
+
+impl PublishCheck {
+    pub fn passed(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            status: "passed".to_owned(),
+            path: String::new(),
+            message: message.into(),
+            fix: String::new(),
+        }
+    }
+
+    pub fn failed(
+        code: impl Into<String>,
+        path: impl Into<String>,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            status: "failed".to_owned(),
+            path: path.into(),
+            message: message.into(),
+            fix: fix.into(),
+        }
+    }
+
+    pub fn is_passed(&self) -> bool {
+        self.status == "passed"
+    }
 }
 
 pub fn expected_output_diff_path(

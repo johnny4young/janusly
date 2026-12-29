@@ -44,18 +44,6 @@ const MAX_STORED_PER_SESSION: i32 = MAX_EVENTS_PER_SESSION + CLOSING_SLACK;
 const IDLE_AFTER_MINUTES: i64 = 30;
 const STALE_AFTER_HOURS: i64 = 1;
 
-const QUERY_CREDENTIAL_NAMES: &[&str] = &[
-    "token",
-    "access_token",
-    "api_key",
-    "apikey",
-    "key",
-    "bearer",
-    "authorization",
-    "auth",
-    "secret",
-];
-
 fn plain_text_error(
     status: StatusCode,
     message: &str,
@@ -73,46 +61,39 @@ fn plain_text_error(
         .expect("plain error response")
 }
 
-fn token_in_query(uri: &Uri) -> bool {
-    let Some(raw) = uri.query() else {
-        return false;
-    };
-    if raw.contains("jly_agent_") {
-        return true;
-    }
-    for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
-        if QUERY_CREDENTIAL_NAMES.contains(&k.to_ascii_lowercase().as_str())
-            || v.contains("jly_agent_")
-        {
-            return true;
-        }
-    }
-    false
-}
-
 fn guard_agent_http(headers: &HeaderMap, uri: &Uri) -> Option<Response<Body>> {
-    if token_in_query(uri) {
+    if janusly_core::mcp_protocol::token_in_query(uri.query()).is_some() {
         return Some(plain_text_error(
             StatusCode::BAD_REQUEST,
             "credentials belong in the Authorization header, never in the URL",
             None,
         ));
     }
-    if std::env::var("JANUSLY_ENV")
-        .map(|v| v.trim().eq_ignore_ascii_case("production"))
-        .unwrap_or(false)
-    {
-        for val in headers.get_all("x-forwarded-proto") {
-            if let Ok(s) = val.to_str()
-                && s.split(',').any(|p| p.trim().eq_ignore_ascii_case("http"))
-            {
-                return Some(plain_text_error(
-                    StatusCode::FORBIDDEN,
-                    "agent endpoints require https",
-                    None,
-                ));
-            }
+    if janusly_core::mcp_protocol::mcp_http_refuse_forwarded_http_from_env() {
+        let protos: Vec<&str> = headers
+            .get_all("x-forwarded-proto")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        if janusly_core::mcp_protocol::forwarded_plain_http(protos) {
+            return Some(plain_text_error(
+                StatusCode::FORBIDDEN,
+                "agent endpoints require https",
+                None,
+            ));
         }
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let allowed_hosts = janusly_core::mcp_protocol::mcp_http_allowed_hosts_from_env();
+    if !janusly_core::mcp_protocol::host_allowed(host, &allowed_hosts) {
+        return Some(plain_text_error(
+            StatusCode::FORBIDDEN,
+            "host not allowed",
+            None,
+        ));
     }
     if headers.get(header::ORIGIN).is_some() {
         return Some(plain_text_error(

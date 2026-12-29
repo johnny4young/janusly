@@ -10,6 +10,7 @@ pub mod dlq;
 pub mod evals;
 pub mod identity;
 pub mod mcp;
+pub mod mcp_server;
 pub mod oauth;
 pub mod ops_rollout;
 pub mod org_admin;

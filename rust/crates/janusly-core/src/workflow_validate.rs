@@ -2281,16 +2281,18 @@ fn is_deferred_completion_node_type(t: &str) -> bool {
     )
 }
 
-struct SemanticFixtureOutcome {
-    id: String,
-    source_node_id: String,
-    expected: String,
-    actual: String,
-    passed: bool,
-    violation_detector_ids: Vec<String>,
+pub struct SemanticFixtureOutcome {
+    pub id: String,
+    pub source_node_id: String,
+    pub expected: String,
+    pub actual: String,
+    pub passed: bool,
+    pub violation_detector_ids: Vec<String>,
 }
 
-fn evaluate_semantic_outcome_fixtures(contract: &RecoveryContract) -> Vec<SemanticFixtureOutcome> {
+pub fn evaluate_semantic_outcome_fixtures(
+    contract: &RecoveryContract,
+) -> Vec<SemanticFixtureOutcome> {
     if contract.version != "2" {
         return Vec::new();
     }

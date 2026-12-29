@@ -994,34 +994,34 @@ async fn lookup_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpResult
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EntrySummaryWire {
-    id: String,
+pub(crate) struct EntrySummaryWire {
+    pub(crate) id: String,
     #[serde(rename = "type")]
-    type_slug: String,
-    external_key: String,
-    name: String,
-    attributes: Map<String, Value>,
-    source: String,
+    pub(crate) type_slug: String,
+    pub(crate) external_key: String,
+    pub(crate) name: String,
+    pub(crate) attributes: Map<String, Value>,
+    pub(crate) source: String,
 }
 
-struct LookupOutput {
-    found: bool,
-    type_slug: String,
-    key: String,
-    resolved_key: Option<String>,
-    path: String,
-    hops: usize,
-    cycle_detected: bool,
-    entry: Option<EntrySummaryWire>,
-    value: Value,
+pub(crate) struct LookupOutput {
+    pub(crate) found: bool,
+    pub(crate) type_slug: String,
+    pub(crate) key: String,
+    pub(crate) resolved_key: Option<String>,
+    pub(crate) path: String,
+    pub(crate) hops: usize,
+    pub(crate) cycle_detected: bool,
+    pub(crate) entry: Option<EntrySummaryWire>,
+    pub(crate) value: Value,
 }
 
-enum LookupError {
+pub(crate) enum LookupError {
     Validation(CatalogError),
     Db,
 }
 
-async fn lookup_coalesce(
+pub(crate) async fn lookup_coalesce(
     pool: &PgPool,
     org_id: &str,
     type_slug: &str,

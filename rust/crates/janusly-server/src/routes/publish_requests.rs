@@ -544,7 +544,7 @@ async fn check_second_person(
     None
 }
 
-async fn settle_qualification_if_running(
+pub(crate) async fn settle_qualification_if_running(
     pool: &PgPool,
     receipt: DraftQualificationRow,
     fixtures: &[PublishFixture],
@@ -633,16 +633,15 @@ async fn settle_qualification_if_running(
         }
         if run.status != "passed" {
             status = "failed";
-            checks.push(PublishCheck {
-                code: "fixture_failed".to_owned(),
-                passed: false,
-                path: "/fixtures".to_owned(),
-                message: format!("fixture {:?}: {}", run.fixture, run.detail),
-                fix: "Fix the workflow or the fixture; workflows.test runs one case with the same stubs.".to_owned(),
-            });
+            checks.push(PublishCheck::failed(
+                "fixture_failed",
+                "/fixtures",
+                format!("fixture {:?}: {}", run.fixture, run.detail),
+                "Fix the workflow or the fixture; workflows.test runs one case with the same stubs.",
+            ));
         }
     }
-    if checks.iter().any(|c| !c.passed) {
+    if checks.iter().any(|c| !c.is_passed()) {
         status = "failed";
     }
     let checks_val = serde_json::to_value(&checks).map_err(|_| ())?;
