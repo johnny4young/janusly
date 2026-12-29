@@ -352,13 +352,13 @@ pub fn solution_packs() -> &'static [SolutionPack] {
     static CATALOG: LazyLock<Vec<SolutionPack>> = LazyLock::new(|| {
         vec![
             load_pack(include_str!(
-                "../../../../internal/packs/packs/failed-payment-recovery/pack.json"
+                "../../../../assets/packs/failed-payment-recovery/pack.json"
             )),
             load_pack(include_str!(
-                "../../../../internal/packs/packs/incident-triage/pack.json"
+                "../../../../assets/packs/incident-triage/pack.json"
             )),
             load_pack(include_str!(
-                "../../../../internal/packs/packs/support-escalation/pack.json"
+                "../../../../assets/packs/support-escalation/pack.json"
             )),
         ]
     });

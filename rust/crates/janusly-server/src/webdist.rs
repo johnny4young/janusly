@@ -11,6 +11,8 @@ use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode};
 use janusly_core::system_ops::{etag_matches_if_none_match, negotiate_encoding, strong_etag};
 
+include!(concat!(env!("OUT_DIR"), "/embedded_webdist.rs"));
+
 #[derive(Clone)]
 struct EncodedBlob {
     bytes: Arc<[u8]>,
@@ -96,21 +98,25 @@ fn collect_files(root: &Path, dir: &Path, out: &mut HashMap<String, Vec<u8>>) {
 }
 
 impl WebDist {
-    /// Discovers and indexes `web/dist` (from `JANUSLY_WEB_DIST_DIR`, `./web/dist`,
-    /// or `./internal/webdist/dist`). Returns `None` when no dist directory exists.
+    /// Discovers and indexes `web/dist` (from explicit `JANUSLY_WEB_DIST_DIR`,
+    /// compile-time embedded assets, `./web/dist`, or `../web/dist`).
+    /// Returns `None` when no dist assets are available.
     pub fn load_from_env_or_default() -> Option<Self> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(explicit) = std::env::var("JANUSLY_WEB_DIST_DIR") {
             let trimmed = explicit.trim();
             if !trimmed.is_empty() {
-                candidates.push(PathBuf::from(trimmed));
+                let dir = PathBuf::from(trimmed);
+                if dir.join("index.html").is_file() {
+                    return Some(Self::from_dir(&dir));
+                }
             }
         }
-        candidates.push(PathBuf::from("web/dist"));
-        candidates.push(PathBuf::from("../web/dist"));
-        candidates.push(PathBuf::from("internal/webdist/dist"));
 
-        for dir in candidates {
+        if let Some(embedded) = Self::from_embedded() {
+            return Some(embedded);
+        }
+
+        for dir in [PathBuf::from("web/dist"), PathBuf::from("../web/dist")] {
             if dir.join("index.html").is_file() {
                 return Some(Self::from_dir(&dir));
             }
@@ -118,9 +124,27 @@ impl WebDist {
         None
     }
 
+    pub fn from_embedded() -> Option<Self> {
+        if EMBEDDED_WEB_DIST.is_empty() {
+            return None;
+        }
+        let mut raw_files: HashMap<String, Vec<u8>> = HashMap::with_capacity(EMBEDDED_WEB_DIST.len());
+        for (name, bytes) in EMBEDDED_WEB_DIST {
+            raw_files.insert((*name).to_owned(), (*bytes).to_vec());
+        }
+        if !raw_files.contains_key("index.html") {
+            return None;
+        }
+        Some(Self::from_raw_map(raw_files))
+    }
+
     pub fn from_dir(root: &Path) -> Self {
         let mut raw_files: HashMap<String, Vec<u8>> = HashMap::new();
         collect_files(root, root, &mut raw_files);
+        Self::from_raw_map(raw_files)
+    }
+
+    fn from_raw_map(raw_files: HashMap<String, Vec<u8>>) -> Self {
 
         let mut indexed: HashMap<String, IndexedAsset> = HashMap::new();
         for (name, bytes) in &raw_files {

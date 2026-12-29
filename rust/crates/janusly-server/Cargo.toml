@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "janusly"
+path = "src/main.rs"
+
 [dependencies]
 axum.workspace = true
 base64.workspace = true

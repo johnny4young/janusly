@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Standalone pure-Rust single-binary E2E verification: ZERO Go server running.
-# Runs Rust `migrate`, boots `janusly-server` solo (API + web/dist SPA + 12 supervised
+# Standalone pure-Rust single-binary E2E verification.
+# Runs Rust `migrate`, boots `janusly` solo (API + web/dist SPA + 12 supervised
 # background loops + internal /build & /metrics), verifies operational endpoints, and
-# runs the full Playwright Chromium browser suite against the single Rust binary.
+# runs Playwright Chromium specs against the single Rust binary.
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 pnpm_command=${PNPM:-pnpm --ignore-workspace}
@@ -53,12 +53,12 @@ fi
 
 (
   cd "$root/rust"
-  cargo build --bin janusly-server
+  cargo build --bin janusly
 )
 
 # Apply migrations using the Rust binary directly (plus idempotent second migrate).
-JANUSLY_DATABASE_URL="$db_url" "$root/rust/target/debug/janusly-server" migrate
-JANUSLY_DATABASE_URL="$db_url" "$root/rust/target/debug/janusly-server" migrate
+JANUSLY_DATABASE_URL="$db_url" "$root/rust/target/debug/janusly" migrate
+JANUSLY_DATABASE_URL="$db_url" "$root/rust/target/debug/janusly" migrate
 
 (
   cd "$root"
@@ -74,7 +74,7 @@ JANUSLY_DATABASE_URL="$db_url" "$root/rust/target/debug/janusly-server" migrate
   JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
   ANTHROPIC_API_KEY='' \
   OLLAMA_BASE_URL=http://127.0.0.1:1 \
-    exec "$root/rust/target/debug/janusly-server"
+    exec "$root/rust/target/debug/janusly"
 ) &
 rust_pid=$!
 
@@ -93,7 +93,7 @@ for _ in $(seq 1 60); do
 done
 
 # Verify CLI readyz subcommand, /health, /build, /metrics, and SPA /
-JANUSLY_HTTP_HOST=127.0.0.1 JANUSLY_PORT="$app_port" "$root/rust/target/debug/janusly-server" readyz
+JANUSLY_HTTP_HOST=127.0.0.1 JANUSLY_PORT="$app_port" "$root/rust/target/debug/janusly" readyz
 health_body=$(curl --fail --silent "$rust_origin/health")
 [[ "$health_body" == *'"ok":true'* ]] || { printf 'unexpected /health: %s\n' "$health_body" >&2; exit 1; }
 build_body=$(curl --fail --silent "$internal_origin/build")
@@ -103,7 +103,7 @@ metrics_body=$(curl --fail --silent "$internal_origin/metrics")
 spa_body=$(curl --fail --silent "$rust_origin/")
 printf '%s' "$spa_body" | grep -qi '<!doctype html>' || { printf 'unexpected /: %s\n' "${spa_body:0:200}" >&2; exit 1; }
 
-JANUSLY_SEED_API="$rust_origin" JANUSLY_SEED_ORG=default go run ./cmd/seed
+JANUSLY_SEED_API="$rust_origin" JANUSLY_SEED_ORG=default "$root/rust/target/debug/janusly" seed
 
 cd "$root/web"
 if [[ $# -gt 0 ]]; then

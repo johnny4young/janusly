@@ -1,7 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use thiserror::Error;
-use url::Url;
 
 const DEFAULT_DATABASE_URL: &str = "postgres://janusly:janusly-local@127.0.0.1:15473/janusly";
 const DEFAULT_PORT: u16 = 3001;
@@ -18,7 +17,6 @@ pub struct ServerConfig {
     pub http_host: String,
     pub port: u16,
     pub api_pool_size: u32,
-    pub upstream_url: Option<Url>,
     pub allow_dev_auth_headers: bool,
 }
 
@@ -81,24 +79,6 @@ impl ServerConfig {
             }
         }
 
-        let upstream_url = match get_trimmed("JANUSLY_GO_UPSTREAM_URL") {
-            raw if raw.is_empty() => None,
-            raw => match Url::parse(&raw) {
-                Ok(parsed)
-                    if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() =>
-                {
-                    Some(parsed)
-                }
-                _ => {
-                    problems.push(
-                        "JANUSLY_GO_UPSTREAM_URL must be a valid http:// or https:// URL"
-                            .to_owned(),
-                    );
-                    None
-                }
-            },
-        };
-
         if !problems.is_empty() {
             return Err(ConfigError(problems.join("; ")));
         }
@@ -109,7 +89,6 @@ impl ServerConfig {
             http_host,
             port,
             api_pool_size,
-            upstream_url,
             allow_dev_auth_headers: dev_auth_active,
         })
     }
@@ -228,19 +207,5 @@ mod tests {
             assert!(!cfg.allow_dev_auth_headers);
             assert_eq!(cfg.http_host, "");
         }
-    }
-
-    #[test]
-    fn upstream_url_is_validated() {
-        let ok = ServerConfig::load(map_env(&[("JANUSLY_GO_UPSTREAM_URL", "http://127.0.0.1:13001")]))
-            .expect("valid loopback upstream");
-        assert_eq!(
-            ok.upstream_url.as_ref().map(Url::as_str),
-            Some("http://127.0.0.1:13001/")
-        );
-
-        let err = ServerConfig::load(map_env(&[("JANUSLY_GO_UPSTREAM_URL", "ftp://127.0.0.1:21")]))
-            .expect_err("non-http upstream must fail");
-        assert!(err.to_string().contains("JANUSLY_GO_UPSTREAM_URL"));
     }
 }

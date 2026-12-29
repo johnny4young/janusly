@@ -11,11 +11,11 @@ pub mod mcp_client;
 pub mod migrate;
 pub mod objectstore;
 pub mod outbound_http;
-pub mod proxy;
 pub mod ratelimit;
 pub mod response;
 pub mod routes;
 pub mod run_engine;
+pub mod seed;
 pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
@@ -38,7 +38,6 @@ use janusly_core::secretstore::CredentialMasterKeyRing;
 use tokio::sync::watch;
 
 use crate::auth::AuthResolver;
-use crate::proxy::ReverseProxy;
 use crate::ratelimit::RateLimiter;
 use crate::routes::status_page::StatusPageCache;
 use crate::routes::system_ops::QueueHealthCache;
@@ -58,7 +57,6 @@ pub struct AppState {
     pub headers_policy: BrowserHeadersPolicy,
     pub readiness_probe: Option<ReadinessProbe>,
     pub readiness_timeout: Duration,
-    pub proxy: Option<ReverseProxy>,
     pub auth: Option<AuthResolver>,
     pub master_keys: Option<CredentialMasterKeyRing>,
     pub limiter: Option<RateLimiter>,
@@ -82,7 +80,7 @@ pub fn build_router(state: AppState) -> Router {
     }
 
     router
-        .fallback(proxy_fallback_handler)
+        .fallback(spa_fallback_handler)
         .with_state(state)
         .layer(middleware::from_fn_with_state(
             middleware_state,
@@ -149,27 +147,18 @@ async fn readyz_handler(State(state): State<AppState>) -> Response<Body> {
     }
 }
 
-pub(crate) async fn proxy_fallback_handler(
+pub(crate) async fn spa_fallback_handler(
     State(state): State<AppState>,
     req: Request<Body>,
 ) -> Response<Body> {
-    let request_id = req
-        .extensions()
-        .get::<RequestId>()
-        .map(|id| id.0.clone())
-        .unwrap_or_else(|| resolve_request_id(None));
-
-    match state.proxy.as_ref() {
-        Some(proxy) => proxy.forward(req, &request_id).await,
-        None => match state.web_dist.as_ref() {
-            Some(dist) => dist.serve(&req),
-            None => Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
-                .body(Body::from(
-                    r#"{"error":{"code":"not_found","message":"Not found"}}"#,
-                ))
-                .expect("404 response must build"),
-        },
+    match state.web_dist.as_ref() {
+        Some(dist) => dist.serve(&req),
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .body(Body::from(
+                r#"{"error":{"code":"not_found","message":"Not found"}}"#,
+            ))
+            .expect("404 response must build"),
     }
 }

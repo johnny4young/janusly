@@ -9,12 +9,12 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/context/.dev" "$tmp/context/.playwright-cli" \
   "$tmp/context/.playwright-mcp" "$tmp/context/web/feature/__screenshots__" \
   "$tmp/context/website" "$tmp/context/docs" \
-  "$tmp/context/web/types" "$tmp/context/cmd/api" \
+  "$tmp/context/web/types" "$tmp/context/rust/crates/janusly-server/src" \
   "$tmp/context/contract"
 cp "$root/.dockerignore" "$tmp/context/.dockerignore"
 printf 'FROM scratch\nCOPY . /snapshot\n' > "$tmp/context/Dockerfile"
 printf 'public sentinel\n' > "$tmp/context/public.txt"
-printf 'source sentinel\n' > "$tmp/context/cmd/api/main.go"
+printf 'source sentinel\n' > "$tmp/context/rust/crates/janusly-server/src/main.rs"
 printf 'contract sentinel\n' > "$tmp/context/contract/openapi.json"
 printf 'example env\n' > "$tmp/context/.env.example"
 printf 'fake secret\n' > "$tmp/context/.env"
@@ -40,7 +40,7 @@ printf 'fake screenshot\n' > "$tmp/context/web/feature/__screenshots__/private.p
 [[ -f "$tmp/out/snapshot/.env.example" ]] || { echo 'docker-context: public env example missing' >&2; exit 1; }
 [[ -f "$tmp/out/snapshot/web/.env.example" ]] || { echo 'docker-context: nested public env example missing' >&2; exit 1; }
 [[ -f "$tmp/out/snapshot/website/.env.example" ]] || { echo 'docker-context: website public env example missing' >&2; exit 1; }
-[[ -f "$tmp/out/snapshot/cmd/api/main.go" ]] || { echo 'docker-context: source file missing' >&2; exit 1; }
+[[ -f "$tmp/out/snapshot/rust/crates/janusly-server/src/main.rs" ]] || { echo 'docker-context: source file missing' >&2; exit 1; }
 [[ -f "$tmp/out/snapshot/contract/openapi.json" ]] || { echo 'docker-context: contract source missing' >&2; exit 1; }
 for excluded in .env web/.env website/.env.local web/feature/.env.production \
   docs/PLAN.md docs/ROADMAP.md web/index.d.ts web/types/generated.d.ts \

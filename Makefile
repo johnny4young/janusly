@@ -7,16 +7,16 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME)
 DB_URL ?= postgres://janusly:janusly-local@127.0.0.1:$(JANUSLY_POSTGRES_HOST_PORT)/janusly?sslmode=disable
 PNPM ?= pnpm --ignore-workspace
 IMAGE ?= janusly:local
-GOLANGCI_LINT_MIN := 2.16.0
 ARTIFACT_DIR ?= artifacts
 GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || printf '%040d' 0)
 GIT_TREE := $(shell git rev-parse 'HEAD^{tree}' 2>/dev/null || printf '%040d' 0)
+GIT_ID := $(shell git rev-parse --short HEAD 2>/dev/null || printf local)
 
-.PHONY: dev build artifact supply-chain db-up db-down db-reset migrate generate lint test \
-	test-integration test-ha test-ha-current-db test-route-parity test-ci test-e2e test-e2e-full verify verify-fast verify-current-db vuln deadcode frontend-install \
-	frontend-audit frontend-build contract qualify-local qualify-local-selftest backup-local \
-	restore-local recovery-local-selftest recovery-local-drill load-soak-local-selftest \
-	qualify-oci-local qualify-private-metrics-local qualify-real-provider qualify-pagerduty pricing-check
+.PHONY: dev build artifact supply-chain db-up db-down db-reset migrate seed generate lint test \
+	test-integration test-ci test-e2e test-e2e-full verify verify-fast verify-current-db \
+	frontend-install frontend-audit frontend-build schema qualify-local-selftest backup-local \
+	restore-local recovery-local-selftest recovery-local-drill qualify-oci-local \
+	qualify-private-metrics-local
 
 dev: db-up migrate
 	JANUSLY_DATABASE_URL='$(DB_URL)' PNPM='$(PNPM)' bash scripts/dev.sh
@@ -26,11 +26,17 @@ build:
 	docker build \
 		--build-arg JANUSLY_BUILD_COMMIT=$(GIT_COMMIT) \
 		--build-arg JANUSLY_BUILD_TREE=$(GIT_TREE) \
-		--build-arg JANUSLY_BUILD_ID=$$(git rev-parse --short HEAD) \
+		--build-arg JANUSLY_BUILD_ID=$(GIT_ID) \
 		-t '$(IMAGE)' .
 
 artifact: frontend-build
-	go run ./cmd/artifact -output-dir '$(ARTIFACT_DIR)'
+	mkdir -p '$(ARTIFACT_DIR)'
+	JANUSLY_EMBED_WEB_DIST_DIR="$$PWD/web/dist" \
+	JANUSLY_BUILD_COMMIT='$(GIT_COMMIT)' \
+	JANUSLY_BUILD_TREE='$(GIT_TREE)' \
+	JANUSLY_BUILD_ID='$(GIT_ID)' \
+		cargo build --manifest-path rust/Cargo.toml --release --locked --bin janusly
+	cp rust/target/release/janusly '$(ARTIFACT_DIR)/janusly'
 
 supply-chain:
 	SUPPLY_CHAIN_DIR='$(ARTIFACT_DIR)/supply-chain' IMAGE='$(IMAGE)' bash scripts/supply-chain-local.sh
@@ -50,17 +56,14 @@ db-reset:
 	$(COMPOSE) down --volumes --remove-orphans
 
 migrate:
-	JANUSLY_DATABASE_URL='$(DB_URL)' go run ./cmd/api migrate
+	JANUSLY_DATABASE_URL='$(DB_URL)' cargo run --manifest-path rust/Cargo.toml --bin janusly -- migrate
+
+seed:
+	cargo run --manifest-path rust/Cargo.toml --bin janusly -- seed
 
 generate:
-	go tool sqlc generate
-	go run ./cmd/contract
-	go run ./cmd/pricing
 	cd web && node scripts/generate-api-types.mjs
 	cd web && node scripts/generate-api-guards.mjs
-
-contract:
-	go run ./cmd/contract
 
 # schema.sql is generated from a freshly migrated database, never edited by
 # hand. The Compose project must already hold one: scripts/verify-isolated.sh
@@ -80,24 +83,13 @@ frontend-audit:
 	cd web && $(PNPM) audit:ci
 
 lint:
-	@unformatted=$$(gofmt -l $$(find cmd internal e2e -name '*.go' -type f)); \
-		test -z "$$unformatted" || { echo "Go files need gofmt:"; echo "$$unformatted"; exit 1; }
-	@have=$$(golangci-lint version --short 2>/dev/null); \
-		test "$$(printf '%s\n%s\n' $(GOLANGCI_LINT_MIN) "$$have" | sort -V | head -n1)" = "$(GOLANGCI_LINT_MIN)" || { echo "golangci-lint >= $(GOLANGCI_LINT_MIN) is required (found: $${have:-none}); upgrade it"; exit 1; }
-	golangci-lint run ./...
+	cd rust && cargo clippy --workspace --all-targets -- -D warnings
 	cd web && $(PNPM) lint && $(PNPM) typecheck
-
-vuln:
-	go tool govulncheck ./...
-
-deadcode:
-	bash scripts/deadcode-check.test.sh
-	bash scripts/deadcode-check.sh
 
 test:
 	$(MAKE) test-ci
 	bash scripts/local-db-port.test.sh
-	go test -race ./...
+	cd rust && cargo test --workspace -- --skip dag_engine_e2e
 	cd web && $(PNPM) test && $(PNPM) test:scripts && $(PNPM) test:browser && $(PNPM) test:auth-e2e
 
 # The same harness regressions the CI changes job runs.
@@ -107,18 +99,8 @@ test-ci:
 	bash scripts/test-e2e.test.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/agent-cycle
 
-test-route-parity:
-	go test -race -count=1 -timeout 5m ./internal/httpapi -run '^(TestEveryContractClientOperationMatchesAllSources|TestEveryWebPathResolvesToARegisteredRoute|TestEveryWebPathTraversesViteDevProxy|TestRouteParityAllowlistStaysHonest)$$' -v
-
-# Local HA owns a fresh PostgreSQL project; CI supplies a dedicated service DB.
-test-ha:
-	bash scripts/verify-isolated.sh ha
-
-test-ha-current-db:
-	JANUSLY_DATABASE_URL='$(DB_URL)' go test -race -tags integration,ha -p 1 -count=1 -timeout 10m ./internal/engine -run '^TestHA' -v
-
 test-integration:
-	JANUSLY_DATABASE_URL='$(DB_URL)' go test -race -tags integration -p 1 -count=1 ./...
+	JANUSLY_DATABASE_URL='$(DB_URL)' cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture
 
 test-e2e:
 	PNPM='$(PNPM)' bash scripts/test-e2e.sh
@@ -132,41 +114,14 @@ test-e2e-full:
 qualify-local-selftest:
 	bash scripts/verify-isolated.test.sh
 	bash scripts/test-e2e.test.sh
-	bash scripts/pre-main-visual-local.test.sh
-	bash scripts/qualification-local.test.sh
-	bash scripts/load-soak-local.test.sh
 	bash scripts/assert-clean-source.test.sh
-	bash scripts/oci-railway-local.test.sh
 	bash scripts/process-config.test.sh
-	bash scripts/private-metrics-local.test.sh
-	bash scripts/supply-chain-local.test.sh
-	bash scripts/real-provider-local.test.sh
-	bash scripts/pricing-check.test.sh
-
-load-soak-local-selftest:
-	bash scripts/load-soak-local.test.sh
-
-qualify-local:
-	CONFIRM='$(CONFIRM)' bash scripts/qualification-local.sh '$(or $(PROFILE),all)'
-
-qualify-pagerduty:
-	CONFIRM='$(CONFIRM)' bash scripts/qualification-local.sh pagerduty
-
-qualify-visual-local:
-	CONFIRM='$(CONFIRM)' bash scripts/pre-main-visual-local.sh '$(or $(PROFILE),all)'
 
 qualify-oci-local:
 	CONFIRM='$(CONFIRM)' IMAGE='$(IMAGE)' bash scripts/oci-railway-local.sh
 
 qualify-private-metrics-local:
 	CONFIRM='$(CONFIRM)' IMAGE='$(IMAGE)' bash scripts/private-metrics-local.sh
-
-qualify-real-provider:
-	bash scripts/real-provider-local.sh
-
-# Opt-in and networked: compares the price catalog with the vendor page.
-pricing-check:
-	bash scripts/pricing-check.sh
 
 recovery-local-selftest:
 	bash scripts/postgres-local-recovery.test.sh
@@ -188,8 +143,7 @@ verify:
 verify-fast:
 	$(MAKE) test-ci
 	$(MAKE) lint
-	$(MAKE) deadcode
-	go test -race ./...
+	cd rust && cargo test --workspace -- --skip dag_engine_e2e
 	cd web && $(PNPM) test && $(PNPM) test:scripts
 
 # Internal seam used by scripts/verify-isolated.sh after it has created and
@@ -200,18 +154,15 @@ verify-current-db:
 	$(MAKE) recovery-local-selftest
 	$(MAKE) schema COMPOSE_PROJECT_NAME=$(COMPOSE_PROJECT_NAME)
 	$(MAKE) generate
-	@git diff --exit-code -- schema.sql internal/store contract web/src/lib/llm-pricing.generated.ts web/src/lib/api-types.generated.ts web/src/lib/api-guards \
+	@git diff --exit-code -- schema.sql contract web/src/lib/api-types.generated.ts web/src/lib/api-guards \
 		&& test -z "$$(git status --porcelain -- web/src/lib/api-guards)" || { \
-		echo "schema.sql or generated SQLC, OpenAPI, pricing, API-type or API-guard files drifted; run scripts/verify-isolated.sh schema and make generate, then commit the result."; \
+		echo "schema.sql or generated API-type / API-guard files drifted; run scripts/verify-isolated.sh schema and make generate, then commit the result."; \
 		exit 1; \
 	}
 	$(MAKE) lint
-	$(MAKE) deadcode
-	$(MAKE) vuln
 	$(MAKE) frontend-audit
 	$(MAKE) test
 	$(MAKE) test-integration
-	$(MAKE) test-ha-current-db
 	$(MAKE) frontend-build
 	cd web && $(PNPM) bundle-check
 	$(MAKE) test-e2e

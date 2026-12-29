@@ -19,7 +19,7 @@ type SharedExpressionCase = {
 
 const sharedCasesPath = resolve(
   import.meta.dirname,
-  '../../../internal/grammar/testdata/shared_expression_cases.json',
+  '../../../contract/testdata/shared_expression_cases.json',
 )
 const sharedCases = JSON.parse(readFileSync(sharedCasesPath, 'utf8')) as SharedExpressionCase[]
 

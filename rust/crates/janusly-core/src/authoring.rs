@@ -927,7 +927,7 @@ pub fn capability_prompt_block(catalog: &AuthoringCatalog) -> String {
 /* ----------------------- Generate System Prompt --------------------------- */
 
 const GENERATE_PROMPT_TEMPLATE: &str =
-    include_str!("../../../../internal/httpapi/ai_generate_prompt.txt");
+    include_str!("../../../../assets/ai_generate_prompt.txt");
 const MAX_ADVERTISED_TOOLS: usize = 64;
 
 pub static GENERATE_SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| {

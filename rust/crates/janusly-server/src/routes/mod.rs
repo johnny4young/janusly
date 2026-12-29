@@ -847,13 +847,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/tools", get(workflow_lifecycle::get_tools_unversioned))
         .route("/v1/tools", get(workflow_lifecycle::get_tools_v1))
         .route("/dlq", get(dlq::get_dlq_unversioned))
-        // Keep single-segment GET/POST under /workflows/{workflowId} proxied so unported
-        // /workflows/{health,save,rollback,readiness,import-pack} do not hit Axum 405.
+        // Serve SPA shell for GET /workflows/{workflowId} deep links while keeping DELETE native.
         .route(
             "/workflows/{workflowId}",
-            delete(workflow_lifecycle::delete_workflow)
-                .get(crate::proxy_fallback_handler)
-                .post(crate::proxy_fallback_handler),
+            delete(workflow_lifecycle::delete_workflow).get(crate::spa_fallback_handler),
         )
         .route(
             "/workflows/{id}/pause",

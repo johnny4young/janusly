@@ -9,7 +9,6 @@ use janusly_db::org_admin as db_org;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
@@ -182,16 +181,6 @@ pub async fn invite_member(
         return write_unversioned(OpResult::internal_error());
     };
     let pool = resolver.pool();
-
-    // Fail-closed fast-path fallback BEFORE opening any write transaction:
-    // if this org has a live outbound email provider and a valid web base URL,
-    // delegate to Go so its integration mailer sends the invitation link.
-    if should_fallback_for_mailer(pool, &ctx.org_id).await
-        && let Some(proxy) = state.proxy.as_ref()
-    {
-        let reconstructed = Request::from_parts(parts, body);
-        return proxy.forward(reconstructed, &req_id).await;
-    }
 
     write_unversioned(invite_member_core(pool, &ctx, body).await)
 }
@@ -855,28 +844,6 @@ async fn role_defined_for_org(
     Ok(db_auth::get_org_role(pool, org_id, role_name)
         .await?
         .is_some())
-}
-
-async fn should_fallback_for_mailer(pool: &PgPool, org_id: &str) -> bool {
-    let Ok(raw_base) = std::env::var("JANUSLY_WEB_BASE_URL") else {
-        return false;
-    };
-    let Ok(parsed) = Url::parse(raw_base.trim()) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return false;
-    }
-
-    let provider = db_org::get_org_config_value(pool, org_id, "email.provider")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str::<String>(j.0.get()).ok())
-        .or_else(|| std::env::var("JANUSLY_EMAIL_PROVIDER").ok())
-        .unwrap_or_default();
-    let trimmed = provider.trim();
-    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("noop")
 }
 
 fn is_valid_email(email: &str) -> bool {

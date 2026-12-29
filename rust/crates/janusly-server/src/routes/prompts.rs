@@ -91,7 +91,7 @@ struct TemplateCatalogView {
 }
 
 static TEMPLATE_CATALOG_JSON: &str =
-    include_str!("../../../../../internal/httpapi/assets/templates.json");
+    include_str!("../../../../../assets/templates.json");
 
 static TEMPLATE_CATALOG: LazyLock<Vec<TemplateCatalogView>> = LazyLock::new(|| {
     let mut parsed: Vec<TemplateCatalogView> =

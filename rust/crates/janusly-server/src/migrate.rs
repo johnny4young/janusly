@@ -7,7 +7,7 @@ use sqlx::{Executor, PgPool};
 use std::time::Duration;
 
 const BASELINE_SQL: &str =
-    include_str!("../../../../internal/migrate/sql/00001_baseline.sql");
+    include_str!("../../../../db/migrations/00001_baseline.sql");
 const MIGRATION_LOCK_KEY: i64 = 0x4a61_6e75_736c_7947; // "JanuslyG"
 const LATEST_VERSION: i64 = 1;
 

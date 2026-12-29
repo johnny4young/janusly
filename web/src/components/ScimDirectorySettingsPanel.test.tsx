@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { changeAppLanguage } from '../i18n'
 import { useWorkflowStore } from '../store'
-import wire from '../../../internal/httpapi/testdata/console-wire.json'
+import wire from '../../../contract/testdata/console-wire.json'
 import { ScimDirectorySettingsPanel } from './ScimDirectorySettingsPanel'
 
 vi.mock('../api', () => ({ api: vi.fn() }))

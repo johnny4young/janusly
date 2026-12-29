@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
-import wire from '../../../internal/httpapi/testdata/console-wire.json'
+import wire from '../../../contract/testdata/console-wire.json'
 import { api } from '../api'
 import { initI18n } from '../i18n'
 import '../index.css'

@@ -12,16 +12,16 @@ use janusly_core::headers::BrowserHeadersPolicy;
 use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_server::auth::{AuthConfig, AuthResolver};
-use janusly_server::background_loops::{BackgroundSupervisor, SupervisorConfig, SweepHealthRegistry};
+use janusly_server::background_loops::{BackgroundSupervisor, SupervisorConfig};
 use janusly_server::dag_engine::DagEngine;
 use janusly_server::internal_server::{
     build_internal_router, BuildIdentity, InternalServerState,
 };
 use janusly_server::migrate;
-use janusly_server::proxy::ReverseProxy;
 use janusly_server::ratelimit::RateLimiter;
 use janusly_server::routes::status_page::StatusPageCache;
 use janusly_server::routes::system_ops::QueueHealthCache;
+use janusly_server::seed;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::webdist::WebDist;
 use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
@@ -36,6 +36,26 @@ const READINESS_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(3);
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("provenance") => {
+            let identity = BuildIdentity::from_env();
+            if !identity.verified {
+                eprintln!(
+                    "fatal: build provenance is not verified (commit={}, tree={})",
+                    identity.commit, identity.tree
+                );
+                std::process::exit(1);
+            }
+            match serde_json::to_string(&identity) {
+                Ok(json) => {
+                    println!("{json}");
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    eprintln!("fatal: encode provenance: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("readyz") => {
             let code = match run_readyz_cli().await {
                 Ok(()) => 0,
@@ -55,6 +75,16 @@ async fn main() {
                 }
                 Err(err) => {
                     eprintln!("fatal: {err}");
+                    1
+                }
+            };
+            std::process::exit(code);
+        }
+        Some("seed") => {
+            let code = match seed::run_seed_cli().await {
+                Ok(()) => 0,
+                Err(err) => {
+                    eprintln!("{err}");
                     1
                 }
             };
@@ -177,90 +207,49 @@ async fn run_server() -> Result<(), String> {
         tracing::info!("credential root key not configured; managed secrets disabled (environment refs only)");
     }
 
-    let proxy_only = std::env::var("JANUSLY_PROXY_ONLY").as_deref() == Ok("true");
-    if cfg.production && proxy_only {
-        return Err("JANUSLY_PROXY_ONLY must not be set when JANUSLY_ENV=production".to_owned());
-    }
+    let api_pool = janusly_db::connect_api_pool(&cfg.database_url, cfg.api_pool_size)
+        .await
+        .map_err(|e| format!("connect api database pool: {e}"))?;
+    migrate::assert_migrated(&api_pool).await?;
 
-    let proxy = cfg.upstream_url.clone().map(ReverseProxy::new);
-    let standalone = !proxy_only && proxy.is_none();
-
-    let api_pool = if proxy_only {
-        None
-    } else {
-        let p = janusly_db::connect_api_pool(&cfg.database_url, cfg.api_pool_size)
-            .await
-            .map_err(|e| format!("connect api database pool: {e}"))?;
-        if standalone {
-            migrate::assert_migrated(&p).await?;
-        }
-        Some(p)
-    };
-
-    // Standalone mode opens a separate bounded PostgreSQL pool for background workers & sweeps.
-    let worker_pool = if standalone {
-        let worker_pool_size = env_usize("JANUSLY_WORKER_POOL_SIZE", 8, 2, 64) as u32;
-        Some(
-            janusly_db::connect_api_pool(&cfg.database_url, worker_pool_size)
-                .await
-                .map_err(|e| format!("connect worker database pool: {e}"))?,
-        )
-    } else {
-        None
-    };
+    // Separate bounded PostgreSQL pool for background workers & sweeps.
+    let worker_pool_size = env_usize("JANUSLY_WORKER_POOL_SIZE", 8, 2, 64) as u32;
+    let worker_pool = janusly_db::connect_api_pool(&cfg.database_url, worker_pool_size)
+        .await
+        .map_err(|e| format!("connect worker database pool: {e}"))?;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let stream_hub = StreamHub::new();
 
     // Supervise the PostgreSQL LISTEN loop so it drains before the DB pool closes.
-    let listener_handle = api_pool.clone().map(|db| {
+    let listener_handle = {
+        let db = api_pool.clone();
         let hub = stream_hub.clone();
         let rx = shutdown_rx.clone();
         tokio::spawn(async move {
             hub.run_listener(db, rx).await;
         })
-    });
-
-    let auth = api_pool
-        .clone()
-        .map(|db| AuthResolver::new(db, auth_cfg, signing_keys.clone()));
-    let limiter = api_pool.clone().map(RateLimiter::new);
-    let web_dist = if standalone {
-        WebDist::load_from_env_or_default()
-    } else {
-        None
     };
 
-    let readiness_probe: Option<ReadinessProbe> = match (api_pool.clone(), proxy.clone()) {
-        (Some(db), Some(up)) => Some(Arc::new(move || {
-            let db = db.clone();
-            let up = up.clone();
-            Box::pin(async move {
-                let (db_res, up_res) = tokio::join!(janusly_db::ping(&db), up.probe_readyz());
-                db_res.map_err(|e| format!("db: {e}"))?;
-                up_res?;
-                Ok(())
-            })
-        })),
-        (Some(db), None) => Some(Arc::new(move || {
+    let auth = AuthResolver::new(api_pool.clone(), auth_cfg, signing_keys.clone());
+    let limiter = RateLimiter::new(api_pool.clone());
+    let web_dist = WebDist::load_from_env_or_default();
+
+    let readiness_probe: ReadinessProbe = {
+        let db = api_pool.clone();
+        Arc::new(move || {
             let db = db.clone();
             Box::pin(async move { janusly_db::ping(&db).await.map_err(|e| format!("db: {e}")) })
-        })),
-        (None, Some(up)) => Some(Arc::new(move || {
-            let up = up.clone();
-            Box::pin(async move { up.probe_readyz().await })
-        })),
-        (None, None) => None,
+        })
     };
 
     let state = AppState {
         headers_policy,
-        readiness_probe,
+        readiness_probe: Some(readiness_probe),
         readiness_timeout: DEFAULT_READINESS_TIMEOUT,
-        proxy,
-        auth,
+        auth: Some(auth),
         master_keys,
-        limiter: limiter.clone(),
+        limiter: Some(limiter.clone()),
         status_pages: StatusPageCache::new(),
         queue_health: QueueHealthCache::new(),
         stream_hub,
@@ -273,61 +262,47 @@ async fn run_server() -> Result<(), String> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("janusly-{}", Uuid::new_v4()));
 
-    // Start all 12 supervised background loops ONLY in standalone mode (never concurrently with Go).
-    let supervisor = if let (Some(api_db), Some(work_db)) = (api_pool.clone(), worker_pool.clone())
-    {
-        let engine = DagEngine::new(work_db.clone(), Some(state.clone()), signing_keys);
-        let worker_concurrency = env_usize("JANUSLY_WORKER_CONCURRENCY", 4, 1, 64);
-        let poll_interval = env_duration_ms("JANUSLY_POLL_INTERVAL_MS", 250, 50);
-        let mcp_enabled = std::env::var("JANUSLY_MCP_HTTP_ENABLED").as_deref() == Ok("true");
-        Some(BackgroundSupervisor::start_all(
-            api_db,
-            work_db,
-            engine,
-            SupervisorConfig {
-                instance_id: instance_id.clone(),
-                build_commit: identity.commit.clone(),
-                worker_concurrency,
-                poll_interval,
-                enable_gate_hub: mcp_enabled,
-                ..Default::default()
-            },
-        ))
-    } else {
-        None
-    };
-
-    let sweeps = supervisor
-        .as_ref()
-        .map(|s| s.sweeps.clone())
-        .unwrap_or_else(SweepHealthRegistry::default);
-
-    // Start the internal observability server (/build, /metrics) in standalone mode.
-    let internal_handle = if standalone {
-        let internal_addr = parse_internal_bind_addr()?;
-        let internal_listener = TcpListener::bind(internal_addr)
-            .await
-            .map_err(|e| format!("bind internal {internal_addr}: {e}"))?;
-        let internal_app = build_internal_router(InternalServerState {
-            identity: identity.clone(),
+    let engine = DagEngine::new(worker_pool.clone(), Some(state.clone()), signing_keys);
+    let worker_concurrency = env_usize("JANUSLY_WORKER_CONCURRENCY", 4, 1, 64);
+    let poll_interval = env_duration_ms("JANUSLY_POLL_INTERVAL_MS", 250, 50);
+    let mcp_enabled = std::env::var("JANUSLY_MCP_HTTP_ENABLED").as_deref() == Ok("true");
+    let supervisor = BackgroundSupervisor::start_all(
+        api_pool.clone(),
+        worker_pool.clone(),
+        engine,
+        SupervisorConfig {
             instance_id: instance_id.clone(),
-            api_pool: api_pool.clone(),
-            worker_pool: worker_pool.clone(),
-            limiter,
-            sweeps,
-        });
-        let mut int_shutdown = shutdown_rx.clone();
-        tracing::info!(internal_listen = %internal_addr, "janusly internal observability listening");
-        Some(tokio::spawn(async move {
-            let _ = axum::serve(internal_listener, internal_app)
-                .with_graceful_shutdown(async move {
-                    let _ = int_shutdown.changed().await;
-                })
-                .await;
-        }))
-    } else {
-        None
-    };
+            build_commit: identity.commit.clone(),
+            worker_concurrency,
+            poll_interval,
+            enable_gate_hub: mcp_enabled,
+            ..Default::default()
+        },
+    );
+
+    let sweeps = supervisor.sweeps.clone();
+
+    let internal_addr = parse_internal_bind_addr()?;
+    let internal_listener = TcpListener::bind(internal_addr)
+        .await
+        .map_err(|e| format!("bind internal {internal_addr}: {e}"))?;
+    let internal_app = build_internal_router(InternalServerState {
+        identity: identity.clone(),
+        instance_id: instance_id.clone(),
+        api_pool: Some(api_pool.clone()),
+        worker_pool: Some(worker_pool.clone()),
+        limiter: Some(limiter),
+        sweeps,
+    });
+    let mut int_shutdown = shutdown_rx.clone();
+    tracing::info!(internal_listen = %internal_addr, "janusly internal observability listening");
+    let internal_handle = tokio::spawn(async move {
+        let _ = axum::serve(internal_listener, internal_app)
+            .with_graceful_shutdown(async move {
+                let _ = int_shutdown.changed().await;
+            })
+            .await;
+    });
 
     let bind_addr = cfg.bind_addr();
     let listener = TcpListener::bind(bind_addr)
@@ -336,13 +311,9 @@ async fn run_server() -> Result<(), String> {
 
     tracing::info!(
         listen = %bind_addr,
-        upstream = %cfg.upstream_url.as_ref().map(|u| u.as_str()).unwrap_or("none"),
-        standalone = standalone,
         production = cfg.production,
-        proxy_only = proxy_only,
-        native_routes = state.auth.is_some(),
         web_dist_loaded = state.web_dist.is_some(),
-        "janusly rust server listening"
+        "janusly server listening"
     );
 
     let app = build_router(state);
@@ -357,21 +328,11 @@ async fn run_server() -> Result<(), String> {
     .await
     .map_err(|e| format!("serve: {e}"))?;
 
-    if let Some(handle) = internal_handle {
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-    if let Some(sup) = supervisor {
-        let _ = tokio::time::timeout(Duration::from_secs(15), sup.shutdown()).await;
-    }
-    if let Some(handle) = listener_handle {
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-    if let Some(db) = worker_pool {
-        db.close().await;
-    }
-    if let Some(db) = api_pool {
-        db.close().await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), internal_handle).await;
+    let _ = tokio::time::timeout(Duration::from_secs(15), supervisor.shutdown()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), listener_handle).await;
+    worker_pool.close().await;
+    api_pool.close().await;
 
     Ok(())
 }

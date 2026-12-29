@@ -7,12 +7,12 @@ jq -er '
   . as $needs |
   if .changes.result != "success" then error("path classification did not succeed") else . end |
   .changes.outputs as $flags |
-  if (["web", "go", "website", "product"] | all(. as $key | $flags[$key] == "true" or $flags[$key] == "false"))
+  if (["web", "rust", "website", "product"] | all(. as $key | $flags[$key] == "true" or $flags[$key] == "false"))
     then . else error("missing or invalid classification flags") end |
-  if ($flags.product == "true") == ($flags.web == "true" or $flags.go == "true")
+  if ($flags.product == "true") == ($flags.web == "true" or $flags.rust == "true")
     then . else error("inconsistent product classification") end |
-  {frontend: $flags.web, "backend-checks": $flags.go, backend: $flags.go, integration: $flags.go,
-   ha: $flags.go, parity: $flags.product, "e2e-image": $flags.product, e2e: $flags.product, website: $flags.website} |
+  {frontend: $flags.web, "backend-checks": $flags.rust, backend: $flags.rust, integration: $flags.rust,
+   "e2e-image": $flags.product, e2e: $flags.product, website: $flags.website} |
   to_entries | map(
     .key as $job | (if .value == "true" then "success" else "skipped" end) as $expected |
     if $needs[$job].result == $expected

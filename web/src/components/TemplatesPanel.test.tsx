@@ -116,7 +116,7 @@ describe('<TemplatesPanel />', () => {
 
   describe('category chips', () => {
     const shipped = JSON.parse(
-      readFileSync(resolve(process.cwd(), '../internal/httpapi/assets/templates.json'), 'utf8'),
+      readFileSync(resolve(process.cwd(), '../assets/templates.json'), 'utf8'),
     ) as Template[]
 
     it('reaches every shipped recipe through its category chip and counts it there', () => {
