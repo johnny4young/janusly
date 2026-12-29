@@ -1251,6 +1251,14 @@ run_case "native-experiments-run-bad-400" "POST" "/experiments/run" "$allowed_or
 run_case "native-experiments-run-scorer-400" "POST" "/experiments/run" "$allowed_origin" "parity-exp-s400" "auth" '{"name":"Exp","kind":"model","controlRef":"claude-haiku-5-5","candidateRef":"claude-sonnet-5","evalDatasetId":"ds-1","scorerKind":"bogus"}'
 run_case "native-experiments-run-404" "POST" "/experiments/run" "$allowed_origin" "parity-exp-404" "auth" '{"name":"Exp","kind":"model","controlRef":"claude-haiku-5-5","candidateRef":"claude-sonnet-5","evalDatasetId":"missing-ds"}'
 
+# AI patch-workflow and agent-session draft conversion
+run_case "native-ai-patch-bad-400" "POST" "/ai/patch-workflow" "$allowed_origin" "parity-aip-400" "auth" '{}'
+run_case "native-ai-patch-dlq-404" "POST" "/ai/patch-workflow" "$allowed_origin" "parity-aip-404" "auth" '{"deadLetterId":"missing-dlq"}'
+run_case "native-v1-ai-patch-dlq-404" "POST" "/v1/ai/patch-workflow" "$allowed_origin" "parity-v1aip-404" "auth" '{"deadLetterId":"missing-dlq"}'
+run_case "native-agent-session-draft-bad-id-404" "POST" "/agent-sessions/not-a-uuid/draft" "$allowed_origin" "parity-asd-404" "auth" '{}'
+run_case "native-agent-session-draft-missing-404" "POST" "/agent-sessions/00000000-0000-0000-0000-000000000099/draft" "$allowed_origin" "parity-asd-m404" "auth" '{}'
+run_case "native-v1-agent-session-draft-missing-404" "POST" "/v1/agent-sessions/00000000-0000-0000-0000-000000000099/draft" "$allowed_origin" "parity-v1asd-m404" "auth" '{}'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

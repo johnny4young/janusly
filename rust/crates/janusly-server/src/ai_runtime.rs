@@ -638,6 +638,7 @@ pub async fn load_org_config_map(
         "ai.budgetMonthlyUsd",
         "ai.budgetExceededPolicy",
         "ai.budgetWarnPercent",
+        "ai.confidenceCalibrationEnabled",
         "memory.enabled",
         "memory.allowedKinds",
         "memory.retentionDaysByKind",

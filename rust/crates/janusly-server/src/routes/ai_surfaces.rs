@@ -5,30 +5,38 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use axum::Extension;
+use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::ai::{
-    ai_safe_data_json, ai_safe_operator_text, ai_safe_response_text, build_review_fallback,
-    canonical_improvement_workflow, compose_patch_memory_content, compose_recovery_memory_content,
-    estimate_provider_calls, explain_workflow_intent, fallback_explain_workflow,
-    feedback_decision_id, get_model_price, is_feedback_approach_label,
+    ai_safe_data_json, ai_safe_operator_text, ai_safe_response_text, apply_calibration,
+    apply_patch_suggestion, build_review_fallback, canonical_improvement_workflow,
+    compose_patch_memory_content, compose_patch_prompt, compose_recovery_memory_content,
+    confidence_percent_field, estimate_provider_calls, explain_workflow_intent,
+    fallback_explain_workflow, feedback_decision_id, get_model_price, is_feedback_approach_label,
     is_feedback_suggestion_mode, is_scorer_kind, max_examples_for_plan,
-    normalize_experiment_model_ref, one_line, parse_experiment_prompt_ref,
-    parse_json_value_bounded, recent_error_row, safe_failure_signature, sanitize_ai_review,
-    scrub_evidence_rows, signature_rule_row, unit_confidence_field, with_locale, AiEvidenceRow,
-    CallContext, ExperimentArm, ExperimentExample, GenerateTextInput, AI_EXPLAIN_MAX_OUTPUT_UNITS,
+    normalize_experiment_model_ref, normalized_patch_approach_label, one_line,
+    parse_experiment_prompt_ref, parse_json_value_bounded, patch_fallback_rationale,
+    recent_error_row, requires_structural_patch, safe_failure_signature, sanitize_ai_review,
+    sanitize_considered_alternatives, scrub_evidence_rows, signature_rule_row,
+    unit_confidence_field, validate_generated_workflow_blocking, with_locale,
+    workflow_contains_unsafe_provider_secret, AiEvidenceRow, CalibrationCurve, CallContext,
+    ExperimentArm, ExperimentExample, GenerateTextInput, AI_EXPLAIN_MAX_OUTPUT_UNITS,
     AI_IMPROVEMENT_MAX_OUTPUT_UNITS, AI_IMPROVEMENT_OUTPUT_MAX_BYTES, AI_RESPONSE_RAW_MAX_BYTES,
     AI_REVIEW_MAX_OUTPUT_UNITS, AI_REVIEW_OUTPUT_MAX_BYTES, EXPERIMENT_MAX_ARM_OUTPUT_UNITS,
     EXPERIMENT_MAX_PROVIDER_CALLS, FEEDBACK_APPROACH_LABELS, FEEDBACK_TEXT_MAX_CODE_UNITS,
-    MAX_AI_IMPROVEMENT_SUGGESTIONS,
+    MAX_AI_IMPROVEMENT_SUGGESTIONS, MAX_AI_PATCH_SUGGESTIONS, MIN_CALIBRATION_SAMPLES,
+    PATCH_MAX_OUTPUT_UNITS, PATCH_OUTPUT_MAX_BYTES, PATCH_SYSTEM_PROMPT,
+    STRUCTURAL_PATCH_SYSTEM_PROMPT,
 };
 use janusly_core::evidence::scrub_evidence_text;
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::rbac::Role;
-use janusly_core::recovery_ops::js_utf16_len;
+use janusly_core::recovery_ops::{compute_suggestion_safety, js_utf16_len};
 use janusly_core::signature::{normalize_json, SignatureContext};
 use janusly_core::workflow::{parse_workflow, ReadinessOptions, Workflow};
 use janusly_db::ai_ops::{self as db_ai, NewExperiment, RecordFeedbackParams};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::evals as db_evals;
+use janusly_db::prompts::{self as db_prompts, ConfidenceCalibrationRow};
 use janusly_db::recovery_ops as db_rec_ops;
 use janusly_db::reports as db_reports;
 use serde::Deserialize;
@@ -37,9 +45,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::ai_runtime::{
-    gate_budget, memory_commit, memory_enabled, memory_recall, resolve_ai_config,
-    resolve_ai_config_for_evaluation, resolve_prompt_template, run_experiment, AiSettings,
-    MemoryCommitInput, MemoryRecallInput, RecallEntry,
+    gate_budget, load_org_config_map, memory_commit, memory_enabled, memory_recall,
+    resolve_ai_config, resolve_ai_config_for_evaluation, resolve_prompt_template, run_experiment,
+    AiSettings, MemoryCommitInput, MemoryRecallInput, RecallEntry,
 };
 use crate::ratelimit::RateLimitOptions;
 use crate::response::{write_unversioned, write_versioned, OpResult};
@@ -443,7 +451,7 @@ pub async fn post_recovery_feedback(
         ));
     };
 
-    let dlq = match db_rec_ops::get_dead_letter_full(pool, &parsed.dead_letter_id, &ctx.org_id)
+    let dlq = match db_rec_ops::get_dead_letter_full(pool, &ctx.org_id, &parsed.dead_letter_id)
         .await
     {
         Ok(Some(row)) => row,
@@ -1853,4 +1861,411 @@ pub async fn post_experiments_run(
             "maxArmOutputUnits": EXPERIMENT_MAX_ARM_OUTPUT_UNITS,
         },
     })))
+}
+
+/* ------------------------ POST /[v1/]ai/patch-workflow -------------------- */
+
+#[derive(Deserialize)]
+struct PatchWorkflowBody {
+    #[serde(rename = "deadLetterId", default)]
+    dead_letter_id: String,
+    #[serde(default)]
+    model: String,
+}
+
+fn active_calibration_curve(row: &ConfidenceCalibrationRow) -> Option<CalibrationCurve> {
+    let slope = f64::from(row.curve_slope);
+    let intercept = f64::from(row.curve_intercept);
+    let accept_rate = f64::from(row.accept_rate);
+    let now = Utc::now();
+    let max_age = ChronoDuration::hours(48);
+    let future_skew = ChronoDuration::minutes(5);
+    if !is_feedback_approach_label(&row.approach_label)
+        || row.sample_size < MIN_CALIBRATION_SAMPLES
+        || !accept_rate.is_finite()
+        || !(0.0..=1.0).contains(&accept_rate)
+        || !slope.is_finite()
+        || slope <= 0.0
+        || !intercept.is_finite()
+        || row.last_computed_at < now - max_age
+        || row.last_computed_at > now + future_skew
+    {
+        return None;
+    }
+    Some(CalibrationCurve { slope, intercept })
+}
+
+async fn patch_calibration_curves(pool: &PgPool, org_id: &str) -> HashMap<String, CalibrationCurve> {
+    let map = load_org_config_map(pool, org_id).await;
+    let enabled = map
+        .get("ai.confidenceCalibrationEnabled")
+        .and_then(|(v, _)| v.as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return HashMap::new();
+    }
+    let Ok(rows) = db_prompts::list_confidence_calibrations(pool, org_id).await else {
+        return HashMap::new();
+    };
+    let mut curves = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        if let Some(curve) = active_calibration_curve(row) {
+            curves.insert(row.approach_label.clone(), curve);
+        }
+    }
+    curves
+}
+
+fn node_type_from_raw(raw: &str) -> String {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+async fn patch_workflow_core(
+    state: &AppState,
+    org_id: &str,
+    user_id: &str,
+    headers: &HeaderMap,
+    body: Body,
+) -> OpResult {
+    let Ok(bytes) = to_bytes(body, MAX_JSON_BODY_BYTES).await else {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        );
+    };
+    let Ok(req) = serde_json::from_slice::<PatchWorkflowBody>(&bytes) else {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        );
+    };
+    if req.dead_letter_id.is_empty() {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "ai_dead_letter_id_required",
+            "deadLetterId is required",
+            None,
+        );
+    }
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return OpResult::internal_error();
+    };
+    let (client, settings) = resolve_ai_config(pool, org_id).await;
+
+    let dlq = match db_rec_ops::get_dead_letter_full(pool, org_id, &req.dead_letter_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return OpResult::error(
+                StatusCode::NOT_FOUND,
+                "dlq_not_found",
+                "DLQ entry not found",
+                None,
+            );
+        }
+        Err(_) => return OpResult::internal_error(),
+    };
+
+    let workflow_raw = dlq.workflow_json.as_ref().map(|j| j.0.get()).unwrap_or("");
+    let node_raw = dlq.node_json.as_ref().map(|j| j.0.get()).unwrap_or("");
+    let error_raw = dlq.error_json.as_ref().map(|j| j.0.get()).unwrap_or("");
+    let node_type = node_type_from_raw(node_raw);
+    let failure_sig = normalize_json(
+        Some(error_raw),
+        SignatureContext {
+            node_id: &dlq.node_id,
+            node_type: &node_type,
+            tool_name: "",
+        },
+    )
+    .signature;
+
+    let Ok(original) = parse_workflow(workflow_raw.as_bytes()) else {
+        return OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ai_workflow_snapshot_invalid",
+            "Recovery workflow snapshot is invalid",
+            None,
+        );
+    };
+    let Ok(workflow_doc) = serde_json::to_value(&original) else {
+        return OpResult::internal_error();
+    };
+    let evidence = scrub_evidence_rows(&[
+        recent_error_row(&dlq.run_id, error_raw),
+        signature_rule_row(&failure_sig),
+    ]);
+    let orig_safety = compute_suggestion_safety(&original, &dlq.node_id);
+
+    let dlq_id = req.dead_letter_id.as_str();
+    let fallback = |ai_error: &str, model: &str, provider: &str| {
+        let rationale = patch_fallback_rationale(ai_error);
+        let ai_err_str = ai_error.to_owned();
+        let model_str = model.to_owned();
+        let provider_str = provider.to_owned();
+        let wf_doc = workflow_doc.clone();
+        let ev = evidence.clone();
+        let sig = failure_sig.clone();
+        let safety = orig_safety.clone();
+        async move {
+            let suggestion = json!({
+                "workflow": wf_doc,
+                "rationale": rationale,
+                "approachLabel": "other",
+                "confidence": 0,
+                "calibratedConfidence": 0,
+                "safety": safety,
+                "consideredAlternatives": [],
+            });
+            let mut resp = Map::new();
+            resp.insert("mode".to_owned(), json!("fallback"));
+            resp.insert("suggestedWorkflow".to_owned(), wf_doc);
+            resp.insert("rationale".to_owned(), json!(rationale));
+            resp.insert("suggestions".to_owned(), json!([suggestion]));
+            resp.insert("evidence".to_owned(), json!(ev));
+            resp.insert(
+                "recoveryPassport".to_owned(),
+                json!({
+                    "failureSignature": sig,
+                    "priorSameSignatureOutcome": null,
+                }),
+            );
+            if !model_str.is_empty() {
+                resp.insert("model".to_owned(), json!(model_str));
+                resp.insert("provider".to_owned(), json!(provider_str));
+            }
+            if !ai_err_str.is_empty() {
+                resp.insert("aiError".to_owned(), json!(ai_err_str));
+            }
+            write_audit(
+                pool,
+                org_id,
+                user_id,
+                "ai.workflow.patch_suggested",
+                Some("dlq"),
+                Some(dlq_id),
+                &json!({ "mode": "fallback", "evidenceCount": ev.len() }),
+            )
+            .await;
+            OpResult::ok(&Value::Object(resp))
+        }
+    };
+
+    if !client.configured() {
+        return fallback("", "", "").await;
+    }
+    let use_structural = requires_structural_patch(&original, &dlq.node_id);
+    let system_prompt = if use_structural {
+        STRUCTURAL_PATCH_SYSTEM_PROMPT
+    } else {
+        PATCH_SYSTEM_PROMPT
+    };
+    let prompt = compose_patch_prompt(&dlq.node_id, error_raw, &workflow_doc);
+    if let Some(rej) =
+        ai_surface_egress_gate(state, pool, org_id, user_id, "ai.workflow.patch_suggested", &settings)
+            .await
+    {
+        return rej;
+    }
+
+    let res = match client
+        .generate_text(
+            pool,
+            GenerateTextInput {
+                system: with_locale(system_prompt, accept_language(headers)),
+                prompt,
+                response_format: "json".to_owned(),
+                model_hint: req.model,
+                cache_system_prompt: true,
+                max_output_units: PATCH_MAX_OUTPUT_UNITS,
+                context: CallContext {
+                    org_id: org_id.to_owned(),
+                    user_id: user_id.to_owned(),
+                    ..CallContext::default()
+                },
+            },
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(ai_err) => {
+            let (m, p) = ai_err
+                .billing
+                .as_ref()
+                .map(|b| (b.model.as_str(), b.provider.as_str()))
+                .unwrap_or(("", ""));
+            return fallback(&ai_err.to_string(), m, p).await;
+        }
+    };
+
+    if let Some(trunc) = res.truncated_error(PATCH_MAX_OUTPUT_UNITS) {
+        return fallback(&trunc.to_string(), &res.model, &res.provider).await;
+    }
+    if res.text.len() > PATCH_OUTPUT_MAX_BYTES {
+        return fallback(
+            "model output exceeded the bounded patch envelope",
+            &res.model,
+            &res.provider,
+        )
+        .await;
+    }
+    let Some(parsed) = parse_json_value_bounded(&res.text, PATCH_OUTPUT_MAX_BYTES) else {
+        return fallback(
+            "model output was not a valid patch envelope",
+            &res.model,
+            &res.provider,
+        )
+        .await;
+    };
+    let raw_suggestions = parsed
+        .as_object()
+        .and_then(|o| o.get("suggestions"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let curves = patch_calibration_curves(pool, org_id).await;
+
+    let mut validated: Vec<(f64, Value)> = Vec::new();
+    for raw_item in raw_suggestions {
+        if validated.len() >= MAX_AI_PATCH_SUGGESTIONS {
+            break;
+        }
+        let Some(item) = raw_item.as_object() else {
+            continue;
+        };
+        let Some(merged) = apply_patch_suggestion(&original, &dlq.node_id, item, use_structural)
+        else {
+            continue;
+        };
+        let Ok(merged_bytes) = serde_json::to_vec(&merged) else {
+            continue;
+        };
+        if !validate_generated_workflow_blocking(&merged_bytes)
+            || workflow_contains_unsafe_provider_secret(&merged)
+        {
+            continue;
+        }
+        let Ok(merged_doc) = serde_json::from_slice::<Value>(&merged_bytes) else {
+            continue;
+        };
+        let confidence = confidence_percent_field(item, "confidence");
+        let approach_label = normalized_patch_approach_label(item, use_structural);
+        let calibrated = apply_calibration(confidence, curves.get(&approach_label).copied());
+        let safety = compute_suggestion_safety(&merged, &dlq.node_id);
+        let alternatives = sanitize_considered_alternatives(item.get("consideredAlternatives"));
+        let rationale = one_line(
+            item.get("rationale").and_then(Value::as_str).unwrap_or(""),
+            1200,
+        );
+        validated.push((
+            calibrated,
+            json!({
+                "workflow": merged_doc,
+                "rationale": rationale,
+                "approachLabel": approach_label,
+                "confidence": confidence,
+                "calibratedConfidence": calibrated,
+                "safety": safety,
+                "consideredAlternatives": alternatives,
+            }),
+        ));
+    }
+
+    if validated.is_empty() {
+        return fallback("no_valid_suggestions", &res.model, &res.provider).await;
+    }
+    validated.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let suggestions: Vec<Value> = validated.into_iter().map(|(_, v)| v).collect();
+    let top_wf = suggestions[0]
+        .get("workflow")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let top_rat = suggestions[0]
+        .get("rationale")
+        .cloned()
+        .unwrap_or_else(|| json!(""));
+    write_audit(
+        pool,
+        org_id,
+        user_id,
+        "ai.workflow.patch_suggested",
+        Some("dlq"),
+        Some(dlq_id),
+        &json!({
+            "mode": "ai",
+            "suggestions": suggestions.len(),
+            "evidenceCount": evidence.len(),
+        }),
+    )
+    .await;
+    OpResult::ok(&json!({
+        "mode": "ai",
+        "suggestedWorkflow": top_wf,
+        "rationale": top_rat,
+        "suggestions": suggestions,
+        "evidence": evidence,
+        "recoveryPassport": {
+            "failureSignature": failure_sig,
+            "priorSameSignatureOutcome": null,
+        },
+        "model": res.model,
+        "provider": res.provider,
+    }))
+}
+
+pub async fn post_ai_patch_workflow_unversioned(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AI_EDITOR_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    write_unversioned(patch_workflow_core(&state, &ctx.org_id, &ctx.user_id, &headers, body).await)
+}
+
+pub async fn post_ai_patch_workflow_v1(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AI_EDITOR_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    write_versioned(
+        &req_id,
+        patch_workflow_core(&state, &ctx.org_id, &ctx.user_id, &headers, body).await,
+    )
 }

@@ -233,3 +233,73 @@ pub async fn notify_agent_gate(pool: &PgPool, gate_id: &str) {
         .execute(pool)
         .await;
 }
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WorkflowDraftRow {
+    pub id: String,
+    pub org_id: String,
+    pub workflow_id: String,
+    pub base_version_id: Option<String>,
+    pub document: Json<Box<serde_json::value::RawValue>>,
+    pub fixtures: Json<Box<serde_json::value::RawValue>>,
+    pub digest: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn get_workflow_draft_by_origin(
+    pool: &PgPool,
+    org_id: &str,
+    created_by: &str,
+    session_id: &str,
+) -> Result<Option<WorkflowDraftRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkflowDraftRow>(
+        "SELECT id, org_id, workflow_id, base_version_id, document, fixtures, digest, \
+                created_by, created_at \
+         FROM workflow_drafts \
+         WHERE org_id = $1 AND created_by = $2 \
+           AND origin->>'kind' = 'observed_session' \
+           AND origin->>'sessionId' = $3::text \
+         LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(created_by)
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub struct NewSessionWorkflowDraft<'a> {
+    pub id: &'a str,
+    pub org_id: &'a str,
+    pub workflow_id: &'a str,
+    pub document: &'a serde_json::Value,
+    pub fixtures: &'a serde_json::Value,
+    pub digest: &'a str,
+    pub created_by: &'a str,
+    pub origin: &'a serde_json::Value,
+}
+
+pub async fn insert_session_workflow_draft(
+    pool: &PgPool,
+    p: NewSessionWorkflowDraft<'_>,
+) -> Result<Option<WorkflowDraftRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkflowDraftRow>(
+        "INSERT INTO workflow_drafts (id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, origin) \
+         VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8) \
+         ON CONFLICT (org_id, created_by, (origin->>'sessionId')) \
+         WHERE (origin->>'kind' = 'observed_session' AND (origin->>'sessionId') IS NOT NULL) \
+         DO NOTHING \
+         RETURNING id, org_id, workflow_id, base_version_id, document, fixtures, digest, created_by, created_at",
+    )
+    .bind(p.id)
+    .bind(p.org_id)
+    .bind(p.workflow_id)
+    .bind(Json(p.document))
+    .bind(Json(p.fixtures))
+    .bind(p.digest)
+    .bind(p.created_by)
+    .bind(Json(p.origin))
+    .fetch_optional(pool)
+    .await
+}

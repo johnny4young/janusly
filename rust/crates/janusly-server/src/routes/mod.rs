@@ -258,6 +258,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(agent_sessions::map_v1),
         )
         .route(
+            "/agent-sessions/{sessionId}/draft",
+            post(agent_sessions::to_draft_unversioned),
+        )
+        .route(
+            "/v1/agent-sessions/{sessionId}/draft",
+            post(agent_sessions::to_draft_v1),
+        )
+        .route(
             "/agent-sessions/gates/{gateId}/decide",
             post(agent_sessions::decide_gate_unversioned),
         )
@@ -681,6 +689,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/ai/suggest-improvement",
             post(ai_surfaces::post_ai_suggest_improvement),
+        )
+        .route(
+            "/ai/patch-workflow",
+            post(ai_surfaces::post_ai_patch_workflow_unversioned),
+        )
+        .route(
+            "/v1/ai/patch-workflow",
+            post(ai_surfaces::post_ai_patch_workflow_v1),
         )
         .route(
             "/runs/semantic-search",

@@ -5,11 +5,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, TimeZone, Utc};
 use janusly_core::agentsession::{
-    convertibility, project, read_status, EventRow, MAX_STORED_PER_SESSION,
+    build_session_draft, convertibility, project, read_status, safe_observed_name,
+    workflow_draft_digest, EventRow, SessionDraftError, MAX_STORED_PER_SESSION,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::wire::format_rfc3339_nano_go;
-use janusly_db::agent_sessions::{self as db_as, AgentSessionRow};
+use janusly_core::workflow::parse_workflow;
+use janusly_db::agent_sessions::{self as db_as, AgentSessionRow, NewSessionWorkflowDraft};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +36,11 @@ const SESSIONS_READ_GATE: RouteGate = RouteGate {
 const GATE_DECIDE_GATE: RouteGate = RouteGate {
     role: Some(Role::Editor),
     permission: Some("agents.write"),
+};
+
+const SESSION_DRAFT_GATE: RouteGate = RouteGate {
+    role: Some(Role::Editor),
+    permission: Some("workflows.write"),
 };
 
 pub async fn list_unversioned(
@@ -566,4 +573,267 @@ fn decode_cursor(raw: &str) -> Option<(DateTime<Utc>, String)> {
         .ok()?
         .with_timezone(&Utc);
     Some((parsed, id.to_owned()))
+}
+
+pub async fn to_draft_unversioned(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(session_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        SESSION_DRAFT_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    write_unversioned(to_draft_core(&state, &ctx, &session_id).await)
+}
+
+pub async fn to_draft_v1(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(session_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        SESSION_DRAFT_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    write_versioned(&req_id, to_draft_core(&state, &ctx, &session_id).await)
+}
+
+async fn to_draft_core(state: &AppState, ctx: &AuthContext, session_id: &str) -> OpResult {
+    if !is_person_mode(ctx.mode) {
+        return OpResult::error(
+            StatusCode::FORBIDDEN,
+            "person_required",
+            "agents convert their own sessions with sessions.to_draft",
+            None,
+        );
+    }
+    let Some(resolver) = state.auth.as_ref() else {
+        return OpResult::internal_error();
+    };
+    if !holds(resolver, ctx, "agents.read", Role::Viewer).await
+        || !holds(resolver, ctx, "runs.read", Role::Viewer).await
+    {
+        return forbidden_sessions();
+    }
+    if Uuid::parse_str(session_id).is_err() {
+        return OpResult::error(
+            StatusCode::NOT_FOUND,
+            "agent_session_not_found",
+            "agent session not found",
+            None,
+        );
+    }
+    let pool = resolver.pool();
+    let session = match db_as::get_agent_session(pool, &ctx.org_id, session_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return OpResult::error(
+                StatusCode::NOT_FOUND,
+                "agent_session_not_found",
+                "agent session not found",
+                None,
+            );
+        }
+        Err(_) => return OpResult::internal_error(),
+    };
+    let event_rows = match db_as::list_agent_session_events(
+        pool,
+        &ctx.org_id,
+        &session.id,
+        MAX_STORED_PER_SESSION,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return OpResult::internal_error(),
+    };
+    let events: Vec<EventRow> = event_rows
+        .into_iter()
+        .map(|ev| EventRow {
+            seq: ev.seq.unwrap_or(0),
+            event_type: ev.event_type,
+            agent_id: ev.agent_id.unwrap_or_default(),
+            parent_agent_id: ev.parent_agent_id.unwrap_or_default(),
+            agent_type: ev.agent_type.unwrap_or_default(),
+            tool: ev.tool.unwrap_or_default(),
+            tool_kind: ev.tool_kind.unwrap_or_default(),
+            mcp_server: ev.mcp_server.unwrap_or_default(),
+            status: ev.status.unwrap_or_default(),
+            duration_ms: ev.duration_ms,
+            refs_json: ev.janusly_refs.map(|j| j.0.to_string()),
+            at: ev.occurred_at,
+        })
+        .collect();
+
+    let name = match session.project.as_deref() {
+        Some(proj) => {
+            let safe = safe_observed_name(proj, "");
+            if safe.is_empty() {
+                "Observed session".to_owned()
+            } else {
+                format!("Observed session in {safe}")
+            }
+        }
+        None => "Observed session".to_owned(),
+    };
+
+    let existing =
+        match db_as::get_workflow_draft_by_origin(pool, &ctx.org_id, &ctx.user_id, &session.id)
+            .await
+        {
+            Ok(opt) => opt,
+            Err(_) => return OpResult::internal_error(),
+        };
+    let workflow_id = existing
+        .as_ref()
+        .map(|r| r.workflow_id.clone())
+        .unwrap_or_else(|| format!("wf_{}", Uuid::new_v4()));
+
+    let built = match build_session_draft(&workflow_id, &name, &events) {
+        Ok(b) => b,
+        Err(err @ (SessionDraftError::NotConvertible | SessionDraftError::TooManyAgents)) => {
+            return OpResult::error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "agent_session_not_convertible",
+                err.to_string(),
+                None,
+            );
+        }
+    };
+    let conversion = convertibility(&events);
+
+    if let Some(row) = existing {
+        let doc_val: Value =
+            serde_json::from_str(row.document.0.get()).unwrap_or(Value::Null);
+        return OpResult::ok(&serde_json::json!({
+            "draftId": row.id,
+            "workflowId": row.workflow_id,
+            "digest": row.digest,
+            "document": doc_val,
+            "conversion": conversion,
+            "agents": built.agents,
+            "mcpServers": built.mcp_servers,
+            "placeholders": built.placeholders,
+            "next": "",
+        }));
+    }
+
+    let Ok(raw_doc) = serde_json::to_vec(&built.document) else {
+        return OpResult::internal_error();
+    };
+    let Ok(wf) = parse_workflow(&raw_doc) else {
+        return OpResult::internal_error();
+    };
+    let Ok(canonical_bytes) = serde_json::to_vec(&wf) else {
+        return OpResult::internal_error();
+    };
+    let Ok(canonical_doc) = serde_json::from_slice::<Value>(&canonical_bytes) else {
+        return OpResult::internal_error();
+    };
+    let digest = workflow_draft_digest("", &canonical_bytes, b"[]");
+    let draft_id = format!("draft_{}", Uuid::new_v4());
+    let origin = serde_json::json!({
+        "kind": "observed_session",
+        "sessionId": session.id,
+    });
+    let empty_fixtures = serde_json::json!([]);
+
+    let inserted = match db_as::insert_session_workflow_draft(
+        pool,
+        NewSessionWorkflowDraft {
+            id: &draft_id,
+            org_id: &ctx.org_id,
+            workflow_id: &wf.id,
+            document: &canonical_doc,
+            fixtures: &empty_fixtures,
+            digest: &digest,
+            created_by: &ctx.user_id,
+            origin: &origin,
+        },
+    )
+    .await
+    {
+        Ok(Some(row)) => (row, built, false),
+        Ok(None) => {
+            let Ok(Some(row)) = db_as::get_workflow_draft_by_origin(
+                pool,
+                &ctx.org_id,
+                &ctx.user_id,
+                &session.id,
+            )
+            .await
+            else {
+                return OpResult::internal_error();
+            };
+            let Ok(existing_built) = build_session_draft(&row.workflow_id, &name, &events) else {
+                return OpResult::internal_error();
+            };
+            (row, existing_built, true)
+        }
+        Err(_) => return OpResult::internal_error(),
+    };
+
+    let (row, final_built, unchanged) = inserted;
+    let doc_val: Value = serde_json::from_str(row.document.0.get()).unwrap_or(Value::Null);
+    let view = serde_json::json!({
+        "draftId": row.id,
+        "workflowId": row.workflow_id,
+        "digest": row.digest,
+        "document": doc_val,
+        "conversion": conversion,
+        "agents": final_built.agents,
+        "mcpServers": final_built.mcp_servers,
+        "placeholders": final_built.placeholders,
+        "next": "",
+    });
+    if unchanged {
+        return OpResult::ok(&view);
+    }
+
+    let audit_id = Uuid::new_v4().to_string();
+    let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let audit_meta = serde_json::json!({
+        "draftId": row.id,
+        "workflowId": row.workflow_id,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor_id,
+            action: "agent_session.converted",
+            target_type: Some("agent_session"),
+            target_id: Some(session_id),
+            metadata: &audit_meta,
+        },
+    )
+    .await;
+
+    OpResult::ok_status(StatusCode::CREATED, &view)
 }
