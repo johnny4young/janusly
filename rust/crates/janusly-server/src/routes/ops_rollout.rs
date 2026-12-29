@@ -12,6 +12,7 @@ use janusly_core::ops_rollout::{
 };
 use janusly_core::orgconfig::{json_number, scrub_secret_shapes};
 use janusly_core::rbac::Role;
+use janusly_core::recovery_ops::{qualify_recovery_candidate, to_receipt_summary};
 use janusly_core::signature::{normalize_json, SignatureContext};
 use janusly_core::tools::sanitize_operator_reason;
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go_local};
@@ -22,6 +23,7 @@ use janusly_db::ops_rollout::{
     RecoveryCaseArtifactRow, RecoveryCaseDetailRow, RecoveryCaseTransitionRow,
     ValidatedRolloutPair, WorkflowRecoveryQualificationRow, WorkflowRolloutRow,
 };
+use janusly_db::recovery_ops as db_rops;
 use janusly_db::runs as db_runs;
 use janusly_db::system_ops as db_sys;
 use serde::Deserialize;
@@ -786,6 +788,224 @@ pub async fn get_qualification_v1(
     write_versioned(
         &request_id.0,
         get_qualification_core(pool, &ctx, &workflow_id, &uri).await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecordQualificationBody {
+    #[serde(default)]
+    baseline_version_id: String,
+    #[serde(default)]
+    candidate_version_id: String,
+}
+
+async fn resolve_qualification_versions(
+    pool: &PgPool,
+    org_id: &str,
+    workflow_id: &str,
+    baseline_id: &str,
+    candidate_id: &str,
+) -> Result<(Workflow, Workflow), OpResult> {
+    match db_sys::workflow_exists(pool, org_id, workflow_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(OpResult::error(
+                StatusCode::NOT_FOUND,
+                "workflow_not_found",
+                "Workflow not found",
+                None,
+            ));
+        }
+        Err(_) => return Err(OpResult::internal_error()),
+    }
+    let Ok(versions) = db_or::list_workflow_versions_for_rollout(pool, org_id, workflow_id).await
+    else {
+        return Err(OpResult::internal_error());
+    };
+    let invalid_pair = || {
+        OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "workflow_recovery_qualification_invalid",
+            "Workflow versions are not eligible for qualification",
+            reason_params("invalid_versions"),
+        )
+    };
+    let baseline = versions.iter().find(|v| v.id == baseline_id);
+    let candidate = versions.iter().find(|v| v.id == candidate_id);
+    let (Some(baseline), Some(candidate)) = (baseline, candidate) else {
+        return Err(invalid_pair());
+    };
+    if baseline.version >= candidate.version {
+        return Err(invalid_pair());
+    }
+    let (Ok(baseline_wf), Ok(candidate_wf)) = (
+        parse_workflow(baseline.dag_json.0.get().as_bytes()),
+        parse_workflow(candidate.dag_json.0.get().as_bytes()),
+    ) else {
+        return Err(invalid_pair());
+    };
+    Ok((baseline_wf, candidate_wf))
+}
+
+async fn record_qualification_core(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    workflow_id: &str,
+    body: Body,
+) -> OpResult {
+    let invalid = || {
+        OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "workflow_recovery_qualification_invalid",
+            "Recovery qualification version pair is invalid",
+            None,
+        )
+    };
+    let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return invalid();
+    };
+    let Ok(parsed) = serde_json::from_slice::<RecordQualificationBody>(&bytes) else {
+        return invalid();
+    };
+    if parsed.baseline_version_id.is_empty() || parsed.candidate_version_id.is_empty() {
+        return invalid();
+    }
+    let (baseline_wf, candidate_wf) = match resolve_qualification_versions(
+        pool,
+        &ctx.org_id,
+        workflow_id,
+        &parsed.baseline_version_id,
+        &parsed.candidate_version_id,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
+
+    let summary = qualify_recovery_candidate(&baseline_wf, &candidate_wf);
+    if summary.status == "not_required" {
+        return OpResult::ok(&json!({
+            "required": false,
+            "qualification": Value::Null,
+            "summary": summary,
+        }));
+    }
+    let receipt = to_receipt_summary(summary.clone());
+    let Ok(receipt_json) = serde_json::to_string(&receipt) else {
+        return OpResult::internal_error();
+    };
+    let qual_id = Uuid::new_v4().to_string();
+    let Ok(row) = db_rops::upsert_workflow_recovery_qualification(
+        pool,
+        &qual_id,
+        &ctx.org_id,
+        workflow_id,
+        &parsed.baseline_version_id,
+        &parsed.candidate_version_id,
+        summary.dataset_version,
+        &summary.dataset_digest,
+        summary.mode,
+        summary.status,
+        &receipt_json,
+        &ctx.user_id,
+    )
+    .await
+    else {
+        return OpResult::internal_error();
+    };
+
+    let audit_id = Uuid::new_v4().to_string();
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let meta = json!({
+        "workflowId": workflow_id,
+        "baselineVersionId": parsed.baseline_version_id,
+        "candidateVersionId": parsed.candidate_version_id,
+        "datasetVersion": summary.dataset_version,
+        "datasetDigest": summary.dataset_digest,
+        "mode": summary.mode,
+        "status": summary.status,
+        "candidateAssertionCount": summary.candidate_assertion_count,
+        "failedCandidateAssertions": summary.failed_candidate_assertions,
+        "regressionCount": summary.regression_count,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "workflow.recovery_qualification.recorded",
+            target_type: Some("workflow_recovery_qualification"),
+            target_id: Some(&row.id),
+            metadata: &meta,
+        },
+    )
+    .await;
+
+    OpResult::ok(&json!({
+        "required": true,
+        "qualification": qualification_view(&row),
+    }))
+}
+
+pub async fn record_qualification_unversioned(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    Path(workflow_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        ROLLOUT_WRITE_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    write_unversioned(record_qualification_core(pool, &ctx, &workflow_id, body).await)
+}
+
+pub async fn record_qualification_v1(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    Path(workflow_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        ROLLOUT_WRITE_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_versioned(&request_id.0, OpResult::internal_error());
+    };
+    write_versioned(
+        &request_id.0,
+        record_qualification_core(pool, &ctx, &workflow_id, body).await,
     )
 }
 

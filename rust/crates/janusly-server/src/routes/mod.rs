@@ -19,6 +19,7 @@ pub mod prompts;
 pub mod publish_requests;
 pub mod recovery;
 pub mod recovery_extra;
+pub mod recovery_ops;
 pub mod reports;
 pub mod roles;
 pub mod run_comparison;
@@ -509,14 +510,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/recovery/home",
             get(recovery_extra::get_recovery_home_v1),
         )
-        // Keep POST /recovery/campaigns and /recovery/campaigns/preview proxied until domain.Parse lands.
+        // Replay campaigns preview, create, list, detail, cancel
         .route(
             "/recovery/campaigns",
-            get(recovery_extra::list_campaigns).post(crate::proxy_fallback_handler),
+            get(recovery_extra::list_campaigns).post(recovery_ops::create_campaign),
         )
         .route(
             "/recovery/campaigns/preview",
-            post(crate::proxy_fallback_handler),
+            post(recovery_ops::preview_campaign),
         )
         .route(
             "/recovery/campaigns/{id}",
@@ -526,9 +527,22 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/recovery/campaigns/{id}/cancel",
             post(recovery_extra::cancel_campaign),
         )
+        .route("/recovery/playbooks", post(recovery_ops::create_playbook))
         .route(
             "/recovery/playbooks/match",
             get(recovery_extra::match_playbook),
+        )
+        .route(
+            "/recovery/playbooks/{id}/use",
+            post(recovery_ops::use_playbook_unversioned),
+        )
+        .route(
+            "/v1/recovery/playbooks/{id}/use",
+            post(recovery_ops::use_playbook_v1),
+        )
+        .route(
+            "/recovery/playbooks/{id}/outcome",
+            post(recovery_ops::playbook_outcome),
         )
         .route(
             "/recovery/playbooks/{id}/activate",
@@ -725,14 +739,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/workflows/{workflowId}/rollout/{rolloutId}/{decision}",
             post(ops_rollout::decide_rollout_v1),
         )
-        // Keep POST qualification proxied until semantic qualification evaluator lands in Rust.
         .route(
             "/workflows/{workflowId}/rollout/qualification",
-            get(ops_rollout::get_qualification_unversioned).post(crate::proxy_fallback_handler),
+            get(ops_rollout::get_qualification_unversioned)
+                .post(ops_rollout::record_qualification_unversioned),
         )
         .route(
             "/v1/workflows/{workflowId}/rollout/qualification",
-            get(ops_rollout::get_qualification_v1).post(crate::proxy_fallback_handler),
+            get(ops_rollout::get_qualification_v1).post(ops_rollout::record_qualification_v1),
         )
         .route(
             "/v1/runs/{runId}/investigation",
@@ -761,7 +775,16 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/workflows/save",
             post(workflow_save::save_workflow_unversioned),
         )
-        .route("/v1/workflows/save", post(workflow_save::save_workflow_v1));
+        .route("/v1/workflows/save", post(workflow_save::save_workflow_v1))
+        // Auto-healing read surfaces (keep POST /auto-healing/scan proxied via fallback)
+        .route(
+            "/auto-healing/pending",
+            get(recovery_ops::list_pending_auto_healing),
+        )
+        .route(
+            "/auto-healing/{id}",
+            get(recovery_ops::get_auto_healing).post(crate::proxy_fallback_handler),
+        );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

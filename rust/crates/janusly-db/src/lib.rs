@@ -18,6 +18,7 @@ pub mod publish_requests;
 pub mod ratelimit;
 pub mod recovery;
 pub mod recovery_extra;
+pub mod recovery_ops;
 pub mod reports;
 pub mod runmap;
 pub mod runs;

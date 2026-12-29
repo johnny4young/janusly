@@ -278,16 +278,28 @@ pub struct WorkflowRecovery {
     pub contract: Option<RecoveryContract>,
 }
 
-#[derive(Debug, Clone)]
+fn is_none_or_empty_outputs(v: &Option<BTreeMap<String, String>>) -> bool {
+    v.as_ref().is_none_or(BTreeMap::is_empty)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Workflow {
     pub dsl_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub metadata: WorkflowJsonMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs: Option<InputSchema>,
+    #[serde(skip_serializing_if = "is_none_or_empty_outputs")]
     pub outputs: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub template_policy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<WorkflowRecovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<WorkflowUi>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,

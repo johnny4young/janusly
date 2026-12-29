@@ -1214,6 +1214,23 @@ else
   failures=$((failures + 1))
 fi
 
+# Campaigns preview/create, playbooks create/use/outcome, qualification record, and auto-healing reads
+run_case "native-campaigns-preview-bad-400" "POST" "/recovery/campaigns/preview" "$allowed_origin" "parity-camp-p400" "auth" '{"deadLetterIds":[]}'
+run_case "native-campaigns-preview-missing-200" "POST" "/recovery/campaigns/preview" "$allowed_origin" "parity-camp-p200" "auth" '{"deadLetterIds":["missing-dlq-1","missing-dlq-2"]}'
+run_case "native-campaigns-create-bad-400" "POST" "/recovery/campaigns" "$allowed_origin" "parity-camp-c400" "auth" '{"deadLetterIds":["d1"],"name":"x","pacingMs":100}'
+run_case "native-campaigns-create-cohort-409" "POST" "/recovery/campaigns" "$allowed_origin" "parity-camp-c409" "auth" '{"deadLetterIds":["missing-dlq-1","missing-dlq-2"],"name":"Parity","pacingMs":1000}'
+run_case "native-playbooks-create-bad-400" "POST" "/recovery/playbooks" "$allowed_origin" "parity-pb-c400" "auth" '{}'
+run_case "native-playbooks-create-dlq-404" "POST" "/recovery/playbooks" "$allowed_origin" "parity-pb-c404" "auth" '{"deadLetterId":"missing-dlq","validationRunId":"r1","sourceWorkflowVersionId":"v1","title":"T","instructionsMarkdown":"M"}'
+run_case "native-playbooks-use-bad-400" "POST" "/recovery/playbooks/missing-pb/use" "$allowed_origin" "parity-pb-u400" "auth" '{}'
+run_case "native-v1-playbooks-use-dlq-404" "POST" "/v1/recovery/playbooks/missing-pb/use" "$allowed_origin" "parity-pb-v1u404" "auth" '{"deadLetterId":"missing-dlq"}'
+run_case "native-playbooks-outcome-bad-400" "POST" "/recovery/playbooks/missing-pb/outcome" "$allowed_origin" "parity-pb-o400" "auth" '{"deadLetterId":"d1","validationRunId":"r1","phase":"bogus"}'
+run_case "native-playbooks-outcome-404" "POST" "/recovery/playbooks/missing-pb/outcome" "$allowed_origin" "parity-pb-o404" "auth" '{"deadLetterId":"d1","validationRunId":"r1","phase":"validation"}'
+run_case "native-qualification-record-bad-400" "POST" "/workflows/missing-wf/rollout/qualification" "$allowed_origin" "parity-qr-400" "auth" '{}'
+run_case "native-v1-qualification-record-404" "POST" "/v1/workflows/missing-wf/rollout/qualification" "$allowed_origin" "parity-qr-v1404" "auth" '{"baselineVersionId":"v1","candidateVersionId":"v2"}'
+run_case "native-auto-healing-pending" "GET" "/auto-healing/pending" "$allowed_origin" "parity-ah-pend" "auth"
+run_case "native-auto-healing-pending-limit" "GET" "/auto-healing/pending?limit=10" "$allowed_origin" "parity-ah-lim" "auth"
+run_case "native-auto-healing-get-404" "GET" "/auto-healing/missing-ah" "$allowed_origin" "parity-ah-404" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

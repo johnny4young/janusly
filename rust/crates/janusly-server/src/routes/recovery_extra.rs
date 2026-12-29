@@ -573,7 +573,7 @@ fn campaign_item_view(item: &ReplayCampaignItemRow) -> Value {
     })
 }
 
-async fn load_campaign_detail(
+pub(crate) async fn load_campaign_detail(
     pool: &PgPool,
     org_id: &str,
     id: &str,
@@ -752,7 +752,7 @@ pub async fn cancel_campaign(
 
 /* ----------------------------- recovery playbooks ----------------------------- */
 
-fn playbook_view(row: &RecoveryPlaybookRow) -> Value {
+pub(crate) fn playbook_view(row: &RecoveryPlaybookRow) -> Value {
     json!({
         "activatedAt": row.activated_at.map(format_millis_utc),
         "approachLabel": row.approach_label,

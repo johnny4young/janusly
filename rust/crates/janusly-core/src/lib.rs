@@ -16,6 +16,7 @@ pub mod productsurface;
 pub mod prompts;
 pub mod rbac;
 pub mod recovery;
+pub mod recovery_ops;
 pub mod reports;
 pub mod runmap;
 pub mod scim;
