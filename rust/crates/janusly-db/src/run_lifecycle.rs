@@ -798,3 +798,438 @@ pub async fn get_workflow_trigger_event(
     .fetch_optional(pool)
     .await
 }
+
+/* ---------------- Run Resume, Draft-Test & Rerun Queries ------------------ */
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunLookupRow {
+    pub id: String,
+    pub org_id: String,
+    pub workflow_version_id: String,
+    pub status: String,
+    pub input_json: Json<Box<RawValue>>,
+    pub output_json: Option<Json<Box<RawValue>>>,
+    pub parent_run_id: Option<String>,
+    pub parent_node_id: Option<String>,
+    pub replay_mode: Option<String>,
+    pub created_by: Option<String>,
+}
+
+pub async fn get_run_for_org(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+) -> Result<Option<RunLookupRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunLookupRow>(
+        "SELECT id, org_id, workflow_version_id, status, input_json, output_json, \
+                parent_run_id, parent_node_id, replay_mode, created_by \
+         FROM runs WHERE id = $1 AND org_id = $2",
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunExecutionRow {
+    pub status: String,
+    pub org_id: String,
+    pub workflow_version_id: String,
+    pub input_json: Json<Box<RawValue>>,
+    pub replay_mode: Option<String>,
+    pub parent_link_kind: Option<String>,
+}
+
+pub async fn get_run_execution_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Option<RunExecutionRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunExecutionRow>(
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunHeaderRow {
+    pub status: String,
+    pub org_id: String,
+    pub workflow_version_id: String,
+    pub replay_mode: Option<String>,
+}
+
+pub async fn get_run_header_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Option<RunHeaderRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunHeaderRow>(
+        "SELECT status, org_id, workflow_version_id, replay_mode FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunParentLinkRow {
+    pub id: String,
+    pub org_id: String,
+    pub status: String,
+    pub parent_run_id: Option<String>,
+    pub parent_node_id: Option<String>,
+    pub parent_link_kind: Option<String>,
+    pub replay_mode: Option<String>,
+    pub output_json: Option<Json<Box<RawValue>>>,
+    pub parent_notification_after: Option<DateTime<Utc>>,
+}
+
+pub async fn get_run_parent_link(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<RunParentLinkRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunParentLinkRow>(
+        "SELECT id, org_id, status, parent_run_id, parent_node_id, parent_link_kind, \
+                replay_mode, output_json, parent_notification_after \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn run_has_live_subworkflow_child(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM runs \
+           WHERE org_id = $1 AND parent_run_id = $2::text \
+             AND (parent_link_kind = 'subworkflow' OR (parent_link_kind IS NULL AND replay_mode IS NULL)) \
+             AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out') \
+         )",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn lock_source_run_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT status FROM runs WHERE id = $1 AND org_id = $2 FOR KEY SHARE",
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunNodeRow {
+    pub id: String,
+    pub node_id: String,
+    pub status: String,
+    pub attempts: Option<i32>,
+    pub state_json: Json<Box<RawValue>>,
+    pub error_json: Option<Json<Box<RawValue>>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+pub async fn get_run_node(
+    pool: &PgPool,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<RunNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeRow>(
+        "SELECT id, node_id, status, attempts, state_json, error_json, finished_at \
+         FROM run_nodes WHERE run_id = $1 AND node_id = $2",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<RunNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeRow>(
+        "SELECT id, node_id, status, attempts, state_json, error_json, finished_at \
+         FROM run_nodes WHERE run_id = $1 AND node_id = $2",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn list_run_nodes_for_org(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+) -> Result<Vec<RunNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeRow>(
+        "SELECT id, node_id, status, attempts, state_json, error_json, finished_at \
+         FROM run_nodes WHERE run_id = $1 AND org_id = $2",
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn list_run_nodes_by_run_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Vec<RunNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeRow>(
+        "SELECT id, node_id, status, attempts, state_json, error_json, finished_at \
+         FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunNodeStatusRow {
+    pub node_id: String,
+    pub status: String,
+}
+
+pub async fn list_run_node_statuses_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Vec<RunNodeStatusRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeStatusRow>(
+        "SELECT node_id, status FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+pub async fn mark_waiting_node_succeeded_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "UPDATE run_nodes \
+         SET status = 'succeeded', state_json = $3, finished_at = $4 \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'waiting' \
+           AND state_json #>> '{waiting,kind}' IS DISTINCT FROM 'tool_approval' \
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn skip_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET status = 'skipped', state_json = $3, finished_at = $4 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn queue_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(), \
+             queue_publication_repair_after = clock_timestamp(), \
+             queue_publication_generation = queue_publication_generation + 1 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn demote_queued_run_nodes_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET status = 'pending', attempts = 0, heartbeat_at = NULL \
+         WHERE run_id = $1 AND status = 'queued'",
+    )
+    .bind(run_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn mark_run_terminal_from_running_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    status: &str,
+    output_json: Option<&Value>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE runs SET status = $2, output_json = $3, \
+             parent_notification_after = CASE \
+               WHEN parent_run_id IS NOT NULL AND parent_node_id IS NOT NULL \
+                    AND (parent_link_kind = 'subworkflow' \
+                         OR (parent_link_kind IS NULL AND replay_mode IS NULL)) \
+               THEN now() ELSE parent_notification_after END \
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(run_id)
+    .bind(status)
+    .bind(output_json.map(Json))
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn mark_waiting_subworkflow_succeeded_tx(
+    conn: &mut PgConnection,
+    parent_run_id: &str,
+    parent_node_id: &str,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+    child_run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET status = 'succeeded', state_json = $3, finished_at = $4 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'waiting' \
+           AND state_json -> 'waiting' ->> 'childRunId' = $5::text",
+    )
+    .bind(parent_run_id)
+    .bind(parent_node_id)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .bind(child_run_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn mark_waiting_subworkflow_failed_tx(
+    conn: &mut PgConnection,
+    parent_run_id: &str,
+    parent_node_id: &str,
+    error_json: &Value,
+    finished_at: DateTime<Utc>,
+    child_run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET status = 'failed', error_json = $3, finished_at = $4 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'waiting' \
+           AND state_json -> 'waiting' ->> 'childRunId' = $5::text",
+    )
+    .bind(parent_run_id)
+    .bind(parent_node_id)
+    .bind(Json(error_json))
+    .bind(finished_at)
+    .bind(child_run_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn clear_parent_notification(
+    pool: &PgPool,
+    run_id: &str,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE runs SET parent_notification_after = NULL WHERE id = $1 AND status = $2")
+        .bind(run_id)
+        .bind(status)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct FirstFailedNodeRow {
+    pub node_id: String,
+    pub error_json: Option<Json<Box<RawValue>>>,
+}
+
+pub async fn get_first_failed_run_node(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<FirstFailedNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, FirstFailedNodeRow>(
+        "SELECT node_id, error_json FROM run_nodes \
+         WHERE run_id = $1 AND status = 'failed' \
+         ORDER BY finished_at ASC NULLS LAST, node_id ASC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn record_playbook_validation_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    playbook_id: &str,
+    validation_run_id: &str,
+    succeeded: bool,
+) -> Result<(), sqlx::Error> {
+    if succeeded {
+        sqlx::query(
+            "UPDATE recovery_playbooks \
+             SET last_validation_run_id = $3, last_validated_at = now(), \
+                 updated_at = now(), updated_by = 'system' \
+             WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(playbook_id)
+        .bind(validation_run_id)
+        .execute(conn)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE recovery_playbooks \
+             SET status = 'retired', last_validation_run_id = $3, \
+                 retired_at = now(), updated_at = now(), updated_by = 'system' \
+             WHERE org_id = $1 AND id = $2 AND status <> 'retired'",
+        )
+        .bind(org_id)
+        .bind(playbook_id)
+        .bind(validation_run_id)
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}

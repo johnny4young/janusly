@@ -170,6 +170,85 @@ impl SigningKeyRing {
     }
 }
 
+pub const RESUME_TOKEN_MIN_TTL_SECONDS: i64 = 5 * 60;
+pub const RESUME_TOKEN_DEFAULT_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeTokenPayload {
+    pub org_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub purpose: String,
+    #[serde(default)]
+    pub issued_at: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub expires_at: i64,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeTokenBinding<'a> {
+    pub org_id: &'a str,
+    pub run_id: &'a str,
+    pub node_id: &'a str,
+    pub purpose: &'a str,
+}
+
+impl SigningKeyRing {
+    pub fn sign_resume_token(
+        &self,
+        binding: ResumeTokenBinding<'_>,
+        ttl_seconds: i64,
+        now_unix: i64,
+    ) -> Result<String, TokenHmacError> {
+        if !(RESUME_TOKEN_MIN_TTL_SECONDS..=RESUME_TOKEN_DEFAULT_TTL_SECONDS).contains(&ttl_seconds)
+        {
+            return Err(TokenHmacError::Config("Invalid resume token TTL".to_owned()));
+        }
+        let payload = ResumeTokenPayload {
+            org_id: binding.org_id.to_owned(),
+            run_id: binding.run_id.to_owned(),
+            node_id: binding.node_id.to_owned(),
+            purpose: binding.purpose.to_owned(),
+            issued_at: now_unix,
+            expires_at: now_unix + ttl_seconds,
+        };
+        self.sign_json(&payload)
+    }
+
+    pub fn verify_resume_token(
+        &self,
+        token: &str,
+        expected: ResumeTokenBinding<'_>,
+        now_unix: i64,
+    ) -> Result<ResumeTokenPayload, TokenHmacError> {
+        let payload: ResumeTokenPayload = self.verify_json(token)?;
+        if payload.org_id != expected.org_id
+            || payload.run_id != expected.run_id
+            || payload.node_id != expected.node_id
+            || payload.purpose != expected.purpose
+            || payload.issued_at == 0
+        {
+            return Err(TokenHmacError::Invalid);
+        }
+        if payload.expires_at == 0 {
+            if now_unix - payload.issued_at > RESUME_TOKEN_DEFAULT_TTL_SECONDS {
+                return Err(TokenHmacError::Invalid);
+            }
+        } else if payload.expires_at <= payload.issued_at
+            || payload.expires_at - payload.issued_at > RESUME_TOKEN_DEFAULT_TTL_SECONDS
+            || payload.expires_at <= now_unix
+        {
+            return Err(TokenHmacError::Invalid);
+        }
+        Ok(payload)
+    }
+}
+
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
@@ -264,5 +343,48 @@ mod tests {
             "old-only"
         )]))
         .is_err());
+    }
+
+    #[test]
+    fn resume_token_sign_verify_and_legacy_expiry() {
+        let ring = SigningKeyRing::from_keys(vec!["resume-secret".to_owned()]).unwrap();
+        let binding = ResumeTokenBinding {
+            org_id: "org-1",
+            run_id: "run-1",
+            node_id: "form-1",
+            purpose: "human_form",
+        };
+        let now = 1_700_000_000_i64;
+        let tok = ring.sign_resume_token(binding, 3600, now).unwrap();
+        assert!(ring.verify_resume_token(&tok, binding, now + 3599).is_ok());
+        assert!(ring.verify_resume_token(&tok, binding, now + 3600).is_err());
+        assert!(ring
+            .verify_resume_token(
+                &tok,
+                ResumeTokenBinding {
+                    node_id: "other",
+                    ..binding
+                },
+                now + 10,
+            )
+            .is_err());
+
+        // Legacy token without expiresAt stays valid at exactly 7 days, invalid 1s later.
+        let legacy = ring
+            .sign_json(&ResumeTokenPayload {
+                org_id: "org-1".to_owned(),
+                run_id: "run-1".to_owned(),
+                node_id: "form-1".to_owned(),
+                purpose: "human_form".to_owned(),
+                issued_at: now,
+                expires_at: 0,
+            })
+            .unwrap();
+        assert!(ring
+            .verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS)
+            .is_ok());
+        assert!(ring
+            .verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS + 1)
+            .is_err());
     }
 }

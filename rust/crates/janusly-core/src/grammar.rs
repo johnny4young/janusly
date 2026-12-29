@@ -1471,6 +1471,93 @@ fn get_by_safe_path(scope: &Scope<'_>, path: &str) -> ExprValue {
     ExprValue::from_json(current)
 }
 
+static PERSISTENCE_ONLY_REF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\{\{\s*(?:secret|env)\.[^}]+\s*\}\}").expect("valid ref"));
+
+pub fn get_by_path<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
+    let normalized = PATH_INDEX_PATTERN.replace_all(path, ".$1");
+    let mut current = source;
+    for seg in normalized.split('.') {
+        if is_prototype_key(seg) {
+            return None;
+        }
+        match current {
+            Value::Object(map) => {
+                current = map.get(seg)?;
+            }
+            Value::Array(arr) => {
+                let idx = parse_index(seg)?;
+                current = arr.get(idx)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(current)
+}
+
+pub fn render_template_simple(value: &Value, scope: &Value) -> Value {
+    match value {
+        Value::String(s) => render_string_simple(s, scope),
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|item| render_template_simple(item, scope)).collect())
+        }
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), render_template_simple(v, scope));
+            }
+            Value::Object(out)
+        }
+        _ => value.clone(),
+    }
+}
+
+fn render_string_simple(value: &str, scope: &Value) -> Value {
+    if let Some(expr) = whole_template_reference(value) {
+        if expr.starts_with("secret.") || expr.starts_with("env.") {
+            return Value::String(String::new());
+        }
+        return match get_by_path(scope, expr) {
+            Some(Value::Null) | None => Value::String(String::new()),
+            Some(v) => v.clone(),
+        };
+    }
+    let rendered = MULTI_REF_PATTERN.replace_all(value, |caps: &regex::Captures<'_>| {
+        let expr = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if expr.starts_with("secret.") || expr.starts_with("env.") {
+            return String::new();
+        }
+        match get_by_path(scope, expr) {
+            Some(Value::Null) | None => String::new(),
+            Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => {
+                serde_json::to_string(v).unwrap_or_default()
+            }
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Bool(b)) => b.to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+        }
+    });
+    Value::String(rendered.into_owned())
+}
+
+pub fn project_workflow_outputs(
+    spec: &std::collections::BTreeMap<String, String>,
+    run_context: &Value,
+    run_input: &Value,
+) -> Value {
+    let scope = serde_json::json!({
+        "context": run_context,
+        "inputs": run_input,
+    });
+    let mut projected = Map::with_capacity(spec.len());
+    for (key, template) in spec {
+        let masked = PERSISTENCE_ONLY_REF.replace_all(template, "[redacted]");
+        let rendered = render_string_simple(&masked, &scope);
+        projected.insert(key.clone(), rendered);
+    }
+    Value::Object(projected)
+}
+
 fn parse_index(key: &str) -> Option<usize> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
         return None;

@@ -79,8 +79,16 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         // Run lifecycle: start, cancel, tool-approval decide, workflow resume, trigger-event replay
         .route("/start", post(run_lifecycle::start_run_unversioned))
         .route("/v1/start", post(run_lifecycle::start_run_v1))
+        .route("/resume", post(run_lifecycle::resume_run_unversioned))
+        .route("/v1/resume", post(run_lifecycle::resume_run_v1))
         .route("/run/cancel", post(run_lifecycle::cancel_run_unversioned))
         .route("/v1/run/cancel", post(run_lifecycle::cancel_run_v1))
+        .route("/runs/draft-test", post(run_lifecycle::post_draft_test))
+        .route(
+            "/runs/rerun/preview",
+            post(run_lifecycle::post_rerun_preview),
+        )
+        .route("/runs/rerun", post(run_lifecycle::post_rerun))
         .route(
             "/runs/tool-approvals/decide",
             post(run_lifecycle::post_decide_tool_approval),

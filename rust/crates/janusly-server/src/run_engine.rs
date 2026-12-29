@@ -1,33 +1,39 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::ai::safe_persist_payload;
 use janusly_core::config::is_production;
+use janusly_core::grammar::{
+    evaluate_expression, project_workflow_outputs, validate_stored_expression, Scope,
+};
 use janusly_core::orgconfig::{
     get_definition, resolve_one, APPROVALS_REQUIRE_SECOND_PERSON_KEY,
 };
 use janusly_core::rbac::Mode;
 use janusly_core::runstart::{
-    apply_input_defaults, idempotency_matches, new_uuid_v7, run_event_actor_id, start_actor,
+    apply_input_defaults, consumes_human_decision, deps_doomed, deps_satisfied, draft_step_scope,
+    extract_subworkflow_child_run_id, idempotency_matches, is_open_node_status,
+    is_terminal_run_status, new_uuid_v7, node_failure_handled, run_event_actor_id, start_actor,
     start_request_hash, validate_input_value, workflow_documents_equal, workflow_rollout_bucket,
-    CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH,
-    CODE_NOT_PRODUCTION_READY, CODE_UPSTREAM_DEGRADED, CODE_VALIDATION_FAILED,
-    CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED, DRAFT_TEST_EVIDENCE, ENGINE_ACTOR_ID,
-    WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER, WORKFLOW_STATUS_PAUSED_MANUAL,
-    WORKFLOW_STATUS_PAUSED_UPSTREAM,
+    RerunPlan, RerunRejection, RerunSeed, CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED,
+    CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY, CODE_UPSTREAM_DEGRADED,
+    CODE_VALIDATION_FAILED, CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED, DRAFT_TEST_EVIDENCE,
+    ENGINE_ACTOR_ID, RERUN_LINK_KIND, WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER,
+    WORKFLOW_STATUS_PAUSED_MANUAL, WORKFLOW_STATUS_PAUSED_UPSTREAM,
 };
-use janusly_core::workflow::{parse_workflow, DomainIssue, Workflow};
+use janusly_core::tokenhmac::{ResumeTokenBinding, SigningKeyRing, TokenHmacError};
+use janusly_core::workflow::{parse_workflow, DomainIssue, InputSchema, Workflow};
 use janusly_core::workflow_validate::validate_workflow_stored;
 use janusly_db::authoring as db_auth;
 use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
-use janusly_db::org_admin as db_org;
 use janusly_db::run_lifecycle::{
-    self as db_rl, NewRunEventRow, NewRunNodeRow, NewRunRow, ToolApprovalRow, WorkflowRolloutRow,
+    self as db_rl, NewRunEventRow, NewRunNodeRow, NewRunRow, RunNodeRow, RunParentLinkRow,
+    ToolApprovalRow, WorkflowRolloutRow,
 };
 use janusly_db::workflow_meta as db_meta;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
@@ -36,8 +42,11 @@ use crate::AppState;
 
 const STATE_JSON_MAX_BYTES: usize = 256 * 1024;
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
+const DEAD_LETTER_ERROR_MAX_BYTES: usize = 16 * 1024;
 const SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES: usize = 1000;
 const SUBWORKFLOW_CANCEL_CASCADE_TIMEOUT: Duration = Duration::from_secs(15);
+const SUBWORKFLOW_DEPTH_WALKER_MAX: usize = 32;
+const RERUN_CHILD_READ_MAX: usize = 100;
 const BACKFILL_PAGE_LIMIT: i64 = 50;
 
 pub const TOOL_APPROVAL_APPROVED: &str = "approved";
@@ -253,6 +262,7 @@ pub struct StartAdmissionRequest {
     pub version_requested: bool,
     pub input: Option<Value>,
     pub idempotency_key: String,
+    pub rerun: Option<RerunSeed>,
     pub draft_test: Option<DraftTestSpec>,
     pub source_trigger_event_id: String,
 }
@@ -274,6 +284,7 @@ pub enum StartFailure {
         workflow_status: String,
     },
     InputInvalid(Vec<String>),
+    RerunSourceOpen,
     SourceGone,
     TriggerEventConflict,
     Internal,
@@ -295,6 +306,7 @@ pub struct RawStartInput<'a> {
     pub workflow_rollout_id: &'a str,
     pub workflow_rollout_variant: &'a str,
     pub source_trigger_event_id: &'a str,
+    pub rerun: Option<&'a RerunSeed>,
     pub draft_test: Option<&'a DraftTestSpec>,
 }
 
@@ -306,8 +318,21 @@ pub enum RawStartError {
         actor: Option<String>,
     },
     TriggerEventConflict,
+    RerunSourceOpen,
     SourceGone,
     Internal,
+}
+
+fn rerun_row_moved(seed: &RerunSeed, row: &RunNodeRow) -> bool {
+    if row.attempts != seed.planned_attempts
+        || row.finished_at.is_none() != seed.planned_finished_at.is_none()
+    {
+        return true;
+    }
+    match (row.finished_at, seed.planned_finished_at) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
 }
 
 pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String, RawStartError> {
@@ -372,8 +397,45 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
     for edge in &input.workflow.edges {
         roots.remove(edge.to.as_str());
     }
+    let (parent_run_id, parent_node_id, parent_link_kind) = if let Some(seed) = input.rerun {
+        roots.clear();
+        roots.insert(seed.node_id.as_str());
+        (
+            Some(seed.source_run_id.as_str()),
+            Some(seed.node_id.as_str()),
+            Some(RERUN_LINK_KIND),
+        )
+    } else {
+        (None, None, None)
+    };
+    let step_scope = input
+        .draft_test
+        .and_then(|dt| draft_step_scope(input.workflow, &dt.step_node_id));
+    if let Some(ref scope) = step_scope {
+        roots.retain(|id| scope.contains(*id));
+    }
 
     let mut tx = pool.begin().await.map_err(|_| RawStartError::Internal)?;
+
+    if let Some(seed) = input.rerun {
+        db_rl::acquire_run_completion_lock_tx(&mut tx, &seed.source_run_id)
+            .await
+            .map_err(|_| RawStartError::Internal)?;
+        let source_status = db_rl::lock_source_run_tx(&mut tx, input.org_id, &seed.source_run_id)
+            .await
+            .map_err(|_| RawStartError::Internal)?
+            .ok_or(RawStartError::SourceGone)?;
+        if !is_terminal_run_status(&source_status) {
+            return Err(RawStartError::RerunSourceOpen);
+        }
+        let selected = db_rl::get_run_node_tx(&mut tx, &seed.source_run_id, &seed.node_id)
+            .await
+            .map_err(|_| RawStartError::Internal)?
+            .ok_or(RawStartError::Internal)?;
+        if rerun_row_moved(seed, &selected) {
+            return Err(RawStartError::RerunSourceOpen);
+        }
+    }
 
     if !input.source_trigger_event_id.is_empty() {
         match db_rl::lock_source_trigger_event_tx(
@@ -420,9 +482,9 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
             created_by: (!input.created_by.is_empty()).then_some(input.created_by),
             replay_mode: (!input.replay_mode.is_empty()).then_some(input.replay_mode),
             validation_evidence_level: evidence_level,
-            parent_run_id: None,
-            parent_node_id: None,
-            parent_link_kind: None,
+            parent_run_id,
+            parent_node_id,
+            parent_link_kind,
             workflow_rollout_id: (!input.workflow_rollout_id.is_empty())
                 .then_some(input.workflow_rollout_id),
             workflow_rollout_variant: (!input.workflow_rollout_variant.is_empty())
@@ -482,18 +544,30 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
     let mut node_rows = Vec::with_capacity(input.workflow.nodes.len());
     for node in &input.workflow.nodes {
         let is_root = roots.contains(node.id.as_str());
+        let (status, attempts, state_json) = if is_root {
+            ("queued".to_owned(), 1, json!({}))
+        } else if step_scope
+            .as_ref()
+            .is_some_and(|scope| !scope.contains(&node.id))
+        {
+            (
+                "skipped".to_owned(),
+                0,
+                json!({ "skipped": { "reason": "outside_draft_step" } }),
+            )
+        } else if let Some(seed) = input.rerun.and_then(|r| r.nodes.get(&node.id)) {
+            (seed.status.clone(), 0, seed.state_json.clone())
+        } else {
+            ("pending".to_owned(), 0, json!({}))
+        };
         node_rows.push(NewRunNodeRow {
             id: Uuid::new_v4().to_string(),
             run_id: run_id.clone(),
             org_id: input.org_id.to_owned(),
             node_id: node.id.clone(),
-            status: if is_root {
-                "queued".to_owned()
-            } else {
-                "pending".to_owned()
-            },
-            attempts: if is_root { 1 } else { 0 },
-            state_json: json!({}),
+            status,
+            attempts,
+            state_json,
             queue_publication_repair_after: is_root.then_some(published_at),
             queue_publication_generation: if is_root { 1 } else { 0 },
         });
@@ -513,6 +587,10 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
             "workflowRolloutVariant".to_owned(),
             json!(input.workflow_rollout_variant),
         );
+    }
+    if let Some(seed) = input.rerun {
+        started_fields.insert("sourceRunId".to_owned(), json!(seed.source_run_id));
+        started_fields.insert("rerunNodeId".to_owned(), json!(seed.node_id));
     }
     if input.draft_test.is_some() {
         started_fields.insert("draftTest".to_owned(), json!("true"));
@@ -578,16 +656,13 @@ pub async fn admit_and_start_run(
     let mut actor = String::new();
     if !req.idempotency_key.is_empty() {
         actor = start_actor(&req.created_by, &req.service_principal);
-        let mode = if req.draft_test.is_some() {
-            "draft_test"
+        let (mode, rerun_source, step_node) = if let Some(ref seed) = req.rerun {
+            ("rerun", seed.source_run_id.as_str(), seed.node_id.as_str())
+        } else if let Some(ref dt) = req.draft_test {
+            ("draft_test", "", dt.step_node_id.as_str())
         } else {
-            "start"
+            ("start", "", "")
         };
-        let step_node = req
-            .draft_test
-            .as_ref()
-            .map(|d| d.step_node_id.as_str())
-            .unwrap_or("");
         req_hash = start_request_hash(
             &actor,
             mode,
@@ -596,7 +671,7 @@ pub async fn admit_and_start_run(
             req.version_requested,
             &req.workflow,
             &req.requested_version_id,
-            "",
+            rerun_source,
             step_node,
             req.input.as_ref(),
         )
@@ -635,7 +710,7 @@ pub async fn admit_and_start_run(
     let mut wf = req.workflow;
     let mut rollout_assignment: Option<RolloutAssignment> = None;
     let pinned = req.pin_version && !req.requested_version_id.is_empty();
-    if !wf.id.is_empty() && !pinned && req.draft_test.is_none() {
+    if !wf.id.is_empty() && !pinned && req.rerun.is_none() && req.draft_test.is_none() {
         let assign_key = Uuid::new_v4().to_string();
         if let Some(assigned) =
             resolve_workflow_rollout_assignment(pool, &req.org_id, &wf.id, &assign_key)
@@ -761,6 +836,7 @@ pub async fn admit_and_start_run(
             workflow_rollout_id: rollout_id,
             workflow_rollout_variant: rollout_variant,
             source_trigger_event_id: &req.source_trigger_event_id,
+            rerun: req.rerun.as_ref(),
             draft_test: req.draft_test.as_ref(),
         },
     )
@@ -793,6 +869,7 @@ pub async fn admit_and_start_run(
             })
         }
         Err(RawStartError::InputInvalid(errs)) => Err(StartFailure::InputInvalid(errs)),
+        Err(RawStartError::RerunSourceOpen) => Err(StartFailure::RerunSourceOpen),
         Err(RawStartError::SourceGone) => Err(StartFailure::SourceGone),
         Err(RawStartError::TriggerEventConflict) => Err(StartFailure::TriggerEventConflict),
         Err(RawStartError::Internal) => Err(StartFailure::Internal),
@@ -804,10 +881,6 @@ pub async fn admit_and_start_run(
 pub enum CancelRunError {
     AlreadyTerminal,
     Internal,
-}
-
-fn is_terminal_run_status(status: &str) -> bool {
-    matches!(status, "succeeded" | "failed" | "cancelled" | "timed_out")
 }
 
 fn safe_persist_value(value: &Value, max_bytes: usize) -> Value {
@@ -1264,6 +1337,7 @@ async fn backfill_buffered_trigger_events(
                         workflow_rollout_id: &rollout_id,
                         workflow_rollout_variant: &rollout_variant,
                         source_trigger_event_id: "",
+                        rerun: None,
                         draft_test: None,
                     },
                 )
@@ -1321,6 +1395,867 @@ async fn backfill_buffered_trigger_events(
 
     let remaining = db_rl::count_buffered_trigger_events(pool, org_id, workflow_id).await?;
     outcome.remaining = remaining.max(0) as usize;
-    let _ = db_org::get_org_config_value;
     Ok(outcome)
+}
+
+/* ----------------- Run Snapshot, Resume & Downstream ---------------------- */
+
+pub fn run_snapshot_from_input_json(
+    input_raw: &str,
+) -> Result<(Workflow, Option<Value>), &'static str> {
+    let envelope: Value = serde_json::from_str(input_raw).map_err(|_| "invalid run input")?;
+    let wf_val = envelope.get("workflow").ok_or("missing workflow")?;
+    let wf_bytes = serde_json::to_vec(wf_val).map_err(|_| "encode workflow")?;
+    let wf = parse_workflow(&wf_bytes).map_err(|_| "invalid workflow snapshot")?;
+    let input = envelope.get("input").cloned();
+    Ok((wf, input))
+}
+
+fn human_form_schema(config: &Map<String, Value>) -> Option<InputSchema> {
+    let raw = config.get("schema")?;
+    if !raw.is_object() {
+        return None;
+    }
+    serde_json::from_value(raw.clone()).ok()
+}
+
+pub enum ResumeRunError {
+    InputInvalid,
+    TokenRequired,
+    InvalidToken,
+    Conflict,
+    NodeNotFound,
+    SnapshotInvalid,
+    Internal,
+}
+
+pub async fn resume_run_as(
+    pool: &PgPool,
+    signing_keys: &SigningKeyRing,
+    run_id: &str,
+    node_id: &str,
+    input: Option<&Map<String, Value>>,
+    token: &str,
+    actor: &str,
+) -> Result<(), ResumeRunError> {
+    let finished_at = Utc::now();
+    let mut tx = pool.begin().await.map_err(|_| ResumeRunError::Internal)?;
+    db_rl::acquire_run_completion_lock_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?;
+
+    let run = db_rl::get_run_execution_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?
+        .ok_or(ResumeRunError::Internal)?;
+
+    let (wf, run_input) =
+        run_snapshot_from_input_json(run.input_json.0.get()).map_err(|_| ResumeRunError::SnapshotInvalid)?;
+    let target = wf
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .ok_or(ResumeRunError::NodeNotFound)?;
+
+    let mut output = Map::new();
+    if target.node_type == "human_form" {
+        if token.is_empty() {
+            return Err(ResumeRunError::TokenRequired);
+        }
+        let binding = ResumeTokenBinding {
+            org_id: &run.org_id,
+            run_id,
+            node_id,
+            purpose: "human_form",
+        };
+        if let Err(err) = signing_keys.verify_resume_token(token, binding, Utc::now().timestamp()) {
+            return match err {
+                TokenHmacError::Invalid => Err(ResumeRunError::InvalidToken),
+                TokenHmacError::Config(_) => Err(ResumeRunError::Internal),
+            };
+        }
+        if let Some(schema) = human_form_schema(&target.config) {
+            let input_val = match input {
+                Some(m) => Value::Object(m.clone()),
+                None => Value::Null,
+            };
+            let problems = validate_input_value(&schema, &input_val, "$");
+            if !problems.is_empty() {
+                return Err(ResumeRunError::InputInvalid);
+            }
+        }
+    }
+    if (target.node_type == "human_form" || target.node_type == "webhook")
+        && let Some(m) = input
+    {
+        for (k, v) in m {
+            output.insert(k.clone(), v.clone());
+        }
+    }
+
+    let state_json = safe_persist_value(&json!({ "output": output }), STATE_JSON_MAX_BYTES);
+    let row_id =
+        db_rl::mark_waiting_node_succeeded_tx(&mut tx, run_id, node_id, &state_json, finished_at)
+            .await
+            .map_err(|_| ResumeRunError::Internal)?
+            .ok_or(ResumeRunError::Conflict)?;
+
+    db_rl::delete_wakeup_tx(&mut tx, &row_id)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?;
+
+    if !actor.is_empty()
+        && (target.node_type == "human_form" || input.is_some_and(|m| !m.is_empty()))
+    {
+        db_rl::record_run_actor_tx(&mut tx, run_id, node_id, "resume", actor)
+            .await
+            .map_err(|_| ResumeRunError::Internal)?;
+    }
+
+    let event_payload = if target.node_type == "human_form" || target.node_type == "webhook" {
+        safe_persist_value(&json!({ "output": output }), EVENT_PAYLOAD_MAX_BYTES)
+    } else {
+        json!({})
+    };
+
+    let mut events = vec![NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.to_owned(),
+        org_id: run.org_id.clone(),
+        node_id: Some(node_id.to_owned()),
+        event_type: "node.resumed".to_owned(),
+        payload: event_payload,
+        created_at: finished_at,
+        actor: run_event_actor_id(actor).to_owned(),
+    }];
+
+    schedule_downstream_tx(
+        &mut tx,
+        &mut events,
+        run_id,
+        Some((&wf, run_input.as_ref())),
+        finished_at,
+    )
+    .await
+    .map_err(|_| ResumeRunError::Internal)?;
+
+    db_rl::insert_run_events_tx(&mut tx, &events)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?;
+    db_rl::notify_run_events_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?;
+    tx.commit().await.map_err(|_| ResumeRunError::Internal)?;
+
+    deliver_parent_notifications(pool, run_id).await;
+    Ok(())
+}
+
+fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
+    let mut ctx = Map::with_capacity(rows.len());
+    for row in rows {
+        let state = serde_json::from_str::<Value>(row.state_json.0.get())
+            .ok()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}));
+        let output = state
+            .get("output")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let err_val = row
+            .error_json
+            .as_ref()
+            .and_then(|e| serde_json::from_str::<Value>(e.0.get()).ok())
+            .unwrap_or(Value::Null);
+        let attempts = row.attempts.unwrap_or(0) as f64;
+        ctx.insert(
+            row.node_id.clone(),
+            json!({
+                "status": row.status,
+                "attempts": attempts,
+                "state": state,
+                "output": output,
+                "error": err_val,
+            }),
+        );
+    }
+    ctx
+}
+
+fn edge_allows_run(wf: &Workflow, node_id: &str, run_context: &Value) -> Result<bool, String> {
+    let mut incoming = 0usize;
+    let mut first_invalid: Option<String> = None;
+    let scope = Scope {
+        context: run_context.clone(),
+        inputs: json!({}),
+        template_values: None,
+        catalog_refused: None,
+    };
+    for edge in &wf.edges {
+        if edge.to != node_id {
+            continue;
+        }
+        incoming += 1;
+        let cond = edge.condition.as_str();
+        if cond.is_empty() {
+            return Ok(true);
+        }
+        let check = validate_stored_expression(cond);
+        if check.syntax_error() {
+            if first_invalid.is_none() {
+                first_invalid = Some(check.message);
+            }
+            continue;
+        }
+        if let Ok(true) = evaluate_expression(cond, &scope) {
+            return Ok(true);
+        }
+    }
+    if let Some(msg) = first_invalid {
+        return Err(msg);
+    }
+    Ok(incoming == 0)
+}
+
+async fn schedule_downstream_tx(
+    tx: &mut PgConnection,
+    events: &mut Vec<NewRunEventRow>,
+    run_id: &str,
+    cached_snapshot: Option<(&Workflow, Option<&Value>)>,
+    completed_at: DateTime<Utc>,
+) -> Result<bool, &'static str> {
+    let header = db_rl::get_run_header_tx(tx, run_id)
+        .await
+        .map_err(|_| "read run header")?
+        .ok_or("run header missing")?;
+    if header.status != "running" {
+        return Ok(false);
+    }
+
+    let owned_snapshot: Option<(Workflow, Option<Value>)> = if cached_snapshot.is_none() {
+        let exec = db_rl::get_run_execution_tx(tx, run_id)
+            .await
+            .map_err(|_| "read run execution")?
+            .ok_or("run missing")?;
+        Some(run_snapshot_from_input_json(exec.input_json.0.get()).map_err(|_| "bad snapshot")?)
+    } else {
+        None
+    };
+
+    let (wf, run_input_opt): (&Workflow, Option<&Value>) = match cached_snapshot {
+        Some(pair) => pair,
+        None => {
+            let (ref w, ref inp) = *owned_snapshot.as_ref().expect("loaded above");
+            (w, inp.as_ref())
+        }
+    };
+
+    let need_full = wf.outputs.as_ref().is_some_and(|o| !o.is_empty())
+        || wf.edges.iter().any(|e| !e.condition.is_empty());
+
+    let mut statuses: HashMap<String, String> = HashMap::new();
+    let mut run_ctx_map: Option<Map<String, Value>> = None;
+    let run_input_val = run_input_opt.cloned().unwrap_or_else(|| json!({}));
+
+    if need_full {
+        let rows = db_rl::list_run_nodes_by_run_tx(tx, run_id)
+            .await
+            .map_err(|_| "list run nodes")?;
+        let mut ctx = run_context_from_rows(&rows);
+        for (nid, entry) in &ctx {
+            if let Some(st) = entry.get("status").and_then(Value::as_str) {
+                statuses.insert(nid.clone(), st.to_owned());
+            }
+        }
+        ctx.entry("input".to_owned())
+            .or_insert_with(|| run_input_val.clone());
+        run_ctx_map = Some(ctx);
+    } else {
+        let rows = db_rl::list_run_node_statuses_tx(tx, run_id)
+            .await
+            .map_err(|_| "list run node statuses")?;
+        for r in rows {
+            statuses.insert(r.node_id, r.status);
+        }
+    }
+
+    let mut queued = 0i32;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for node in &wf.nodes {
+            if statuses.get(&node.id).map(String::as_str) != Some("pending") {
+                continue;
+            }
+            let doomed = deps_doomed(wf, &node.id, &statuses);
+            if !doomed && !deps_satisfied(wf, &node.id, &statuses) {
+                continue;
+            }
+            let allowed = if doomed {
+                false
+            } else {
+                let ctx_val = run_ctx_map
+                    .as_ref()
+                    .map(|m| Value::Object(m.clone()))
+                    .unwrap_or_else(|| json!({}));
+                match edge_allows_run(wf, &node.id, &ctx_val) {
+                    Ok(ok) => ok,
+                    Err(invalid_msg) => {
+                        flip_run_terminal_tx(
+                            tx,
+                            events,
+                            &header.org_id,
+                            run_id,
+                            "failed",
+                            &json!({
+                                "nodeId": node.id,
+                                "reason": "invalid_edge_condition",
+                                "error": invalid_msg,
+                            }),
+                            completed_at,
+                            None,
+                        )
+                        .await?;
+                        append_status_checked(events, &header.org_id, run_id, completed_at);
+                        return Ok(true);
+                    }
+                }
+            };
+
+            if !allowed {
+                let skipped_at = Utc::now();
+                let reason = if doomed {
+                    "Branch not taken"
+                } else {
+                    "Condition not met"
+                };
+                let state_json = json!({ "skipped": { "reason": reason } });
+                let payload = json!({ "reason": reason });
+                let affected =
+                    db_rl::skip_run_node_tx(tx, run_id, &node.id, &state_json, skipped_at)
+                        .await
+                        .map_err(|_| "skip run node")?;
+                if affected > 0 {
+                    events.push(NewRunEventRow {
+                        id: new_uuid_v7(),
+                        run_id: run_id.to_owned(),
+                        org_id: header.org_id.clone(),
+                        node_id: Some(node.id.clone()),
+                        event_type: "node.skipped".to_owned(),
+                        payload,
+                        created_at: skipped_at,
+                        actor: ENGINE_ACTOR_ID.to_owned(),
+                    });
+                }
+                statuses.insert(node.id.clone(), "skipped".to_owned());
+                if let Some(ref mut ctx) = run_ctx_map {
+                    ctx.insert(
+                        node.id.clone(),
+                        json!({
+                            "status": "skipped",
+                            "attempts": 0.0,
+                            "state": { "skipped": { "reason": reason } },
+                            "output": {},
+                            "error": null,
+                        }),
+                    );
+                }
+                changed = true;
+                continue;
+            }
+
+            let affected = db_rl::queue_run_node_tx(tx, run_id, &node.id)
+                .await
+                .map_err(|_| "queue run node")?;
+            if affected == 0 {
+                continue;
+            }
+            queued += 1;
+            changed = true;
+            statuses.insert(node.id.clone(), "queued".to_owned());
+            events.push(NewRunEventRow {
+                id: new_uuid_v7(),
+                run_id: run_id.to_owned(),
+                org_id: header.org_id.clone(),
+                node_id: Some(node.id.clone()),
+                event_type: "node.queued".to_owned(),
+                payload: json!({}),
+                created_at: Utc::now(),
+                actor: ENGINE_ACTOR_ID.to_owned(),
+            });
+        }
+    }
+
+    if queued > 0 {
+        db_rl::notify_wake_tx(tx, run_id, queued)
+            .await
+            .map_err(|_| "notify wake")?;
+        return Ok(false);
+    }
+
+    let mut any_unhandled_failed = false;
+    let mut any_open = false;
+    let mut total = 0usize;
+    let mut failed_nodes = 0usize;
+    let mut handled_failures = 0usize;
+    for (nid, status) in &statuses {
+        total += 1;
+        if status == "failed" {
+            failed_nodes += 1;
+            if node_failure_handled(wf, nid) {
+                handled_failures += 1;
+            } else {
+                any_unhandled_failed = true;
+            }
+        }
+        if is_open_node_status(status) {
+            any_open = true;
+        }
+    }
+
+    if any_unhandled_failed {
+        flip_run_terminal_tx(
+            tx,
+            events,
+            &header.org_id,
+            run_id,
+            "failed",
+            &json!({ "failedNodes": failed_nodes }),
+            completed_at,
+            None,
+        )
+        .await?;
+        append_status_checked(events, &header.org_id, run_id, completed_at);
+        return Ok(true);
+    }
+
+    if total > 0 && !any_open {
+        let output_json = wf.outputs.as_ref().filter(|o| !o.is_empty()).map(|spec| {
+            let ctx_val = run_ctx_map
+                .as_ref()
+                .map(|m| Value::Object(m.clone()))
+                .unwrap_or_else(|| json!({}));
+            project_workflow_outputs(spec, &ctx_val, &run_input_val)
+        });
+        let mut payload = json!({ "nodes": total });
+        if handled_failures > 0
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("handledFailures".to_owned(), json!(handled_failures));
+        }
+        flip_run_terminal_tx(
+            tx,
+            events,
+            &header.org_id,
+            run_id,
+            "succeeded",
+            &payload,
+            completed_at,
+            output_json.as_ref(),
+        )
+        .await?;
+        append_status_checked(events, &header.org_id, run_id, completed_at);
+        return Ok(true);
+    }
+
+    append_status_checked(events, &header.org_id, run_id, completed_at);
+    Ok(false)
+}
+
+fn append_status_checked(
+    events: &mut Vec<NewRunEventRow>,
+    org_id: &str,
+    run_id: &str,
+    cause_at: DateTime<Utc>,
+) {
+    events.push(NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.to_owned(),
+        org_id: org_id.to_owned(),
+        node_id: None,
+        event_type: "run.status_checked".to_owned(),
+        payload: json!({}),
+        created_at: cause_at + ChronoDuration::milliseconds(2),
+        actor: ENGINE_ACTOR_ID.to_owned(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn flip_run_terminal_tx(
+    tx: &mut PgConnection,
+    events: &mut Vec<NewRunEventRow>,
+    org_id: &str,
+    run_id: &str,
+    status: &str,
+    payload: &Value,
+    cause_at: DateTime<Utc>,
+    output_json: Option<&Value>,
+) -> Result<(), &'static str> {
+    let flipped = db_rl::mark_run_terminal_from_running_tx(tx, run_id, status, output_json)
+        .await
+        .map_err(|_| "mark run terminal")?;
+    if flipped == 0 {
+        return Ok(());
+    }
+    if status == "failed" {
+        db_rl::demote_queued_run_nodes_tx(tx, run_id)
+            .await
+            .map_err(|_| "demote queued nodes")?;
+    }
+    if let Ok(Some(header)) = db_rl::get_run_header_tx(tx, run_id).await
+        && header.replay_mode.as_deref() == Some("validation")
+        && let Ok(Some(exec)) = db_rl::get_run_execution_tx(tx, run_id).await
+        && let Ok(env) = serde_json::from_str::<Value>(exec.input_json.0.get())
+        && let Some(pb_id) = env
+            .get("recoveryPlaybookId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    {
+        db_rl::record_playbook_validation_tx(tx, &exec.org_id, pb_id, run_id, status == "succeeded")
+            .await
+            .map_err(|_| "record playbook validation")?;
+    }
+    events.push(NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.to_owned(),
+        org_id: org_id.to_owned(),
+        node_id: None,
+        event_type: format!("run.{status}"),
+        payload: payload.clone(),
+        created_at: cause_at + ChronoDuration::milliseconds(1),
+        actor: ENGINE_ACTOR_ID.to_owned(),
+    });
+    Ok(())
+}
+
+pub async fn deliver_parent_notifications(pool: &PgPool, run_id: &str) {
+    let mut current = run_id.to_owned();
+    for _ in 0..SUBWORKFLOW_DEPTH_WALKER_MAX {
+        let Ok(Some(row)) = db_rl::get_run_parent_link(pool, &current).await else {
+            return;
+        };
+        if row.parent_notification_after.is_none() || !is_terminal_run_status(&row.status) {
+            return;
+        }
+        let (settled, parent_run_id) =
+            notify_parent_on_terminal(pool, &current, &row.status).await;
+        if !settled {
+            return;
+        }
+        let _ = db_rl::clear_parent_notification(pool, &current, &row.status).await;
+        let Some(next) = parent_run_id.filter(|s| !s.is_empty()) else {
+            return;
+        };
+        current = next;
+    }
+}
+
+async fn notify_parent_on_terminal(
+    pool: &PgPool,
+    child_run_id: &str,
+    child_status: &str,
+) -> (bool, Option<String>) {
+    let Ok(Some(child)) = db_rl::get_run_parent_link(pool, child_run_id).await else {
+        return (false, None);
+    };
+    let executable = child.parent_link_kind.as_deref() == Some("subworkflow")
+        || (child.parent_link_kind.is_none() && child.replay_mode.is_none());
+    let (Some(parent_run_id), Some(parent_node_id)) =
+        (child.parent_run_id.as_deref(), child.parent_node_id.as_deref())
+    else {
+        return (true, None);
+    };
+    if !executable {
+        return (true, None);
+    }
+    if child.status != child_status {
+        return (false, None);
+    }
+    let parent = match db_rl::get_run_parent_link(pool, parent_run_id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (true, None),
+        Err(_) => return (false, None),
+    };
+    let settled = if child_status == "succeeded" {
+        settle_parent_on_child_success(
+            pool,
+            &child,
+            &parent,
+            parent_run_id,
+            parent_node_id,
+            child_run_id,
+        )
+        .await
+    } else {
+        settle_parent_on_child_failure(
+            pool,
+            &parent,
+            parent_run_id,
+            parent_node_id,
+            child_run_id,
+            child_status,
+        )
+        .await
+    };
+    (settled, Some(parent_run_id.to_owned()))
+}
+
+async fn settle_parent_on_child_success(
+    pool: &PgPool,
+    child: &RunParentLinkRow,
+    parent: &RunParentLinkRow,
+    parent_run_id: &str,
+    parent_node_id: &str,
+    child_run_id: &str,
+) -> bool {
+    let child_output = child
+        .output_json
+        .as_ref()
+        .and_then(|o| serde_json::from_str::<Value>(o.0.get()).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    let finished_at = Utc::now();
+    let state = safe_persist_value(
+        &json!({
+            "output": child_output,
+            "subworkflow": { "childRunId": child_run_id },
+        }),
+        STATE_JSON_MAX_BYTES,
+    );
+    let Ok(mut tx) = pool.begin().await else {
+        return false;
+    };
+    if db_rl::acquire_run_completion_lock_tx(&mut tx, parent_run_id)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(completed) = db_rl::mark_waiting_subworkflow_succeeded_tx(
+        &mut tx,
+        parent_run_id,
+        parent_node_id,
+        &state,
+        finished_at,
+        child_run_id,
+    )
+    .await
+    else {
+        return false;
+    };
+    if completed > 0 {
+        let mut events = vec![NewRunEventRow {
+            id: new_uuid_v7(),
+            run_id: parent_run_id.to_owned(),
+            org_id: parent.org_id.clone(),
+            node_id: Some(parent_node_id.to_owned()),
+            event_type: "subworkflow.completed".to_owned(),
+            payload: safe_persist_value(
+                &json!({ "childRunId": child_run_id }),
+                EVENT_PAYLOAD_MAX_BYTES,
+            ),
+            created_at: finished_at,
+            actor: ENGINE_ACTOR_ID.to_owned(),
+        }];
+        if parent.status == "running"
+            && schedule_downstream_tx(&mut tx, &mut events, parent_run_id, None, finished_at)
+                .await
+                .is_err()
+        {
+            return false;
+        }
+        if db_rl::insert_run_events_tx(&mut tx, &events).await.is_err()
+            || db_rl::notify_run_events_tx(&mut tx, parent_run_id)
+                .await
+                .is_err()
+            || tx.commit().await.is_err()
+        {
+            return false;
+        }
+        return true;
+    }
+    drop(tx);
+    matches!(
+        db_rl::get_run_parent_link(pool, parent_run_id).await,
+        Ok(Some(latest)) if is_terminal_run_status(&latest.status)
+    )
+}
+
+async fn settle_parent_on_child_failure(
+    pool: &PgPool,
+    parent: &RunParentLinkRow,
+    parent_run_id: &str,
+    parent_node_id: &str,
+    child_run_id: &str,
+    child_status: &str,
+) -> bool {
+    let code_suffix = match child_status {
+        "failed" => "FAILED",
+        "cancelled" => "CANCELLED",
+        "timed_out" => "TIMED_OUT",
+        _ => "FAILED",
+    };
+    let mut serr = json!({
+        "message": format!("Subworkflow {child_status}"),
+        "name": "SubworkflowFailedError",
+        "code": format!("SUBWORKFLOW_{code_suffix}"),
+        "childRunId": child_run_id,
+        "childStatus": child_status,
+    });
+    if child_status == "failed"
+        && let Ok(Some(first)) = db_rl::get_first_failed_run_node(pool, child_run_id).await
+    {
+        let first_err = first
+            .error_json
+            .as_ref()
+            .and_then(|e| serde_json::from_str::<Value>(e.0.get()).ok())
+            .unwrap_or(Value::Null);
+        if let Some(obj) = serr.as_object_mut() {
+            obj.insert(
+                "firstChildFailure".to_owned(),
+                json!({ "nodeId": first.node_id, "error": first_err }),
+            );
+        }
+    }
+    let failed_at = Utc::now();
+    let Ok(mut tx) = pool.begin().await else {
+        return false;
+    };
+    if db_rl::acquire_run_completion_lock_tx(&mut tx, parent_run_id)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let err_json = safe_persist_value(&serr, DEAD_LETTER_ERROR_MAX_BYTES);
+    let Ok(failed) = db_rl::mark_waiting_subworkflow_failed_tx(
+        &mut tx,
+        parent_run_id,
+        parent_node_id,
+        &err_json,
+        failed_at,
+        child_run_id,
+    )
+    .await
+    else {
+        return false;
+    };
+    if failed > 0 {
+        let mut events = vec![NewRunEventRow {
+            id: new_uuid_v7(),
+            run_id: parent_run_id.to_owned(),
+            org_id: parent.org_id.clone(),
+            node_id: Some(parent_node_id.to_owned()),
+            event_type: "node.failed".to_owned(),
+            payload: safe_persist_value(&json!({ "error": serr }), EVENT_PAYLOAD_MAX_BYTES),
+            created_at: failed_at,
+            actor: ENGINE_ACTOR_ID.to_owned(),
+        }];
+        if parent.status == "running"
+            && flip_run_terminal_tx(
+                &mut tx,
+                &mut events,
+                &parent.org_id,
+                parent_run_id,
+                "failed",
+                &json!({ "reason": "subworkflow_failed", "childRunId": child_run_id }),
+                failed_at,
+                None,
+            )
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        if db_rl::insert_run_events_tx(&mut tx, &events).await.is_err()
+            || db_rl::notify_run_events_tx(&mut tx, parent_run_id)
+                .await
+                .is_err()
+            || tx.commit().await.is_err()
+        {
+            return false;
+        }
+        return true;
+    }
+    drop(tx);
+    matches!(
+        db_rl::get_run_parent_link(pool, parent_run_id).await,
+        Ok(Some(latest)) if is_terminal_run_status(&latest.status)
+    )
+}
+
+/* --------------------- Rerun Child Decision Check ------------------------- */
+
+pub async fn check_rerun_child_decisions(
+    pool: &PgPool,
+    org_id: &str,
+    plan: &RerunPlan,
+) -> Result<Option<RerunRejection>, sqlx::Error> {
+    let mut budget = RERUN_CHILD_READ_MAX;
+    let mut seen: HashSet<String> = HashSet::new();
+    for node_id in &plan.reused_subworkflows {
+        let Some(seed) = plan.seed.nodes.get(node_id) else {
+            return Ok(Some(RerunRejection {
+                code: "rerun_needs_approval",
+                message: "Rerun from this subworkflow so its human step is decided again",
+                node_id: node_id.clone(),
+            }));
+        };
+        if child_decided(pool, org_id, &seed.state_json, &mut seen, &mut budget).await? {
+            return Ok(Some(RerunRejection {
+                code: "rerun_needs_approval",
+                message: "Rerun from this subworkflow so its human step is decided again",
+                node_id: node_id.clone(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+async fn child_decided(
+    pool: &PgPool,
+    org_id: &str,
+    initial_state: &Value,
+    seen: &mut HashSet<String>,
+    budget: &mut usize,
+) -> Result<bool, sqlx::Error> {
+    let mut stack = vec![initial_state.clone()];
+    while let Some(state) = stack.pop() {
+        let Some(child_run_id) = extract_subworkflow_child_run_id(&state) else {
+            return Ok(true);
+        };
+        if seen.contains(child_run_id) || *budget == 0 {
+            return Ok(true);
+        }
+        seen.insert(child_run_id.to_owned());
+        *budget -= 1;
+
+        let Some(run) = db_rl::get_run_for_org(pool, org_id, child_run_id).await? else {
+            return Ok(true);
+        };
+        let Ok((wf, _)) = run_snapshot_from_input_json(run.input_json.0.get()) else {
+            return Ok(true);
+        };
+        let rows = db_rl::list_run_nodes_for_org(pool, org_id, child_run_id).await?;
+        let by_id: HashMap<&str, &RunNodeRow> =
+            rows.iter().map(|r| (r.node_id.as_str(), r)).collect();
+
+        for node in &wf.nodes {
+            let row = by_id.get(node.id.as_str()).copied();
+            if row.is_some_and(|r| r.status == "skipped") {
+                continue;
+            }
+            if consumes_human_decision(&node.node_type) {
+                return Ok(true);
+            }
+            if node.node_type == "subworkflow" {
+                let child_state = row
+                    .and_then(|r| serde_json::from_str::<Value>(r.state_json.0.get()).ok())
+                    .unwrap_or_else(|| json!({}));
+                stack.push(child_state);
+            }
+        }
+    }
+    Ok(false)
 }

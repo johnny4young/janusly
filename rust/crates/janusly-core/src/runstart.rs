@@ -1,16 +1,25 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rand::RngCore;
+use regex::Regex;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::workflow::{canonical_workflow_document, parse_workflow, InputSchema, Workflow};
+use crate::ai::REDACTED_PLACEHOLDER;
+use crate::grammar::is_sensitive_key;
+use crate::tools::{has_builtin_tool, is_write_side_tool};
+use crate::workflow::{canonical_workflow_document, parse_workflow, InputSchema, Node, Workflow};
 
 pub const ENGINE_ACTOR_ID: &str = "system:engine";
 pub const SERVICE_TOKEN_ACTOR: &str = "service-token";
-pub const DRAFT_TEST_EVIDENCE: &str = "draft_test";
+pub const DRAFT_TEST_EVIDENCE: &str = "writes_skipped";
+pub const RERUN_LINK_KIND: &str = "rerun";
+pub const RERUN_SKIP_REASON: &str = "outside_rerun";
+pub const REPLAY_LAB_OVERRIDE_MAX_BYTES: usize = 64_000;
+pub const DRAFT_STAND_INS_MAX_BYTES: usize = 256 << 10;
 
 pub const CODE_VALIDATION_FAILED: &str = "workflows_validation_failed";
 pub const CODE_NOT_PRODUCTION_READY: &str = "runs_not_production_ready";
@@ -331,6 +340,561 @@ pub fn idempotency_matches(
     true
 }
 
+/* --------------------- DAG Readiness & Graph Helpers ---------------------- */
+
+pub fn is_open_node_status(status: &str) -> bool {
+    matches!(status, "pending" | "queued" | "running" | "waiting")
+}
+
+pub fn is_terminal_run_status(status: &str) -> bool {
+    matches!(status, "succeeded" | "failed" | "cancelled" | "timed_out")
+}
+
+pub fn consumes_human_decision(node_type: &str) -> bool {
+    matches!(node_type, "approval" | "human_form")
+}
+
+pub fn draft_pin_allowed(node_type: &str) -> bool {
+    !matches!(node_type, "approval" | "human_form" | "router" | "router_llm")
+}
+
+pub fn collect_relatives(wf: &Workflow, node_id: &str, ancestors: bool) -> HashSet<String> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &wf.edges {
+        if ancestors {
+            adj.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
+        } else {
+            adj.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::new();
+    if let Some(neighbors) = adj.get(node_id) {
+        for &n in neighbors {
+            queue.push_back(n);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        if !seen.insert(cur.to_owned()) {
+            continue;
+        }
+        if let Some(neighbors) = adj.get(cur) {
+            for &n in neighbors {
+                queue.push_back(n);
+            }
+        }
+    }
+    seen
+}
+
+pub fn draft_step_scope(wf: &Workflow, step_node_id: &str) -> Option<HashSet<String>> {
+    if step_node_id.is_empty() {
+        return None;
+    }
+    let mut scope = collect_relatives(wf, step_node_id, true);
+    scope.insert(step_node_id.to_owned());
+    Some(scope)
+}
+
+pub fn deps_satisfied(wf: &Workflow, node_id: &str, statuses: &HashMap<String, String>) -> bool {
+    for edge in &wf.edges {
+        if edge.to != node_id {
+            continue;
+        }
+        let from = statuses.get(&edge.from).map(String::as_str).unwrap_or("");
+        if edge.on_error {
+            if from != "failed" {
+                return false;
+            }
+        } else if from != "succeeded" && from != "skipped" {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn deps_doomed(wf: &Workflow, node_id: &str, statuses: &HashMap<String, String>) -> bool {
+    for edge in &wf.edges {
+        if edge.to != node_id {
+            continue;
+        }
+        let from = statuses.get(&edge.from).map(String::as_str).unwrap_or("");
+        if edge.on_error {
+            if from == "succeeded" || from == "skipped" {
+                return true;
+            }
+        } else if from == "failed" {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn node_failure_handled(wf: &Workflow, node_id: &str) -> bool {
+    wf.edges
+        .iter()
+        .any(|edge| edge.on_error && edge.from == node_id)
+}
+
+/* ----------------------- Rerun Planning & Overrides ----------------------- */
+
+static SECRET_TEMPLATE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{\{\s*(?:secret|env)\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}").expect("valid secret ref")
+});
+
+pub fn strip_secret_references(text: &str) -> String {
+    SECRET_TEMPLATE_PATTERN.replace_all(text, "").into_owned()
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RerunEffect {
+    pub node_id: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeSeed {
+    pub status: String,
+    pub state_json: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct RerunSeed {
+    pub source_run_id: String,
+    pub node_id: String,
+    pub nodes: HashMap<String, NodeSeed>,
+    pub planned_attempts: Option<i32>,
+    pub planned_finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RerunPlan {
+    pub reused: Vec<String>,
+    pub rerun: Vec<String>,
+    pub not_run: Vec<String>,
+    pub side_effects: Vec<RerunEffect>,
+    pub seed: RerunSeed,
+    pub reused_subworkflows: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RerunRejection {
+    pub code: &'static str,
+    pub message: &'static str,
+    pub node_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RerunNodeSnapshot {
+    pub node_id: String,
+    pub status: String,
+    pub attempts: Option<i32>,
+    pub state_json: Value,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// Fail-safe classification matching Go's `engine.NodeMayHaveEffect`:
+/// subworkflows are opaque and unknown/templated tool names count as write-side.
+pub fn node_may_have_effect(node: &Node) -> bool {
+    match node.node_type.as_str() {
+        "subworkflow" | "mcp_tool" => true,
+        "http" => {
+            let method = node
+                .config
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase();
+            !matches!(method.as_str(), "" | "GET" | "HEAD" | "OPTIONS")
+        }
+        "tool" => node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty() && (!has_builtin_tool(name) || is_write_side_tool(name))),
+        "loop" => {
+            node.config.get("mode").and_then(Value::as_str) == Some("for_each")
+                && node
+                    .config
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| {
+                        !name.is_empty() && (!has_builtin_tool(name) || is_write_side_tool(name))
+                    })
+        }
+        "agent" | "multi_agent" => node
+            .config
+            .get("allowWriteTools")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+pub fn closure_effects(wf: &Workflow, node_id: &str) -> Vec<RerunEffect> {
+    let mut closure = collect_relatives(wf, node_id, false);
+    closure.insert(node_id.to_owned());
+    let mut effects = Vec::new();
+    for node in &wf.nodes {
+        if closure.contains(&node.id) && node_may_have_effect(node) {
+            effects.push(RerunEffect {
+                node_id: node.id.clone(),
+                node_type: node.node_type.clone(),
+            });
+        }
+    }
+    effects
+}
+
+pub fn waits_on_child_run(state_json: &Value) -> bool {
+    state_json
+        .get("waiting")
+        .and_then(|w| w.get("kind"))
+        .and_then(Value::as_str)
+        == Some("subworkflow")
+}
+
+pub fn has_saved_output(state_json: &Value) -> bool {
+    state_json
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("output"))
+}
+
+pub fn extract_subworkflow_child_run_id(state_json: &Value) -> Option<&str> {
+    state_json
+        .get("subworkflow")
+        .and_then(|s| s.get("childRunId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+pub fn plan_rerun(
+    source_run_id: &str,
+    wf: &Workflow,
+    rows: &[RerunNodeSnapshot],
+    node_id: &str,
+) -> Result<RerunPlan, RerunRejection> {
+    let mut source: HashMap<&str, &RerunNodeSnapshot> = HashMap::with_capacity(rows.len());
+    for row in rows {
+        source.insert(row.node_id.as_str(), row);
+        if row.status == "running" || waits_on_child_run(&row.state_json) {
+            return Err(RerunRejection {
+                code: "rerun_source_open",
+                message: "A step of the source run is still executing",
+                node_id: row.node_id.clone(),
+            });
+        }
+    }
+    if !wf.nodes.iter().any(|n| n.id == node_id) {
+        return Err(RerunRejection {
+            code: "fork_node_not_found",
+            message: "Step is not part of this run",
+            node_id: node_id.to_owned(),
+        });
+    }
+    let selected = source.get(node_id).copied();
+    let selected_status = selected.map(|r| r.status.as_str()).unwrap_or("");
+    if !matches!(selected_status, "succeeded" | "failed" | "cancelled") {
+        return Err(RerunRejection {
+            code: "predecessor_not_succeeded",
+            message: "This step did not finish in the source run",
+            node_id: node_id.to_owned(),
+        });
+    }
+
+    let mut closure = collect_relatives(wf, node_id, false);
+    closure.insert(node_id.to_owned());
+    let mut needed: HashSet<String> = HashSet::new();
+    for member in &closure {
+        for anc in collect_relatives(wf, member, true) {
+            needed.insert(anc);
+        }
+    }
+
+    let side_effects = closure_effects(wf, node_id);
+    let mut reused = Vec::new();
+    let mut rerun = Vec::new();
+    let mut not_run = Vec::new();
+    let mut seed_nodes = HashMap::with_capacity(wf.nodes.len());
+
+    for node in &wf.nodes {
+        let row = source.get(node.id.as_str()).copied();
+        let row_status = row.map(|r| r.status.as_str()).unwrap_or("");
+        let row_state = row.map(|r| &r.state_json);
+        if closure.contains(&node.id) {
+            rerun.push(node.id.clone());
+        } else if row_status == "succeeded" && row_state.is_some_and(has_saved_output) {
+            seed_nodes.insert(
+                node.id.clone(),
+                NodeSeed {
+                    status: row_status.to_owned(),
+                    state_json: row_state.cloned().unwrap_or_else(|| json!({})),
+                },
+            );
+            reused.push(node.id.clone());
+        } else if needed.contains(&node.id) {
+            let state_has_rerun_skip = row_state.is_some_and(|st| {
+                serde_json::to_string(st)
+                    .map(|s| s.contains(RERUN_SKIP_REASON))
+                    .unwrap_or(false)
+            });
+            if row_status != "skipped" || state_has_rerun_skip {
+                return Err(RerunRejection {
+                    code: "predecessor_not_succeeded",
+                    message: "A step this rerun depends on did not succeed in the source run",
+                    node_id: node.id.clone(),
+                });
+            }
+            seed_nodes.insert(
+                node.id.clone(),
+                NodeSeed {
+                    status: row_status.to_owned(),
+                    state_json: row_state.cloned().unwrap_or_else(|| json!({})),
+                },
+            );
+            not_run.push(node.id.clone());
+        } else {
+            seed_nodes.insert(
+                node.id.clone(),
+                NodeSeed {
+                    status: "skipped".to_owned(),
+                    state_json: json!({
+                        "skipped": {
+                            "reason": RERUN_SKIP_REASON,
+                            "rerunNodeId": node_id,
+                        }
+                    }),
+                },
+            );
+            not_run.push(node.id.clone());
+        }
+    }
+
+    let mut gated: HashSet<&str> = HashSet::new();
+    for effect in &side_effects {
+        let upstream = collect_relatives(wf, &effect.node_id, true);
+        for node in &wf.nodes {
+            if !upstream.contains(&node.id) || closure.contains(&node.id) {
+                continue;
+            }
+            if consumes_human_decision(&node.node_type) {
+                return Err(RerunRejection {
+                    code: "rerun_needs_approval",
+                    message: "Rerun from this human step so it is decided again",
+                    node_id: node.id.clone(),
+                });
+            }
+            if node.node_type == "subworkflow"
+                && seed_nodes
+                    .get(&node.id)
+                    .is_some_and(|s| s.status == "succeeded")
+            {
+                gated.insert(node.id.as_str());
+            }
+        }
+    }
+    let mut reused_subworkflows = Vec::new();
+    for node in &wf.nodes {
+        if gated.contains(node.id.as_str()) {
+            reused_subworkflows.push(node.id.clone());
+        }
+    }
+
+    Ok(RerunPlan {
+        reused,
+        rerun,
+        not_run,
+        side_effects,
+        seed: RerunSeed {
+            source_run_id: source_run_id.to_owned(),
+            node_id: node_id.to_owned(),
+            nodes: seed_nodes,
+            planned_attempts: selected.and_then(|r| r.attempts),
+            planned_finished_at: selected.and_then(|r| r.finished_at),
+        },
+        reused_subworkflows,
+    })
+}
+
+/// Applies an input override to one step's config while restoring redacted secrets
+/// from the original config and refusing raw credential literals or write escalation.
+/// Returns `(workflow, input_edited)`.
+pub fn apply_rerun_override(
+    wf: &Workflow,
+    node_id: &str,
+    override_map: &Map<String, Value>,
+) -> Result<(Workflow, bool), RerunRejection> {
+    let Some(idx) = wf.nodes.iter().position(|n| n.id == node_id) else {
+        return Err(RerunRejection {
+            code: "fork_node_not_found",
+            message: "Step is not part of this run",
+            node_id: node_id.to_owned(),
+        });
+    };
+    let original_val = Value::Object(wf.nodes[idx].config.clone());
+    let override_val = Value::Object(override_map.clone());
+    let merged = match merge_rerun_override(&override_val, Some(&original_val)) {
+        Ok(v) => v,
+        Err(_bad_key) => {
+            return Err(RerunRejection {
+                code: "rerun_raw_secret",
+                message: "Credential fields only accept a secret reference",
+                node_id: node_id.to_owned(),
+            });
+        }
+    };
+    let config = merged.as_object().cloned().unwrap_or_default();
+    if config == wf.nodes[idx].config {
+        return Ok((wf.clone(), false));
+    }
+    let wants_writes = config
+        .get("allowWriteTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let had_writes = wf.nodes[idx]
+        .config
+        .get("allowWriteTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if wants_writes && !had_writes {
+        return Err(RerunRejection {
+            code: "invalid_input",
+            message: "An override cannot enable allowWriteTools",
+            node_id: node_id.to_owned(),
+        });
+    }
+    let mut patched = wf.clone();
+    patched.nodes[idx].config = config;
+    let Ok(raw) = serde_json::to_vec(&patched) else {
+        return Err(RerunRejection {
+            code: "invalid_input",
+            message: "inputOverride cannot be encoded",
+            node_id: node_id.to_owned(),
+        });
+    };
+    let Ok(parsed) = parse_workflow(&raw) else {
+        return Err(RerunRejection {
+            code: "invalid_input",
+            message: "inputOverride is not a valid step config",
+            node_id: node_id.to_owned(),
+        });
+    };
+    Ok((parsed, true))
+}
+
+fn merge_rerun_override(override_val: &Value, original: Option<&Value>) -> Result<Value, String> {
+    match override_val {
+        Value::Object(map) => {
+            let source = original.and_then(Value::as_object);
+            let mut out = Map::with_capacity(map.len());
+            for (key, item) in map {
+                if is_sensitive_key(key) {
+                    let prior = source.and_then(|s| s.get(key));
+                    if item.as_str() == Some(REDACTED_PLACEHOLDER)
+                        && let Some(p) = prior
+                    {
+                        out.insert(key.clone(), p.clone());
+                    } else if holds_no_literal(item) {
+                        out.insert(key.clone(), item.clone());
+                    } else {
+                        return Err(key.clone());
+                    }
+                    continue;
+                }
+                let prior = source.and_then(|s| s.get(key));
+                let merged = merge_rerun_override(item, prior)?;
+                out.insert(key.clone(), merged);
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Array(items) => {
+            let source = original.and_then(Value::as_array);
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let prior = source.and_then(|s| s.get(idx));
+                let merged = merge_rerun_override(item, prior)?;
+                if let Some(key) = masked_key(item)
+                    && (source.is_none_or(|s| s.len() != items.len()) || prior != Some(&merged))
+                {
+                    return Err(key);
+                }
+                out.push(merged);
+            }
+            Ok(Value::Array(out))
+        }
+        _ => Ok(override_val.clone()),
+    }
+}
+
+fn holds_no_literal(value: &Value) -> bool {
+    match value {
+        Value::String(s) => {
+            let stripped = strip_secret_references(s);
+            let rest = stripped.trim().to_ascii_lowercase();
+            rest.is_empty()
+                || (stripped != *s && matches!(rest.as_str(), "bearer" | "basic" | "token"))
+        }
+        Value::Object(map) => map.values().all(holds_no_literal),
+        Value::Array(arr) => arr.iter().all(holds_no_literal),
+        _ => true,
+    }
+}
+
+fn masked_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (k, child) in map {
+                if child.as_str() == Some(REDACTED_PLACEHOLDER) && is_sensitive_key(k) {
+                    return Some(k.clone());
+                }
+                if let Some(found) = masked_key(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(masked_key),
+        _ => None,
+    }
+}
+
+pub fn draft_test_idempotency_key<T: Serialize>(key: &str, body: &T) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let raw = serde_json::to_vec(body).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(&raw);
+    format!("draft-test:{}", hex::encode(hasher.finalize()))
+}
+
+pub fn rerun_idempotency_key(
+    key: &str,
+    source_run_id: &str,
+    node_id: &str,
+    input_override_raw: &[u8],
+) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let mut hasher = Sha256::new();
+    for part in [
+        key.as_bytes(),
+        source_run_id.as_bytes(),
+        node_id.as_bytes(),
+        input_override_raw,
+    ] {
+        hasher.update(format!("{}:", part.len()).as_bytes());
+        hasher.update(part);
+    }
+    format!("rerun:{}", hex::encode(hasher.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +936,101 @@ mod tests {
         assert_eq!(a.len(), 36);
         assert_eq!(&a[14..15], "7");
         assert_eq!(&b[14..15], "7");
+    }
+
+    #[test]
+    fn rerun_override_restores_masked_secrets_and_blocks_raw_literals() {
+        let wf = parse_workflow(
+            br#"{
+                "dslVersion": "1.0",
+                "id": "wf-1",
+                "name": "Demo",
+                "nodes": [
+                    { "id": "a", "type": "http", "config": { "method": "POST", "url": "https://example.com", "headers": { "Authorization": "Bearer {{secret.API_TOKEN}}" } } },
+                    { "id": "b", "type": "noop", "config": {} }
+                ],
+                "edges": [{ "from": "a", "to": "b" }]
+            }"#,
+        )
+        .unwrap();
+
+        let restored: Map<String, Value> = serde_json::from_value(json!({
+            "method": "POST",
+            "url": "https://example.com/v2",
+            "headers": { "Authorization": "[redacted]" }
+        }))
+        .unwrap();
+        let (patched, edited) = apply_rerun_override(&wf, "a", &restored).unwrap();
+        assert!(edited);
+        assert_eq!(
+            patched.nodes[0].config["headers"]["Authorization"],
+            json!("Bearer {{secret.API_TOKEN}}")
+        );
+
+        let raw_secret: Map<String, Value> = serde_json::from_value(json!({
+            "method": "POST",
+            "url": "https://example.com",
+            "headers": { "Authorization": "Bearer sk-live-secret" }
+        }))
+        .unwrap();
+        let err = apply_rerun_override(&wf, "a", &raw_secret).unwrap_err();
+        assert_eq!(err.code, "rerun_raw_secret");
+    }
+
+    #[test]
+    fn plan_rerun_classifies_reused_rerun_not_run_and_approval_gates() {
+        let wf = parse_workflow(
+            br#"{
+                "dslVersion": "1.0",
+                "id": "wf-2",
+                "name": "Gated",
+                "nodes": [
+                    { "id": "fetch", "type": "noop", "config": {} },
+                    { "id": "gate", "type": "approval", "config": {} },
+                    { "id": "send", "type": "tool", "config": { "tool": "slack.post", "input": {} } }
+                ],
+                "edges": [
+                    { "from": "fetch", "to": "gate" },
+                    { "from": "gate", "to": "send" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let rows = vec![
+            RerunNodeSnapshot {
+                node_id: "fetch".to_owned(),
+                status: "succeeded".to_owned(),
+                attempts: Some(1),
+                state_json: json!({ "output": { "ok": true } }),
+                finished_at: None,
+            },
+            RerunNodeSnapshot {
+                node_id: "gate".to_owned(),
+                status: "succeeded".to_owned(),
+                attempts: Some(1),
+                state_json: json!({ "output": {} }),
+                finished_at: None,
+            },
+            RerunNodeSnapshot {
+                node_id: "send".to_owned(),
+                status: "failed".to_owned(),
+                attempts: Some(1),
+                state_json: json!({}),
+                finished_at: None,
+            },
+        ];
+
+        // Rerun from send bypasses upstream approval -> refused!
+        let err = plan_rerun("run-1", &wf, &rows, "send").unwrap_err();
+        assert_eq!(err.code, "rerun_needs_approval");
+        assert_eq!(err.node_id, "gate");
+
+        // Rerun from gate reuses fetch and reruns gate + send with slack.post side effect!
+        let plan = plan_rerun("run-1", &wf, &rows, "gate").unwrap();
+        assert_eq!(plan.reused, vec!["fetch"]);
+        assert_eq!(plan.rerun, vec!["gate", "send"]);
+        assert!(plan.not_run.is_empty());
+        assert_eq!(plan.side_effects.len(), 1);
+        assert_eq!(plan.side_effects[0].node_id, "send");
     }
 }

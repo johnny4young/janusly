@@ -1386,6 +1386,109 @@ else
   failures=$((failures + 1))
 fi
 
+# Run resume, draft-test, rerun preview, and rerun start
+run_case "native-resume-invalid-400" "POST" "/resume" "$allowed_origin" "parity-res-400" "auth" '{}'
+run_case "native-v1-resume-forbidden-403" "POST" "/v1/resume" "$allowed_origin" "parity-res-403" "auth" '{"runId":"missing-run","nodeId":"n1"}'
+run_case "native-draft-test-invalid-400" "POST" "/runs/draft-test" "$allowed_origin" "parity-dt-400" "auth" '{"workflow":{}}'
+run_case "native-draft-test-unsaved-404" "POST" "/runs/draft-test" "$allowed_origin" "parity-dt-404" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-never-saved","name":"Unsaved","nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]}}'
+run_case "native-rerun-preview-invalid-400" "POST" "/runs/rerun/preview" "$allowed_origin" "parity-rrp-400" "auth" '{}'
+run_case "native-rerun-preview-not-found-404" "POST" "/runs/rerun/preview" "$allowed_origin" "parity-rrp-404" "auth" '{"sourceRunId":"missing-run","nodeId":"n1"}'
+run_case "native-rerun-invalid-400" "POST" "/runs/rerun" "$allowed_origin" "parity-rr-400" "auth" '{}'
+run_case "native-rerun-not-found-404" "POST" "/runs/rerun" "$allowed_origin" "parity-rr-404" "auth" '{"sourceRunId":"missing-run","nodeId":"n1"}'
+
+# Cross-runtime approval pause (Go worker) -> resume (Rust) -> rerun preview (Go === Rust) -> rerun start (Rust) -> Go worker finishes
+checked=$((checked + 1))
+res_rr_ok=false
+appr_wf='{"workflow":{"dslVersion":"1.0","id":"wf-parity-appr","name":"Parity Approval","nodes":[{"id":"prep","type":"noop","config":{}},{"id":"gate","type":"approval","config":{"message":"ok?"}},{"id":"done","type":"noop","config":{}}],"edges":[{"from":"prep","to":"gate"},{"from":"gate","to":"done"}]}}'
+appr_run=$(curl -fsS -X POST "$rust_base/v1/start" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "$appr_wf" | jq -r '.data.runId // empty')
+appr_waiting=false
+if [[ -n "$appr_run" ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    g_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$appr_run" | jq -r '.data.nodes[] | select(.nodeId=="gate") | .status // empty')
+    if [[ "$g_st" == "waiting" ]]; then
+      appr_waiting=true
+      break
+    fi
+    sleep 0.3
+  done
+fi
+if [[ "$appr_waiting" == true ]]; then
+  res_out=$(curl -fsS -X POST "$rust_base/v1/resume" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"runId\":\"$appr_run\",\"nodeId\":\"gate\"}" | jq -r '.data.resumed // false')
+  appr_done=false
+  if [[ "$res_out" == "true" ]]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      r_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$appr_run" | jq -r '.data.run.status // empty')
+      if [[ "$r_st" == "succeeded" ]]; then
+        appr_done=true
+        break
+      fi
+      sleep 0.3
+    done
+  fi
+  if [[ "$appr_done" == true ]]; then
+    rrp_go=$(curl -fsS -X POST "$go_base/runs/rerun/preview" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"sourceRunId\":\"$appr_run\",\"nodeId\":\"done\"}" | jq -S .)
+    rrp_rs=$(curl -fsS -X POST "$rust_base/runs/rerun/preview" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"sourceRunId\":\"$appr_run\",\"nodeId\":\"done\"}" | jq -S .)
+    if [[ "$rrp_go" == "$rrp_rs" ]]; then
+      rr_run=$(curl -fsS -X POST "$rust_base/runs/rerun" \
+        -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+        -d "{\"sourceRunId\":\"$appr_run\",\"nodeId\":\"done\"}" | jq -r '.runId // empty')
+      if [[ -n "$rr_run" ]]; then
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          rr_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$rr_run" | jq -r '.data.run.status // empty')
+          if [[ "$rr_st" == "succeeded" ]]; then
+            res_rr_ok=true
+            break
+          fi
+          sleep 0.3
+        done
+      fi
+    fi
+  fi
+fi
+if [[ "$res_rr_ok" == true ]]; then
+  printf 'PASS [cross-runtime-resume-rerun-preview-and-rerun-execution]\n'
+else
+  printf 'FAIL [cross-runtime-resume-rerun-preview-and-rerun-execution] appr=%s waiting=%s res=%s done=%s rr=%s rr_st=%s\n' \
+    "${appr_run:-}" "${appr_waiting:-}" "${res_out:-}" "${appr_done:-}" "${rr_run:-}" "${rr_st:-}" >&2
+  failures=$((failures + 1))
+fi
+
+# Cross-runtime draft-test with mocked step -> Go worker completes validation run
+checked=$((checked + 1))
+dt_ok=false
+dt_save_wf='{"dslVersion":"1.0","id":"wf-parity-dt","name":"Parity Draft Test","nodes":[{"id":"s1","type":"noop","config":{}},{"id":"s2","type":"noop","config":{}}],"edges":[{"from":"s1","to":"s2"}]}'
+curl -fsS -X POST "$rust_base/workflows/save" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "$dt_save_wf" >/dev/null
+dt_run=$(curl -fsS -X POST "$rust_base/runs/draft-test" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"workflow":{"dslVersion":"1.0","id":"wf-parity-dt","name":"Parity Draft Test","nodes":[{"id":"s1","type":"noop","config":{}},{"id":"s2","type":"noop","config":{}}],"edges":[{"from":"s1","to":"s2"}]},"pins":{"s1":{"mock":{"hello":"world"}}},"stepNodeId":"s2"}' \
+  | jq -r '.runId // empty')
+if [[ -n "$dt_run" ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    dt_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$dt_run" | jq -r '.data.run.status // empty')
+    if [[ "$dt_st" == "succeeded" ]]; then
+      dt_ok=true
+      break
+    fi
+    sleep 0.3
+  done
+fi
+if [[ "$dt_ok" == true ]]; then
+  printf 'PASS [cross-runtime-draft-test-mock-and-worker-execution]\n'
+else
+  printf 'FAIL [cross-runtime-draft-test-mock-and-worker-execution] run=%s status=%s\n' "${dt_run:-}" "${dt_st:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
