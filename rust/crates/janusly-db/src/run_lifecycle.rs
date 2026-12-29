@@ -1633,3 +1633,415 @@ pub async fn get_run_execution(
     .fetch_optional(pool)
     .await
 }
+
+/* ---------------- Auto-Healing & Solution-Pack Drill Queries -------------- */
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AutoHealingDecisionRow {
+    pub id: String,
+    pub org_id: String,
+    pub dead_letter_id: String,
+    pub signature: String,
+    pub status: String,
+    pub proposed_patch_json: Option<Json<Box<RawValue>>>,
+    pub validation_run_id: Option<String>,
+    pub validation_evidence_level: Option<String>,
+}
+
+pub async fn get_auto_healing_run(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<AutoHealingDecisionRow>, sqlx::Error> {
+    sqlx::query_as::<_, AutoHealingDecisionRow>(
+        "SELECT id, org_id, dead_letter_id, signature, status, proposed_patch_json, \
+                validation_run_id, validation_evidence_level \
+         FROM auto_healing_runs WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn decide_auto_healing_run(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    status: &str,
+    decision_actor: &str,
+    decline_reason: Option<&str>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE auto_healing_runs \
+         SET status = $3, decision_actor = $4, decline_reason = $5, updated_at = now() \
+         WHERE org_id = $1 AND id = $2 AND status = 'validated'",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(status)
+    .bind(decision_actor)
+    .bind(decline_reason)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn expire_stale_auto_healing_claims(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "DELETE FROM auto_healing_runs \
+         WHERE status = 'diagnosing' AND updated_at < now() - interval '15 minutes'",
+    )
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct HealingCandidateRow {
+    pub id: String,
+    pub org_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub error_json: Json<Box<RawValue>>,
+    pub workflow_json: Json<Box<RawValue>>,
+    pub node_json: Json<Box<RawValue>>,
+}
+
+pub async fn list_open_dead_letters_for_healing(
+    pool: &PgPool,
+    org_id: &str,
+    since: DateTime<Utc>,
+) -> Result<Vec<HealingCandidateRow>, sqlx::Error> {
+    sqlx::query_as::<_, HealingCandidateRow>(
+        "SELECT dl.id, dl.org_id, dl.run_id, dl.node_id, dl.error_json, dl.workflow_json, dl.node_json \
+         FROM dead_letters dl \
+         WHERE dl.org_id = $1 AND dl.status = 'open' AND dl.created_at >= $2 \
+           AND NOT EXISTS (SELECT 1 FROM auto_healing_runs ahr WHERE ahr.org_id = $1 AND ahr.dead_letter_id = dl.id) \
+         ORDER BY dl.created_at DESC LIMIT 200",
+    )
+    .bind(org_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn count_auto_healing_attempts(
+    pool: &PgPool,
+    org_id: &str,
+    signature: &str,
+    since: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM auto_healing_runs WHERE org_id = $1 AND signature = $2 AND created_at >= $3",
+    )
+    .bind(org_id)
+    .bind(signature)
+    .bind(since)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn claim_auto_healing_candidate(
+    pool: &PgPool,
+    id: &str,
+    org_id: &str,
+    dead_letter_id: &str,
+    signature: &str,
+    loop_attempt_count: i32,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "INSERT INTO auto_healing_runs (id, org_id, dead_letter_id, signature, status, loop_attempt_count) \
+         VALUES ($1, $2, $3, $4, 'diagnosing', $5) \
+         ON CONFLICT (dead_letter_id) WHERE status = 'diagnosing' DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(dead_letter_id)
+    .bind(signature)
+    .bind(loop_attempt_count)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn delete_auto_healing_claim(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM auto_healing_runs WHERE id = $1 AND status = 'diagnosing'")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn settle_auto_healing_proposal(
+    pool: &PgPool,
+    id: &str,
+    proposed_patch_json: &Value,
+    approach_label: &str,
+    confidence: i32,
+    metadata: &Value,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE auto_healing_runs \
+         SET status = 'proposed', proposed_patch_json = $2, approach_label = $3, \
+             confidence = $4, metadata = $5, updated_at = now() \
+         WHERE id = $1 AND status = 'diagnosing'",
+    )
+    .bind(id)
+    .bind(Json(proposed_patch_json))
+    .bind(approach_label)
+    .bind(confidence)
+    .bind(Json(metadata))
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn set_auto_healing_validating(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    validation_run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE auto_healing_runs \
+         SET status = 'validating', validation_run_id = $3, updated_at = now() \
+         WHERE org_id = $1 AND id = $2 AND status = 'proposed'",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(validation_run_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ValidatingAutoHealingRow {
+    pub id: String,
+    pub org_id: String,
+    pub run_status: String,
+    pub validation_evidence_level: Option<String>,
+}
+
+pub async fn list_validating_auto_healing_runs(
+    pool: &PgPool,
+) -> Result<Vec<ValidatingAutoHealingRow>, sqlx::Error> {
+    sqlx::query_as::<_, ValidatingAutoHealingRow>(
+        "SELECT ahr.id, ahr.org_id, r.status AS run_status, r.validation_evidence_level \
+         FROM auto_healing_runs ahr \
+         JOIN runs r ON r.id = ahr.validation_run_id \
+         WHERE ahr.status = 'validating' \
+           AND r.status IN ('succeeded', 'failed', 'cancelled', 'timed_out') \
+         LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn set_auto_healing_validation_outcome(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    status: &str,
+    validation_evidence_level: Option<&str>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE auto_healing_runs \
+         SET status = $3, validation_evidence_level = $4, updated_at = now() \
+         WHERE org_id = $1 AND id = $2 AND status = 'validating'",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(status)
+    .bind(validation_evidence_level)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_recovery_drill_run_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    workflow_version_id: &str,
+    status: &str,
+    input_json: &Value,
+    created_by: Option<&str>,
+    created_at: DateTime<Utc>,
+    workflow_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO runs (id, org_id, workflow_version_id, status, input_json, created_by, \
+           replay_mode, validation_evidence_level, created_at, workflow_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'validation', 'static', $7, $8)",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(workflow_version_id)
+    .bind(status)
+    .bind(Json(input_json))
+    .bind(created_by)
+    .bind(created_at)
+    .bind(workflow_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub struct SeededRunNodeRow<'a> {
+    pub id: &'a str,
+    pub run_id: &'a str,
+    pub org_id: &'a str,
+    pub node_id: &'a str,
+    pub status: &'a str,
+    pub attempts: i32,
+    pub state_json: &'a Value,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub queue_publication_repair_after: Option<DateTime<Utc>>,
+    pub queue_publication_generation: i32,
+}
+
+pub async fn insert_seeded_run_node_tx(
+    conn: &mut PgConnection,
+    p: SeededRunNodeRow<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO run_nodes (id, run_id, org_id, node_id, status, attempts, state_json, \
+           started_at, finished_at, queue_publication_repair_after, queue_publication_generation) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(p.id)
+    .bind(p.run_id)
+    .bind(p.org_id)
+    .bind(p.node_id)
+    .bind(p.status)
+    .bind(p.attempts)
+    .bind(Json(p.state_json))
+    .bind(p.started_at)
+    .bind(p.finished_at)
+    .bind(p.queue_publication_repair_after)
+    .bind(p.queue_publication_generation)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LatestDeadLetterNodeRow {
+    pub id: String,
+    pub attempt: i32,
+}
+
+pub async fn find_latest_dead_letter_for_node(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<LatestDeadLetterNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, LatestDeadLetterNodeRow>(
+        "SELECT id, attempt FROM dead_letters \
+         WHERE org_id = $1 AND run_id = $2 AND node_id = $3 \
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct StalledRunningNodeRow {
+    pub id: String,
+    pub run_id: String,
+    pub org_id: String,
+    pub node_id: String,
+    pub attempt: i32,
+    pub queue_publication_generation: i32,
+    pub started_at: Option<DateTime<Utc>>,
+    pub heartbeat_at: Option<DateTime<Utc>>,
+    pub run_status: String,
+}
+
+pub async fn find_scoped_stalled_running_nodes(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    threshold_seconds: f64,
+    batch_size: i32,
+) -> Result<Vec<StalledRunningNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, StalledRunningNodeRow>(
+        "SELECT rn.id, rn.run_id, rn.org_id, rn.node_id, COALESCE(rn.attempts, 1)::int AS attempt, \
+                rn.queue_publication_generation, rn.started_at, rn.heartbeat_at, r.status AS run_status \
+         FROM run_nodes rn JOIN runs r ON r.id = rn.run_id \
+         WHERE rn.status = 'running' \
+           AND COALESCE(rn.heartbeat_at, rn.started_at) < now() - make_interval(secs => $1::float8) \
+           AND r.status IN ('running', 'failed', 'cancelled', 'timed_out') \
+           AND r.org_id = $2 AND r.id = $3 \
+         ORDER BY COALESCE(rn.heartbeat_at, rn.started_at) LIMIT $4",
+    )
+    .bind(threshold_seconds)
+    .bind(org_id)
+    .bind(run_id)
+    .bind(batch_size)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn fail_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    error_json: &Value,
+    finished_at: DateTime<Utc>,
+    claim_generation: i32,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'failed', error_json = $3, finished_at = $4, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'running' \
+           AND queue_publication_generation = $5",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(error_json))
+    .bind(finished_at)
+    .bind(claim_generation)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_dead_letter_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    attempt: i32,
+    workflow_json: &Value,
+    node_json: &Value,
+    error_json: &Value,
+    replay_mode: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO dead_letters (id, org_id, run_id, node_id, attempt, workflow_json, node_json, error_json, replay_mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(attempt)
+    .bind(Json(workflow_json))
+    .bind(Json(node_json))
+    .bind(Json(error_json))
+    .bind(replay_mode)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

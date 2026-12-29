@@ -700,6 +700,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(productsurface::get_solution_pack_handler),
         )
         .route(
+            "/solution-packs/{id}/sample-run",
+            post(dlq_replay::post_solution_pack_sample_run),
+        )
+        .route(
+            "/solution-packs/{id}/inject-failure",
+            post(dlq_replay::post_solution_pack_inject_failure),
+        )
+        .route(
             "/workflows/import-pack",
             post(productsurface::post_workflows_import_pack),
         )
@@ -930,14 +938,22 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(workflow_save::save_workflow_unversioned),
         )
         .route("/v1/workflows/save", post(workflow_save::save_workflow_v1))
-        // Auto-healing read surfaces (keep POST /auto-healing/scan proxied via fallback)
+        // Auto-healing reads, scan, and operator decisions
         .route(
             "/auto-healing/pending",
             get(recovery_ops::list_pending_auto_healing),
         )
         .route(
+            "/auto-healing/scan",
+            post(dlq_replay::post_auto_healing_scan),
+        )
+        .route(
             "/auto-healing/{id}",
-            get(recovery_ops::get_auto_healing).post(crate::proxy_fallback_handler),
+            get(recovery_ops::get_auto_healing),
+        )
+        .route(
+            "/auto-healing/{id}/decide",
+            post(dlq_replay::post_auto_healing_decide),
         );
 
     let router = if std::env::var("JANUSLY_MCP_HTTP_ENABLED")

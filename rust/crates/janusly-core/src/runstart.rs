@@ -10,9 +10,13 @@ use sha2::{Digest, Sha256};
 
 use crate::ai::REDACTED_PLACEHOLDER;
 use crate::grammar::is_sensitive_key;
+use crate::orgconfig::contains_guidance_secret;
 use crate::signature::{normalize_json, SignatureContext};
-use crate::tools::{has_builtin_tool, is_write_side_tool};
-use crate::workflow::{canonical_workflow_document, parse_workflow, InputSchema, Node, Workflow};
+use crate::tools::{has_builtin_tool, is_external_tool, is_write_side_tool};
+use crate::workflow::{
+    canonical_workflow_document, is_sensitive_action, parse_workflow, InputSchema, Node, Workflow,
+};
+use crate::workflow_validate::validate_workflow_stored;
 
 pub const ENGINE_ACTOR_ID: &str = "system:engine";
 pub const SERVICE_TOKEN_ACTOR: &str = "service-token";
@@ -1011,6 +1015,313 @@ pub fn fix_applies_to_member(
         return false;
     }
     wf.nodes.iter().any(|n| n.id == failing_node_id)
+}
+
+/* ---------------- Auto-Healing & Solution-Pack Drill Helpers -------------- */
+
+pub const RUNTIME_DRILL_SECRET_NAME: &str = "JANUSLY_RUNTIME_DRILL_MISSING_SECRET";
+pub const RUNTIME_DRILL_PROBE_KEY: &str = "runtimeDrillProbe";
+
+pub fn auto_healing_node_eligible(node: &Node) -> bool {
+    match node.node_type.as_str() {
+        "http" => !is_sensitive_action(node),
+        "tool" => node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .is_some_and(|name| {
+                has_builtin_tool(name) && is_external_tool(name) && !is_sensitive_action(node)
+            }),
+        _ => false,
+    }
+}
+
+fn healing_integer(value: &Value, min_val: f64, max_val: f64) -> Option<f64> {
+    let n = value.as_f64()?;
+    if n.is_nan() || n.is_infinite() || n.trunc() != n || n < min_val || n > max_val {
+        return None;
+    }
+    Some(n)
+}
+
+fn healing_string_list(value: &Value) -> Option<Vec<Value>> {
+    let arr = value.as_array()?;
+    if arr.len() > 16 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let text = item.as_str()?;
+        if text.is_empty()
+            || text.trim() != text
+            || text.contains(['\r', '\n'])
+            || text.chars().count() > 64
+        {
+            return None;
+        }
+        out.push(Value::String(text.to_owned()));
+    }
+    Some(out)
+}
+
+pub fn project_healing_patch(node: &Node, patch: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if !auto_healing_node_eligible(node) || patch.is_empty() {
+        return None;
+    }
+    let raw = serde_json::to_string(patch).ok()?;
+    if contains_guidance_secret(&raw) {
+        return None;
+    }
+    for key in patch.keys() {
+        if key != "retry" && key != "timeoutMs" {
+            return None;
+        }
+    }
+    let mut out = Map::new();
+    if let Some(val) = patch.get("timeoutMs") {
+        if node.node_type != "http" {
+            return None;
+        }
+        let timeout = healing_integer(val, 1.0, 600_000.0)?;
+        out.insert("timeoutMs".to_owned(), json!(timeout as i64));
+    }
+    if let Some(val) = patch.get("retry") {
+        let retry = val.as_object()?;
+        if retry.is_empty() {
+            return None;
+        }
+        for key in retry.keys() {
+            if !matches!(
+                key.as_str(),
+                "maxAttempts"
+                    | "delayMs"
+                    | "maxDelayMs"
+                    | "backoff"
+                    | "jitter"
+                    | "retryOn"
+                    | "ignoreOn"
+            ) {
+                return None;
+            }
+        }
+        let max_attempts = healing_integer(retry.get("maxAttempts")?, 2.0, 10.0)?;
+        let mut projected = Map::new();
+        projected.insert("maxAttempts".to_owned(), json!(max_attempts as i64));
+        let mut delay_val: Option<f64> = None;
+        let mut max_delay_val: Option<f64> = None;
+        if let Some(v) = retry.get("delayMs") {
+            let n = healing_integer(v, 1.0, 600_000.0)?;
+            delay_val = Some(n);
+            projected.insert("delayMs".to_owned(), json!(n as i64));
+        }
+        if let Some(v) = retry.get("maxDelayMs") {
+            let n = healing_integer(v, 1.0, 3_600_000.0)?;
+            max_delay_val = Some(n);
+            projected.insert("maxDelayMs".to_owned(), json!(n as i64));
+        }
+        if let (Some(d), Some(m)) = (delay_val, max_delay_val)
+            && m < d
+        {
+            return None;
+        }
+        if let Some(v) = retry.get("backoff") {
+            let b = v.as_str()?;
+            if b != "fixed" && b != "exponential" {
+                return None;
+            }
+            projected.insert("backoff".to_owned(), json!(b));
+        }
+        if let Some(v) = retry.get("jitter") {
+            let j = v.as_bool()?;
+            projected.insert("jitter".to_owned(), json!(j));
+        }
+        for list_key in ["retryOn", "ignoreOn"] {
+            if let Some(v) = retry.get(list_key) {
+                let list = healing_string_list(v)?;
+                projected.insert(list_key.to_owned(), Value::Array(list));
+            }
+        }
+        out.insert("retry".to_owned(), Value::Object(projected));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+pub fn deterministic_healing_patch(node: &Node) -> Option<(Map<String, Value>, &'static str)> {
+    if !auto_healing_node_eligible(node) {
+        return None;
+    }
+    let mut retry = Map::new();
+    retry.insert("maxAttempts".to_owned(), json!(3));
+    retry.insert("delayMs".to_owned(), json!(1000));
+    retry.insert("backoff".to_owned(), json!("exponential"));
+    if let Some(existing) = node.config.get("retry").and_then(Value::as_object) {
+        if let Some(v) = existing.get("maxAttempts")
+            && let Some(n) = healing_integer(v, 2.0, 10.0)
+            && n > 3.0
+        {
+            retry.insert("maxAttempts".to_owned(), json!(n as i64));
+        }
+        if let Some(v) = existing.get("delayMs")
+            && let Some(n) = healing_integer(v, 1.0, 600_000.0)
+        {
+            retry.insert("delayMs".to_owned(), json!(n as i64));
+        }
+        if let Some(v) = existing.get("maxDelayMs")
+            && let Some(n) = healing_integer(v, 1.0, 3_600_000.0)
+        {
+            retry.insert("maxDelayMs".to_owned(), json!(n as i64));
+        }
+        if let Some(b) = existing.get("backoff").and_then(Value::as_str)
+            && (b == "fixed" || b == "exponential")
+        {
+            retry.insert("backoff".to_owned(), json!(b));
+        }
+        if let Some(j) = existing.get("jitter").and_then(Value::as_bool) {
+            retry.insert("jitter".to_owned(), json!(j));
+        }
+        for key in ["retryOn", "ignoreOn"] {
+            if let Some(v) = existing.get(key)
+                && let Some(list) = healing_string_list(v)
+            {
+                retry.insert(key.to_owned(), Value::Array(list));
+            }
+        }
+    }
+    if let (Some(d), Some(m)) = (
+        retry.get("delayMs").and_then(Value::as_f64),
+        retry.get("maxDelayMs").and_then(Value::as_f64),
+    ) && m < d
+    {
+        retry.remove("maxDelayMs");
+    }
+    let mut patch = Map::new();
+    patch.insert("retry".to_owned(), Value::Object(retry));
+    if node.node_type == "http"
+        && let Some(v) = node.config.get("timeoutMs")
+        && let Some(t) = healing_integer(v, 1.0, 300_000.0)
+    {
+        patch.insert("timeoutMs".to_owned(), json!((t * 2.0) as i64));
+    }
+    let projected = project_healing_patch(node, &patch)?;
+    Some((projected, "harden_retries"))
+}
+
+pub fn apply_healing_patch(
+    workflow_json: &str,
+    node_id: &str,
+    patch: &Map<String, Value>,
+) -> Option<Value> {
+    if node_id.trim().is_empty() || workflow_json.is_empty() {
+        return None;
+    }
+    let wf = parse_workflow(workflow_json.as_bytes()).ok()?;
+    if !validate_workflow_stored(&wf).valid {
+        return None;
+    }
+    let target = wf
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id && auto_healing_node_eligible(n))?;
+    let safe_patch = project_healing_patch(target, patch)?;
+
+    let mut doc: Value = serde_json::from_str(workflow_json).ok()?;
+    let nodes = doc.get_mut("nodes")?.as_array_mut()?;
+    for raw_node in nodes {
+        if raw_node.get("id").and_then(Value::as_str) != Some(node_id) {
+            continue;
+        }
+        let obj = raw_node.as_object_mut()?;
+        let cfg_entry = obj
+            .entry("config".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !cfg_entry.is_object() {
+            *cfg_entry = Value::Object(Map::new());
+        }
+        if let Some(cfg) = cfg_entry.as_object_mut() {
+            for (k, v) in safe_patch {
+                cfg.insert(k, v);
+            }
+        }
+        let fixed_bytes = serde_json::to_vec(&doc).ok()?;
+        let parsed = parse_workflow(&fixed_bytes).ok()?;
+        if !validate_workflow_stored(&parsed).valid {
+            return None;
+        }
+        return Some(doc);
+    }
+    None
+}
+
+pub fn sandbox_seed_plan(wf: &Workflow) -> (HashSet<String>, HashSet<String>) {
+    let mut roots: HashSet<String> = wf.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut preds: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &wf.edges {
+        roots.remove(&edge.to);
+        preds
+            .entry(edge.to.as_str())
+            .or_default()
+            .push(edge.from.as_str());
+    }
+    let mut ready = HashSet::new();
+    for node in &wf.nodes {
+        if roots.contains(&node.id) {
+            continue;
+        }
+        let Some(incoming) = preds.get(node.id.as_str()) else {
+            continue;
+        };
+        if incoming.is_empty() {
+            continue;
+        }
+        if incoming.iter().all(|p| roots.contains(*p)) {
+            ready.insert(node.id.clone());
+        }
+    }
+    (roots, ready)
+}
+
+pub fn clone_runtime_failure_workflow(
+    wf: &Workflow,
+    failed_node_id: &str,
+) -> Result<(Workflow, HashSet<String>), &'static str> {
+    let Some(idx) = wf.nodes.iter().position(|n| n.id == failed_node_id) else {
+        return Err("recovery drill node not found in workflow");
+    };
+    let ancestors = collect_relatives(wf, failed_node_id, true);
+    let mut cloned = wf.clone();
+    cloned.nodes[idx].config.insert(
+        RUNTIME_DRILL_PROBE_KEY.to_owned(),
+        json!(format!("{{{{secret.{RUNTIME_DRILL_SECRET_NAME}}}}}")),
+    );
+    Ok((cloned, ancestors))
+}
+
+pub fn effective_reaper_threshold_secs() -> i64 {
+    let mut threshold_secs: i64 = 3600;
+    let mut floor_secs: i64 = 15 * 60;
+    if let Ok(raw) = std::env::var("JANUSLY_REAPER_THRESHOLD_MS")
+        && let Ok(ms) = raw.trim().parse::<i64>()
+        && ms > 0
+    {
+        threshold_secs = (ms / 1000).max(1);
+    } else if let Ok(raw) = std::env::var("JANUSLY_STALLED_NODE_THRESHOLD_MINUTES")
+        && let Ok(mins) = raw.trim().parse::<i64>()
+        && mins > 0
+    {
+        threshold_secs = mins * 60;
+    }
+    if std::env::var("JANUSLY_ALLOW_SHORT_REAPER_THRESHOLD")
+        .map(|v| v.trim() == "true")
+        .unwrap_or(false)
+    {
+        floor_secs = 1;
+    }
+    threshold_secs.max(floor_secs)
 }
 
 #[cfg(test)]

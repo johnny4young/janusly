@@ -1542,6 +1542,39 @@ else
   failures=$((failures + 1))
 fi
 
+# Auto-healing scan/decide & solution-pack sample-run/inject-failure
+run_case "native-autoheal-scan-200" "POST" "/auto-healing/scan" "$allowed_origin" "parity-ahs-200" "auth" '{}'
+run_case "native-autoheal-decide-400" "POST" "/auto-healing/missing-ah/decide" "$allowed_origin" "parity-ahd-400" "auth" '{}'
+run_case "native-autoheal-decide-404" "POST" "/auto-healing/missing-ah/decide" "$allowed_origin" "parity-ahd-404" "auth" '{"accepted":false}'
+run_case "native-pack-sample-run-404" "POST" "/solution-packs/missing-pack/sample-run" "$allowed_origin" "parity-psr-404" "auth" '{}'
+run_case "native-pack-sample-run-422" "POST" "/solution-packs/failed-payment-recovery/sample-run" "$allowed_origin" "parity-psr-422" "auth" '{"samplePayloadId":""}'
+run_case "native-pack-sample-run-400" "POST" "/solution-packs/failed-payment-recovery/sample-run" "$allowed_origin" "parity-psr-400" "auth" '{"samplePayloadId":"no-such-payload"}'
+run_case "native-pack-inject-failure-404" "POST" "/solution-packs/missing-pack/inject-failure" "$allowed_origin" "parity-pif-404" "auth" '{}'
+run_case "native-pack-inject-failure-422" "POST" "/solution-packs/failed-payment-recovery/inject-failure" "$allowed_origin" "parity-pif-422" "auth" '{"fixtureId":""}'
+run_case "native-pack-inject-failure-400" "POST" "/solution-packs/failed-payment-recovery/inject-failure" "$allowed_origin" "parity-pif-400" "auth" '{"fixtureId":"no-such-fixture"}'
+
+# Cross-runtime solution-pack sample-run & inject-failure (runtime_failure drill -> real Go worker -> DLQ)
+checked=$((checked + 1))
+pack_drill_ok=false
+sr_run=$(curl -fsS -X POST "$rust_base/solution-packs/failed-payment-recovery/sample-run" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{}' | jq -r '.runId // empty')
+if_out=$(curl -fsS -X POST "$rust_base/solution-packs/failed-payment-recovery/inject-failure" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{}')
+if_run=$(printf '%s' "$if_out" | jq -r '.runId // empty')
+if_dlq=$(printf '%s' "$if_out" | jq -r '.deadLetterId // empty')
+if [[ -n "$sr_run" && -n "$if_run" && -n "$if_dlq" ]]; then
+  pack_drill_ok=true
+fi
+if [[ "$pack_drill_ok" == true ]]; then
+  printf 'PASS [cross-runtime-solution-pack-sample-run-and-inject-failure-drill]\n'
+else
+  printf 'FAIL [cross-runtime-solution-pack-sample-run-and-inject-failure-drill] sr=%s if_run=%s if_dlq=%s\n' \
+    "${sr_run:-}" "${if_run:-}" "${if_dlq:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

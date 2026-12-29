@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
+use janusly_core::hookwire::short_org_hash;
+use janusly_core::productsurface::get_solution_pack;
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::runstart::{
     dead_letter_signature, fix_applies_to_member, workflows_exact_equal,
@@ -25,10 +27,11 @@ use crate::ratelimit::RateLimitOptions;
 use crate::response::{write_unversioned, write_versioned, OpResult};
 use crate::routes::authenticate_and_gate;
 use crate::run_engine::{
-    redrive_dead_letter_with_options, redrive_run_node_with_options,
+    check_loop_replay, redrive_dead_letter_with_options, redrive_run_node_with_options,
     replay_dead_letter_as_validation_with_playbook, replay_run_as_validation,
-    replay_run_as_validation_fork, verify_playbook_replay_claim, RedriveError, RedriveOptions,
-    ReplayLabError, ValidateFixError,
+    replay_run_as_validation_fork, run_runtime_failure_drill, run_stalled_node_drill,
+    scan_org_for_healing, start_sandbox_run, verify_playbook_replay_claim, RecoveryDrillSource,
+    RedriveError, RedriveOptions, ReplayLabError, ValidateFixError,
 };
 use crate::{AppState, RequestId};
 
@@ -46,6 +49,18 @@ const RECOVERY_WRITE_GATE: RouteGate = RouteGate {
 const RUNS_START_GATE: RouteGate = RouteGate {
     role: Some(Role::Editor),
     permission: Some("runs.start"),
+};
+const AUTOHEAL_DECIDE_GATE: RouteGate = RouteGate {
+    role: Some(Role::Editor),
+    permission: Some("autohealing.decide"),
+};
+const AUTOHEAL_SCAN_GATE: RouteGate = RouteGate {
+    role: Some(Role::Admin),
+    permission: Some("autohealing.decide"),
+};
+const PACKS_INSTALL_GATE: RouteGate = RouteGate {
+    role: Some(Role::Editor),
+    permission: Some("packs.install"),
 };
 
 fn approval_actor_id(ctx: &AuthContext) -> String {
@@ -1677,5 +1692,581 @@ pub async fn post_replay_lab_fork(
     write_unversioned(OpResult::ok(&json!({
         "runId": replay_run_id,
         "predecessorCount": pred_count,
+    })))
+}
+
+/* --------------------- POST /auto-healing/{id}/decide & /scan ------------- */
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoHealDecideBody {
+    accepted: Option<bool>,
+    #[serde(default)]
+    acknowledge_validation_risk: bool,
+    #[serde(default)]
+    confirm_changed_inputs: bool,
+    #[serde(default)]
+    confirm_unknown_items: bool,
+    #[serde(default)]
+    comment: String,
+}
+
+async fn patched_dead_letter_snapshot(
+    pool: &PgPool,
+    org_id: &str,
+    dead_letter_id: &str,
+    patch: &Map<String, Value>,
+) -> Option<Value> {
+    if patch.is_empty() {
+        return None;
+    }
+    let row = db_rl::get_dead_letter(pool, org_id, dead_letter_id)
+        .await
+        .ok()
+        .flatten()?;
+    let wf_raw = row.workflow_json.0.get();
+    if wf_raw.is_empty() || !wf_raw.contains("\"nodes\"") {
+        return None;
+    }
+    let mut doc = serde_json::from_str::<Value>(wf_raw).ok()?;
+    let nodes = doc.get_mut("nodes")?.as_array_mut()?;
+    for raw_node in nodes {
+        if raw_node.get("id").and_then(Value::as_str) != Some(row.node_id.as_str()) {
+            continue;
+        }
+        let obj = raw_node.as_object_mut()?;
+        let cfg_entry = obj
+            .entry("config".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !cfg_entry.is_object() {
+            *cfg_entry = Value::Object(Map::new());
+        }
+        if let Some(cfg) = cfg_entry.as_object_mut() {
+            for (k, v) in patch {
+                cfg.insert(k.clone(), v.clone());
+            }
+        }
+        return Some(doc);
+    }
+    None
+}
+
+pub async fn post_auto_healing_decide(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AUTOHEAL_DECIDE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(raw) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "autoheal_invalid_body",
+            "invalid body",
+            None,
+        ));
+    };
+    let Ok(parsed) = serde_json::from_slice::<AutoHealDecideBody>(&raw) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "autoheal_invalid_body",
+            "invalid body",
+            None,
+        ));
+    };
+    let Some(accepted) = parsed.accepted else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "autoheal_invalid_body",
+            "invalid body",
+            None,
+        ));
+    };
+    if parsed.comment.len() > 2000 {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "autoheal_invalid_body",
+            "invalid body",
+            None,
+        ));
+    }
+
+    let row = match db_rl::get_auto_healing_run(pool, &ctx.org_id, &id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return write_unversioned(OpResult::error(
+                StatusCode::NOT_FOUND,
+                "autoheal_not_found",
+                "Not found",
+                None,
+            ));
+        }
+        Err(_) => return write_unversioned(OpResult::internal_error()),
+    };
+    if row.status != "validated" {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "autoheal_not_pending",
+            "Auto-healing row is not pending a decision",
+            None,
+        ));
+    }
+
+    if !accepted {
+        let declined = db_rl::decide_auto_healing_run(
+            pool,
+            &ctx.org_id,
+            &row.id,
+            "declined",
+            &ctx.user_id,
+            Some("manual_review"),
+        )
+        .await
+        .unwrap_or(0);
+        if declined == 0 {
+            return write_unversioned(OpResult::error(
+                StatusCode::CONFLICT,
+                "autoheal_already_resolved",
+                "Auto-healing row was already resolved",
+                None,
+            ));
+        }
+        write_audit(
+            pool,
+            &ctx,
+            "auto_healing.decline.manual",
+            Some("auto_healing_run"),
+            Some(&row.id),
+            &json!({ "decisionActor": ctx.user_id }),
+        )
+        .await;
+        return write_unversioned(OpResult::ok(&json!({ "ok": true, "accepted": false })));
+    }
+
+    let ev = row.validation_evidence_level.as_deref();
+    if matches!(ev, None | Some("writes_skipped") | Some("static"))
+        && !parsed.acknowledge_validation_risk
+    {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "autoheal_validation_risk_ack_required",
+            "Validation did not prove external writes; explicit acknowledgement is required",
+            None,
+        ));
+    }
+
+    let patch_map = row
+        .proposed_patch_json
+        .as_ref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.0.get()).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let fixed = patched_dead_letter_snapshot(pool, &ctx.org_id, &row.dead_letter_id, &patch_map).await;
+    let redrive_opts = RedriveOptions {
+        fix_workflow_json: fixed.clone(),
+        validation_run_id: row.validation_run_id.clone().unwrap_or_default(),
+        requested_by: ctx.user_id.clone(),
+        actor: approval_actor_id(&ctx),
+        confirm_changed_inputs: parsed.confirm_changed_inputs,
+        confirm_unknown_items: parsed.confirm_unknown_items,
+        ..Default::default()
+    };
+    if fixed.is_some()
+        && let Err(RedriveError::LoopConfirmation(confirm)) =
+            check_loop_replay(pool, &ctx.org_id, &row.dead_letter_id, &redrive_opts).await
+    {
+        return write_unversioned(loop_replay_confirm_error(&confirm));
+    }
+
+    let updated = db_rl::decide_auto_healing_run(
+        pool,
+        &ctx.org_id,
+        &row.id,
+        "applied",
+        &ctx.user_id,
+        None,
+    )
+    .await
+    .unwrap_or(0);
+    if updated == 0 {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "autoheal_already_resolved",
+            "Auto-healing row was already resolved",
+            None,
+        ));
+    }
+
+    let apply_error = if fixed.is_some() {
+        match redrive_dead_letter_with_options(pool, &ctx.org_id, &row.dead_letter_id, redrive_opts)
+            .await
+        {
+            Ok(()) => String::new(),
+            Err(RedriveError::LoopConfirmation(c)) => c.message().to_owned(),
+            Err(RedriveError::NotFound) => "dead letter not found".to_owned(),
+            Err(RedriveError::Conflict(Some(msg))) => msg.to_owned(),
+            Err(RedriveError::Conflict(None)) => "dead letter replay already claimed".to_owned(),
+            Err(RedriveError::Internal) => "Internal error".to_owned(),
+        }
+    } else {
+        "dead letter snapshot unavailable".to_owned()
+    };
+
+    write_audit(
+        pool,
+        &ctx,
+        "auto_healing.apply.manual",
+        Some("auto_healing_run"),
+        Some(&row.id),
+        &json!({ "decisionActor": ctx.user_id, "applyError": apply_error }),
+    )
+    .await;
+    write_unversioned(OpResult::ok(&json!({
+        "ok": apply_error.is_empty(),
+        "accepted": true,
+        "applyError": apply_error,
+    })))
+}
+
+pub async fn post_auto_healing_scan(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AUTOHEAL_SCAN_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let proposed = scan_org_for_healing(&state, pool, &ctx.org_id).await;
+    write_audit(
+        pool,
+        &ctx,
+        "auto_healing.scan.triggered",
+        None,
+        None,
+        &json!({ "proposed": proposed }),
+    )
+    .await;
+    write_unversioned(OpResult::ok(&json!({ "ok": true, "proposed": proposed })))
+}
+
+/* ---------------- POST /solution-packs/{id}/sample-run & inject-failure --- */
+
+async fn decode_json_record(body: Body) -> Result<Map<String, Value>, OpResult> {
+    let Ok(raw) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return Err(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        ));
+    };
+    let trimmed = raw.iter().position(|b| !b.is_ascii_whitespace());
+    if trimmed.is_none() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice::<Value>(&raw) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid request body",
+            None,
+        )),
+    }
+}
+
+pub async fn post_solution_pack_sample_run(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(pack_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PACKS_INSTALL_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Some(pack) = get_solution_pack(&pack_id) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::NOT_FOUND,
+            "pack_not_found",
+            "Solution pack not found",
+            None,
+        ));
+    };
+    let record = match decode_json_record(body).await {
+        Ok(r) => r,
+        Err(res) => return write_unversioned(res),
+    };
+    let mut sample_payload_id = String::new();
+    if let Some(raw_val) = record.get("samplePayloadId") {
+        match raw_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => sample_payload_id = s.to_owned(),
+            None => {
+                return write_unversioned(OpResult::ok_status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &json!({
+                        "error": "invalid sample-run body",
+                        "issues": [{
+                            "path": ["samplePayloadId"],
+                            "message": "Expected a non-empty string",
+                        }]
+                    }),
+                ));
+            }
+        }
+    }
+    let sample = pack
+        .sample_payloads
+        .iter()
+        .find(|s| sample_payload_id.is_empty() || s.id == sample_payload_id);
+    let Some(sample) = sample else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "pack_missing_sample_payload",
+            "No matching sample payload for this pack",
+            None,
+        ));
+    };
+    let Ok(wf_bytes) = serde_json::to_vec(&pack.workflow_json) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(wf) = parse_workflow(&wf_bytes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let source = format!("pack:{}", pack.id);
+    let Ok(run_id) = start_sandbox_run(
+        pool,
+        &ctx.org_id,
+        &wf,
+        Some(sample.input.clone()),
+        &ctx.user_id,
+        &source,
+    )
+    .await
+    else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    write_audit(
+        pool,
+        &ctx,
+        "solution_pack.sample_run_started",
+        Some("solution_pack"),
+        Some(&pack.id),
+        &json!({
+            "packId": pack.id,
+            "samplePayloadId": sample.id,
+            "runId": run_id,
+        }),
+    )
+    .await;
+    write_unversioned(OpResult::ok(&json!({
+        "runId": run_id,
+        "samplePayloadId": sample.id,
+    })))
+}
+
+pub async fn post_solution_pack_inject_failure(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(pack_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PACKS_INSTALL_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Some(pack) = get_solution_pack(&pack_id) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::NOT_FOUND,
+            "pack_not_found",
+            "Solution pack not found",
+            None,
+        ));
+    };
+    let record = match decode_json_record(body).await {
+        Ok(r) => r,
+        Err(res) => return write_unversioned(res),
+    };
+    let mut fixture_id = String::new();
+    if let Some(raw_val) = record.get("fixtureId") {
+        match raw_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => fixture_id = s.to_owned(),
+            None => {
+                return write_unversioned(OpResult::ok_status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &json!({
+                        "error": "invalid inject-failure body",
+                        "issues": [{
+                            "path": ["fixtureId"],
+                            "message": "Expected a non-empty string",
+                        }]
+                    }),
+                ));
+            }
+        }
+    }
+    let fixture = pack
+        .failure_fixtures
+        .iter()
+        .find(|f| fixture_id.is_empty() || f.id == fixture_id);
+    let Some(fixture) = fixture else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "pack_no_failure_fixture",
+            "No matching failure fixture for this pack",
+            None,
+        ));
+    };
+    let Ok(wf_bytes) = serde_json::to_vec(&pack.workflow_json) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(mut wf) = parse_workflow(&wf_bytes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+
+    let installed_wf_id = format!("{}-{}", wf.id, short_org_hash(&ctx.org_id, 8));
+    match db_rl::get_latest_workflow_version_dag(pool, &ctx.org_id, &installed_wf_id).await {
+        Ok(Some(latest)) => {
+            let Ok(parsed_latest) = parse_workflow(latest.dag_json.0.get().as_bytes()) else {
+                return write_unversioned(OpResult::internal_error());
+            };
+            wf = parsed_latest;
+        }
+        Ok(None) => {}
+        Err(_) => return write_unversioned(OpResult::internal_error()),
+    }
+
+    let source = RecoveryDrillSource {
+        kind: "solution_pack_drill".to_owned(),
+        pack_id: pack.id.clone(),
+        fixture_id: fixture.id.clone(),
+        failure_mode: fixture.failure_mode.clone(),
+        recovery_path: fixture.recovery_path.clone(),
+    };
+    let sample_input = pack.sample_payloads.first().map(|s| s.input.clone());
+
+    let (run_id, dlq_id, evidence) = match fixture.recovery_path.as_str() {
+        "runtime_failure" => {
+            match run_runtime_failure_drill(
+                pool,
+                &ctx.org_id,
+                &ctx.user_id,
+                &wf,
+                &fixture.failed_node_id,
+                sample_input,
+                &source,
+            )
+            .await
+            {
+                Ok((r, d, ev)) => (r, d, json!(ev)),
+                Err(_) => return write_unversioned(OpResult::internal_error()),
+            }
+        }
+        "stalled_node_reaper" => {
+            match run_stalled_node_drill(
+                pool,
+                &ctx.org_id,
+                &ctx.user_id,
+                &wf,
+                &fixture.failed_node_id,
+                &source,
+            )
+            .await
+            {
+                Ok((r, d, ev)) => (r, d, json!(ev)),
+                Err(_) => return write_unversioned(OpResult::internal_error()),
+            }
+        }
+        _ => return write_unversioned(OpResult::internal_error()),
+    };
+
+    write_audit(
+        pool,
+        &ctx,
+        "solution_pack.failure_injected",
+        Some("solution_pack"),
+        Some(&pack.id),
+        &json!({
+            "packId": pack.id,
+            "fixtureId": fixture.id,
+            "failureMode": fixture.failure_mode,
+            "recoveryPath": fixture.recovery_path,
+            "failedNodeId": fixture.failed_node_id,
+            "runId": run_id,
+            "deadLetterId": dlq_id,
+            "evidence": evidence,
+        }),
+    )
+    .await;
+    write_unversioned(OpResult::ok(&json!({
+        "runId": run_id,
+        "deadLetterId": dlq_id,
+        "fixtureId": fixture.id,
+        "failureMode": fixture.failure_mode,
+        "recoveryPath": fixture.recovery_path,
+        "evidence": evidence,
     })))
 }

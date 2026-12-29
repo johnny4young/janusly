@@ -244,6 +244,8 @@ pub struct PackRequiredOrgConfig {
 pub struct PackSamplePayload {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub input: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -254,6 +256,8 @@ pub struct PackFailureFixture {
     pub description: String,
     pub failure_mode: String,
     pub recovery_path: String,
+    #[serde(default)]
+    pub failed_node_id: String,
 }
 
 #[derive(Debug, Clone)]
