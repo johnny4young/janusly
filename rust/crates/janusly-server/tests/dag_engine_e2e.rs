@@ -844,3 +844,231 @@ async fn dag_engine_dispatches_alert_with_cooldown_and_trips_circuit_breaker() {
     .unwrap();
     assert_eq!(audit_count, 1);
 }
+
+#[tokio::test]
+async fn background_loops_schedule_reaper_retention_and_supervisor_drain() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("bg-loop-{}", Uuid::new_v4());
+    let ring = SigningKeyRing::load(|_| None).expect("dev ring");
+    let engine = DagEngine::new(pool.clone(), None, ring);
+
+    sqlx::query("INSERT INTO organizations (id, owner_user_id, name) VALUES ($1, $2, $3)")
+        .bind(&org_id)
+        .bind("test-user")
+        .bind("BG Loop Org")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. Schedule sweep fires due schedule entry -> creates run and advances next_fire_at.
+    let wf_id = format!("wf-sched-{}", Uuid::new_v4());
+    let ver_id = Uuid::new_v4().to_string();
+    let wf_json = json!({
+        "dslVersion": "1.0",
+        "id": &wf_id,
+        "name": "Scheduled WF",
+        "nodes": [{ "id": "tick", "type": "schedule", "config": { "cronExpression": "*/5 * * * *" } }],
+        "edges": []
+    });
+    sqlx::query("INSERT INTO workflows (id, org_id, name) VALUES ($1, $2, $3)")
+        .bind(&wf_id)
+        .bind(&org_id)
+        .bind("Scheduled WF")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) \
+         VALUES ($1, $2, $3, 1, $4)",
+    )
+    .bind(&ver_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .bind(sqlx::types::Json(&wf_json))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let sched_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO schedule_entries (id, org_id, workflow_id, workflow_version_id, node_id, cron_expression, enabled, next_fire_at) \
+         VALUES ($1, $2, $3, $4, 'tick', '*/5 * * * *', true, now() - interval '1 minute')",
+    )
+    .bind(&sched_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .bind(&ver_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (fired, _dropped) = janusly_server::background_loops::sweep_due_schedules_once(&pool)
+        .await
+        .expect("schedule sweep");
+    assert!(fired >= 1);
+    let last_run_id: Option<String> =
+        sqlx::query_scalar("SELECT last_run_id FROM schedule_entries WHERE id = $1")
+            .bind(&sched_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let run_id = last_run_id.expect("scheduled run id");
+
+    // 2. Stalled-node reaper reaps a node stuck in running past threshold into DLQ.
+    sqlx::query(
+        "UPDATE run_nodes SET status = 'running', started_at = now() - interval '30 minutes', \
+                              heartbeat_at = now() - interval '30 minutes' \
+         WHERE run_id = $1 AND node_id = 'tick'",
+    )
+    .bind(&run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let reaped = janusly_server::background_loops::reap_stalled_nodes_once(
+        &engine,
+        Duration::from_secs(600),
+        50,
+    )
+    .await
+    .expect("reap stalled");
+    assert!(reaped >= 1);
+    let dlq_code: String = sqlx::query_scalar(
+        "SELECT error_json->>'code' FROM dead_letters WHERE run_id = $1 AND node_id = 'tick'",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dlq_code, "worker_stalled");
+
+    // 3. Retention sweep cleans expired rate_limit_windows and tombstoned workflows.
+    let dead_wf_id = format!("wf-dead-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO workflows (id, org_id, name, deleted_at) \
+         VALUES ($1, $2, 'Tombstone', now() - interval '40 days')",
+    )
+    .bind(&dead_wf_id)
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let counts = janusly_server::background_loops::run_retention_sweep_once(&pool, 30)
+        .await
+        .expect("retention sweep");
+    assert!(counts.workflows_purged >= 1);
+
+    // 4. Supervisor starts all 12 loops + GateHub and drains cleanly on shutdown.
+    let supervisor = janusly_server::background_loops::BackgroundSupervisor::start_all(
+        pool.clone(),
+        pool.clone(),
+        engine,
+        janusly_server::background_loops::SupervisorConfig {
+            worker_concurrency: 1,
+            poll_interval: Duration::from_millis(100),
+            reaper_interval: Duration::from_secs(60),
+            enable_gate_hub: true,
+            ..Default::default()
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn background_loops_calibration_and_memory_consent_purge() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("bg-cal-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO organizations (id, owner_user_id, name) VALUES ($1, $2, $3)")
+        .bind(&org_id)
+        .bind("test-user")
+        .bind("Calibration Org")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Seed 12 feedback rows so calibration fits a monotonic curve.
+    for i in 0..12 {
+        let conf = 40 + i * 5;
+        let accepted = i >= 4;
+        sqlx::query(
+            "INSERT INTO recovery_feedback (id, org_id, dead_letter_id, workflow_id, suggestion_mode, approach_label, accepted, raw_confidence) \
+             VALUES ($1, $2, $3, 'wf-1', 'deterministic', 'retry_backoff', $4, $5)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&org_id)
+        .bind(Uuid::new_v4().to_string())
+        .bind(accepted)
+        .bind(conf)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let written = janusly_server::background_loops::run_calibration_sweep_once(&pool)
+        .await
+        .expect("calibration sweep");
+    assert!(written >= 1);
+    let sample_size: i32 = sqlx::query_scalar(
+        "SELECT sample_size FROM confidence_calibrations WHERE org_id = $1 AND approach_label = 'retry_backoff'",
+    )
+    .bind(&org_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sample_size, 12);
+
+    // Seed revoked memory consent + memory entry and run purge sweep.
+    sqlx::query(
+        "INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type, updated_at) \
+         VALUES ($1, $2, 'memory.enabled', 'false'::jsonb, 'ai', 'memory', 'boolean', now() - interval '10 days')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memory_entries (id, org_id, kind, content, embedding, embedding_provider, embedding_model, embedding_dimension, retain_until) \
+         VALUES ($1, $2, 'run_summary', 'old summary', array_fill(0.0::float4, ARRAY[1024])::vector, 'test', 'test', 1024, now() + interval '30 days')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let purged_orgs = janusly_server::background_loops::sweep_memory_consent_purges_once(
+        &pool,
+        Duration::from_secs(7 * 24 * 3600),
+    )
+    .await
+    .expect("memory purge");
+    assert!(purged_orgs >= 1);
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM memory_entries WHERE org_id = $1")
+            .bind(&org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+
+    // Exercise reconciler, run-summary, auto-healing, and upstream poller SQL paths cleanly.
+    let _ = janusly_server::background_loops::reconcile_subworkflow_terminals_once(&pool)
+        .await
+        .expect("subworkflow reconciler");
+    let _ = janusly_server::background_loops::process_run_summary_memory_once(&pool)
+        .await
+        .expect("run summary memory");
+    let _ = janusly_server::background_loops::sweep_auto_healing_once(&pool)
+        .await
+        .expect("auto healing");
+    let _ = janusly_server::background_loops::sweep_upstream_health_once(&pool)
+        .await
+        .expect("upstream health");
+}

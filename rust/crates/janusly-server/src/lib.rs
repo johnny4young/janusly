@@ -2,6 +2,7 @@ pub mod ai_executors;
 pub mod ai_runtime;
 pub mod alerts;
 pub mod auth;
+pub mod background_loops;
 pub mod dag_engine;
 pub mod extended_tools;
 pub mod integration_tools;

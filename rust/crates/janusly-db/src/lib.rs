@@ -4,6 +4,7 @@ pub mod ai_ops;
 pub mod audit;
 pub mod auth;
 pub mod authoring;
+pub mod background_loops;
 pub mod billing;
 pub mod credentials;
 pub mod dag_worker;

@@ -2522,7 +2522,7 @@ impl DagEngine {
         Ok(())
     }
 
-    async fn fail_node(
+    pub(crate) async fn fail_node(
         &self,
         claim: &ClaimedNodeRow,
         wf_opt: Option<&Workflow>,
@@ -3005,7 +3005,7 @@ impl DagEngine {
         RESUME_TOKEN_DEFAULT_TTL_SECONDS
     }
 
-    async fn cancel_claim(&self, claim: &ClaimedNodeRow) {
+    pub(crate) async fn cancel_claim(&self, claim: &ClaimedNodeRow) {
         let Ok(mut tx) = self.pool.begin().await else {
             return;
         };
