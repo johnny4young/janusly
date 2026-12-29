@@ -31,28 +31,27 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 
 | Lane | Command | Needs |
 |---|---|---|
-| Go unit (race) | `go test -race ./...` | Go toolchain |
-| Host test ladder | `make test` | Go, git, jq, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
+| Rust unit & contract | `cd rust && cargo test --workspace -- --skip dag_engine_e2e` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
+| Host test ladder | `make test` | Rust (`rust/rust-toolchain.toml`), git, jq, python3, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
 | CI classification/gate | `make test-ci` | git, bash, jq, python3; fixture repositories only; the same harness regressions as the CI `Changed paths` job |
-| Browser/API route parity | `make test-route-parity` | Go, no database; reads frontend sources |
-| Two-instance HA (race) | `make test-ha` | Docker; owns a fresh PostgreSQL 18 project and migrates twice |
-| Go integration | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL test role with `CREATEDB`; runs `-p 1` |
+| Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture` |
 | Web unit (jsdom) | `cd web && pnpm test` | nothing; CSS is not parsed |
 | Web browser (Chromium) | `cd web && pnpm test:browser` | Playwright browsers |
 | Web auth callback | `cd web && pnpm test:auth-e2e` | Playwright browsers; builds its own Supabase-configured bundle and fakes the auth server |
 | Web scripts | `cd web && pnpm test:scripts` | nothing |
 | Web e2e | `make test-e2e` | Docker (fresh compose stack, built image) |
-| Fast local loop | `make verify-fast` | Go and web toolchains; no Docker, PostgreSQL or E2E |
+| Fast local loop | `make verify-fast` | Rust and web toolchains; no Docker, PostgreSQL or E2E |
 | Everything | `make verify` | Docker plus the host test/lint toolchains |
 
 `make verify` (`scripts/verify-isolated.sh`) creates a fresh PostgreSQL
 compose project, migrates twice (the second run must be a no-op), regenerates
-`schema.sql` and checks it for drift, runs `make generate` drift, lint, deadcode, vuln,
-Go unit, integration and two-instance HA, the web verify (`audit:ci`, lint,
-app/unit/E2E typecheck, unit, scripts, browser, auth callback, build, `bundle-check`) and the
-e2e lane, then ends with
-`git diff --exit-code`. Commit first, verify after, and do not touch tracked
-files while it runs.
+`schema.sql` and checks it for drift, runs `make generate` drift, `make lint`
+(`cargo clippy --workspace --all-targets -- -D warnings` plus web lint/typecheck),
+Rust workspace unit/contract tests, PostgreSQL 18 integration tests
+(`dag_engine_e2e`), the web verify (`audit:ci`, lint, app/unit/E2E typecheck,
+unit, scripts, browser, auth callback, build, `bundle-check`) and the e2e lane,
+then ends with `git diff --exit-code`. Commit first, verify after, and do not
+touch tracked files while it runs.
 
 The E2E harness labels its image with the exact Git commit and tree only when
 its source checkout is clean. Standalone `make test-e2e` still accepts WIP, but
@@ -109,7 +108,7 @@ COMPOSE_PROJECT_NAME=janusly-w1 JANUSLY_POSTGRES_HOST_PORT=15499 \
   docker compose -p janusly-w1 up -d --wait postgres
 make migrate DB_URL='postgres://janusly:janusly-local@127.0.0.1:15499/janusly?sslmode=disable'
 JANUSLY_DATABASE_URL='postgres://janusly:janusly-local@127.0.0.1:15499/janusly?sslmode=disable' \
-  go test -tags integration -p 1 ./internal/engine/ -run 'Diamond|Claim'
+  cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture
 docker compose -p janusly-w1 down --volumes   # when done — do not leave it running
 ```
 
@@ -119,11 +118,10 @@ copy/palette navigation use real seeded failures, not mocked UI mutations.
 It also exercises outcome qualification, bounded canary creation and automatic
 baseline return, with English and Spanish deployment views.
 
-The executable shutdown integration test builds `cmd/api`, creates and migrates
-its own UUID-named database, and starts the binary with an explicit environment
-without provider credentials. It signals SIGTERM during a real external DB-tool
-query, verifies durable completion and pool drain, and removes only its owned
-database. The Compose test role already has the required `CREATEDB` privilege.
+On SIGTERM or Ctrl-C, the `janusly` server binary (`rust/crates/janusly-server/src/main.rs`)
+stops accepting new HTTP traffic, drains the internal observability listener,
+the supervised background loops (`BackgroundSupervisor`), and the PostgreSQL
+`LISTEN` loop, and then closes the bounded `worker` and `api` SQLx pools.
 
 Any Janusly process on the same database (a soak, `make dev`) claims queued
 nodes: tests that `StartRun` and then `claimBatch` race with it. Seed rows by
@@ -140,11 +138,11 @@ owner action; changing the workflow does not enable branch protection.
 
 | Changed inputs | Product lanes | Website |
 |---|---|---|
-| `web/` | Frontend, route parity, single-runtime E2E | skipped |
-| Go/API/database | Backend, integration, HA, route parity, E2E | skipped |
-| OpenAPI/contract | Both product sets | skipped |
+| `web/` | Frontend, single-runtime E2E | skipped |
+| `rust/`, `db/`, `assets/`, `schema.sql` | Backend checks, Backend unit tests, PostgreSQL 18 integration, single-runtime E2E | skipped |
+| `contract/`, `assets/templates.json` | Both product sets | skipped |
 | `website/` or website workflows | skipped | npm audit/check/build |
-| Documentation only | skipped; CI gate still runs | skipped |
+| Documentation only (`docs/*`, `*.md`) | skipped; CI gate still runs | skipped |
 | Shared/unknown inputs or missing base | All | npm audit/check/build |
 
 The classifier reads a NUL-delimited complete diff with renames treated as
@@ -156,15 +154,12 @@ receives no deployment secrets, and never joins `make verify` or product builds.
 Website deployment remains its existing main/manual workflow; Wrangler is an
 exact dev dependency restored with `npm ci`, not a floating `npx` download.
 
-HA has its own PostgreSQL service in CI. Both replica pools are capped at four
-connections on every host, and both worker and campaign loops drain before pool
-cleanup. The ten-minute Go timeout emits goroutine stacks; the larger job budget
-leaves room to upload the HA log. `make test-ha` uses the isolated local harness;
-`test-ha-current-db` is the internal target for callers that already own a
-migrated test database. Product artifacts run only on product-changing pushes
-after CI gate succeeds, not website- or documentation-only pushes. The `go-rc`
-job is an advisory (`continue-on-error: true`) Go release-candidate lane
-intentionally excluded from **CI gate**.
+The `integration` job runs against its own PostgreSQL 18 service container
+(`pgvector/pgvector:pg18`), checks `scripts/process-config.test.sh`, applies
+`cargo run --bin janusly -- migrate` twice to verify idempotency, and runs
+`cargo test --test dag_engine_e2e -- --nocapture`. Product artifacts run only
+on product-changing pushes after **CI gate** succeeds, not website- or
+documentation-only pushes.
 
 These choices follow GitHub's guidance on
 [required check skips and dependent jobs](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
@@ -175,7 +170,7 @@ Local fixture and lane results do not replace exact-head GitHub Actions results.
 ### Automated dependency updates
 
 `.github/dependabot.yml` schedules weekly (Monday) grouped PRs for minor and
-patch version updates across Go modules (`/`), npm/pnpm (`/web`, `/website`),
+patch version updates across Cargo (`/rust`), npm/pnpm (`/web`, `/website`),
 Docker (`/`, `/scripts/agent-cycle`), and GitHub Actions (`/`), leaving major
 updates and security advisories as individual PRs (`applies-to: version-updates`).
 Enabling Dependabot alerts and Dependabot security updates in GitHub repository
@@ -190,29 +185,22 @@ When reviewing and merging Dependabot PRs:
   lines move together with `.nvmrc`, `engines.node` and the floor in `README.md`
   (enforced by `make test-ci`). Take the floor from the Node.js security posts
   too: `index.json` can list a security fix as `security: false`.
-- `golang` semver updates in the root `Dockerfile` are ignored in Dependabot so
-  `Dockerfile` never drifts from `go.mod`; when `govulncheck` (`make vuln` in
-  `Backend checks`) or a new Go release requires a Go bump, update `go.mod`,
-  `Dockerfile`, and `README.md` together in one PR (enforced by `make test-ci`).
+- `rust` semver updates in the root `Dockerfile` are ignored in Dependabot so
+  `Dockerfile` never drifts from `rust/rust-toolchain.toml`; when a new Rust
+  release requires a bump, update `rust/rust-toolchain.toml`, `Dockerfile`, and
+  `README.md` together in one PR (enforced by `make test-ci`).
 - `scripts/agent-cycle/*` is excluded from product CI lanes, so PRs updating
   `scripts/agent-cycle/Dockerfile` require a local
   `docker build -f scripts/agent-cycle/Dockerfile scripts/agent-cycle` check.
 
 ## Lint gates
 
-Go: `golangci-lint` (`>= v2.16.0`, built with Go 1.27) with the standard set plus `bodyclose`, `depguard`,
-`modernize`, `rowserrcheck` and `unparam` (`.golangci.yml`). `depguard`
-keeps the workflow core free of transport and persistence, forbids importing
-`internal/httpapi` from services, and keeps the feature packages under
-`internal/httpapi/*` leaves that depend on `internal/httpkit` only.
-
-Dead code: `make deadcode` runs `go tool deadcode` over every `./cmd/...`
-root (including dev tools such as the seeder and load generator) and diffs the unreachable functions against
-`scripts/deadcode-allowlist.txt`, one `<import path>.<Func> # <reason>` per
-line. A new unreachable function fails with the exact line to add (or delete
-the function); an entry that is no longer reported fails as stale. It runs in
-`make verify` and the Backend CI job. On the web side, `pnpm lint` ends with
-`knip` (`web/knip.json`), which fails on unused exports, files and
+Rust: `make lint` runs `cargo clippy --workspace --all-targets -- -D warnings`
+across `janusly-core`, `janusly-db`, and `janusly-server` using the pinned
+toolchain in `rust/rust-toolchain.toml` (`1.101.0`, with `rustfmt` and
+`clippy`). Compiler warnings, unused functions, and lint violations fail both
+`make lint` and the CI `Backend checks` job. On the web side, `pnpm lint` ends
+with `knip` (`web/knip.json`), which fails on unused exports, files and
 dependencies. It counts test files as consumers, so an export used only by
 tests passes; tag an intentionally public export with `/** @public */`.
 
@@ -229,32 +217,28 @@ current gate. `web/src/modal-contract.test.ts` requires every
 Diagnostics that are not gates but drive the refactor backlog:
 
 ```bash
-golangci-lint run --default=none -E gocognit,dupl,unparam --max-issues-per-linter 0 --max-same-issues 0 ./...
 cd web && npx jscpd src --min-lines 10 --min-tokens 80 --ignore '**/*.test.*,**/test/**,**/*.generated.ts,**/i18n/**'
 ```
 
-`gocognit` lists a function twice when a package is analysed with and
-without its tests; the program keeps every function under 55 and splits new
-hot paths into named steps (see `docs/changes/2026-09-improvement-program.md`).
-
 ## Changing the database
 
-There is one migration, `internal/migrate/sql/00001_baseline.sql`, and no
-upgrade bridges. The whole file sits inside one `-- +goose StatementBegin` /
-`-- +goose StatementEnd` block: add new DDL **before** the closing marker, or
-goose splits plpgsql bodies at every `;`.
+There is one migration, `db/migrations/00001_baseline.sql` (embedded by
+`rust/crates/janusly-server/src/migrate.rs`), and no upgrade bridges. Keep new
+DDL inside the `-- +goose StatementBegin` / `-- +goose StatementEnd` block
+before `-- +goose Down`; `migrate.rs` strips `-- +goose ...` markers and
+executes the up SQL idempotently under a PostgreSQL advisory lock.
 
-1. Edit the baseline.
+1. Edit `db/migrations/00001_baseline.sql`.
 2. Generate `schema.sql` from the edited baseline on a fresh, isolated
    PostgreSQL 18 database: `bash scripts/verify-isolated.sh schema`. Never edit
    the dump by hand; the harness owns and removes only its disposable project.
-3. Write or change queries in `internal/store/queries/*.sql`; `SELECT *`
-   returns the table model struct, an explicit column list returns a
-   query-specific row struct.
-4. Run `make generate` to regenerate store code and contracts, then update the
-   callers for the generated types. If the baseline changes again, repeat the
-   isolated schema step before regeneration.
-5. Add new required columns to `assertBaseline` in `internal/migrate/migrate.go`.
+3. Write or change SQLx queries in `rust/crates/janusly-db/src/*.rs`.
+4. If the OpenAPI contract changed, run `make generate` to regenerate the
+   frontend TypeScript types and runtime guards (`web/src/lib/api-types.generated.ts`,
+   `web/src/lib/api-guards/`). If the baseline changes again, repeat the
+   isolated schema step before verifying.
+5. Add new required tables to `REQUIRED_RELATIONS` in
+   `rust/crates/janusly-server/src/migrate.rs` (`assert_migrated`).
 6. `make verify` proves fresh migration, idempotent second migration and no
    drift.
 
@@ -464,7 +448,7 @@ cd website && npm ci && npm run check && npm run build && npm run preview
 The product screenshots under `website/public/screens/` come from
 `web/e2e/marketing-screens.spec.ts`, which runs only with
 `JANUSLY_MARKETING_SCREENS_DIR` set, against a seeded runtime stack booted
-the way `scripts/test-e2e.sh` does it (compose project, `cmd/seed`, no
+the way `scripts/test-e2e.sh` does it (compose project, `make seed`, no
 provider key; the AI proposal is answered by the spec's own mock and rendered
 by the real UI):
 
@@ -485,17 +469,20 @@ optionally, the `PUBLIC_CF_ANALYTICS_TOKEN` variable.
 
 ## Conventions
 
-- HTTP handlers: `s.route(mux, pattern, gate, handler)` with the gate
-  declared at the call site, delegating to a `<verb><Path>Core(r, rc) opResult`
-  method. Only the ten auth-only routes register inline.
-- Feature packages under `internal/httpapi/<name>` depend on
-  `internal/httpkit` and receive `Deps{Pool, NewID, Routes}`; the root
-  package mounts them.
-- Provider integrations supply a request and a receipt check to the
-  `providerCall` seam in `internal/tools`; the seam owns gating, rate limit,
-  recording and the failure envelope.
-- Engine outcome transactions are compare-and-swap guarded and replayed on
-  transient errors (`persistOutcome`); claims carry the tenant.
+- HTTP handlers: routes mount in `rust/crates/janusly-server/src/routes/mod.rs`
+  and delegate to feature modules under `rust/crates/janusly-server/src/routes/*.rs`,
+  using the centralized auth context (`auth_context.rs`) and organization-scoped
+  SQLx queries in `rust/crates/janusly-db/src/`.
+- Pure domain logic (`workflow.rs`, `workflow_validate.rs`, `grammar.rs`,
+  `dag_exec.rs`, `rbac.rs`, `orgconfig.rs`, `mcp_protocol.rs`, `secretstore.rs`,
+  `ssrf.rs`, `tools.rs`, `tool_validation.rs`) lives in `rust/crates/janusly-core/src/`
+  free of HTTP transport and database pools.
+- Provider integrations live in `rust/crates/janusly-server/src/integration_tools.rs`
+  and `extended_tools.rs`, routing outbound network calls through `outbound_http.rs`
+  (SSRF validation, redirect checks, DNS pinning, byte limits, and timeouts).
+- Engine execution and outcome persistence live in `rust/crates/janusly-server/src/dag_engine.rs`
+  and `run_engine.rs`, using separate bounded `api` and `worker` pools and
+  supervised background loops (`background_loops.rs`).
 - Frontend panels above ~500 lines split into a controller hook returning a
   model and presentational sections (`components/ai-studio/`,
   `components/recovery-dialog/`, `components/recovery-case/`,
@@ -515,8 +502,8 @@ optionally, the `PUBLIC_CF_ANALYTICS_TOKEN` variable.
 ## Gotchas
 
 - `contract/` is gitignored but `contract/openapi.json` is tracked: `git add -f`.
-- A test that `t.Fatalf`s with an open pgx transaction hangs in
-  `t.Cleanup(pool.Close)`; defer the rollback first.
+- In async Rust integration tests (`dag_engine_e2e.rs`), commit or roll back
+  open SQLx transactions before dropping handles or closing the pool.
 - Tests that call `request*Focus` or `requestOperationsSection` leave a hash
   behind; reset `window.history.replaceState(null, '', '/')` in `beforeEach`.
 - Test refreshes through resource invalidation (`invalidateTags`), not a
@@ -525,10 +512,6 @@ optionally, the `PUBLIC_CF_ANALYTICS_TOKEN` variable.
   tests are deterministic only when no competing index shares the prefix.
 - macOS: BSD `sed` has no `\b`, there is no `timeout`, and zsh does not
   word-split unquoted variables.
-- `golangci-lint` caches by path: after deleting a scratch worktree, run
-  `golangci-lint cache clean` or it reports issues at the removed path.
-- CI runners have 4 CPUs, so a test pool built with `pgxpool.New` gets 4
-  connections. Reproduce a CI-only integration failure by appending
-  `&pool_max_conns=4` to `JANUSLY_DATABASE_URL`. Never block on a lock while
-  holding a pooled connection (`acquireResourceLock` shows the try-and-release
-  shape); with more waiters than connections the holder starves.
+- Never block on an external call or lock while holding a pooled SQLx
+  connection; keep `JANUSLY_API_POOL_SIZE` and `JANUSLY_WORKER_POOL_SIZE`
+  bounded appropriately for 4-CPU CI runners.

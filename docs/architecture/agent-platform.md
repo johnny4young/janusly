@@ -284,13 +284,12 @@ them before anything else relies on it.
 
 ## 3. Remote MCP in the same executable
 
-What exists: `cmd/mcp`, a stdio server with direct database access, an
-operator-set permission ceiling and organization from the environment.
+The `janusly` executable mounts the Streamable HTTP transport directly at `/mcp`
+on the public listener (`rust/crates/janusly-server/src/routes/mcp_http.rs`),
+before `WebDist`, backed by `rust/crates/janusly-core/src/mcp_protocol.rs` and
+`rust/crates/janusly-db/src/mcp_server.rs`:
 
-The `janusly` executable mounts the Streamable HTTP transport at `/mcp` on the
-public listener, before `webdist`:
-
-- **Transport.** The Go SDK's `StreamableHTTPHandler` in stateless JSON mode.
+- **Transport.** Streamable HTTP in stateless JSON-RPC mode.
   The server keeps no session, so any instance answers any request and HA
   needs nothing new. Long work returns durable ids to poll, as today; `GET`
   and `DELETE` answer 405.
@@ -319,12 +318,12 @@ public listener, before `webdist`:
   name is logged, never its value.
 - **Rebinding and cross-origin.** Requests whose `Host` is not loopback, the
   host of `JANUSLY_WEB_BASE_URL` or one in `JANUSLY_MCP_ALLOWED_HOSTS` are
-  refused. This allowlist replaces the SDK's localhost check, which would
-  refuse a reverse proxy on the same host.
+  refused. This allowlist accepts a reverse proxy on the configured host while
+  rejecting untrusted `Host` headers.
   Browsers are not supported callers: a request with an `Origin` header is
-  refused (native clients send none), and `http.CrossOriginProtection` wraps
-  the handler. Authenticated JSON-RPC batches and `subscriptions/listen`
-  streams are refused.
+  refused (native clients send none), and cross-origin browser requests are
+  rejected at the `/mcp` route boundary. Authenticated JSON-RPC batches and
+  `subscriptions/listen` streams are refused.
 - **Bounds.** 256000-byte request bodies (set on the SDK handler, matching
   the existing request guard), the existing 256000-byte response gate, and the
   per-client limit after authentication. Failed authentications are not
@@ -342,9 +341,8 @@ rotating refresh, and Protected Resource Metadata at
 `/.well-known/oauth-protected-resource/mcp`. Until then that path is not
 served.
 
-`cmd/mcp` stays for local use. It accepts `JANUSLY_AGENT_TOKEN` to act as an
-agent client with full audit identity; without it, it keeps the operator
-ceiling and organization from the environment.
+Local operator tooling can also pass `JANUSLY_AGENT_TOKEN` against `/mcp` to
+act as an agent client with full audit identity.
 
 Connecting a client:
 
@@ -358,7 +356,8 @@ claude mcp add --transport http janusly https://janusly.example.com/mcp \
 A static agent token still connects every client. OAuth adds a connection a
 person approves in the browser, for MCP clients that speak the MCP
 authorization flow. It exists only with `JANUSLY_MCP_HTTP_ENABLED=true` and a
-`JANUSLY_WEB_BASE_URL`, which is the issuer (`internal/httpapi/oauth`).
+`JANUSLY_WEB_BASE_URL`, which is the issuer (`rust/crates/janusly-core/src/oauth.rs`,
+`rust/crates/janusly-db/src/oauth.rs`, and `rust/crates/janusly-server/src/routes/oauth.rs`).
 
 1. `/mcp` without a token answers `401` with a single
    `WWW-Authenticate: Bearer realm="janusly", resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`
@@ -658,13 +657,14 @@ needs the `report` capability (`403 agent_capability_missing`).
 
 **Signature.** `x-janusly-signature: t=<unix>,v1=<hex>` is HMAC-SHA256 over
 `"<t>.<raw body>"`, ±300 seconds, compared in constant time
-(`internal/signedingest`, shared with external runtimes). The key is
+(`rust/crates/janusly-core/src/webhooksig.rs` and `rust/crates/janusly-core/src/hookwire.rs`,
+shared with external runtimes). The key is
 `HKDF-SHA256(ikm = SHA-256(token), info = "janusly/hook-sign/v1")`: the bridge
 derives it from the token, the server from the digest it already stores. The
 signature adds body integrity and a replay window, not a second factor; the
 bearer still has to be the token itself.
 
-**Event contract** (`internal/hookwire`). Strict: an unknown envelope or data
+**Event contract** (`rust/crates/janusly-core/src/hookwire.rs`). Strict: an unknown envelope or data
 field, or a field of another type, rejects the event. Types:
 `io.janusly.agent.{session.started, prompt.submitted, tool.requested,
 tool.completed, subagent.started, subagent.stopped, turn.stopped,
@@ -695,7 +695,8 @@ signature, or the raw body.
 | Late events | session ended over an hour ago | stored as `stale`, not projected |
 | Retention | 14 days after the last event | the retention sweep deletes it |
 
-**The command** (`internal/hookbridge`). `janusly hook claude-code` or
+**The command** (hook bridge client for `POST /agent-sessions/events` in
+`rust/crates/janusly-server/src/routes/agent_hooks.rs`). `janusly hook claude-code` or
 `janusly hook codex` reads one hook payload from stdin. It keeps only the
 fields it maps (session, agent, tool name and id, MCP server, status,
 duration, model, the last segment of `cwd`) and drops the rest before any
@@ -813,7 +814,7 @@ Rules:
   `janusly hook config claude-code --gate` emits `"onFailure": "block"` on
   `PreToolUse` (requires Claude Code `>= 2.1.295`) while leaving reporting-only
   hooks fail-open; older versions ignore the field. If a `--gate` hook panics
-  internally, `hookbridge.Main` writes a sanitized message to `stderr` (never the
+  internally, the hook bridge writes a sanitized message to `stderr` (never the
   panic payload or token) and exits with code `2`, so the runtime blocks the tool
   call whatever `stdout` holds, even on older Claude Code versions.
   `janusly hook doctor` also checks `.claude/settings.json` and
@@ -844,7 +845,8 @@ Rules:
 - The second-person rule keys on who created the client, not on who runs the
   agent with its token.
 
-**Save as workflow** (`internal/sessiondraft`). An observed session becomes a
+**Save as workflow** (`rust/crates/janusly-core/src/agentsession.rs` and
+`rust/crates/janusly-server/src/routes/agent_sessions.rs`). An observed session becomes a
 draft of a new workflow: a starting point, not a replay.
 
 - **What converts.** Only MCP tool calls. Each agent that made at least one
@@ -933,7 +935,7 @@ median. `docs/development.md` (Agent cycle) has the rules and the commands.
 | DNS rebinding and browser CSRF | Host allowlist, Origin refusal, cross-origin protection |
 | Token in URLs, logs or third parties | Query tokens refused; Authorization never logged; agent bearers never sent to Supabase |
 | Hook replay or forgery | HMAC with timestamp window and event-id deduplication |
-| Resource exhaustion | Body and response bounds, rate limits on calls, failed auth, qualify and gates; gate polling without held goroutines |
+| Resource exhaustion | Body and response bounds, rate limits on calls, failed auth, qualify and gates; gate polling without unbounded held tasks |
 
 ## Owner decisions
 

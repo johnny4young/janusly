@@ -1,8 +1,9 @@
 # Engine persistence
 
 Run, task, event, waiting, scheduling, recovery, and deployment state is durable
-in PostgreSQL 18. `internal/engine` owns lifecycle ordering; `internal/store`
-owns generated SQL access.
+in PostgreSQL 18. `rust/crates/janusly-server` (`dag_engine.rs`, `run_engine.rs`,
+`semantic_recovery_engine.rs`) owns lifecycle ordering; `rust/crates/janusly-db`
+owns SQLx persistence.
 
 Critical transitions use transactions or compare-and-set predicates.
 Completing, failing, retrying, cancelling or pausing a `running` node, starting
@@ -79,12 +80,13 @@ rejected because even the fail-closed empty JSON object requires two bytes.
 Very small valid limits can retain only an empty object or a truncation marker;
 use the default unless an operator deliberately accepts reduced diagnostics.
 
-The configured value overrides the built-in default at boot, is copied into an
-immutable `grammar.Persister`, and requires a process restart to change. There
-is no tenant override. Both composition roots share this policy with the engine
-and a pool-independent `audit.Writer`; request handlers, SCIM, external runtime
-receipts, authentication rejections, AI budget audits, rate-limit degradation,
-upstream polling and MCP invocation audits receive that writer explicitly.
+The configured value overrides the built-in default at boot, is carried in the
+immutable persistence policy (`rust/crates/janusly-core/src/grammar.rs`), and
+requires a process restart to change. There is no tenant override. The server
+shares this policy with the engine and transactional audit writers
+(`rust/crates/janusly-db/src/credentials.rs`); request handlers, SCIM, external
+runtime receipts, authentication rejections, AI budget audits, rate-limit
+degradation, upstream polling and MCP invocation audits use it explicitly.
 A writer never obtains an extra connection for a caller-owned transaction.
 
 Explicit column rules take precedence over the default: node state remains

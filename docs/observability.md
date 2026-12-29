@@ -34,8 +34,12 @@ Important series include:
   timed)
 - `janusly_db_pool_connections{pool,state}`,
   `janusly_db_pool_acquires_total{pool,outcome}` and
-  `janusly_db_pool_acquire_wait_seconds_total{pool}` from `pgxpool.Stat` for
-  the `api` and `worker` pools
+  `janusly_db_pool_acquire_wait_seconds_total{pool}` from `sqlx::PgPool` for
+  the `api` and `worker` pools (`rust/crates/janusly-server/src/internal_server.rs`
+  exposes `janusly_db_pool_connections{pool,state}` for `size` and `idle`,
+  along with `target_info`, `janusly_rate_limit_degraded_buckets`,
+  `janusly_queue_depth`, `janusly_dead_letters_open`,
+  `janusly_sweep_runs_total`, and `janusly_sweep_failures_total`)
 - `janusly_dead_letters{status}`: the production recovery queue by status
 - `janusly_ai_cost_usd_total{provider,model}` and
   `janusly_ai_tokens_total{provider,model,kind}` from every recorded AI call
@@ -59,7 +63,7 @@ Detailed operational state and Prometheus output stay on protected surfaces.
 Every public request runs under one server span named by its route pattern
 (`other` outside the gated table) carrying method, path, status and the
 request id, and every pooled statement runs under one client span named
-after its sqlc query (`db.GetRunHeader`); node executions keep their
+after its SQLx query (`janusly-db`); node executions keep their
 `node.execute` span. Without a configured exporter the global tracer is a
 no-op and the spans cost nothing.
 
@@ -82,10 +86,10 @@ requests (over one second), each with its request id.
 Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for an explicit trace endpoint and
 `OTEL_SERVICE_INSTANCE_ID` for stable instance labeling.
 
-Built-in OpenTelemetry instrumentation and trace-context propagation in
-`anthropic-sdk-go` are disabled in code (ignoring `ANTHROPIC_OPEN_TELEMETRY*`
-environment variables) so LLM telemetry stays under Janusly's own span scope
-and redaction boundaries.
+Outbound Anthropic calls go through Janusly's own HTTP client in
+`rust/crates/janusly-server/src/ai_runtime.rs` (ignoring
+`ANTHROPIC_OPEN_TELEMETRY*` environment variables) so LLM telemetry stays
+under Janusly's own span scope and redaction boundaries.
 
 ## Local stack
 
@@ -127,9 +131,9 @@ Set `JANUSLY_METRICS_ADDRESS` when the runtime is not reachable at
 Use `deploy/observability/alloy/railway.alloy` for a separate Alloy service.
 Set Janusly `JANUSLY_INTERNAL_HOST=0.0.0.0`, but publish only port `3001`; set
 Alloy `JANUSLY_METRICS_ADDRESS` to the Janusly private DNS address on `9464`.
-The internal listener includes pprof and build identity in addition to metrics,
-so it is part of the privileged operator plane and must not have a public
-domain. `make qualify-private-metrics-local CONFIRM=reset
+The internal listener includes build identity (`/build`) in addition to
+Prometheus metrics (`/metrics`), so it is part of the privileged operator plane
+and must not have a public domain. `make qualify-private-metrics-local CONFIRM=reset
 IMAGE=janusly:qualification` proves the equivalent container-network boundary
 without contacting Grafana Cloud.
 

@@ -1,7 +1,10 @@
 # Workflow task types
 
-The task grammar is defined in `internal/domain`, rendered by
-`internal/grammar`, and executed by `internal/executors`.
+The task grammar is defined in `rust/crates/janusly-core/src/workflow.rs`,
+rendered by `rust/crates/janusly-core/src/grammar.rs`, and executed by
+`rust/crates/janusly-core/src/dag_exec.rs` and
+`rust/crates/janusly-server/src/dag_engine.rs` (with `ai_executors.rs`,
+`integration_tools.rs`, and `extended_tools.rs`).
 
 ## Core types
 

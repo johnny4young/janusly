@@ -1,13 +1,15 @@
 # HTTP API
 
-The canonical machine-readable contract is `contract/openapi.json`. It covers
+The canonical machine-readable contract is `contract/openapi.json` (embedded by
+`rust/crates/janusly-server/src/routes/system_ops.rs` and served at
+`/v1/openapi.json`, with shared fixtures in `contract/testdata/`). It covers
 the versioned `/v1` manifest; the remaining surfaces below are served outside
 that document and are described here and in the architecture notes. Regenerate
-it with:
+the frontend types and runtime guards from it with:
 
 ```bash
-go run ./cmd/contract
-git diff -- contract/openapi.json
+make generate
+git diff -- contract/openapi.json web/src/lib/api-types.generated.ts web/src/lib/api-guards
 ```
 
 ## Transport
@@ -25,7 +27,7 @@ are same-origin. JSON responses on contracted `/v1` routes use:
 
 Errors use the same envelope with `error.code` and `error.message`.
 `X-Request-Id` is returned for correlation. Request and response bodies are
-validated by the Go contract registry.
+validated by the Rust route handlers and contract tests.
 
 ## Authentication
 
@@ -76,8 +78,9 @@ permissions.
 
 ## Contract changes
 
-- Add or modify route metadata in `internal/contract` and `internal/httpapi`.
+- Add or modify route handlers in `rust/crates/janusly-server/src/routes/` and
+  update `contract/openapi.json` (and fixtures in `contract/testdata/` as needed).
 - Preserve tenant scoping and stable error codes.
-- Run `make generate` and commit the OpenAPI result.
+- Run `make generate` and commit the updated OpenAPI manifest and generated web types/guards.
 - Add unit and PostgreSQL 18 integration coverage.
 - Update the React client and this documentation when operator behavior changes.

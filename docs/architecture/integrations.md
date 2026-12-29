@@ -1,8 +1,11 @@
 # Integrations
 
-Integration tools are registered in `internal/tools` with input/output schemas,
-static write capability, and bounded execution. Workflow dispatch goes through
-`internal/executors`.
+Integration tools are registered in `rust/crates/janusly-core/src/tools.rs`
+(with input validation in `rust/crates/janusly-core/src/tool_validation.rs`)
+with input/output schemas, static write capability, and bounded execution.
+Workflow dispatch goes through `rust/crates/janusly-server/src/integration_tools.rs`,
+`rust/crates/janusly-server/src/extended_tools.rs`, and
+`rust/crates/janusly-server/src/dag_engine.rs`.
 
 External database tools receive one runtime-owned pool budget through their
 engine dependencies. API and MCP construct it with the validated boot-time
@@ -150,7 +153,8 @@ re-read the durable row and continue or return the settled duplicate result.
 PagerDuty API calls do not follow redirects, so bearer
 tokens and PUT/POST bodies are never replayed away from the explicitly
 configured regional provider endpoint.
-Credentialed provider operations share one call seam in `internal/tools`: the
+Credentialed provider operations share one call seam in
+`rust/crates/janusly-server/src/integration_tools.rs`: the
 provider supplies the request it needs and the receipt check that proves the
 provider did what was asked (PagerDuty's read must return the same incident,
 its acknowledge must come back acknowledged, its snooze must carry the exact
@@ -232,15 +236,16 @@ connection acquisition. Shutdown stops admission and drains all leases after
 the supervised workers stop, before runtime database pools close.
 Validation mode suppresses every write-capable database operation.
 
-Result values follow the column type, also inside arrays: `uuid` is hyphenated,
-`date` is `YYYY-MM-DD`, `time` and `interval` use PostgreSQL's default text, and
-timestamps are RFC 3339, with `infinity` and `-infinity` as text. pgx does not
-report the field types of a composite, so a date inside `row(...)` can be written
-as a timestamp; select it as its own column. Integers above 2^53 round like any
-other workflow number; select them with `::text` to keep every digit. A row is
-keyed by column name, so a result that repeats a name is refused, before any
-write commits, and asks for aliases. For a write, `rowCount` is the number of
-rows changed, while `rows` and `truncated` describe the rows returned.
+Result values follow the column type (`rust/crates/janusly-server/src/extended_tools.rs`),
+also inside arrays: `uuid` is hyphenated, `date` is `YYYY-MM-DD`, `time` and
+`interval` use PostgreSQL's default text, and timestamps are RFC 3339, with
+`infinity` and `-infinity` as text. Composite column fields may lose their
+inner type metadata, so select a date inside `row(...)` as its own column.
+Integers above 2^53 round like any other workflow number; select them with
+`::text` to keep every digit. A row is keyed by column name, so a result that
+repeats a name is refused, before any write commits, and asks for aliases. For
+a write, `rowCount` is the number of rows changed, while `rows` and `truncated`
+describe the rows returned.
 
 A number is refused, not converted, for a parameter that PostgreSQL reports as
 `text`, `varchar`, `char` or `name`, or as an array of them. It reports `text`
@@ -251,17 +256,13 @@ position or index, as in `doc -> $1::int`, `$1::numeric` as any other number, an
 `$1::numeric::text` as text. In a transaction, an error in a statement starts
 with its position, as in `statements[1]: `.
 
-Two cases do not have this protection, and a number or a boolean is sent as text
-without an error. One is a type that pgx does not know, such as `citext`, an
-enum, or a domain that the query writes to or casts to. The other is a credential
-with `default_query_exec_mode=exec` or `simple_protocol`, where pgx does not ask
-for parameter types. In both cases an object or an array must be passed as a
-string: JSON text for a `json` or `jsonb` value, or `{"a","b"}` for a PostgreSQL
-array.
-
-The `exec` and `simple_protocol` modes also read results as text: an infinite
-`interval`, most intervals under an `intervalstyle` other than `postgres`, and
-dates and timestamps under a non-ISO `datestyle` fail with an error.
+Custom or opaque PostgreSQL types (such as `citext`, enums, or domains) and
+connections configured for text/simple-protocol parameter execution do not
+provide full parameter-type inference; in those cases pass JSON text for `json`
+or `jsonb` values, or `{"a","b"}` for a PostgreSQL array. Under simple-protocol
+text decoding, an infinite `interval`, most intervals under an `intervalstyle`
+other than `postgres`, and dates and timestamps under a non-ISO `datestyle`
+fail with an error.
 
 Always pass long identifiers as strings, whatever the parameter type or cast. A
 number above 2^53 may already be rounded when it reaches the tool, so a `bigint`
@@ -347,7 +348,8 @@ the bucket or in the local directory. Leave `archive/`, `sheets/` and
 `POST /webhooks/inbound/{provider}/{workflowId}/{nodeId}` is the public
 signature-authorized trigger route for `webhook_received` nodes configured with
 a signed `provider` (`github` or `generic_hmac`) and a tenant-scoped
-`webhookCredential`. Adapters live in `internal/webhookproviders` and share the
+`webhookCredential`. Adapters live in `rust/crates/janusly-core/src/trigger_ingest.rs`
+and `rust/crates/janusly-server/src/routes/trigger_ingest.rs` and share the
 same security invariants as PagerDuty callbacks: raw request bodies are bounded
 and cryptographically verified against the tenant's live non-expired vault
 credential (`github_webhook_secret` for `github`, `webhook_secret` for
@@ -380,7 +382,7 @@ tombstoned workflow, unknown node, invalid trigger config, missing or expired
 credential, invalid signature, or rollout `noMatch`) returns the exact same
 opaque `403` response so callers cannot probe trigger existence or
 configuration; detailed `reason` diagnostics are emitted only to server
-`slog.Warn` logs, with caller-supplied path values truncated and without secret
+`tracing::warn!` logs, with caller-supplied path values truncated and without secret
 material, signature headers, or raw bodies. A damaged captured snapshot for an
 already accepted event is an integrity failure and stays a retryable `500`.
 Both handlers enforce the 2 MiB body cap before the database lookup so
@@ -469,10 +471,11 @@ waited that long.
 
 Alert policies accept only what can alert:
 
-- **Triggers** (`engine.AlertTriggers`): the ones production code dispatches,
-  namely the four above plus `dlq.entry_created`, `recovery_item.created`, and
-  `workflow.circuit_breaker_tripped`. A test compares the catalog with every
-  `DispatchAlert` call. Two limits: `recovery_item.created` fires when a dead
+- **Triggers** (`ALERT_TRIGGERS` in `rust/crates/janusly-core/src/alerts_core.rs`):
+  the ones production code dispatches, namely the four above plus
+  `dlq.entry_created`, `recovery_item.created`, and
+  `workflow.circuit_breaker_tripped`, matching `dispatch_alert` in
+  `rust/crates/janusly-server/src/alerts.rs`. Two limits: `recovery_item.created` fires when a dead
   letter is replayed, not when its recovery item opens, and always with severity
   `p3`, so a `severities` filter without `p3` never matches; `agent_gate.opened`
   carries no workflow, so a `workflowIds` filter on it never matches.
@@ -504,7 +507,10 @@ Alert policies accept only what can alert:
 
 ## Organization context catalog
 
-`internal/orgcatalog` stores non-secret operational metadata (`catalog_types`,
+`rust/crates/janusly-core/src/orgcatalog.rs`,
+`rust/crates/janusly-db/src/org_catalog.rs`, and
+`rust/crates/janusly-server/src/routes/org_catalog.rs` store non-secret
+operational metadata (`catalog_types`,
 `catalog_entries`, `catalog_links`) scoped by organization so workflows and
 external agents can resolve owners, channels, environments, and escalation
 targets without hardcoding IDs.
@@ -512,9 +518,10 @@ targets without hardcoding IDs.
 - **Non-secret operational metadata only.** Sync and read projections reject
   prototype keys, bound attributes to 16 KiB (measured as PostgreSQL prints
   them, so exponent numbers count in fixed-point) and 8 nesting levels, and redact
-  secret-shaped keys (`grammar.IsSensitiveKey` plus routing and integration
-  keys, webhooks, DSNs and connection strings), token-shaped values
-  (`signature.ScrubSecretShapes`), URLs carrying a password, and Slack or
+  secret-shaped keys (sensitive-key checks in `rust/crates/janusly-core/src/grammar.rs`
+  plus routing and integration keys, webhooks, DSNs and connection strings),
+  token-shaped values (`scrub_secret_shapes` in `rust/crates/janusly-core/src/orgconfig.rs`),
+  URLs carrying a password, and Slack or
   Discord webhook URLs. Credentials still belong in the encrypted vault.
 - **Declarative sync.** `PUT /v1/catalog/types/{slug}` (`org.config.write`)
   upserts a type, and `PUT /v1/catalog/types/{slug}/entries/sync`
@@ -557,9 +564,10 @@ targets without hardcoding IDs.
   covered by a `coalesce(...)` fallback), and cross-org lookups answer
   identically to missing entries.
 - **Declarative CLI sync (`janusly catalog sync`).** Dispatched from the same
-  `janusly` executable (`internal/catalogcli`) before server config or database
+  `janusly` executable before server config or database
   boot, so CI runners can sync YAML or JSON manifests with zero database
-  credentials. Manifests are validated locally against `internal/orgcatalog`
+  credentials. Manifests are validated locally against
+  `rust/crates/janusly-core/src/orgcatalog.rs`
   rules before any HTTP request is issued, require `https` unless the
   server is a loopback IP literal (`127.0.0.1`, `[::1]`), authenticate via `Authorization: Bearer`
   (`--token-file`, `--token`, `JANUSLY_TOKEN_FILE`, or `JANUSLY_TOKEN`), and

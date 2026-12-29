@@ -1,8 +1,10 @@
 # Workflows
 
 A workflow is a versioned directed acyclic graph with declared inputs, task
-nodes, edges, and optional outputs. `internal/domain` validates the graph and
-`internal/engine` executes durable run state in PostgreSQL 18.
+nodes, edges, and optional outputs. `rust/crates/janusly-core/src/workflow.rs`
+(with `workflow_validate.rs`) validates the graph and
+`rust/crates/janusly-server/src/dag_engine.rs` (with `run_engine.rs`) executes
+durable run state in PostgreSQL 18.
 
 ## Lifecycle
 

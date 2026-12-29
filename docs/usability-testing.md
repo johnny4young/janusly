@@ -26,7 +26,7 @@ checks, **not** evidence that a person can complete the journey.
 
    The browser-only commands start Vite but require a separate, seeded API/PG18
    stack for live journeys; see [development](development.md). For an isolated
-   real-Go/PG18 preflight, use `make test-e2e` from the repository root. These
+   real-runtime/PG18 preflight, use `make test-e2e` from the repository root. These
    checks do not replace the moderated session.
 4. Set up the environment, account and any download **before** starting the
    task clock. Note setup time separately. Do not teach the recovery path or

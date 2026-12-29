@@ -182,12 +182,13 @@ to no retry rather than being partially interpreted.
 
 `retryOn` and `ignoreOn` match labels derived from the failure: its name, its
 code, the exact HTTP status, the status family (`5xx`), and two synthetic labels.
-`network` covers resolver and connection failures, in Go wording (`connection
-refused`, `no such host`, a transport `EOF`) or as Node codes (`ECONNRESET`,
-`ENOTFOUND`). `timeout` covers timeout wording, `deadline exceeded`, and timeout
-codes. A dial that times out carries both. An error with an HTTP status never
-gets `network` from its message, because the peer answered. `internal/signature`
-owns the wording, so retries and failure clusters read a failure the same way.
+`network` covers resolver and connection failures, in standard transport wording
+(`connection refused`, `no such host`, `dial tcp`, a transport `EOF`) or as Node
+codes (`ECONNRESET`, `ENOTFOUND`). `timeout` covers timeout wording, `deadline
+exceeded`, and timeout codes. A dial that times out carries both. An error with
+an HTTP status never gets `network` from its message, because the peer answered.
+`rust/crates/janusly-core/src/signature.rs` owns the wording, so retries and
+failure clusters read a failure the same way.
 
 A failure marked `writeSide` never retries the whole node, whatever the policy
 says: external effects may already have happened, so replay stays with an

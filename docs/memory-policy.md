@@ -64,8 +64,9 @@ then wins, including for entries already stored. The default, `0`, sets no
 ceiling. Rows with an active legal hold (`hold_until > now()`) are exempt from
 the data retention sweep until the hold expires.
 
-See `internal/memory`, `internal/engine/memorypurge.go`,
-`internal/engine/retention_data.go`, and `internal/httpapi` memory routes.
+See `rust/crates/janusly-core/src/ai.rs`, `rust/crates/janusly-server/src/ai_runtime.rs`,
+`rust/crates/janusly-server/src/background_loops.rs`, and
+`rust/crates/janusly-server/src/routes/ai_surfaces.rs`.
 
 ## Explicit authoring experiences
 

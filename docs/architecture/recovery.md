@@ -76,7 +76,8 @@ impact attribution, and feedback.
   queue requires for Suggest fix; it navigates and never executes. No credential
   value, prompt or tool payload is read into the response.
 - Playbooks require exact workflow/signature matching and fresh validation.
-- Failure signatures normalize identically in `internal/signature` and
+- Failure signatures normalize identically in
+  `rust/crates/janusly-core/src/signature.rs` and
   `web/src/lib/error-signature.ts`. The failure detail derives its summary, cause
   chip and retryable fact from that same classification, stays silent about
   retry when a failure is unclassified, and collapses the raw error JSON.
@@ -96,7 +97,7 @@ impact attribution, and feedback.
   must replay before save and an exact version-pair qualification receipt gates
   rollout when either side is V2.
 - Recovery settings retain the source contract's strict nested-object boundary:
-  required keys cannot disappear into Go zero values, optional keys reject
+  required keys cannot silently default to empty values, optional keys reject
   explicit `null`, discriminated detector variants reject cross-kind fields,
   and unknown recovery-policy keys are invalid rather than silently persisted.
   Operator text and node references that the source schema trims are normalized
@@ -142,8 +143,14 @@ impact attribution, and feedback.
   validated, saved, and qualified as a separate workflow version before a new
   recovery decision can refer to it.
 
-Implementation is divided between `internal/recovery`, `internal/engine`, and
-recovery handlers in `internal/httpapi`.
+Implementation is divided between `rust/crates/janusly-core` (`recovery.rs`,
+`recovery_ops.rs`, `semantic_recovery.rs`, `signature.rs`, `evidence.rs`,
+`causal.rs`, `drills.rs`), `rust/crates/janusly-db` (`recovery.rs`,
+`recovery_ops.rs`, `recovery_extra.rs`, `semantic_recovery.rs`, `dlq.rs`), and
+`rust/crates/janusly-server` (`dag_engine.rs`, `semantic_recovery_engine.rs`,
+and recovery handlers in `routes/recovery.rs`, `routes/recovery_ops.rs`,
+`routes/recovery_extra.rs`, `routes/semantic_recovery.rs`, `routes/dlq.rs`, and
+`routes/dlq_replay.rs`).
 
 ## Data-plane recovery boundary
 

@@ -1,6 +1,8 @@
 # MCP client
 
-`internal/mcpclient` lets workflow tasks consume external MCP tools over stdio,
+`rust/crates/janusly-server/src/mcp_client.rs` (backed by
+`rust/crates/janusly-db/src/mcp.rs` and `rust/crates/janusly-server/src/routes/mcp.rs`)
+lets workflow tasks consume external MCP tools over stdio,
 Streamable HTTP, or SSE.
 
 Network transports use the shared outbound HTTP policy with strict origin

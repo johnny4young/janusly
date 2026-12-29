@@ -152,82 +152,39 @@ replacement generation. The [AI pipeline](ai-pipeline.md#experience-assisted-aut
 defines these distinct failure paths; the [frontend boundary](web-frontend.md)
 fences deferred results and pending Apply snapshots.
 
-## Offline mechanical evidence
+## Verification and PostgreSQL fixture coverage
 
-Run the frozen synthetic corpora with:
+Core decision, projection, eligibility, brief-compilation, and source-copy
+invariants live in `rust/crates/janusly-core/src/authoring.rs` and
+`rust/crates/janusly-db/src/authoring.rs`, wired into the HTTP review and
+registry routes in `rust/crates/janusly-server/src/routes/authoring.rs`. Run
+the workspace unit and PostgreSQL integration suites with:
 
 ```sh
-go run ./cmd/authoringcheck internal/authoring/testdata/experience-mechanics.json internal/authoring/testdata/experience-replay.json
-go test -race -count=20 ./internal/authoring ./cmd/authoringcheck
-go test ./internal/authoring -run '^$' -fuzz '^FuzzDecisionProposalContract$' -fuzztime=5m -parallel=2
-go test ./internal/authoring -run '^$' -fuzz '^FuzzDecisionEligibilityProjection$' -fuzztime=5m -parallel=2
+make test
+make test-integration
 ```
 
-The original 240 cases are balanced across four modes and English/Spanish,
-with entire workflow families held out in the qualification split. Their
-manifest and [rubric](../../internal/authoring/testdata/experience-mechanics-rubric.md)
-remain frozen. Fixture-proposal contract validation is reported separately from
-actual RulesProvider prediction. The same cases also exercise the real legacy
-recipe/template selection and binder, and an exact-policy ablation without
-experiences. Template binding is not evidence of fulfilling a human objective.
-
-A second [rubric](../../internal/authoring/testdata/experience-replay-rubric.md)
-defines 42 frozen EN/ES chronological/source-copy cases. Explicit historical
-consent snapshots and registration/version/retention/revocation/deletion facts
-are filtered before stable top-K. Later evidence cannot consume the historical
-limit or grant past consent. Missing snapshots fail closed. Readability and
-compatibility are frozen for each case's catalog/as-of instant, not inferred
-from present mutable configuration. Physically purged records cannot reconstruct
-history; these replay inputs are independent frozen fixtures.
+The rules-based decision contract is evaluated against balanced EN/ES
+authoring cases across all four closed modes (REUSE, ADAPT, GENERATE, ESCALATE),
+covering fixture-proposal validation, legacy recipe/template selection and
+binding, chronological consent/retention/revocation filtering before stable
+top-K, and exact source copying through the live validator.
 
 Reports preserve every outcome and denominator, including invalidated reuse,
 cancellations and escalation. Canonical recipe construction is counted separately
 from requests for the generative path; neither grants provider admission.
 Generation requests avoided by selecting a source
 are counted separately from requests deferred to review. Actual logical model
-calls and SDK transport requests are both zero: this runner has no provider
-client. No real calls avoided, probability, semantic-model accuracy, successful
-business effects or time saved are inferred from synthetic decisions.
+calls and transport requests are both zero in provider-free mode. No real calls
+avoided, probability, semantic-model accuracy, successful business effects or
+time saved are inferred from synthetic decisions.
 
-The runner privately copies fixture graphs through current validation; it never
-contacts a network/database, retrieves a live workflow, saves or runs a draft.
-Passing does not prove real-world precision, utility, human acceptance or
-independently verified effects.
+Live registry behavior (registration, exact copy, descriptive adaptation,
+tenant isolation, new ambiguity, revocation, cancellation, and default-off
+gating) is verified against an isolated PostgreSQL 18 database by `make verify`
+and `make test-integration` (`rust/crates/janusly-server/tests/dag_engine_e2e.rs`).
+The 200 ms decision-stage ceiling, caller-cancellation termination, and bounded
+source scans hold under both unit and PostgreSQL integration coverage.
 
 See [AI pipeline](ai-pipeline.md) for the existing authoring authority boundary.
-
-## PostgreSQL fixture qualification
-
-The optional developer command exercises the live reader only against a fresh,
-UUID-named database it creates and removes using a loopback PostgreSQL 18 test
-role with `CREATEDB`. It refuses remote hosts and connection-routing overrides,
-checks the owned database identity before migration, migrates twice and checks
-registration, exact copy, descriptive adaptation, tenant isolation, new
-ambiguity, revocation, cancellation and default-off behavior. It does not
-read/register real tenant workflows or contact a completion provider.
-
-```sh
-JANUSLY_DATABASE_URL='postgres://janusly:janusly-local@127.0.0.1:15473/janusly?sslmode=disable' \
-  JANUSLY_MEMORY_ENABLED=true go run ./cmd/authoringcheck --registry-fixture
-```
-
-The feature is enabled only in the command's synthetic registry instance and
-synthetic consent rows. This does not enable authoring experiences in another
-process or existing organization. Success is emitted only after its owned
-fixture database has been removed; counters report zero logical/SDK model calls.
-
-## Rules component performance screen
-
-`TestExperienceRulesPerformanceUnderAuthoringWorkload` measures a first rules
-call and 1,000 warm rules/copy admissions with 200 credential and 200 subworkflow
-catalog entries. Concurrent work uses the existing brief compiler, deterministic
-proposal construction, workflow validator and binder. Cancelled calls remain
-terminal, and the 200 ms decision-stage ceiling is not enlarged.
-
-For independent cold samples, compile the test binary once and run only this
-test in 30 separate processes; ordinary repetition inside one process is not a
-cold sample. The logged report separates first-decision latency from warm
-percentiles. First-decision latency does not include process startup or catalog
-construction. This component screen is not HTTP throughput, database latency,
-real-model quality or a production capacity claim. Database contention and
-in-flight cancellation are covered separately by PostgreSQL integration tests.

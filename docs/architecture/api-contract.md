@@ -1,7 +1,10 @@
 # API contract
 
-`internal/contract` defines the stable route metadata and schemas used by the
-Go HTTP server. `cmd/contract` generates `contract/openapi.json`.
+`contract/openapi.json` defines the stable route metadata and schemas served by
+the Axum HTTP server (`rust/crates/janusly-server/src/routes/system_ops.rs`
+embeds it at `/v1/openapi.json`) and consumed by the frontend type and guard
+generators (`make generate`). Shared contract fixtures live in
+`contract/testdata/`.
 
 Contracted `/v1` routes return a stable envelope with `apiVersion`,
 `requestId`, and either `data` or `error`. Handlers validate their requests and
@@ -18,7 +21,8 @@ wrapped error details must never be reflected to a client. Both response
 encoders enforce this invariant, and a package-wide source ratchet prevents a
 handler from composing a more detailed generic error accidentally.
 
-Route implementations live in `internal/httpapi`. The public React client may
+Route implementations live in `rust/crates/janusly-server/src/routes/`. The
+public React client may
 continue using established unversioned routes where they are part of its
 current contract; new public reads should prefer explicit `/v1` metadata.
 
@@ -28,7 +32,7 @@ mutations: OpenAPI declares `POST /v1/ai/workflow-briefs/compile` and
 `/ai/...` aliases remain mounted for compatibility and return the legacy flat
 payload. Both aliases execute the same core operation and the same `ai.write`
 authorization gate. React uses generated `contractApi` operation keys, so the
-static parity gate crosses the browser call, real Go route, central
+static parity gate crosses the browser call, real Axum route, central
 authorization registry, OpenAPI, and generated request, response, and status
 maps. Operation keys omit the OpenAPI server base `/v1`; a literal concrete
 URL may include it explicitly. The static guard checks that URL against both
@@ -48,35 +52,31 @@ runtime shape than the contract type narrows it explicitly.
 
 Every manifest schema, request and response, is closed: objects set
 `additionalProperties: false` or are typed maps, and every value names a
-type. The legitimately open ones are named fragments listed with a reason in
-`openSchemaAllowlist` in `internal/contract/manifest_test.go`: workflow
+type. The legitimately open ones are explicitly allowlisted named fragments in
+`contract/openapi.json`: workflow
 documents (strip-parsed on input and served as stored bytes, so version
 reads never claim more than the persisted DAG), node configuration, relay
 payloads, form and start input, and grouped opaque JSON such as run
-payloads and dead-letter snapshots. Every route
-has a wire-conformance row in `internal/httpapi/manifest_conformance_test.go`:
-unit fixtures from the typed views and pure cores, or live PostgreSQL-backed
-responses in the matching integration test, each also rejecting an
-undeclared key.
+payloads and dead-letter snapshots. Wire conformance is checked against unit
+and PostgreSQL-backed responses in `rust/crates/janusly-server/tests/`
+(`server_http.rs`, `dag_engine_e2e.rs`), `contract/testdata/`, and the frontend
+contract-guard tests, rejecting undeclared keys.
 
-A vocabulary the browser translates is a manifest `enum` built from one
-exported Go list (`strEnum` in `internal/contract`): recovery case states,
+A vocabulary the browser translates is a manifest `enum` backed by one closed
+domain vocabulary in `rust/crates/janusly-core`: recovery case states,
 actor and artifact kinds, detector actions, autonomy sources, unavailable
-reasons and capabilities (`internal/domain`), rollout statuses
-(`domain.WorkflowRolloutStatuses`), qualification failure datasets and reasons
-(`internal/recovery`), failure-cluster categories and owners
-(`internal/signature`), and AI evidence kinds (`aievidence.KindList`).
+reasons and capabilities (`workflow.rs`, `semantic_recovery.rs`), rollout
+statuses (`ops_rollout.rs`), qualification failure datasets and reasons
+(`recovery.rs`, `recovery_ops.rs`), failure-cluster categories and owners
+(`signature.rs`), and AI evidence kinds (`evidence.rs`, `ai.rs`).
 
 Two fences keep a server-emitted value inside its enum. Columns that persist
 one (case state and action, transition states and actors, artifact kinds and
-actors, rollout status) carry a database `CHECK` that admits exactly the Go
-list. `internal/contract/enum_sources_test.go` type-checks `internal/...` and
-follows every constant that reaches a named destination field or JSON key,
-through package constants, local variables, parameters and function results,
-and scans every `internal/store/queries/*.sql` comparison, `IN` list and `SET`
-on those columns; it fails on a value the list does not declare and pins each
-`CHECK` to its list. Values computed from input (a copied field, a decoded
-body) are the validators' job, not the scan's. The generated guard then
+actors, rollout status) carry a database `CHECK` constraint in
+`db/migrations/00001_baseline.sql` that admits exactly the Rust domain list,
+consistent with `rust/crates/janusly-core` types and `rust/crates/janusly-db`
+queries. Values computed from input (a copied field, a decoded
+body) are the validators' job. The generated guard then
 rejects an unknown value, so readers keep only the translation maps, which
 typecheck against the generated union.
 
@@ -102,7 +102,8 @@ member emails need `members.read`, agent client names `agents.read`.
 
 Dynamic contracted reads participate in the same `/v1` lane. The browser path
 catalog matches `{parameter}` segments rather than only literal paths, and the
-Go parity test mirrors that matcher. `GET /v1/workflows/versions/{versionId}`
+Axum route definitions (`rust/crates/janusly-server/src/routes/mod.rs`) mirror
+that matcher. `GET /v1/workflows/versions/{versionId}`
 requires the owning `workflowId` and returns one closed four-field immutable
 snapshot (`id`, `workflowId`, `version`, `dagJson`). Recovery authoring uses it
 instead of downloading the complete version history, and both identifiers are
@@ -125,7 +126,7 @@ qualification flags, bindings, and readiness leave the server.
 
 `GET /v1/run` and `/v1/status` share an explicit required snapshot contract:
 run identity/lifecycle, typed node and event rows, nullable persisted metadata,
-and event pagination. Their unversioned aliases serialize the same typed Go
+and event pagination. Their unversioned aliases serialize the same typed Rust
 views. Timestamps retain the existing UTC millisecond format; absent columns
 remain explicit nulls, while empty collections remain arrays. Event pages retain
 the existing 500-row maximum; this does not impose a new graph-size limit.
@@ -144,13 +145,11 @@ pagination cursor, start a comparison or authorize Apply. Recovery validation
 uses the shared terminal-status set, including `timed_out`, rather than waiting
 for a separate dialog timeout after the run has already terminated.
 
-Shared fragments are registered by name in `internal/contract/components.go`.
-`cmd/contract` emits each once under `components/schemas` and references it with
-`$ref` everywhere else, including a route whose whole payload is one component;
-the Go tests keep validating the in-memory schemas, so references never need
-resolving there. `web/scripts/generate-api-types.mjs` turns every component into
-a named TypeScript type and fails on an unresolved reference or a reference
-cycle instead of degrading to `unknown`.
+Shared fragments are defined once under `components/schemas` in
+`contract/openapi.json` and referenced with `$ref` everywhere else, including a
+route whose whole payload is one component. `web/scripts/generate-api-types.mjs`
+turns every component into a named TypeScript type and fails on an unresolved
+reference or a reference cycle instead of degrading to `unknown`.
 
 Run `make generate` after contract changes and require a clean diff on a second
 run.
@@ -207,18 +206,19 @@ The browser validates **shape** from the manifest and never re-encodes server
   `Intl` must format. Extension JSON that the manifest keeps
   opaque is narrowed only as far as the component reads it.
 - Policy never appears in the browser: maximum lengths, page sizes, item counts
-  and numeric ranges copied from Go become a "malformed response" outage the day
-  the server changes them. Form bounds for operator input (the rollout draft) are
-  UX, not response validation, and carry a `// wire-policy:` marker naming their
-  Go source. So do display bounds the browser truncates to (AI evidence chips)
-  without ever rejecting a longer response.
+  and numeric ranges copied from the server become a "malformed response" outage
+  the day the server changes them. Form bounds for operator input (the rollout
+  draft) are UX, not response validation, and carry a `// wire-policy:` marker
+  naming their server source. So do display bounds the browser truncates to (AI
+  evidence chips) without ever rejecting a longer response.
 
 ### Adding a route end to end
 
-1. Describe the route in the Go manifest (`internal/contract`) with a closed
-   response schema, and keep its wire-conformance test green.
-2. Run `make generate`: it renders `contract/openapi.json`, the TypeScript
-   types and `web/src/lib/api-guards/operations/<Stem>.ts`.
+1. Describe the route in `contract/openapi.json` with a closed response schema,
+   implement the Axum handler in `rust/crates/janusly-server/src/routes/`, and
+   keep its server/contract tests green.
+2. Run `make generate`: it renders the TypeScript types and
+   `web/src/lib/api-guards/operations/<Stem>.ts` from `contract/openapi.json`.
 3. Import that one module and pass it to `contractApi` next to the call:
 
 ```ts
@@ -313,13 +313,14 @@ appear in a query that also has an indexable letter/number run, but a
 punctuation-only term is rejected because PostgreSQL cannot extract a selective
 trigram from it.
 
-Structured request bodies are strict: `decodeBody` refuses unknown fields and
-requires exactly one JSON value, with only whitespace allowed after it. This
-prevents a client rename from silently decoding to a zero value, and prevents a
-valid prefix plus ignored second document from creating different handler,
+Structured request bodies are strict: request decoding refuses unknown fields
+and requires exactly one JSON value, with only whitespace allowed after it. This
+prevents a client rename from silently decoding to a default value, and prevents
+a valid prefix plus ignored second document from creating different handler,
 audit, or signing interpretations. Routes that must distinguish an absent field
-from an explicit empty value use a pointer or preserve the field as
-`json.RawMessage` in their request contract. The workflow SLO replacement route
+from an explicit empty value use an explicit presence wrapper (`Option`) or
+preserve the field as `serde_json::Value` in their request contract. The
+workflow SLO replacement route
 requires an explicit `slo`; an object replaces the declaration and `null`
 clears it, while omission is invalid. A declaration carries all six stable
 keys; the five thresholds may be `null`, while `windowDays` is 7, 14, or 30.
@@ -335,7 +336,8 @@ router adjacency is built once, cycle detection is iterative, and semantic
 dominance traverses once per detector rather than once per detector/effect
 pair. Do not trade this compatibility for an undocumented node-count limit.
 Recursive workflow input schemas are a separate amplification boundary and are
-limited to 512 schema nodes consistently in Go and browser runtime guards;
+limited to 512 schema nodes consistently in Rust (`rust/crates/janusly-core`)
+and browser runtime guards;
 unsupported type tags or an over-limit schema are invalid contracts.
 
 Workflow save is strict at the top level and accepts only the workflow contract

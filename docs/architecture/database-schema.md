@@ -1,26 +1,30 @@
 # Database schema
 
 Janusly supports PostgreSQL 18 only. The complete fresh-install schema lives in
-`internal/migrate/sql/00001_baseline.sql`; migration state lives in
+`db/migrations/00001_baseline.sql` (embedded by
+`rust/crates/janusly-server/src/migrate.rs`); migration state lives in
 `janusly_schema_version`.
 
 The runtime does not upgrade databases created by another schema generation.
 Startup checks schema completeness before opening public listeners. Running
 `janusly migrate` twice is safe.
-Migration and startup schema inspection accept the runtime pgxpool URL but
-strip pool-only options before opening their single-connection SQL handle;
-`pool_max_conns` must not be forwarded to PostgreSQL as a server setting.
+Migration and startup schema inspection (`rust/crates/janusly-server/src/migrate.rs`)
+accept the runtime PostgreSQL URL and run on a single-connection SQLx pool under
+a session advisory lock; pool-only parameters such as `pool_max_conns` must not
+be forwarded to PostgreSQL as server settings.
 The [binary/snapshot/schema compatibility matrix](../local-deployment.md#binary-snapshot-and-schema-compatibility)
 defines replacement and isolated restore; matching migration-source hashes
 are necessary but do not by themselves qualify a different executable.
 
-`schema.sql` is generated from an empty migrated database and drives SQLC:
+`schema.sql` is generated from an empty migrated database as the committed
+schema snapshot:
 `scripts/verify-isolated.sh schema` (or `make schema` against a migrated Compose
 project) writes it, `make verify` regenerates it and fails on drift, and it is
 never edited by hand — a schema change is an edit to the baseline migration
 followed by that regeneration.
-Queries live in `internal/store/queries`, generated types and methods live in
-`internal/store`, and higher layers use organization-scoped store methods.
+SQLx queries and organization-scoped repositories live in
+`rust/crates/janusly-db/src/`, and higher layers call those tenant-scoped
+repository modules.
 
 Every workflow-version append (save, rollback, and solution-pack import) locks
 the active parent and commits the parent name, next immutable version,

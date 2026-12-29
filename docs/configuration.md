@@ -19,14 +19,14 @@ names. It distinguishes strict boot validation from feature-specific fallbacks.
 | `ALLOW_DEV_AUTH_HEADERS_ON_NETWORK` | `false` | Exact `true` lets a process that accepts development auth headers listen on `0.0.0.0` or `::`. Only for a container whose port is published on host loopback. |
 | `JANUSLY_INTERNAL_HOST` | `127.0.0.1` | Internal metrics listener; only loopback (`127.0.0.1`, `::1`) or wildcard (`0.0.0.0`, `::`) is accepted. |
 | `JANUSLY_INTERNAL_PORT` | `9464` | Internal metrics and diagnostics port. |
-| `JANUSLY_LOG_LEVEL` | `info` | Floor for the structured log (`debug`, `info`, `warn`, `error`); unknown values keep `info`. |
+| `JANUSLY_LOG_LEVEL` | `info` | Floor for the structured JSON log (`debug`, `info`, `warn`, `error`); `tracing-subscriber` also reads `RUST_LOG` (default `info`). |
 | `JANUSLY_START_RATE_LIMIT_PER_MIN` | `30000` | Per-organization cap on `POST /v1/start` per minute; a runaway-client guard, not a quota. |
 | `JANUSLY_TRUSTED_PROXY` | `false` | When `true`, per-IP rate limits key on the last `X-Forwarded-For` hop, the one the proxy in front of Janusly wrote, instead of the socket peer. Earlier hops come from the client and are ignored; a hop that is not an IP falls back to the socket peer. Set it only when exactly one proxy sits in front of the process. |
 | `JANUSLY_BROWSER_CONNECT_ORIGINS` | empty | Comma-separated explicit loopback HTTP origins added to browser CSP for local identity labs; non-loopback and non-HTTP values are ignored. |
-| `JANUSLY_WORKER_CONCURRENCY` | `8` | Concurrent workflow task limit, range 1–64. |
+| `JANUSLY_WORKER_CONCURRENCY` | `4` | Concurrent workflow task limit, range 1–64 (Compose sets `8`). |
 | `JANUSLY_API_POOL_SIZE` | `10` | Public-request PostgreSQL pool size; integer range 1–100. |
-| `JANUSLY_WORKER_POOL_SIZE` | derived | Execution PostgreSQL pool size; integer range 0–100; `0` derives concurrency plus two. |
-| `JANUSLY_POLL_MS` | `250` | Durable-queue fallback poll interval, range 50–5000 ms. |
+| `JANUSLY_WORKER_POOL_SIZE` | `8` | Execution PostgreSQL pool size; integer range 2–64. |
+| `JANUSLY_POLL_INTERVAL_MS` / `JANUSLY_POLL_MS` | `250` | Durable-queue fallback poll interval, minimum 50 ms (`rust/crates/janusly-server/src/main.rs` reads `JANUSLY_POLL_INTERVAL_MS`). |
 | `JANUSLY_HTTP_TIMEOUT_MS` | `30000` | Outbound HTTP environment fallback; integer range 1..600000 ms; tenant overrides remain dynamic. |
 | `JANUSLY_FEEDBACK_MEMORY_WORKERS` | `4` | Fixed workers for optional feedback-derived memory commits, range 1–32. |
 | `JANUSLY_FEEDBACK_MEMORY_QUEUE_CAPACITY` | `256` | Waiting-task bound for optional feedback-derived memory, range 1–4096; saturation never rejects durable feedback. |
@@ -253,12 +253,12 @@ settings fail at boot and invalid new tenant/workflow writes are rejected.
   `JANUSLY_MCP_CLIENT_WRITES_ENABLED` (`mcp_tool` steps against external
   servers)
 - `JANUSLY_MCP_PERMISSIONS`, a comma/space-separated explicit permission
-  ceiling for `cmd/mcp`; omission is read-only and write consent never expands
-  this set
+  ceiling for the MCP server (`rust/crates/janusly-core/src/workflow.rs`);
+  omission is read-only and write consent never expands this set
 - `JANUSLY_MCP_HTTP_ENABLED=true` serves remote MCP at `/mcp` on the public
   port for agent client tokens; `JANUSLY_MCP_ALLOWED_HOSTS` adds `Host` values
   beyond loopback and the `JANUSLY_WEB_BASE_URL` host
-- `JANUSLY_AGENT_TOKEN`, an agent client token for `cmd/mcp`; when set, the
+- `JANUSLY_AGENT_TOKEN`, an agent client token (`jly_agent_*`); when set, the
   client's organization, capabilities, scope and its creator's live permissions
   replace `JANUSLY_ORG` and `JANUSLY_MCP_PERMISSIONS`
 - `JANUSLY_PUBLIC_APP_URL` for shareable report links
@@ -308,7 +308,7 @@ reachable from `{{secret.NAME}}` templates; see [Templates](templates.md).
 Prometheus metrics are served on the internal listener. Keep it on loopback
 unless a collector runs on a private service network. In that case a wildcard
 bind is allowed only when port `9464` has no public route or host mapping; the
-same listener includes build identity and pprof diagnostics.
+same listener serves build identity (`/build`) and Prometheus metrics (`/metrics`).
 
 See `.env.example` for a minimal copyable template and
 [observability](observability.md) for collector configuration.
