@@ -3,6 +3,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{SecondsFormat, Utc};
 use janusly_core::drills::{build_recovery_drill_outcome, DrillOutcomeFacts};
+use janusly_core::hookwire::short_org_hash;
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::productsurface::{
     builtin_snippet_exists, builtin_snippets, compose_onboarding_state,
@@ -17,7 +18,12 @@ use janusly_core::rbac::Role;
 use janusly_core::wire::{
     format_millis_utc, format_rfc3339_nano_go, format_rfc3339_nano_go_local, raw_or_null,
 };
-use janusly_core::workflow_validate::{validate_snippet_body, SnippetMutationBody};
+use janusly_core::workflow::{
+    canonical_workflow_document, extract_workflow_schedules, parse_workflow,
+};
+use janusly_core::workflow_validate::{
+    validate_snippet_body, SnippetMutationBody, VERSION_SOURCE_EDITOR,
+};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::org_admin as db_org;
 use janusly_db::productsurface::{
@@ -28,6 +34,9 @@ use janusly_db::productsurface::{
 use janusly_db::recovery_extra as db_rec_extra;
 use janusly_db::runs as db_runs;
 use janusly_db::slack_interactions as db_slack;
+use janusly_db::workflow_lifecycle::{
+    self as db_wl, SaveWorkflowVersionParams, ScheduleSyncEntry,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -57,6 +66,10 @@ const SNIPPETS_INSERTED_GATE: RouteGate = RouteGate {
 const PACKS_READ_GATE: RouteGate = RouteGate {
     role: Some(Role::Viewer),
     permission: Some("packs.read"),
+};
+const PACKS_INSTALL_GATE: RouteGate = RouteGate {
+    role: Some(Role::Editor),
+    permission: Some("packs.install"),
 };
 const ONBOARDING_READ_GATE: RouteGate = RouteGate {
     role: Some(Role::Viewer),
@@ -660,6 +673,148 @@ pub async fn get_solution_pack_handler(
         obj.insert("workflow".to_owned(), pack.workflow_json.clone());
     }
     write_unversioned(OpResult::ok(&json!({ "pack": view })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportPackBody {
+    #[serde(default)]
+    pack_id: String,
+}
+
+pub async fn post_workflows_import_pack(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        PACKS_INSTALL_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "solution_pack_invalid_request",
+            "packId is required",
+            None,
+        ));
+    };
+    let parsed = match serde_json::from_slice::<ImportPackBody>(&bytes) {
+        Ok(b) if !b.pack_id.is_empty() => b,
+        _ => {
+            return write_unversioned(OpResult::error(
+                StatusCode::BAD_REQUEST,
+                "solution_pack_invalid_request",
+                "packId is required",
+                None,
+            ));
+        }
+    };
+    let Some(pack) = get_solution_pack(&parsed.pack_id) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::NOT_FOUND,
+            "solution_pack_not_found",
+            "Solution pack not found",
+            None,
+        ));
+    };
+    let Ok(pack_bytes) = serde_json::to_vec(&pack.workflow_json) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(mut wf) = parse_workflow(&pack_bytes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let workflow_id = format!("{}-{}", wf.id, short_org_hash(&ctx.org_id, 8));
+    wf.id = workflow_id.clone();
+    if wf.name.is_empty() {
+        wf.name = workflow_id.clone();
+    }
+    let Ok(canonical_bytes) = canonical_workflow_document(&wf) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(canonical_str) = String::from_utf8(canonical_bytes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(extracted_schedules) = extract_workflow_schedules(&wf, Utc::now()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let schedules: Vec<ScheduleSyncEntry> = extracted_schedules
+        .into_iter()
+        .map(|s| ScheduleSyncEntry {
+            id: Uuid::new_v4().to_string(),
+            node_id: s.node_id,
+            cron_expression: s.cron_expression,
+            next_fire_at: s.next_fire_at,
+        })
+        .collect();
+
+    let saved = match db_wl::save_workflow_version(
+        pool,
+        &SaveWorkflowVersionParams {
+            org_id: &ctx.org_id,
+            user_id: &ctx.user_id,
+            workflow_id: &workflow_id,
+            workflow_name: &wf.name,
+            canonical_dag_json: &canonical_str,
+            upstream_health_sources: None,
+            upstream_health_sources_provided: false,
+            expected_base_version_id: None,
+            source: VERSION_SOURCE_EDITOR,
+            schedules: &schedules,
+        },
+        || Uuid::new_v4().to_string(),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => return write_unversioned(OpResult::internal_error()),
+    };
+
+    let audit_id = Uuid::new_v4().to_string();
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let audit_meta = json!({
+        "packId": pack.id,
+        "packVersion": pack.version,
+        "versionId": saved.version_id,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "workflow.pack_imported",
+            target_type: Some("workflow"),
+            target_id: Some(&workflow_id),
+            metadata: &audit_meta,
+        },
+    )
+    .await;
+
+    write_unversioned(OpResult::ok_status(
+        StatusCode::CREATED,
+        &json!({
+            "ok": true,
+            "workflowId": workflow_id,
+            "versionId": saved.version_id,
+            "packId": pack.id,
+        }),
+    ))
 }
 
 /* ----------------------------- onboarding ----------------------------- */

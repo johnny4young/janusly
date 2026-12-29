@@ -1,0 +1,605 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use http::Method;
+use janusly_core::hookwire::{
+    changed_mcp_definition_parts, lookup_env_ref, mcp_allowed_commands_set,
+    mcp_tool_definition_sha256, parse_mcp_env_refs, validate_mcp_transport_url,
+    DiscoveredMcpTool,
+};
+use janusly_core::orgconfig::{get_definition, resolve_one, scrub_secret_shapes};
+use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::mcp::{self as db_mcp, McpConnectionRow, UpsertMcpToolDescriptorParams};
+use janusly_db::workflow_meta as db_meta;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use url::Url;
+use uuid::Uuid;
+
+use crate::outbound_http::{fetch_http_target, FetchOptions};
+
+const MAX_DISCOVERY_TOOLS: usize = 200;
+const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const ERROR_TEXT_MAX_RUNES: usize = 200;
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const MAX_HTTP_DISCOVERY_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_STDIO_LIFETIME_MS: u64 = 120_000;
+
+#[derive(Debug, Clone)]
+pub struct DiscoveryResult {
+    pub ok: bool,
+    pub tools: usize,
+    pub review_required: usize,
+    pub error: String,
+}
+
+fn truncate_error(value: &str) -> String {
+    let scrubbed = scrub_secret_shapes(value);
+    if scrubbed.chars().count() <= ERROR_TEXT_MAX_RUNES {
+        return scrubbed;
+    }
+    scrubbed.chars().take(ERROR_TEXT_MAX_RUNES).collect()
+}
+
+pub fn allow_private_mcp_urls() -> bool {
+    std::env::var("ALLOW_PRIVATE_HTTP_TARGETS").as_deref() == Ok("true")
+}
+
+pub async fn load_mcp_org_string(pool: &PgPool, org_id: &str, key: &str) -> String {
+    let rows = db_meta::list_org_config_rows(pool, org_id)
+        .await
+        .unwrap_or_default();
+    let mut tenant_rows = HashMap::with_capacity(rows.len());
+    for row in rows {
+        tenant_rows.insert(row.key, row.value_json.0);
+    }
+    let lookup_env = |k: &str| std::env::var(k).ok();
+    get_definition(key)
+        .map(|def| resolve_one(def, &tenant_rows, &lookup_env).0)
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+pub async fn load_mcp_org_number(pool: &PgPool, org_id: &str, key: &str) -> u64 {
+    let rows = db_meta::list_org_config_rows(pool, org_id)
+        .await
+        .unwrap_or_default();
+    let mut tenant_rows = HashMap::with_capacity(rows.len());
+    for row in rows {
+        tenant_rows.insert(row.key, row.value_json.0);
+    }
+    let lookup_env = |k: &str| std::env::var(k).ok();
+    get_definition(key)
+        .map(|def| resolve_one(def, &tenant_rows, &lookup_env).0)
+        .and_then(|v| v.as_f64())
+        .filter(|n| *n > 0.0)
+        .map(|n| n as u64)
+        .unwrap_or(0)
+}
+
+fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String, String>, String> {
+    let raw = conn
+        .env_refs
+        .as_ref()
+        .and_then(|j| serde_json::to_vec(&j.0).ok())
+        .unwrap_or_default();
+    let refs = parse_mcp_env_refs(&raw)
+        .map_err(|_| "mcp credential references invalid".to_owned())?;
+    let mut resolved = HashMap::with_capacity(refs.len());
+    for (key, env_ref) in refs {
+        let value = lookup_env_ref(&env_ref.name).map_err(|err| format!("{err} for {key}"))?;
+        resolved.insert(key, value);
+    }
+    Ok(resolved)
+}
+
+async fn set_connection_status(
+    pool: &PgPool,
+    conn: &McpConnectionRow,
+    status: &str,
+    reason: &str,
+) {
+    let reason_opt = (!reason.is_empty()).then_some(reason);
+    let _ = db_mcp::set_mcp_connection_status(
+        pool,
+        &conn.org_id,
+        &conn.id,
+        status,
+        reason_opt,
+        Utc::now(),
+    )
+    .await;
+}
+
+/// Runs MCP tool discovery over stdio, streamable HTTP, or SSE transport,
+/// caches up to 200 descriptors transactionally, and updates connection status.
+pub async fn run_discovery(pool: &PgPool, org_id: &str, alias: &str) -> DiscoveryResult {
+    let Some(connection) = db_mcp::get_mcp_connection_by_alias(pool, org_id, alias)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return DiscoveryResult {
+            ok: false,
+            tools: 0,
+            review_required: 0,
+            error: format!("mcp connection not found: {alias}"),
+        };
+    };
+
+    let resolved_env = match resolve_connection_env_refs(&connection) {
+        Ok(env) => env,
+        Err(reason) => {
+            set_connection_status(pool, &connection, "failed", &reason).await;
+            return DiscoveryResult {
+                ok: false,
+                tools: 0,
+                review_required: 0,
+                error: reason,
+            };
+        }
+    };
+
+    let timeout = Duration::from_millis(DEFAULT_TIMEOUT_MS);
+    let discovered = match tokio::time::timeout(
+        timeout,
+        discover_tools_over_transport(pool, &connection, &resolved_env),
+    )
+    .await
+    {
+        Ok(Ok(tools)) => tools,
+        Ok(Err(err)) => {
+            let reason = truncate_error(&err);
+            set_connection_status(pool, &connection, "failed", &reason).await;
+            return DiscoveryResult {
+                ok: false,
+                tools: 0,
+                review_required: 0,
+                error: reason,
+            };
+        }
+        Err(_) => {
+            let reason = "timeout".to_owned();
+            set_connection_status(pool, &connection, "failed", &reason).await;
+            return DiscoveryResult {
+                ok: false,
+                tools: 0,
+                review_required: 0,
+                error: reason,
+            };
+        }
+    };
+
+    let tools: Vec<DiscoveredMcpTool> = discovered.into_iter().take(MAX_DISCOVERY_TOOLS).collect();
+    match store_discovered_tools(pool, &connection, &tools).await {
+        Ok(Some(review_required)) => {
+            set_connection_status(pool, &connection, "active", "").await;
+            DiscoveryResult {
+                ok: true,
+                tools: tools.len(),
+                review_required,
+                error: String::new(),
+            }
+        }
+        Ok(None) => DiscoveryResult {
+            ok: false,
+            tools: 0,
+            review_required: 0,
+            error: format!("mcp connection not found: {alias}"),
+        },
+        Err(_) => {
+            let reason = "discovered tools could not be saved".to_owned();
+            set_connection_status(pool, &connection, "failed", &reason).await;
+            DiscoveryResult {
+                ok: false,
+                tools: 0,
+                review_required: 0,
+                error: reason,
+            }
+        }
+    }
+}
+
+async fn discover_tools_over_transport(
+    pool: &PgPool,
+    conn: &McpConnectionRow,
+    resolved_env: &HashMap<String, String>,
+) -> Result<Vec<DiscoveredMcpTool>, String> {
+    match conn.transport.as_str() {
+        "stdio" => discover_stdio(pool, conn, resolved_env).await,
+        "http" | "sse" => discover_http(conn, resolved_env).await,
+        other => Err(format!("unsupported mcp transport: {other}")),
+    }
+}
+
+async fn discover_http(
+    conn: &McpConnectionRow,
+    resolved_env: &HashMap<String, String>,
+) -> Result<Vec<DiscoveredMcpTool>, String> {
+    let raw_url = conn.url.as_deref().unwrap_or("");
+    let allow_private = allow_private_mcp_urls();
+    if !resolved_env.is_empty() {
+        validate_mcp_transport_url(raw_url, allow_private).map_err(str::to_owned)?;
+    }
+    let _parsed = Url::parse(raw_url).map_err(|e| format!("invalid mcp url: {e}"))?;
+
+    let mut headers: Vec<(String, String)> = vec![
+        ("Content-Type".to_owned(), "application/json".to_owned()),
+        (
+            "Accept".to_owned(),
+            "application/json, text/event-stream".to_owned(),
+        ),
+    ];
+    for (k, v) in resolved_env {
+        headers.push((k.clone(), v.clone()));
+    }
+
+    let init_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "janusly", "version": "0.1.0" },
+        },
+    }))
+    .unwrap_or_default();
+    let init_res = fetch_http_target(
+        raw_url,
+        FetchOptions {
+            method: Method::POST,
+            headers: headers.clone(),
+            body: Some(init_body),
+            timeout_ms: Some(DEFAULT_TIMEOUT_MS),
+            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
+            disable_redirects: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !init_res.ok {
+        return Err(format!(
+            "mcp initialize returned HTTP {}",
+            init_res.status_code
+        ));
+    }
+
+    let notif_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+    }))
+    .unwrap_or_default();
+    let _ = fetch_http_target(
+        raw_url,
+        FetchOptions {
+            method: Method::POST,
+            headers: headers.clone(),
+            body: Some(notif_body),
+            timeout_ms: Some(5_000),
+            max_response_bytes: Some(64 * 1024),
+            disable_redirects: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let list_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {},
+    }))
+    .unwrap_or_default();
+    let list_res = fetch_http_target(
+        raw_url,
+        FetchOptions {
+            method: Method::POST,
+            headers,
+            body: Some(list_body),
+            timeout_ms: Some(DEFAULT_TIMEOUT_MS),
+            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
+            disable_redirects: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !list_res.ok {
+        return Err(format!(
+            "mcp tools/list returned HTTP {}",
+            list_res.status_code
+        ));
+    }
+
+    extract_tools_from_rpc_body(list_res.body.as_bytes())
+}
+
+fn extract_tools_from_rpc_body(body: &[u8]) -> Result<Vec<DiscoveredMcpTool>, String> {
+    if let Ok(val) = serde_json::from_slice::<Value>(body) {
+        return parse_tools_list_envelope(&val);
+    }
+    let text =
+        std::str::from_utf8(body).map_err(|_| "invalid mcp response encoding".to_owned())?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(data) = trimmed.strip_prefix("data:")
+            && let Ok(val) = serde_json::from_str::<Value>(data.trim())
+            && val.get("result").is_some()
+        {
+            return parse_tools_list_envelope(&val);
+        }
+    }
+    Err("invalid mcp tools/list response".to_owned())
+}
+
+fn parse_tools_list_envelope(val: &Value) -> Result<Vec<DiscoveredMcpTool>, String> {
+    if let Some(err_obj) = val.get("error") {
+        let msg = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("mcp server returned error");
+        return Err(msg.to_owned());
+    }
+    let tools_val = val
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .ok_or_else(|| "mcp response missing result.tools".to_owned())?;
+    serde_json::from_value::<Vec<DiscoveredMcpTool>>(tools_val.clone())
+        .map_err(|_| "invalid mcp tools descriptor list".to_owned())
+}
+
+async fn discover_stdio(
+    pool: &PgPool,
+    conn: &McpConnectionRow,
+    resolved_env: &HashMap<String, String>,
+) -> Result<Vec<DiscoveredMcpTool>, String> {
+    let command = conn.command.as_deref().unwrap_or("").to_owned();
+    if command.is_empty() {
+        return Err("mcp stdio connection has no command".to_owned());
+    }
+    let allowlist_csv =
+        load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
+    let allowed = mcp_allowed_commands_set(&allowlist_csv);
+    if !allowed.get(&command).copied().unwrap_or(false) {
+        return Err("mcp_sandbox_command_rejected: command not in the stdio allowlist".to_owned());
+    }
+
+    let args: Vec<String> = conn
+        .args
+        .as_ref()
+        .and_then(|j| serde_json::from_value::<Vec<String>>(j.0.clone()).ok())
+        .unwrap_or_default();
+    let lifetime_ms = match load_mcp_org_number(pool, &conn.org_id, "mcp.stdioMaxLifetimeMs").await
+    {
+        0 => DEFAULT_STDIO_LIFETIME_MS,
+        v => v,
+    };
+    let env_clone = resolved_env.clone();
+
+    tokio::task::spawn_blocking(move || {
+        discover_stdio_blocking(&command, &args, &env_clone, lifetime_ms)
+    })
+    .await
+    .map_err(|e| format!("stdio task failed: {e}"))?
+}
+
+fn discover_stdio_blocking(
+    command: &str,
+    args: &[String],
+    resolved_env: &HashMap<String, String>,
+    lifetime_ms: u64,
+) -> Result<Vec<DiscoveredMcpTool>, String> {
+    let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("tempdir failed: {e}"))?;
+
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .current_dir(&temp_dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, v) in resolved_env {
+        cmd.env(k, v);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return Err(format!("failed to spawn stdio server: {e}"));
+        }
+    };
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_watchdog = Arc::clone(&done);
+    let pid = child.id();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(lifetime_ms));
+        if !done_watchdog.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
+    });
+
+    let result = (|| -> Result<Vec<DiscoveredMcpTool>, String> {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "stdio stdin unavailable".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "stdio stdout unavailable".to_owned())?;
+        let mut reader = BufReader::new(stdout);
+
+        let init_line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "janusly", "version": "0.1.0" },
+            },
+        }))
+        .unwrap_or_default();
+        writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
+        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+
+        let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
+
+        let notif_line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        }))
+        .unwrap_or_default();
+        writeln!(stdin, "{notif_line}").map_err(|e| format!("stdio write failed: {e}"))?;
+        let list_line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        }))
+        .unwrap_or_default();
+        writeln!(stdin, "{list_line}").map_err(|e| format!("stdio write failed: {e}"))?;
+        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+
+        let list_resp = read_jsonrpc_response_sync(&mut reader, 2)?;
+        parse_tools_list_envelope(&list_resp)
+    })();
+
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = watchdog;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    result
+}
+
+fn read_jsonrpc_response_sync<R: BufRead>(
+    reader: &mut R,
+    expected_id: i64,
+) -> Result<Value, String> {
+    for _ in 0..64 {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("stdio read failed: {e}"))?;
+        if n == 0 {
+            return Err("mcp stdio server closed before responding".to_owned());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+            && val.get("id").and_then(Value::as_i64) == Some(expected_id)
+        {
+            return Ok(val);
+        }
+    }
+    Err("mcp stdio server exceeded notification limit".to_owned())
+}
+
+async fn store_discovered_tools(
+    pool: &PgPool,
+    connection: &McpConnectionRow,
+    tools: &[DiscoveredMcpTool],
+) -> Result<Option<usize>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(locked) = db_mcp::get_mcp_connection_by_alias_for_update_tx(
+        &mut tx,
+        &connection.org_id,
+        &connection.alias,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if locked.id != connection.id {
+        return Ok(None);
+    }
+
+    let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+    let existing =
+        db_mcp::list_mcp_tool_descriptors_by_names_for_update_tx(&mut tx, &connection.id, &names)
+            .await?;
+    let mut stored: HashMap<String, db_mcp::McpToolDescriptorRow> = existing
+        .into_iter()
+        .map(|row| (row.name.clone(), row))
+        .collect();
+
+    let mut review_required = 0usize;
+    for tool in tools {
+        let Ok(definition) = mcp_tool_definition_sha256(tool) else {
+            return Err(sqlx::Error::Protocol("definition hash failed".to_owned()));
+        };
+        let description_opt = (!tool.description.is_empty()).then_some(tool.description.as_str());
+        let id = Uuid::new_v4().to_string();
+        db_mcp::upsert_mcp_tool_descriptor_tx(
+            &mut tx,
+            UpsertMcpToolDescriptorParams {
+                id: &id,
+                connection_id: &connection.id,
+                name: &tool.name,
+                description: description_opt,
+                input_schema: tool.input_schema.as_ref(),
+                definition_sha256: &definition,
+            },
+        )
+        .await?;
+
+        let Some(before) = stored.get(&tool.name).cloned() else {
+            continue;
+        };
+        let approved = before.enabled || before.expose_to_ai || !before.write_side;
+        if !approved || before.definition_sha256.as_deref() == Some(definition.as_str()) {
+            continue;
+        }
+        stored.remove(&tool.name);
+        review_required += 1;
+
+        let changed = changed_mcp_definition_parts(
+            before.description.as_deref(),
+            description_opt,
+            before.input_schema.as_ref().map(|j| j.0.get()),
+            tool.input_schema.as_ref(),
+        );
+        let audit_id = Uuid::new_v4().to_string();
+        let meta = json!({
+            "alias": connection.alias,
+            "toolName": tool.name,
+            "changed": changed,
+            "previousSha256": before.definition_sha256,
+            "sha256": definition,
+            "wasEnabled": before.enabled,
+            "wasWriteSide": before.write_side,
+            "wasExposedToAi": before.expose_to_ai,
+        });
+        insert_audit_log_row_tx(
+            &mut tx,
+            NewAuditLog {
+                id: &audit_id,
+                org_id: &connection.org_id,
+                user_id: Some("mcp-discovery"),
+                action: "mcp.tool.definition_changed",
+                target_type: Some("mcp_tool"),
+                target_id: Some(&before.id),
+                metadata: &meta,
+            },
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Some(review_required))
+}

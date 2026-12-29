@@ -303,3 +303,276 @@ pub async fn insert_session_workflow_draft(
     .fetch_optional(pool)
     .await
 }
+
+/* --------------------- Agent Client Auth & Hook Ingest -------------------- */
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgentClientAuthRow {
+    pub id: String,
+    pub org_id: String,
+    pub name: String,
+    pub capabilities: Vec<String>,
+    pub scope_workflow_ids: Vec<String>,
+    pub scope_tags: Vec<String>,
+    pub token_digest: Vec<u8>,
+    pub rate_limit_per_minute: i32,
+    pub created_by: String,
+    pub expires_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub gate_tools: Vec<String>,
+    pub capture_content: bool,
+    pub access_expires_at: Option<DateTime<Utc>>,
+}
+
+pub async fn get_agent_client_by_token_digest(
+    pool: &PgPool,
+    digest: &[u8],
+) -> Result<Option<AgentClientAuthRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentClientAuthRow>(
+        "SELECT id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, \
+                rate_limit_per_minute, created_by, expires_at, revoked_at, last_used_at, \
+                gate_tools, capture_content, access_expires_at \
+         FROM agent_clients \
+         WHERE token_digest = $1",
+    )
+    .bind(digest)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn touch_agent_client_last_used(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE agent_clients SET last_used_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgentSessionIngestRow {
+    pub id: String,
+    pub org_id: String,
+    pub agent_client_id: String,
+    pub external_session_id: String,
+    pub runtime: String,
+    pub status: String,
+    pub truncated: bool,
+    pub event_count: i32,
+    pub last_seq: i64,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgentSessionReceiptRow {
+    pub session_id: String,
+    pub outcome: String,
+}
+
+pub async fn lock_agent_session_by_external_tx(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    agent_client_id: &str,
+    external_session_id: &str,
+) -> Result<Option<AgentSessionIngestRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentSessionIngestRow>(
+        "SELECT id, org_id, agent_client_id, external_session_id, runtime, status, \
+                truncated, event_count, last_seq, ended_at \
+         FROM agent_sessions \
+         WHERE org_id = $1 AND agent_client_id = $2 AND external_session_id = $3 \
+         FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(external_session_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn lock_agent_client_sessions_tx(
+    conn: &mut sqlx::PgConnection,
+    agent_client_id: &str,
+) -> Result<(), sqlx::Error> {
+    let key = format!("agent_sessions:{agent_client_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn count_live_agent_sessions_tx(
+    conn: &mut sqlx::PgConnection,
+    agent_client_id: &str,
+    idle_before: DateTime<Utc>,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>(
+        "SELECT count(*)::int FROM agent_sessions \
+         WHERE agent_client_id = $1 AND status = 'running' AND last_event_at > $2::timestamptz",
+    )
+    .bind(agent_client_id)
+    .bind(idle_before)
+    .fetch_one(conn)
+    .await
+}
+
+pub async fn insert_agent_session_tx(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    org_id: &str,
+    agent_client_id: &str,
+    external_session_id: &str,
+    runtime: &str,
+    at: DateTime<Utc>,
+) -> Result<Option<AgentSessionIngestRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentSessionIngestRow>(
+        "INSERT INTO agent_sessions \
+         (id, org_id, agent_client_id, external_session_id, runtime, started_at, last_event_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $6) \
+         ON CONFLICT (org_id, agent_client_id, external_session_id) DO NOTHING \
+         RETURNING id, org_id, agent_client_id, external_session_id, runtime, status, \
+                   truncated, event_count, last_seq, ended_at",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(external_session_id)
+    .bind(runtime)
+    .bind(at)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn get_agent_session_receipt_tx(
+    conn: &mut sqlx::PgConnection,
+    agent_client_id: &str,
+    event_id: &str,
+) -> Result<Option<AgentSessionReceiptRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentSessionReceiptRow>(
+        "SELECT session_id, outcome FROM agent_session_events \
+         WHERE agent_client_id = $1 AND event_id = $2",
+    )
+    .bind(agent_client_id)
+    .bind(event_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn count_agent_session_receipt_tx(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE agent_sessions SET event_count = event_count + 1 WHERE org_id = $1 AND id = $2")
+        .bind(org_id)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub struct ProjectAgentSessionParams<'a> {
+    pub org_id: &'a str,
+    pub id: &'a str,
+    pub at: DateTime<Utc>,
+    pub max_events: i32,
+    pub project: Option<&'a str>,
+    pub runtime_version: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub ends: bool,
+    pub end_status: Option<&'a str>,
+}
+
+pub async fn project_agent_session_event_tx(
+    conn: &mut sqlx::PgConnection,
+    p: ProjectAgentSessionParams<'_>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "UPDATE agent_sessions \
+         SET event_count = event_count + 1, \
+             last_seq = last_seq + 1, \
+             last_event_at = GREATEST(last_event_at, $3), \
+             project = COALESCE($5, project), \
+             runtime_version = COALESCE($6, runtime_version), \
+             model = COALESCE($7, model), \
+             truncated = truncated OR event_count + 1 >= $4::int, \
+             status = CASE WHEN $8::bool THEN 'ended' ELSE status END, \
+             end_status = CASE WHEN $8::bool THEN $9 ELSE end_status END, \
+             ended_at = CASE WHEN $8::bool THEN COALESCE(ended_at, $3) ELSE ended_at END \
+         WHERE org_id = $1 AND id = $2 \
+         RETURNING last_seq",
+    )
+    .bind(p.org_id)
+    .bind(p.id)
+    .bind(p.at)
+    .bind(p.max_events)
+    .bind(p.project)
+    .bind(p.runtime_version)
+    .bind(p.model)
+    .bind(p.ends)
+    .bind(p.end_status)
+    .fetch_one(conn)
+    .await
+}
+
+pub struct NewAgentSessionEvent<'a> {
+    pub id: &'a str,
+    pub org_id: &'a str,
+    pub agent_client_id: &'a str,
+    pub session_id: &'a str,
+    pub event_id: &'a str,
+    pub seq: Option<i64>,
+    pub outcome: &'a str,
+    pub event_type: &'a str,
+    pub agent_id: Option<&'a str>,
+    pub parent_agent_id: Option<&'a str>,
+    pub agent_type: Option<&'a str>,
+    pub tool_use_id: Option<&'a str>,
+    pub tool: Option<&'a str>,
+    pub tool_kind: Option<&'a str>,
+    pub mcp_server: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub duration_ms: Option<i64>,
+    pub janusly_refs: Option<&'a serde_json::Value>,
+    pub occurred_at: DateTime<Utc>,
+    pub received_at: DateTime<Utc>,
+}
+
+pub async fn insert_agent_session_event_tx(
+    conn: &mut sqlx::PgConnection,
+    p: NewAgentSessionEvent<'_>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "INSERT INTO agent_session_events ( \
+           id, org_id, agent_client_id, session_id, event_id, seq, outcome, type, \
+           agent_id, parent_agent_id, agent_type, tool_use_id, tool, tool_kind, mcp_server, \
+           status, duration_ms, janusly_refs, occurred_at, received_at \
+         ) VALUES ( \
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20 \
+         ) \
+         ON CONFLICT (agent_client_id, event_id) DO NOTHING",
+    )
+    .bind(p.id)
+    .bind(p.org_id)
+    .bind(p.agent_client_id)
+    .bind(p.session_id)
+    .bind(p.event_id)
+    .bind(p.seq)
+    .bind(p.outcome)
+    .bind(p.event_type)
+    .bind(p.agent_id)
+    .bind(p.parent_agent_id)
+    .bind(p.agent_type)
+    .bind(p.tool_use_id)
+    .bind(p.tool)
+    .bind(p.tool_kind)
+    .bind(p.mcp_server)
+    .bind(p.status)
+    .bind(p.duration_ms)
+    .bind(p.janusly_refs.map(Json))
+    .bind(p.occurred_at)
+    .bind(p.received_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}

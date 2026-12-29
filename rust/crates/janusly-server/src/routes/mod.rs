@@ -1,4 +1,5 @@
 pub mod agent_clients;
+pub mod agent_hooks;
 pub mod agent_sessions;
 pub mod ai_surfaces;
 pub mod alerts;
@@ -274,7 +275,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/agent-sessions/gates/{gateId}/decide",
             post(agent_sessions::decide_gate_v1),
         )
-        // Publish requests list, detail, and reject
+        // Publish requests list, detail, approve, and reject
         .route("/publish-requests", get(publish_requests::list_unversioned))
         .route("/v1/publish-requests", get(publish_requests::list_v1))
         .route(
@@ -283,6 +284,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/v1/publish-requests/{id}", get(publish_requests::detail_v1))
         .route(
+            "/publish-requests/{id}/approve",
+            post(publish_requests::approve_unversioned),
+        )
+        .route(
+            "/v1/publish-requests/{id}/approve",
+            post(publish_requests::approve_v1),
+        )
+        .route(
             "/publish-requests/{id}/reject",
             post(publish_requests::reject_unversioned),
         )
@@ -290,8 +299,15 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/publish-requests/{id}/reject",
             post(publish_requests::reject_v1),
         )
-        // External MCP connections admin and read routes
-        .route("/mcp/connections", get(mcp::list_connections))
+        // External MCP connections CRUD, discovery, and tool flags
+        .route(
+            "/mcp/connections",
+            get(mcp::list_connections).post(mcp::create_connection),
+        )
+        .route(
+            "/mcp/connections/{alias}/rediscover",
+            post(mcp::rediscover_connection),
+        )
         .route("/mcp/connections/{alias}/tools", get(mcp::list_tools))
         .route(
             "/mcp/connections/{alias}",
@@ -625,11 +641,15 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/snippets/{id}/inserted",
             post(productsurface::post_snippet_inserted),
         )
-        // Solution packs catalog reads
+        // Solution packs catalog reads and pack import
         .route("/solution-packs", get(productsurface::list_solution_packs))
         .route(
             "/solution-packs/{id}",
             get(productsurface::get_solution_pack_handler),
+        )
+        .route(
+            "/workflows/import-pack",
+            post(productsurface::post_workflows_import_pack),
         )
         // Onboarding progress
         .route(
@@ -867,6 +887,18 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/auto-healing/{id}",
             get(recovery_ops::get_auto_healing).post(crate::proxy_fallback_handler),
         );
+
+    let router = if std::env::var("JANUSLY_MCP_HTTP_ENABLED")
+        .map(|v| v.trim() == "true")
+        .unwrap_or(false)
+    {
+        router.route(
+            "/agent-sessions/events",
+            post(agent_hooks::post_agent_session_events),
+        )
+    } else {
+        router
+    };
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

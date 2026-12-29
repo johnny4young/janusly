@@ -45,15 +45,30 @@ pub struct AgentClientNameRow {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct WorkflowDraftDocRow {
     pub id: String,
+    pub base_version_id: Option<String>,
     pub document: Json<Box<RawValue>>,
+    pub fixtures: Json<Box<RawValue>>,
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct DraftQualificationRow {
     pub id: String,
+    pub org_id: String,
+    pub draft_id: String,
+    pub digest: String,
     pub status: String,
     pub checks: Option<Json<Box<RawValue>>>,
     pub fixture_runs: Option<Json<Box<RawValue>>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunOutcomeRow {
+    pub id: String,
+    pub status: String,
+    pub output_json: Option<Json<Box<RawValue>>>,
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -69,7 +84,8 @@ pub async fn get_workflow_draft(
     id: &str,
 ) -> Result<Option<WorkflowDraftDocRow>, sqlx::Error> {
     sqlx::query_as::<_, WorkflowDraftDocRow>(
-        "SELECT id, document FROM workflow_drafts WHERE org_id = $1 AND id = $2",
+        "SELECT id, base_version_id, document, fixtures, digest \
+         FROM workflow_drafts WHERE org_id = $1 AND id = $2",
     )
     .bind(org_id)
     .bind(id)
@@ -83,11 +99,102 @@ pub async fn get_draft_qualification(
     id: &str,
 ) -> Result<Option<DraftQualificationRow>, sqlx::Error> {
     sqlx::query_as::<_, DraftQualificationRow>(
-        "SELECT id, status, checks, fixture_runs FROM draft_qualifications \
+        "SELECT id, org_id, draft_id, digest, status, checks, fixture_runs, created_at \
+         FROM draft_qualifications \
          WHERE org_id = $1 AND id = $2",
     )
     .bind(org_id)
     .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list_run_outcomes_for_org(
+    pool: &PgPool,
+    org_id: &str,
+    run_ids: &[String],
+) -> Result<Vec<RunOutcomeRow>, sqlx::Error> {
+    if run_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, RunOutcomeRow>(
+        "SELECT r.id, r.status, r.output_json, \
+                EXISTS (SELECT 1 FROM run_nodes rn WHERE rn.run_id = r.id AND rn.status = 'waiting') AS waiting \
+         FROM runs r \
+         WHERE r.org_id = $1 AND r.id = ANY($2::text[])",
+    )
+    .bind(org_id)
+    .bind(run_ids)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn settle_draft_qualification(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    status: &str,
+    checks: &serde_json::Value,
+    fixture_runs: &serde_json::Value,
+) -> Result<Option<DraftQualificationRow>, sqlx::Error> {
+    sqlx::query_as::<_, DraftQualificationRow>(
+        "UPDATE draft_qualifications \
+         SET status = $3, checks = $4, fixture_runs = $5, completed_at = now() \
+         WHERE org_id = $1 AND id = $2 AND status = 'running' \
+         RETURNING id, org_id, draft_id, digest, status, checks, fixture_runs, created_at",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(status)
+    .bind(Json(checks))
+    .bind(Json(fixture_runs))
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn cancel_fixture_run(pool: &PgPool, org_id: &str, run_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE runs SET status = 'cancelled', finished_at = COALESCE(finished_at, now()) \
+         WHERE org_id = $1 AND id = $2 AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn tag_workflow_if_untagged(
+    pool: &PgPool,
+    id: &str,
+    org_id: &str,
+    workflow_id: &str,
+    tag: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO workflow_metadata (id, org_id, workflow_id, tags) \
+         VALUES ($1, $2, $3, jsonb_build_array($4::text)) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(workflow_id)
+    .bind(tag)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_agent_client_created_by(
+    pool: &PgPool,
+    org_id: &str,
+    client_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT created_by FROM agent_clients WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(client_id)
     .fetch_optional(pool)
     .await
 }

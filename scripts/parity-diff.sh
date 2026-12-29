@@ -1311,6 +1311,40 @@ else
   failures=$((failures + 1))
 fi
 
+# Publish requests approve, solution-pack import, MCP connections create/rediscover, and signed agent-session events
+run_case "native-publish-approve-404" "POST" "/publish-requests/missing-pr/approve" "$allowed_origin" "parity-pa-404" "auth" '{}'
+run_case "native-v1-publish-approve-404" "POST" "/v1/publish-requests/missing-pr/approve" "$allowed_origin" "parity-pa-v1404" "auth" '{}'
+run_case "native-publish-approve-bad-body-400" "POST" "/publish-requests/missing-pr/approve" "$allowed_origin" "parity-pa-400" "auth" '{"reason":123}'
+run_case "native-import-pack-bad-400" "POST" "/workflows/import-pack" "$allowed_origin" "parity-ip-400" "auth" '{}'
+run_case "native-import-pack-404" "POST" "/workflows/import-pack" "$allowed_origin" "parity-ip-404" "auth" '{"packId":"missing-pack"}'
+run_case "native-mcp-create-bad-alias-400" "POST" "/mcp/connections" "$allowed_origin" "parity-mc-a400" "auth" '{"alias":""}'
+run_case "native-mcp-create-bad-transport-400" "POST" "/mcp/connections" "$allowed_origin" "parity-mc-t400" "auth" '{"alias":"demo","transport":"grpc"}'
+run_case "native-mcp-create-stdio-blocked-400" "POST" "/mcp/connections" "$allowed_origin" "parity-mc-s400" "auth" '{"alias":"demo","transport":"stdio","command":"sh"}'
+run_case "native-mcp-create-http-userinfo-400" "POST" "/mcp/connections" "$allowed_origin" "parity-mc-u400" "auth" '{"alias":"demo-u","transport":"http","url":"http://user:pass@example.com/mcp"}'
+run_case "native-mcp-create-reserved-env-400" "POST" "/mcp/connections" "$allowed_origin" "parity-mc-e400" "auth" '{"alias":"demo-env","transport":"http","url":"https://mcp.example.com","envRefs":{"Authorization":{"kind":"env","name":"DATABASE_URL"}}}'
+run_case "native-mcp-rediscover-404" "POST" "/mcp/connections/missing-alias/rediscover" "$allowed_origin" "parity-mr-404" "auth" '{}'
+run_case "native-agent-hook-events-disabled-405" "POST" "/agent-sessions/events" "" "parity-ahe-405" "none" '{}'
+
+checked=$((checked + 1))
+pack_imp_ok=false
+imp_res=$(curl -sS -w '\n%{http_code}' -X POST "$rust_base/workflows/import-pack" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"packId":"failed-payment-recovery"}')
+imp_code=$(printf '%s' "$imp_res" | tail -n1)
+imp_wf=$(printf '%s' "$imp_res" | sed '$d' | jq -r '.workflowId // empty')
+if [[ "$imp_code" == "201" && -n "$imp_wf" ]]; then
+  imp_go_ver=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/workflows/latest?workflowId=$imp_wf" | jq -r '.data.version // 0')
+  if (( imp_go_ver >= 1 )); then
+    pack_imp_ok=true
+  fi
+fi
+if [[ "$pack_imp_ok" == true ]]; then
+  printf 'PASS [cross-runtime-import-pack-and-go-latest]\n'
+else
+  printf 'FAIL [cross-runtime-import-pack-and-go-latest] code=%s wf=%s go_ver=%s\n' "${imp_code:-}" "${imp_wf:-}" "${imp_go_ver:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

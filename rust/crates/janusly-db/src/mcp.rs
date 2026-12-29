@@ -255,3 +255,132 @@ pub async fn update_mcp_tool_flags_tx(
     .fetch_optional(&mut **tx)
     .await
 }
+
+pub struct NewMcpConnection<'a> {
+    pub id: &'a str,
+    pub org_id: &'a str,
+    pub alias: &'a str,
+    pub transport: &'a str,
+    pub command: Option<&'a str>,
+    pub args: &'a serde_json::Value,
+    pub url: Option<&'a str>,
+    pub env_refs: &'a serde_json::Value,
+    pub created_by: Option<&'a str>,
+}
+
+pub async fn insert_mcp_connection(
+    pool: &PgPool,
+    p: NewMcpConnection<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO mcp_connections \
+         (id, org_id, alias, transport, command, args, url, env_refs, enabled, status, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, 'pending', $9)",
+    )
+    .bind(p.id)
+    .bind(p.org_id)
+    .bind(p.alias)
+    .bind(p.transport)
+    .bind(p.command)
+    .bind(Json(p.args))
+    .bind(p.url)
+    .bind(Json(p.env_refs))
+    .bind(p.created_by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn list_mcp_tool_descriptors_by_names_for_update_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    connection_id: &str,
+    names: &[String],
+) -> Result<Vec<McpToolDescriptorRow>, sqlx::Error> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, McpToolDescriptorRow>(
+        "SELECT id, connection_id, name, description, input_schema, definition_sha256, \
+                review_required, write_side, enabled, rate_limit_per_min, expose_to_ai, \
+                created_at, updated_at \
+         FROM mcp_tool_descriptors \
+         WHERE connection_id = $1 AND name = ANY($2::text[]) \
+         ORDER BY name \
+         FOR UPDATE",
+    )
+    .bind(connection_id)
+    .bind(names)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+pub struct UpsertMcpToolDescriptorParams<'a> {
+    pub id: &'a str,
+    pub connection_id: &'a str,
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub input_schema: Option<&'a serde_json::Value>,
+    pub definition_sha256: &'a str,
+}
+
+pub async fn upsert_mcp_tool_descriptor_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    p: UpsertMcpToolDescriptorParams<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH locked_connection AS ( \
+           SELECT mcp_connections.id FROM mcp_connections \
+           WHERE mcp_connections.id = $2 FOR KEY SHARE \
+         ) \
+         INSERT INTO mcp_tool_descriptors \
+           (id, connection_id, name, description, input_schema, definition_sha256, write_side, enabled, rate_limit_per_min) \
+         SELECT $1, locked_connection.id, $3, $4, $5, $6, true, false, NULL \
+         FROM locked_connection \
+         ON CONFLICT (connection_id, name) DO UPDATE SET \
+           description = EXCLUDED.description, \
+           input_schema = EXCLUDED.input_schema, \
+           definition_sha256 = EXCLUDED.definition_sha256, \
+           review_required = mcp_tool_descriptors.review_required \
+             OR (mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256 \
+               AND (mcp_tool_descriptors.enabled OR mcp_tool_descriptors.expose_to_ai OR NOT mcp_tool_descriptors.write_side)), \
+           enabled = mcp_tool_descriptors.enabled \
+             AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256, \
+           write_side = mcp_tool_descriptors.write_side \
+             OR mcp_tool_descriptors.definition_sha256 IS DISTINCT FROM EXCLUDED.definition_sha256, \
+           expose_to_ai = mcp_tool_descriptors.expose_to_ai \
+             AND mcp_tool_descriptors.definition_sha256 IS NOT DISTINCT FROM EXCLUDED.definition_sha256, \
+           updated_at = now()",
+    )
+    .bind(p.id)
+    .bind(p.connection_id)
+    .bind(p.name)
+    .bind(p.description)
+    .bind(p.input_schema.map(Json))
+    .bind(p.definition_sha256)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_mcp_connection_status(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    status: &str,
+    status_reason: Option<&str>,
+    last_discovery_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE mcp_connections \
+         SET status = $3, status_reason = $4, last_discovery_at = $5, updated_at = now() \
+         WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(status)
+    .bind(status_reason)
+    .bind(last_discovery_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

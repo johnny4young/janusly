@@ -11,6 +11,7 @@ pub mod drills;
 pub mod evidence;
 pub mod grammar;
 pub mod headers;
+pub mod hookwire;
 pub mod oauth;
 pub mod ops_rollout;
 pub mod orgcatalog;

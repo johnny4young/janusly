@@ -244,6 +244,26 @@ pub fn is_valid_gate_pattern(pattern: &str) -> bool {
     GATE_PATTERN.is_match(pattern)
 }
 
+pub fn is_well_formed_token(token: &str) -> bool {
+    if token.len() != TOKEN_PREFIX.len() + 43 || !token.starts_with(TOKEN_PREFIX) {
+        return false;
+    }
+    URL_SAFE_NO_PAD.decode(&token[TOKEN_PREFIX.len()..]).is_ok()
+}
+
+pub fn gate_matches(patterns: &[String], tool: &str) -> bool {
+    for pattern in patterns {
+        if let Some(prefix) = pattern.strip_suffix('*') {
+            if tool.starts_with(prefix) {
+                return true;
+            }
+        } else if pattern == tool {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

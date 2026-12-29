@@ -3,16 +3,22 @@ use std::collections::HashMap;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
+use janusly_core::hookwire::{
+    env_ref_allowed, mcp_allowed_commands_set, parse_mcp_env_refs, validate_mcp_transport_url,
+};
 use janusly_core::rbac::Role;
 use janusly_core::wire::{format_rfc3339_nano_go_local, raw_or_null};
 use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
-use janusly_db::mcp::{self as db_mcp, McpToolDescriptorRow, UpdateMcpToolFlagsParams};
-use serde::Serialize;
+use janusly_db::mcp::{
+    self as db_mcp, McpToolDescriptorRow, NewMcpConnection, UpdateMcpToolFlagsParams,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
+use crate::mcp_client::{allow_private_mcp_urls, load_mcp_org_string, run_discovery};
 use crate::response::{write_unversioned, OpResult};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
@@ -28,6 +34,40 @@ const MCP_WRITE_GATE: RouteGate = RouteGate {
     role: Some(Role::Admin),
     permission: Some("mcp.connections.write"),
 };
+
+pub async fn create_connection(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_unversioned(create_connection_core(&state, &ctx, body).await)
+}
+
+pub async fn rediscover_connection(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(alias): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_unversioned(rediscover_connection_core(&state, &ctx, &alias).await)
+}
 
 pub async fn list_connections(
     State(state): State<AppState>,
@@ -709,4 +749,257 @@ fn definition_changed() -> OpResult {
         "the tool's definition changed; read it again before changing its flags",
         None,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateMcpConnectionBody {
+    #[serde(default)]
+    alias: String,
+    #[serde(default)]
+    transport: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    env_refs: Option<Value>,
+}
+
+async fn create_connection_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpResult {
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return OpResult::internal_error();
+    };
+    let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "mcp_alias_invalid",
+            "alias is required (1..120 chars)",
+            None,
+        );
+    };
+    let parsed = match serde_json::from_slice::<CreateMcpConnectionBody>(&bytes) {
+        Ok(b) if !b.alias.is_empty() && b.alias.len() <= 120 => b,
+        _ => {
+            return OpResult::error(
+                StatusCode::BAD_REQUEST,
+                "mcp_alias_invalid",
+                "alias is required (1..120 chars)",
+                None,
+            );
+        }
+    };
+    if !matches!(parsed.transport.as_str(), "stdio" | "sse" | "http") {
+        return OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "mcp_transport_invalid",
+            "transport must be one of stdio, sse, http",
+            None,
+        );
+    }
+
+    if parsed.transport == "stdio" {
+        if parsed.command.is_empty() {
+            return OpResult::error(
+                StatusCode::BAD_REQUEST,
+                "mcp_command_required",
+                "stdio transport requires command",
+                None,
+            );
+        }
+        let allowlist =
+            load_mcp_org_string(pool, &ctx.org_id, "mcp.clientCommandAllowlist").await;
+        let allowed = mcp_allowed_commands_set(&allowlist);
+        if !allowed.get(&parsed.command).copied().unwrap_or(false) {
+            return OpResult::error(
+                StatusCode::BAD_REQUEST,
+                "mcp_command_not_allowlisted",
+                "command is not in the stdio allowlist",
+                None,
+            );
+        }
+    } else if let Err(msg) = validate_mcp_transport_url(&parsed.url, allow_private_mcp_urls()) {
+        return OpResult::error(StatusCode::BAD_REQUEST, "mcp_url_invalid", msg, None);
+    }
+
+    if db_mcp::get_mcp_connection_by_alias(pool, &ctx.org_id, &parsed.alias)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return OpResult::error(
+            StatusCode::CONFLICT,
+            "mcp_alias_duplicate",
+            "a connection with this alias already exists",
+            None,
+        );
+    }
+
+    let args_val = Value::Array(
+        parsed
+            .args
+            .unwrap_or_default()
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+    );
+
+    let refs_val = match parsed.env_refs {
+        None | Some(Value::Null) => json!({}),
+        Some(raw_val) => {
+            let Ok(raw_bytes) = serde_json::to_vec(&raw_val) else {
+                return OpResult::error(
+                    StatusCode::BAD_REQUEST,
+                    "mcp_env_refs_invalid",
+                    "envRefs must use the supported closed reference shape",
+                    None,
+                );
+            };
+            let Ok(refs) = parse_mcp_env_refs(&raw_bytes) else {
+                return OpResult::error(
+                    StatusCode::BAD_REQUEST,
+                    "mcp_env_refs_invalid",
+                    "envRefs must use the supported closed reference shape",
+                    None,
+                );
+            };
+            for env_ref in refs.values() {
+                if !env_ref_allowed(&env_ref.name) {
+                    return OpResult::error(
+                        StatusCode::BAD_REQUEST,
+                        "mcp_env_ref_reserved",
+                        "one or more env refs name a reserved platform variable",
+                        None,
+                    );
+                }
+            }
+            match serde_json::to_value(&refs) {
+                Ok(v) => v,
+                Err(_) => return OpResult::internal_error(),
+            }
+        }
+    };
+
+    let id = Uuid::new_v4().to_string();
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    if db_mcp::insert_mcp_connection(
+        pool,
+        NewMcpConnection {
+            id: &id,
+            org_id: &ctx.org_id,
+            alias: &parsed.alias,
+            transport: &parsed.transport,
+            command: (!parsed.command.is_empty()).then_some(parsed.command.as_str()),
+            args: &args_val,
+            url: (!parsed.url.is_empty()).then_some(parsed.url.as_str()),
+            env_refs: &refs_val,
+            created_by: actor,
+        },
+    )
+    .await
+    .is_err()
+    {
+        return OpResult::internal_error();
+    }
+
+    let discovery = run_discovery(pool, &ctx.org_id, &parsed.alias).await;
+    let audit_id = Uuid::new_v4().to_string();
+    let audit_meta = json!({
+        "alias": parsed.alias,
+        "transport": parsed.transport,
+        "discoveryOk": discovery.ok,
+        "tools": discovery.tools,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "mcp.connection.created",
+            target_type: Some("mcp_connection"),
+            target_id: Some(&id),
+            metadata: &audit_meta,
+        },
+    )
+    .await;
+
+    let Some(connection) = db_mcp::get_mcp_connection_by_alias(pool, &ctx.org_id, &parsed.alias)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return OpResult::internal_error();
+    };
+
+    OpResult::ok_status(
+        StatusCode::CREATED,
+        &json!({
+            "connection": {
+                "id": connection.id,
+                "alias": connection.alias,
+                "transport": connection.transport,
+                "status": connection.status,
+                "statusReason": connection.status_reason,
+                "discovery": {
+                    "ok": discovery.ok,
+                    "tools": discovery.tools,
+                    "error": discovery.error,
+                },
+            }
+        }),
+    )
+}
+
+async fn rediscover_connection_core(
+    state: &AppState,
+    ctx: &AuthContext,
+    alias: &str,
+) -> OpResult {
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return OpResult::internal_error();
+    };
+    if db_mcp::get_mcp_connection_by_alias(pool, &ctx.org_id, alias)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return connection_not_found();
+    }
+
+    let discovery = run_discovery(pool, &ctx.org_id, alias).await;
+    let audit_id = Uuid::new_v4().to_string();
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let audit_meta = json!({
+        "alias": alias,
+        "discoveryOk": discovery.ok,
+        "tools": discovery.tools,
+        "reviewRequired": discovery.review_required,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "mcp.connection.rediscovered",
+            target_type: Some("mcp_connection"),
+            target_id: Some(alias),
+            metadata: &audit_meta,
+        },
+    )
+    .await;
+
+    OpResult::ok(&json!({
+        "discovery": {
+            "ok": discovery.ok,
+            "tools": discovery.tools,
+            "error": discovery.error,
+            "reviewRequired": discovery.review_required,
+        }
+    }))
 }

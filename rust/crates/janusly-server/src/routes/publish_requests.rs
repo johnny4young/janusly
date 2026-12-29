@@ -4,17 +4,26 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use janusly_core::hookwire::{
+    judge_publish_fixture_run, PublishCheck, PublishFixture, PublishFixtureRun,
+};
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::workflow::{
-    compute_shrinks, credential_names_from_value, node_may_have_effect, outputs_reach_out,
-    parse_workflow, reaches_out, step_target, Workflow,
+    canonical_workflow_document, compute_shrinks, credential_names_from_value,
+    extract_workflow_schedules, node_may_have_effect, outputs_reach_out, parse_workflow,
+    reaches_out, step_target, Workflow,
 };
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::publish_requests::{
-    self as db_pr, AgentClientNameRow, PublishRequestContextRow, PublishRequestRow,
+    self as db_pr, AgentClientNameRow, DraftQualificationRow, PublishRequestContextRow,
+    PublishRequestRow, WorkflowDraftDocRow,
+};
+use janusly_db::workflow_lifecycle::{
+    self as db_wl, SaveWorkflowVersionError, SaveWorkflowVersionParams, ScheduleSyncEntry,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
@@ -108,6 +117,44 @@ pub async fn detail_v1(
     write_versioned(&req_id, detail_core(&state, &ctx, &id).await)
 }
 
+pub async fn approve_unversioned(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_unversioned(decide_core(&state, &ctx, &id, true, body).await)
+}
+
+pub async fn approve_v1(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_versioned(&req_id, decide_core(&state, &ctx, &id, true, body).await)
+}
+
 pub async fn reject_unversioned(
     State(state): State<AppState>,
     Extension(RequestId(req_id)): Extension<RequestId>,
@@ -124,7 +171,7 @@ pub async fn reject_unversioned(
             Ok(c) => c,
             Err(res) => return res,
         };
-    write_unversioned(reject_core(&state, &ctx, &id, body).await)
+    write_unversioned(decide_core(&state, &ctx, &id, false, body).await)
 }
 
 pub async fn reject_v1(
@@ -143,7 +190,7 @@ pub async fn reject_v1(
             Ok(c) => c,
             Err(res) => return res,
         };
-    write_versioned(&req_id, reject_core(&state, &ctx, &id, body).await)
+    write_versioned(&req_id, decide_core(&state, &ctx, &id, false, body).await)
 }
 
 fn is_person_mode(mode: Mode) -> bool {
@@ -345,7 +392,13 @@ struct DecisionBody {
     reason: Option<String>,
 }
 
-async fn reject_core(state: &AppState, ctx: &AuthContext, id: &str, body: Body) -> OpResult {
+async fn decide_core(
+    state: &AppState,
+    ctx: &AuthContext,
+    id: &str,
+    approve: bool,
+    body: Body,
+) -> OpResult {
     if !is_person_mode(ctx.mode) {
         return OpResult::error(
             StatusCode::FORBIDDEN,
@@ -428,15 +481,216 @@ async fn reject_core(state: &AppState, ctx: &AuthContext, id: &str, body: Body) 
         );
     }
 
-    let result = reject_under_lock(resolver, ctx, id, reason).await;
+    let result = decide_under_lock(resolver, ctx, id, approve, reason).await;
     db_pr::advisory_unlock_publish_workflow(&mut conn, &ctx.org_id, &found.workflow_id).await;
     result
 }
 
-async fn reject_under_lock(
+async fn check_second_person(
+    pool: &PgPool,
+    ctx: &AuthContext,
+    request: &PublishRequestRow,
+) -> Option<OpResult> {
+    let Some(required) = load_agents_require_second_person(pool, &ctx.org_id).await else {
+        return Some(OpResult::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "publish_request_policy_unavailable",
+            "the approval policy cannot be read; try again",
+            None,
+        ));
+    };
+    if !required {
+        return None;
+    }
+    let mut accountable: HashSet<String> = HashSet::new();
+    accountable.insert(request.on_behalf_of.clone());
+    if let Some(client_id) = request.drafted_by.strip_prefix("agent:") {
+        match db_pr::get_agent_client_created_by(pool, &ctx.org_id, client_id).await {
+            Ok(Some(created_by)) => {
+                accountable.insert(created_by);
+            }
+            Ok(None) => {
+                return Some(OpResult::error(
+                    StatusCode::CONFLICT,
+                    "publish_request_creator_unknown",
+                    "the drafting agent client no longer exists, so a second person cannot be confirmed; reject this request",
+                    None,
+                ));
+            }
+            Err(_) => return Some(OpResult::internal_error()),
+        }
+    } else {
+        accountable.insert(request.drafted_by.clone());
+    }
+    if accountable.contains(&ctx.user_id) {
+        return Some(OpResult::error(
+            StatusCode::FORBIDDEN,
+            "publish_request_second_person",
+            "this organization requires someone other than the agent's creator to approve",
+            None,
+        ));
+    }
+    None
+}
+
+async fn settle_qualification_if_running(
+    pool: &PgPool,
+    receipt: DraftQualificationRow,
+    fixtures: &[PublishFixture],
+) -> Result<DraftQualificationRow, ()> {
+    if receipt.status != "running" {
+        return Ok(receipt);
+    }
+    let mut runs: Vec<PublishFixtureRun> = receipt
+        .fixture_runs
+        .as_ref()
+        .and_then(|j| serde_json::from_str(j.0.get()).ok())
+        .ok_or(())?;
+    let mut checks: Vec<PublishCheck> = receipt
+        .checks
+        .as_ref()
+        .and_then(|j| serde_json::from_str(j.0.get()).ok())
+        .ok_or(())?;
+
+    let run_ids: Vec<String> = runs
+        .iter()
+        .filter(|r| !r.run_id.is_empty())
+        .map(|r| r.run_id.clone())
+        .collect();
+    let outcomes = db_pr::list_run_outcomes_for_org(pool, &receipt.org_id, &run_ids)
+        .await
+        .map_err(|_| ())?;
+    let by_id: HashMap<&str, &db_pr::RunOutcomeRow> =
+        outcomes.iter().map(|o| (o.id.as_str(), o)).collect();
+    let expectations: HashMap<&str, &PublishFixture> =
+        fixtures.iter().map(|f| (f.name.as_str(), f)).collect();
+
+    let mut pending = false;
+    let mut open_runs: Vec<String> = Vec::new();
+    for run in &mut runs {
+        if run.status != "running" {
+            continue;
+        }
+        let outcome = by_id.get(run.run_id.as_str()).copied();
+        let output_val = outcome
+            .and_then(|o| o.output_json.as_ref())
+            .and_then(|j| serde_json::from_str::<Value>(j.0.get()).ok());
+        let expect = expectations
+            .get(run.fixture.as_str())
+            .map(|f| &f.expect)
+            .cloned()
+            .unwrap_or_default();
+        let judged = judge_publish_fixture_run(
+            &expect,
+            outcome.map(|o| o.status.as_str()),
+            outcome.is_some_and(|o| o.waiting),
+            output_val.as_ref(),
+        );
+        let Some((verdict, detail)) = judged else {
+            pending = true;
+            continue;
+        };
+        run.status = verdict.to_owned();
+        run.detail = detail;
+        if let Some(o) = outcome
+            && !matches!(o.status.as_str(), "succeeded" | "failed" | "cancelled")
+        {
+            open_runs.push(run.run_id.clone());
+        }
+    }
+
+    let timed_out = Utc::now() > receipt.created_at + Duration::minutes(10);
+    if pending && !timed_out {
+        return Ok(receipt);
+    }
+    for run in &runs {
+        if run.status == "running" && !run.run_id.is_empty() {
+            open_runs.push(run.run_id.clone());
+        }
+    }
+    for run_id in open_runs {
+        db_pr::cancel_fixture_run(pool, &receipt.org_id, &run_id)
+            .await
+            .map_err(|_| ())?;
+    }
+
+    let mut status = "passed";
+    for run in &mut runs {
+        if run.status == "running" {
+            run.status = "failed".to_owned();
+            run.detail = "the run did not finish within 10 minutes".to_owned();
+        }
+        if run.status != "passed" {
+            status = "failed";
+            checks.push(PublishCheck {
+                code: "fixture_failed".to_owned(),
+                passed: false,
+                path: "/fixtures".to_owned(),
+                message: format!("fixture {:?}: {}", run.fixture, run.detail),
+                fix: "Fix the workflow or the fixture; workflows.test runs one case with the same stubs.".to_owned(),
+            });
+        }
+    }
+    if checks.iter().any(|c| !c.passed) {
+        status = "failed";
+    }
+    let checks_val = serde_json::to_value(&checks).map_err(|_| ())?;
+    let runs_val = serde_json::to_value(&runs).map_err(|_| ())?;
+    match db_pr::settle_draft_qualification(
+        pool,
+        &receipt.org_id,
+        &receipt.id,
+        status,
+        &checks_val,
+        &runs_val,
+    )
+    .await
+    .map_err(|_| ())?
+    {
+        Some(settled) => Ok(settled),
+        None => db_pr::get_draft_qualification(pool, &receipt.org_id, &receipt.id)
+            .await
+            .map_err(|_| ())?
+            .ok_or(()),
+    }
+}
+
+enum ReceiptUsability {
+    Usable(Box<Workflow>),
+    NotUsable,
+    Error,
+}
+
+async fn check_usable_receipt(
+    pool: &PgPool,
+    draft: &WorkflowDraftDocRow,
+    receipt: DraftQualificationRow,
+) -> ReceiptUsability {
+    let raw_doc = draft.document.0.get();
+    let Ok(wf) = parse_workflow(raw_doc.as_bytes()) else {
+        return ReceiptUsability::Error;
+    };
+    let Ok(fixtures) = serde_json::from_str::<Vec<PublishFixture>>(draft.fixtures.0.get()) else {
+        return ReceiptUsability::Error;
+    };
+    let Ok(settled) = settle_qualification_if_running(pool, receipt, &fixtures).await else {
+        return ReceiptUsability::Error;
+    };
+    if settled.draft_id != draft.id
+        || settled.digest != draft.digest
+        || settled.status != "passed"
+        || Utc::now() > settled.created_at + Duration::hours(RECEIPT_LIFETIME_HOURS)
+    {
+        return ReceiptUsability::NotUsable;
+    }
+    ReceiptUsability::Usable(Box::new(wf))
+}
+
+async fn decide_under_lock(
     resolver: &AuthResolver,
     ctx: &AuthContext,
     id: &str,
+    approve: bool,
     reason: &str,
 ) -> OpResult {
     let pool = resolver.pool();
@@ -470,14 +724,168 @@ async fn reject_under_lock(
         );
     }
 
+    if approve && let Some(refused) = check_second_person(pool, ctx, &request).await {
+        return refused;
+    }
+
+    if !approve {
+        return settle_decision(resolver, ctx, &request, "rejected", None, reason, None).await;
+    }
+
+    let Some(draft) = db_pr::get_workflow_draft(pool, &ctx.org_id, &request.draft_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return OpResult::internal_error();
+    };
+    let Some(receipt) =
+        db_pr::get_draft_qualification(pool, &ctx.org_id, &request.qualification_id)
+            .await
+            .ok()
+            .flatten()
+    else {
+        return OpResult::internal_error();
+    };
+
+    let wf = match check_usable_receipt(pool, &draft, receipt).await {
+        ReceiptUsability::Usable(w) => w,
+        ReceiptUsability::NotUsable => {
+            return OpResult::error(
+                StatusCode::CONFLICT,
+                "publish_request_stale",
+                "the qualification expired; the agent must qualify again",
+                None,
+            );
+        }
+        ReceiptUsability::Error => return OpResult::internal_error(),
+    };
+
+    if let Some(ref scope_tag) = request.scope_tag
+        && !scope_tag.is_empty()
+        && request.reasons.iter().any(|r| r == "first_publish")
+    {
+        let meta_id = Uuid::new_v4().to_string();
+        if db_pr::tag_workflow_if_untagged(pool, &meta_id, &ctx.org_id, &wf.id, scope_tag)
+            .await
+            .is_err()
+        {
+            return OpResult::internal_error();
+        }
+    }
+
+    let Ok(canonical_bytes) = canonical_workflow_document(&wf) else {
+        return OpResult::internal_error();
+    };
+    let Ok(canonical_str) = String::from_utf8(canonical_bytes) else {
+        return OpResult::internal_error();
+    };
+    let Ok(extracted_schedules) = extract_workflow_schedules(&wf, Utc::now()) else {
+        return OpResult::internal_error();
+    };
+    let schedules: Vec<ScheduleSyncEntry> = extracted_schedules
+        .into_iter()
+        .map(|s| ScheduleSyncEntry {
+            id: Uuid::new_v4().to_string(),
+            node_id: s.node_id,
+            cron_expression: s.cron_expression,
+            next_fire_at: s.next_fire_at,
+        })
+        .collect();
+    let base = draft.base_version_id.as_deref().unwrap_or("");
+    let workflow_name = if wf.name.is_empty() {
+        wf.id.as_str()
+    } else {
+        wf.name.as_str()
+    };
+
+    let saved = match db_wl::save_workflow_version(
+        pool,
+        &SaveWorkflowVersionParams {
+            org_id: &ctx.org_id,
+            user_id: &ctx.user_id,
+            workflow_id: &wf.id,
+            workflow_name,
+            canonical_dag_json: &canonical_str,
+            upstream_health_sources: None,
+            upstream_health_sources_provided: false,
+            expected_base_version_id: Some(base),
+            source: "mcp",
+            schedules: &schedules,
+        },
+        || Uuid::new_v4().to_string(),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(SaveWorkflowVersionError::BaseMoved) => {
+            return OpResult::error(
+                StatusCode::CONFLICT,
+                "publish_request_stale_base",
+                "the workflow changed since the agent drafted this; reject it and let the agent draft again",
+                None,
+            );
+        }
+        Err(SaveWorkflowVersionError::RolloutActive) => {
+            return OpResult::error(
+                StatusCode::CONFLICT,
+                "workflow_rollout_active",
+                "finish the active rollout before publishing",
+                None,
+            );
+        }
+        Err(SaveWorkflowVersionError::Conflict) => {
+            return OpResult::error(
+                StatusCode::CONFLICT,
+                "workflow_save_conflict",
+                "a concurrent save changed the workflow; try again",
+                None,
+            );
+        }
+        Err(SaveWorkflowVersionError::NotFound | SaveWorkflowVersionError::IdTaken) => {
+            return OpResult::error(
+                StatusCode::CONFLICT,
+                "workflow_unavailable",
+                "the workflow no longer exists; reject this request",
+                None,
+            );
+        }
+        Err(SaveWorkflowVersionError::Other(_)) => return OpResult::internal_error(),
+    };
+
+    let mut extra = Map::new();
+    extra.insert("versionId".to_owned(), json!(saved.version_id));
+    extra.insert("version".to_owned(), json!(saved.version));
+    settle_decision(
+        resolver,
+        ctx,
+        &request,
+        "published",
+        Some(&saved.version_id),
+        reason,
+        Some(extra),
+    )
+    .await
+}
+
+async fn settle_decision(
+    resolver: &AuthResolver,
+    ctx: &AuthContext,
+    request: &PublishRequestRow,
+    status: &str,
+    published_version_id: Option<&str>,
+    reason: &str,
+    extra: Option<Map<String, Value>>,
+) -> OpResult {
+    let pool = resolver.pool();
     let reason_opt = (!reason.is_empty()).then_some(reason);
     let Some(row) = (match db_pr::decide_publish_request(
         pool,
         &ctx.org_id,
         &request.id,
-        "rejected",
+        status,
         &ctx.user_id,
-        None,
+        published_version_id,
         reason_opt,
     )
     .await
@@ -490,6 +898,11 @@ async fn reject_under_lock(
 
     let audit_id = Uuid::new_v4().to_string();
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let action = if status == "published" {
+        "publish_request.approved"
+    } else {
+        "publish_request.rejected"
+    };
     let mut meta = Map::new();
     meta.insert("draftId".to_owned(), Value::String(request.draft_id.clone()));
     meta.insert(
@@ -504,6 +917,11 @@ async fn reject_under_lock(
     if !reason.is_empty() {
         meta.insert("reason".to_owned(), Value::String(reason.to_owned()));
     }
+    if let Some(ext) = extra {
+        for (k, v) in ext {
+            meta.insert(k, v);
+        }
+    }
     let audit_meta = Value::Object(meta);
     let _ = insert_audit_log_row(
         pool,
@@ -511,7 +929,7 @@ async fn reject_under_lock(
             id: &audit_id,
             org_id: &ctx.org_id,
             user_id: actor_id,
-            action: "publish_request.rejected",
+            action,
             target_type: Some("workflow"),
             target_id: Some(&request.workflow_id),
             metadata: &audit_meta,
