@@ -269,7 +269,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn token_format_and_digest_match_go_contract() {
+    fn token_format_and_digest_contract() {
         let issued = generate_token();
         assert!(issued.token.starts_with(TOKEN_PREFIX));
         assert_eq!(issued.token.len(), TOKEN_PREFIX.len() + 43);

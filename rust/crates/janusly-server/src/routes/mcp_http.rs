@@ -44,7 +44,7 @@ use janusly_core::tools::{
     catalog_digest, sanitize_operator_reason, AuthoringCatalog, MAX_OPERATOR_REASON_RUNES,
     WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER, WORKFLOW_STATUS_PAUSED_MANUAL,
 };
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::{
     canonical_workflow_document, check_workflow_readiness, compute_shrinks,
     extract_workflow_schedules, parse_workflow, reaches_out, DomainIssue, ReadinessOptions,
@@ -1467,8 +1467,8 @@ impl<'a> McpCallContext<'a> {
                     "name": r.name,
                     "description": r.description,
                     "entryCount": entry_count,
-                    "createdAt": format_rfc3339_nano_go(r.created_at),
-                    "updatedAt": format_rfc3339_nano_go(r.updated_at),
+                    "createdAt": format_rfc3339_nano(r.created_at),
+                    "updatedAt": format_rfc3339_nano(r.updated_at),
                 })
             })
             .collect();
@@ -1981,7 +1981,7 @@ impl<'a> McpCallContext<'a> {
         }
         let next_cursor = has_more.then(|| {
             rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano_go(r.created_at), r.id))
+                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
         }).flatten();
         let items: Vec<Value> = rows
             .into_iter()
@@ -1991,7 +1991,7 @@ impl<'a> McpCallContext<'a> {
                     "status": r.status,
                     "workflowId": r.workflow_id,
                     "workflowName": bounded_mcp_text(&r.workflow_name, 240),
-                    "createdAt": format_rfc3339_nano_go(r.created_at),
+                    "createdAt": format_rfc3339_nano(r.created_at),
                 })
             })
             .collect();
@@ -2061,7 +2061,7 @@ impl<'a> McpCallContext<'a> {
         }
         let next_cursor = has_more.then(|| {
             rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano_go(r.created_at), r.id))
+                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
         }).flatten();
         let items: Vec<Value> = rows
             .into_iter()
@@ -2069,7 +2069,7 @@ impl<'a> McpCallContext<'a> {
                 json!({
                     "workflowId": r.id,
                     "name": bounded_mcp_text(&r.name, 240),
-                    "createdAt": format_rfc3339_nano_go(r.created_at),
+                    "createdAt": format_rfc3339_nano(r.created_at),
                     "runCount": r.run_count,
                     "lastRunStatus": r.last_run_status,
                 })
@@ -2205,7 +2205,7 @@ impl<'a> McpCallContext<'a> {
         }
         let next_cursor = has_more.then(|| {
             rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano_go(r.created_at), r.id))
+                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
         }).flatten();
         let items: Vec<Value> = rows
             .into_iter()
@@ -2795,7 +2795,7 @@ impl<'a> McpCallContext<'a> {
             "digest": draft.digest,
             "baseVersionId": draft.base_version_id.unwrap_or_default(),
             "createdBy": draft.created_by,
-            "createdAt": format_rfc3339_nano_go(draft.created_at),
+            "createdAt": format_rfc3339_nano(draft.created_at),
             "document": scrub_secret_shapes_value(&doc),
             "fixtures": scrub_secret_shapes_value(&fixtures),
         }))
@@ -2853,7 +2853,7 @@ impl<'a> McpCallContext<'a> {
         }
         let next_cursor = has_more.then(|| {
             rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano_go(r.created_at), r.id))
+                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
         }).flatten();
         let items: Vec<Value> = rows
             .into_iter()
@@ -2864,7 +2864,7 @@ impl<'a> McpCallContext<'a> {
                     "digest": r.digest,
                     "baseVersionId": r.base_version_id.unwrap_or_default(),
                     "createdBy": r.created_by,
-                    "createdAt": format_rfc3339_nano_go(r.created_at),
+                    "createdAt": format_rfc3339_nano(r.created_at),
                 })
             })
             .collect();
@@ -3766,7 +3766,7 @@ impl<'a> McpCallContext<'a> {
                     "fromState": t.from_state,
                     "toState": t.to_state,
                     "actorKind": t.actor_kind,
-                    "occurredAt": format_rfc3339_nano_go(t.occurred_at),
+                    "occurredAt": format_rfc3339_nano(t.occurred_at),
                 })
             })
             .collect();
@@ -4069,7 +4069,7 @@ impl<'a> McpCallContext<'a> {
                 json!({
                     "versionId": r.id,
                     "version": r.version,
-                    "createdAt": format_rfc3339_nano_go(r.created_at),
+                    "createdAt": format_rfc3339_nano(r.created_at),
                 })
             })
             .collect();
@@ -4086,8 +4086,8 @@ impl<'a> McpCallContext<'a> {
                     "nodeId": e.node_id,
                     "cronExpression": e.cron_expression,
                     "enabled": e.enabled,
-                    "nextFireAt": e.next_fire_at.map(format_rfc3339_nano_go).unwrap_or_default(),
-                    "lastRunAt": e.last_run_at.map(format_rfc3339_nano_go).unwrap_or_default(),
+                    "nextFireAt": e.next_fire_at.map(format_rfc3339_nano).unwrap_or_default(),
+                    "lastRunAt": e.last_run_at.map(format_rfc3339_nano).unwrap_or_default(),
                 })
             })
             .collect();
@@ -4599,7 +4599,7 @@ fn qualification_view(receipt: &DraftQualificationRow) -> Value {
         "status": receipt.status,
         "checks": checks,
         "fixtureRuns": runs,
-        "createdAt": format_rfc3339_nano_go(receipt.created_at),
+        "createdAt": format_rfc3339_nano(receipt.created_at),
         "next": next,
     })
 }
@@ -4638,9 +4638,9 @@ fn mcp_recovery_case_view(row: &RecoveryCaseDetailRow) -> Value {
         "action": row.action,
         "state": row.state,
         "revision": row.revision,
-        "createdAt": format_rfc3339_nano_go(row.created_at),
-        "updatedAt": format_rfc3339_nano_go(row.updated_at),
-        "resolvedAt": row.resolved_at.map(format_rfc3339_nano_go),
+        "createdAt": format_rfc3339_nano(row.created_at),
+        "updatedAt": format_rfc3339_nano(row.updated_at),
+        "resolvedAt": row.resolved_at.map(format_rfc3339_nano),
     })
 }
 
@@ -4652,7 +4652,7 @@ fn mcp_recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
     view.insert("actorKind".to_owned(), json!(row.actor_kind));
     view.insert(
         "createdAt".to_owned(),
-        json!(format_rfc3339_nano_go(row.created_at)),
+        json!(format_rfc3339_nano(row.created_at)),
     );
     let payload_str = row
         .payload_json

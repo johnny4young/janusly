@@ -71,6 +71,65 @@ pub struct AuthPolicyConfigRow {
 }
 
 #[derive(Debug, Clone, FromRow)]
+pub struct AuthRequestSnapshotRow {
+    pub membership_role: Option<String>,
+    pub allowed_email_domains_json: Option<Json<Box<RawValue>>>,
+    pub active_enforced_sso: bool,
+    pub role_name: Option<String>,
+    pub role_inherits_from: Option<String>,
+    pub role_granted_permissions: Option<Json<Box<RawValue>>>,
+}
+
+/// Fetches membership, auth policy (allowed domains + enforced WorkOS SSO), and
+/// effective org role override in a single PostgreSQL round-trip.
+pub async fn load_auth_request_snapshot(
+    pool: &PgPool,
+    org_id: &str,
+    user_id: &str,
+    fallback_role: Option<&str>,
+) -> Result<AuthRequestSnapshotRow, sqlx::Error> {
+    sqlx::query_as::<_, AuthRequestSnapshotRow>(
+        r#"
+        WITH member AS (
+          SELECT role
+          FROM org_members
+          WHERE org_id = $1 AND user_id = $2
+          LIMIT 1
+        ),
+        effective AS (
+          SELECT COALESCE(NULLIF((SELECT role FROM member), ''), $3::text) AS role_name
+        ),
+        role_row AS (
+          SELECT r.name, r.inherits_from, r.granted_permissions
+          FROM org_roles r, effective e
+          WHERE r.org_id = $1 AND e.role_name IS NOT NULL AND r.name = e.role_name
+          LIMIT 1
+        )
+        SELECT
+          (SELECT role FROM member) AS membership_role,
+          (SELECT value_json
+           FROM org_configs
+           WHERE org_id = $1 AND key = 'auth.allowedEmailDomains'
+           LIMIT 1) AS allowed_email_domains_json,
+          EXISTS (
+            SELECT 1
+            FROM sso_connections
+            WHERE org_id = $1 AND provider = 'workos'
+              AND status = 'active' AND enforced_sso = true
+          ) AS active_enforced_sso,
+          (SELECT name FROM role_row) AS role_name,
+          (SELECT inherits_from FROM role_row) AS role_inherits_from,
+          (SELECT granted_permissions FROM role_row) AS role_granted_permissions
+        "#,
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(fallback_role)
+    .fetch_one(pool)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
 pub struct MemberEmailRow {
     pub user_id: String,
     pub email: String,

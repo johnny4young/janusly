@@ -38,7 +38,7 @@ pub mod system_ops;
 pub mod trigger_ingest;
 pub mod upstream;
 pub mod usage;
-pub mod wave3_extra;
+pub mod org_extras;
 pub mod workflow_health;
 pub mod workflow_lifecycle;
 pub mod workflow_meta;
@@ -56,6 +56,9 @@ pub async fn connect_api_pool(
     PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(5))
+        .test_before_acquire(false)
+        .idle_timeout(Duration::from_secs(300))
+        .max_lifetime(Duration::from_secs(1800))
         .connect(database_url)
         .await
 }

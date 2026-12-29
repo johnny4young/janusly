@@ -15,8 +15,8 @@ docker_bin=${JANUSLY_VERIFY_DOCKER_BIN:-docker}
 tmp=$(mktemp "${TMPDIR:-/tmp}/janusly-schema.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
-# pg_dump 18 brackets the file with \restrict/\unrestrict psql guards that
-# mean nothing to sqlc; everything else is kept verbatim.
+# pg_dump 18 brackets the file with \restrict/\unrestrict psql guards;
+# strip those directives and keep the rest verbatim.
 "$docker_bin" compose -f "$root/docker-compose.yml" -p "$project" exec -T postgres \
   pg_dump -U janusly -d janusly --schema-only --no-owner --no-privileges \
   | grep -Ev '^\\(un)?restrict ' >"$tmp"

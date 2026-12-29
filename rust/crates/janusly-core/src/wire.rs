@@ -12,7 +12,7 @@ pub fn format_millis_utc(dt: DateTime<Utc>) -> String {
 }
 
 /// Formats a timestamp matching Go's `time.RFC3339Nano` in UTC (strips all trailing fractional zeros).
-pub fn format_rfc3339_nano_go(dt: DateTime<Utc>) -> String {
+pub fn format_rfc3339_nano(dt: DateTime<Utc>) -> String {
     let base = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
     let nanos = dt.timestamp_subsec_nanos();
     if nanos == 0 {
@@ -26,7 +26,7 @@ pub fn format_rfc3339_nano_go(dt: DateTime<Utc>) -> String {
 
 /// Formats a timestamp matching Go's `encoding/json` marshaling of a `pgx`-scanned `time.Time`
 /// (which carries `time.Local` offset and strips trailing fractional zeros).
-pub fn format_rfc3339_nano_go_local(dt: DateTime<Utc>) -> String {
+pub fn format_rfc3339_nano_local(dt: DateTime<Utc>) -> String {
     let local = dt.with_timezone(&Local);
     let base = local.format("%Y-%m-%dT%H:%M:%S").to_string();
     let nanos = local.timestamp_subsec_nanos();
@@ -103,7 +103,7 @@ pub struct SearchQueryError {
     pub params: Map<String, Value>,
 }
 
-/// Mirrors `internal/httpapi/searchquery.go:parseTextSearchQuery`.
+/// Parses and validates bounded text search queries.
 pub fn parse_text_search_query(raw: &str, field: &str) -> Result<String, SearchQueryError> {
     let value = raw.trim_matches(|c: char| c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace()));
     if value.is_empty() {
@@ -180,17 +180,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rfc3339_nano_matches_go_trailing_zero_stripping() {
+    fn rfc3339_nano_strips_trailing_zeros() {
         let t0 = Utc.with_ymd_and_hms(2026, 12, 28, 15, 30, 0).unwrap();
-        assert_eq!(format_rfc3339_nano_go(t0), "2026-12-28T15:30:00Z");
+        assert_eq!(format_rfc3339_nano(t0), "2026-12-28T15:30:00Z");
         assert_eq!(format_millis_utc(t0), "2026-12-28T15:30:00.000Z");
 
         let t1 = t0 + chrono::Duration::microseconds(123_400);
-        assert_eq!(format_rfc3339_nano_go(t1), "2026-12-28T15:30:00.1234Z");
+        assert_eq!(format_rfc3339_nano(t1), "2026-12-28T15:30:00.1234Z");
         assert_eq!(format_millis_utc(t1), "2026-12-28T15:30:00.123Z");
 
         let t2 = t0 + chrono::Duration::microseconds(123_456);
-        assert_eq!(format_rfc3339_nano_go(t2), "2026-12-28T15:30:00.123456Z");
+        assert_eq!(format_rfc3339_nano(t2), "2026-12-28T15:30:00.123456Z");
     }
 
     #[test]
@@ -198,7 +198,7 @@ mod tests {
         let (dt, id) =
             parse_events_cursor("2026-12-28T15:30:00.123456Z|run-abc").expect("valid cursor");
         assert_eq!(id, "run-abc");
-        assert_eq!(format_rfc3339_nano_go(dt), "2026-12-28T15:30:00.123456Z");
+        assert_eq!(format_rfc3339_nano(dt), "2026-12-28T15:30:00.123456Z");
         assert!(parse_events_cursor("bad").is_none());
     }
 

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::orgconfig::scrub_secret_shapes;
 use crate::signature::SignatureResult;
 use crate::tools::builtin_catalog_entries;
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 use crate::workflow::{RecoveryContract, Workflow};
 
 /* ---------------------------- Rollout Rules ------------------------------- */
@@ -866,7 +866,7 @@ pub fn evaluate_investigation(f: &InvestigationFacts) -> Investigation {
         hypotheses,
         conclusion,
         action,
-        generated_at: format_rfc3339_nano_go(f.now),
+        generated_at: format_rfc3339_nano(f.now),
     }
 }
 

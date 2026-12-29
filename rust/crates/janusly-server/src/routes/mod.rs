@@ -1099,8 +1099,8 @@ pub async fn authenticate_and_gate(
         return Err(write_rejection(is_v1, request_id, OpResult::internal_error()));
     };
 
-    let ctx = match resolver.resolve_context(headers).await {
-        Ok(Some(ctx)) => ctx,
+    let (ctx, preloaded) = match resolver.resolve_context_with_snapshot(headers).await {
+        Ok(Some(pair)) => pair,
         Ok(None) => return Err(write_v1_unauthorized(request_id)),
         Err(err) => {
             tracing::error!(error = %err, request_id = %request_id, "auth resolution failed");
@@ -1108,7 +1108,10 @@ pub async fn authenticate_and_gate(
         }
     };
 
-    match resolver.check_gate(&ctx, gate).await {
+    match resolver
+        .check_gate_with_snapshot(&ctx, gate, preloaded.as_ref())
+        .await
+    {
         Ok(None) => {}
         Ok(Some(denied)) => return Err(write_rejection(is_v1, request_id, denied)),
         Err(err) => {

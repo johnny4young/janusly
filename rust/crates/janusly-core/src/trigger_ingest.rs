@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::grammar::{get_by_path, is_sensitive_key, js_string_num};
 use crate::webhooksig::{has_sha256_candidate, parse_header, verify, Posture};
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 
 pub const TRIGGER_DEFAULT_RATE_LIMIT_PER_MIN: i32 = 60;
 pub const TRIGGER_RATE_LIMIT_MAX_PER_MIN: i32 = 10_000;
@@ -929,7 +929,7 @@ fn parse_github_event(
         format!("{base_event}.{action}")
     };
 
-    let received_at = format_rfc3339_nano_go(now);
+    let received_at = format_rfc3339_nano(now);
     let mut payload = Map::new();
     payload.insert("provider".to_owned(), json!("github"));
     payload.insert("eventId".to_owned(), json!(event_id));
@@ -1315,7 +1315,7 @@ fn parse_generic_hmac_event(
     if encoded.len() > GENERIC_MAX_PAYLOAD_JSON_BYTES {
         return Err("projected payload exceeds size limit");
     }
-    let received_at = format_rfc3339_nano_go(now);
+    let received_at = format_rfc3339_nano(now);
     let mut payload = Map::new();
     payload.insert("provider".to_owned(), json!("generic_hmac"));
     payload.insert("eventId".to_owned(), json!(event_id));
@@ -1446,7 +1446,7 @@ pub fn parse_pagerduty_webhook_body(raw_body: &str) -> Option<PagerDutyWebhookEv
         incident_title,
         service_id,
         urgency,
-        occurred_at: format_rfc3339_nano_go(parsed_ts),
+        occurred_at: format_rfc3339_nano(parsed_ts),
     })
 }
 

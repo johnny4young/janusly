@@ -13,7 +13,7 @@ use janusly_core::cron;
 use janusly_core::dag_exec::ExecError;
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::upstream_feed::{is_degraded_status, parse_feed};
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::background_loops as db_bg;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
@@ -60,7 +60,7 @@ pub struct SweepHealthRegistry {
 
 impl SweepHealthRegistry {
     pub fn record_pass(&self, name: &str, started: Instant, err: Option<&str>) {
-        let now_str = format_rfc3339_nano_go(Utc::now());
+        let now_str = format_rfc3339_nano(Utc::now());
         let dur_ms = started.elapsed().as_millis() as u64;
         if let Ok(mut map) = self.inner.lock() {
             let entry = map.entry(name.to_owned()).or_default();
@@ -769,7 +769,7 @@ pub async fn reap_stalled_nodes_once(
         let since = row
             .heartbeat_at
             .or(row.started_at)
-            .map(format_rfc3339_nano_go)
+            .map(format_rfc3339_nano)
             .unwrap_or_else(|| "unknown".to_owned());
         let mut err = ExecError::coded(
             "worker_stalled",

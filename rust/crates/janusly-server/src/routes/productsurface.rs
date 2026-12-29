@@ -16,7 +16,7 @@ use janusly_core::productsurface::{
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano_go, format_rfc3339_nano_go_local, raw_or_null,
+    format_millis_utc, format_rfc3339_nano, format_rfc3339_nano_local, raw_or_null,
 };
 use janusly_core::workflow::{
     canonical_workflow_document, extract_workflow_schedules, parse_workflow,
@@ -1144,7 +1144,7 @@ pub(crate) async fn dlq_entry_detail_core(pool: &PgPool, org_id: &str, id: &str)
 
     OpResult::ok(&json!({
         "attempt": row.attempt,
-        "createdAt": row.created_at.map(format_rfc3339_nano_go),
+        "createdAt": row.created_at.map(format_rfc3339_nano),
         "drill": drill,
         "drillOutcome": drill_outcome,
         "errorJson": raw_or_null(row.error_json.map(|j| j.0)),
@@ -1153,8 +1153,8 @@ pub(crate) async fn dlq_entry_detail_core(pool: &PgPool, org_id: &str, id: &str)
         "nodeId": row.node_id,
         "nodeJson": raw_or_null(row.node_json.map(|j| j.0)),
         "orgId": row.org_id,
-        "replayClaimedAt": row.replay_claimed_at.map(format_rfc3339_nano_go),
-        "replayedAt": row.replayed_at.map(format_rfc3339_nano_go),
+        "replayClaimedAt": row.replay_claimed_at.map(format_rfc3339_nano),
+        "replayedAt": row.replayed_at.map(format_rfc3339_nano),
         "runId": row.run_id,
         "status": row.status,
         "suspectVersion": Value::Null,
@@ -1224,20 +1224,20 @@ pub async fn get_dlq_entry_v1(
 fn ext_conn_view(row: &ExternalRuntimeConnectionRow) -> Value {
     json!({
         "callbackUrl": format!("/webhooks/external-runtimes/{}", row.id),
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "enabled": row.enabled,
         "id": row.id,
         "name": row.name,
         "runtimeKey": row.runtime_key,
         "signingCredentialName": row.signing_credential_name,
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
     })
 }
 
 fn ext_wf_view(row: &ExternalWorkflowRow) -> Value {
     json!({
         "connectionId": row.connection_id,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "evidenceJson": raw_or_null(row.evidence_json.as_ref().map(|j| j.0.clone())),
         "externalWorkflowId": row.external_workflow_id,
         "id": row.id,
@@ -1247,7 +1247,7 @@ fn ext_wf_view(row: &ExternalWorkflowRow) -> Value {
         "name": row.name,
         "orgId": row.org_id,
         "snapshotJson": raw_or_null(row.snapshot_json.as_ref().map(|j| j.0.clone())),
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
         "version": row.version,
     })
 }
@@ -1256,7 +1256,7 @@ fn ext_run_view(row: &ExternalRunRow) -> Value {
     json!({
         "completedAt": row.completed_at.map(format_millis_utc),
         "connectionId": row.connection_id,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "evidenceJson": raw_or_null(row.evidence_json.as_ref().map(|j| j.0.clone())),
         "externalRunId": row.external_run_id,
         "externalWorkflowId": row.external_workflow_id,
@@ -1268,7 +1268,7 @@ fn ext_run_view(row: &ExternalRunRow) -> Value {
         "snapshotJson": raw_or_null(row.snapshot_json.as_ref().map(|j| j.0.clone())),
         "startedAt": row.started_at.map(format_millis_utc),
         "status": row.status,
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
     })
 }
 
@@ -1277,7 +1277,7 @@ fn ext_step_view(row: &ExternalRunStepRow) -> Value {
         "attempt": row.attempt,
         "completedAt": row.completed_at.map(format_millis_utc),
         "connectionId": row.connection_id,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "evidenceJson": raw_or_null(row.evidence_json.as_ref().map(|j| j.0.clone())),
         "externalRunId": row.external_run_id,
         "externalStepId": row.external_step_id,
@@ -1291,30 +1291,30 @@ fn ext_step_view(row: &ExternalRunStepRow) -> Value {
         "snapshotJson": raw_or_null(row.snapshot_json.as_ref().map(|j| j.0.clone())),
         "startedAt": row.started_at.map(format_millis_utc),
         "status": row.status,
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
     })
 }
 
 fn ext_case_view(row: &ExternalRecoveryCaseRow) -> Value {
     json!({
         "connectionId": row.connection_id,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "evidenceJson": raw_or_null(row.evidence_json.as_ref().map(|j| j.0.clone())),
         "externalRunId": row.external_run_id,
         "externalStepId": row.external_step_id,
         "externalWorkflowId": row.external_workflow_id,
         "failureSnapshotJson": raw_or_null(row.failure_snapshot_json.as_ref().map(|j| j.0.clone())),
-        "firstDetectedAt": format_rfc3339_nano_go_local(row.first_detected_at),
+        "firstDetectedAt": format_rfc3339_nano_local(row.first_detected_at),
         "id": row.id,
         "lastEventId": row.last_event_id,
-        "lastObservedAt": format_rfc3339_nano_go_local(row.last_observed_at),
+        "lastObservedAt": format_rfc3339_nano_local(row.last_observed_at),
         "lastSequence": row.last_sequence,
         "observedRecoveredAt": row.observed_recovered_at.map(format_millis_utc),
         "orgId": row.org_id,
         "state": row.state,
         "subjectKey": row.subject_key,
         "subjectKind": row.subject_kind,
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
     })
 }
 

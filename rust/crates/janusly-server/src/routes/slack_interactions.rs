@@ -15,7 +15,7 @@ use janusly_core::trigger_ingest::{
     SLACK_ACTION_RECOVERY_OPEN, SLACK_ACTION_TOOL_APPROVAL_APPROVE,
     SLACK_ACTION_TOOL_APPROVAL_DENY,
 };
-use janusly_core::wire::format_rfc3339_nano_go_local;
+use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_db::auth as db_auth;
 use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
 use janusly_db::run_lifecycle as db_rl;
@@ -418,13 +418,13 @@ fn connection_view(row: &SlackInteractionConnectionRow) -> Value {
         .replace('+', "%20");
     serde_json::json!({
         "callbackUrl": format!("/webhooks/slack/interactions/{escaped_id}"),
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
         "enabled": row.enabled,
         "id": row.id,
         "name": row.name,
         "signingCredentialName": row.signing_credential_name,
         "teamId": row.team_id,
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
         "userMappings": mappings,
     })
 }

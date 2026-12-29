@@ -3,7 +3,7 @@ use base64::Engine;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 
 pub const RECOVERY_ITEM_COMMENT_BODY_MAX: usize = 4_000;
 pub const RECOVERY_QUEUE_PAGE_DEFAULT: i64 = 50;
@@ -84,12 +84,12 @@ pub fn encode_queue_cursor(
 ) -> String {
     let key = match sort {
         "severity" => severity_key.map(ToOwned::to_owned),
-        "sla" => sla_key.map(format_rfc3339_nano_go),
+        "sla" => sla_key.map(format_rfc3339_nano),
         _ => None,
     };
     let wire = QueueCursorWire {
         s: sort.to_owned(),
-        c: format_rfc3339_nano_go(created_at),
+        c: format_rfc3339_nano(created_at),
         i: id.to_owned(),
         k: key,
     };

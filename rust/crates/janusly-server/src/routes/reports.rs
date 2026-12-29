@@ -23,7 +23,7 @@ use janusly_core::reports::{
 use janusly_core::signature::{
     self, FailureCluster, FailureSample, SignatureContext,
 };
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go};
+use janusly_core::wire::{format_millis_utc, format_rfc3339_nano};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::recovery as db_rec;
 use janusly_db::reports as db_reports;
@@ -1105,7 +1105,7 @@ pub(crate) async fn build_operations_brief(
 
     OperationsBrief {
         version: "1".to_owned(),
-        generated_at: format_rfc3339_nano_go(now),
+        generated_at: format_rfc3339_nano(now),
         actions,
         warnings: dedupe_sorted_warnings(warnings),
     }

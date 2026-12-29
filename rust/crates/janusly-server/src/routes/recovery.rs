@@ -14,7 +14,7 @@ use janusly_core::signature::{
     self, FailureSample, SignatureContext,
 };
 use janusly_core::wire::{
-    escape_like_pattern, format_millis_utc, format_rfc3339_nano_go, format_rfc3339_nano_go_local,
+    escape_like_pattern, format_millis_utc, format_rfc3339_nano, format_rfc3339_nano_local,
     parse_text_search_query, raw_or_null,
 };
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
@@ -63,13 +63,13 @@ pub(crate) fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
             "owner": row.ri_owner,
             "severity": row.ri_severity.as_deref().unwrap_or(""),
             "status": row.ri_status.as_deref().unwrap_or(""),
-            "slaTargetAt": row.ri_sla_target_at.map(format_rfc3339_nano_go),
+            "slaTargetAt": row.ri_sla_target_at.map(format_rfc3339_nano),
             "resolutionReason": row.ri_resolution_reason,
             "comments": raw_or_null(row.ri_comments.as_ref().map(|j| j.0.clone())),
             "workflowId": row.ri_workflow_id,
             "metadataWorkflowId": row.metadata_workflow_id,
             "occurrenceCount": row.ri_occurrence_count.unwrap_or(0),
-            "lastOccurredAt": row.ri_last_occurred_at.map(format_rfc3339_nano_go),
+            "lastOccurredAt": row.ri_last_occurred_at.map(format_rfc3339_nano),
         })
     });
     json!({
@@ -80,8 +80,8 @@ pub(crate) fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
         "attempt": row.attempt,
         "errorJson": raw_or_null(row.error_json.as_ref().map(|j| j.0.clone())),
         "status": row.status,
-        "replayedAt": row.replayed_at.map(format_rfc3339_nano_go),
-        "createdAt": row.created_at.map(format_rfc3339_nano_go),
+        "replayedAt": row.replayed_at.map(format_rfc3339_nano),
+        "createdAt": row.created_at.map(format_rfc3339_nano),
         "nodeType": row.node_type,
         "workflowName": row.workflow_name,
         "recovery": recovery,
@@ -355,7 +355,7 @@ pub(crate) fn recovery_item_view(row: &RecoveryItemRow) -> Value {
         "owner": row.owner,
         "severity": row.severity,
         "status": row.status,
-        "slaTargetAt": format_rfc3339_nano_go_local(row.sla_target_at),
+        "slaTargetAt": format_rfc3339_nano_local(row.sla_target_at),
         "resolutionReason": row.resolution_reason,
         "resolvedBy": row.resolved_by,
         "resolvedAt": row.resolved_at.map(format_millis_utc),
@@ -363,7 +363,7 @@ pub(crate) fn recovery_item_view(row: &RecoveryItemRow) -> Value {
         "errorSignature": row.error_signature,
         "occurrenceCount": row.occurrence_count,
         "firstActionAt": row.first_action_at.map(format_millis_utc),
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
     })
 }
 
@@ -382,8 +382,8 @@ fn recovery_item_handoff_view(row: &RecoveryItemHandoffRow) -> Value {
         "lastError": row.last_error,
         "lastLatencyMs": row.last_latency_ms,
         "dispatchCount": row.dispatch_count,
-        "firstDispatchedAt": format_rfc3339_nano_go_local(row.first_dispatched_at),
-        "lastDispatchedAt": format_rfc3339_nano_go_local(row.last_dispatched_at),
+        "firstDispatchedAt": format_rfc3339_nano_local(row.first_dispatched_at),
+        "lastDispatchedAt": format_rfc3339_nano_local(row.last_dispatched_at),
         "createdBy": row.created_by,
     })
 }
@@ -895,9 +895,9 @@ fn recovery_case_view(row: &RecoveryCaseRow) -> Value {
         "state": row.state,
         "revision": row.revision,
         "createdBy": row.created_by,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
-        "resolvedAt": row.resolved_at.map(format_rfc3339_nano_go_local),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
+        "resolvedAt": row.resolved_at.map(format_rfc3339_nano_local),
     })
 }
 
@@ -926,7 +926,7 @@ async fn recovery_ledger_core(pool: &PgPool, ctx: &AuthContext) -> OpResult {
     if let Ok(Some(row)) = db_rec::get_recovery_impact_rollup(pool, &ctx.org_id).await {
         total_recovered = row.total_recovered.max(0);
         downtime_ended_ms = row.downtime_ended_ms.max(0);
-        since_iso = row.first_recovered_at.map(format_rfc3339_nano_go);
+        since_iso = row.first_recovered_at.map(format_rfc3339_nano);
     }
     OpResult::ok(&json!({
         "totalRecovered": total_recovered,

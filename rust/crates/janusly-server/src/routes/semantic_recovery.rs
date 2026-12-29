@@ -3,7 +3,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::header::ACCEPT_LANGUAGE;
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::rbac::Role;
-use janusly_core::wire::format_rfc3339_nano_go_local;
+use janusly_core::wire::format_rfc3339_nano_local;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -522,7 +522,7 @@ async fn approve_core(
                 "caseRevision": grant.case_revision,
                 "candidateArtifactId": grant.candidate_artifact_id,
                 "validationArtifactId": grant.validation_artifact_id,
-                "expiresAt": format_rfc3339_nano_go_local(grant.expires_at),
+                "expiresAt": format_rfc3339_nano_local(grant.expires_at),
             }
         })),
         Err(err) => map_recovery_error(err),

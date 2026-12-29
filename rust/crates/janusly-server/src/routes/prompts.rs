@@ -14,7 +14,7 @@ use janusly_core::prompts::{
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
-    compact_json_preserving_order, format_millis_utc, format_rfc3339_nano_go_local, raw_or_null,
+    compact_json_preserving_order, format_millis_utc, format_rfc3339_nano_local, raw_or_null,
 };
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::org_admin as db_org;
@@ -761,7 +761,7 @@ async fn load_active_calibrations(pool: &PgPool, org_id: &str) -> Result<Vec<Val
                 "approachLabel": row.approach_label,
                 "curveIntercept": json_number(f64::from(row.curve_intercept)),
                 "curveSlope": json_number(f64::from(row.curve_slope)),
-                "lastComputedAt": format_rfc3339_nano_go_local(row.last_computed_at),
+                "lastComputedAt": format_rfc3339_nano_local(row.last_computed_at),
                 "sampleSize": row.sample_size,
             })
         })

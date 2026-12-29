@@ -3193,7 +3193,7 @@ mod tests {
     }
 
     #[test]
-    fn publishgate_reaches_out_shrinks_and_writegate_match_go() {
+    fn publishgate_reaches_out_shrinks_and_writegate() {
         let live = parse_workflow(
             br#"{
                 "nodes":[

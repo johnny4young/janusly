@@ -1371,7 +1371,7 @@ fn tool_csv_stringify(input: &Map<String, Value>) -> Result<Value, ExecError> {
 
 fn tool_time_now() -> Result<Value, ExecError> {
     let now = Utc::now();
-    let iso = crate::wire::format_rfc3339_nano_go(now);
+    let iso = crate::wire::format_rfc3339_nano(now);
     Ok(json!({
         "at": iso,
         "iso": iso,
@@ -1462,7 +1462,7 @@ fn tool_time_window(input: &Map<String, Value>) -> Result<Value, ExecError> {
         "timeZone": tz_name,
         "localTime": local.format("%H:%M").to_string(),
         "localWeekday": weekday,
-        "at": crate::wire::format_rfc3339_nano_go(at_utc),
+        "at": crate::wire::format_rfc3339_nano(at_utc),
     }))
 }
 

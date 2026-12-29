@@ -10,7 +10,7 @@ use janusly_core::scim::{
     self, ScimEvent, SCIM_ACTOR, SCIM_BODY_MAX_BYTES, SCIM_GROUP_STATE_DEFAULT_LIMIT,
     SCIM_GROUP_STATE_MAX_LIMIT, SCIM_RESYNC_MAX_MEMBERS,
 };
-use janusly_core::wire::format_rfc3339_nano_go_local;
+use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::org_admin as db_org;
 use janusly_db::scim::{
@@ -48,8 +48,8 @@ fn scim_directory_view(row: &ScimDirectoryRow) -> Value {
         "directoryType": row.directory_type,
         "defaultRole": row.default_role,
         "status": row.status,
-        "lastSyncedAt": row.last_synced_at.map(format_rfc3339_nano_go_local),
-        "createdAt": row.created_at.map(format_rfc3339_nano_go_local),
+        "lastSyncedAt": row.last_synced_at.map(format_rfc3339_nano_local),
+        "createdAt": row.created_at.map(format_rfc3339_nano_local),
     })
 }
 
@@ -58,7 +58,7 @@ fn scim_group_view(row: &ScimGroupStateRow) -> Value {
         "id": row.id,
         "providerGroupId": row.provider_group_id,
         "name": row.name,
-        "lastSyncedAt": row.last_synced_at.map(format_rfc3339_nano_go_local),
+        "lastSyncedAt": row.last_synced_at.map(format_rfc3339_nano_local),
     })
 }
 
@@ -70,8 +70,8 @@ fn scim_mapping_view(row: &ScimGroupRoleMappingRow) -> Value {
         "scimDirectoryId": row.scim_directory_id,
         "createdBy": row.created_by,
         "updatedBy": row.updated_by,
-        "createdAt": row.created_at.map(format_rfc3339_nano_go_local),
-        "updatedAt": row.updated_at.map(format_rfc3339_nano_go_local),
+        "createdAt": row.created_at.map(format_rfc3339_nano_local),
+        "updatedAt": row.updated_at.map(format_rfc3339_nano_local),
     })
 }
 
@@ -83,8 +83,8 @@ fn scim_named_mapping_view(row: &NamedScimGroupRoleMappingRow) -> Value {
         "scimDirectoryId": row.scim_directory_id,
         "createdBy": row.created_by,
         "updatedBy": row.updated_by,
-        "createdAt": row.created_at.map(format_rfc3339_nano_go_local),
-        "updatedAt": row.updated_at.map(format_rfc3339_nano_go_local),
+        "createdAt": row.created_at.map(format_rfc3339_nano_local),
+        "updatedAt": row.updated_at.map(format_rfc3339_nano_local),
         "groupName": row.group_name,
     })
 }

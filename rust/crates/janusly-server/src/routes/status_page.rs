@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use janusly_core::rbac::Role;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
-use janusly_db::wave3_extra::{
+use janusly_db::org_extras::{
     self as db_extra, PublicStatusPageRow, StatusPageDailyStatRow,
 };
 use janusly_db::workflow_meta as db_meta;

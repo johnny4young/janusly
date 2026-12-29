@@ -17,7 +17,7 @@ use janusly_core::runmap::{
     JANUSLY_AI_ACTOR_ID, MAX_ACTIVITY_ENTRIES, MAX_LANE_EVENTS, MAX_PRIOR_STEPS,
     RUN_ACTIVITY_ASK_ANSWER, RUN_ACTIVITY_MCP_CALL, TOOL_APPROVAL_ON_TIMEOUT,
 };
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::org_admin::{self as db_org, OrgMemberListRow};
 use janusly_db::publish_requests as db_pub;
 use janusly_db::runmap::{self as db_rm, RunMapNodeRow, RunNodeCostRow};
@@ -328,7 +328,7 @@ fn build_node_view(
     view.insert(
         "finishedAt".to_owned(),
         finished_at
-            .map(|t| Value::String(format_rfc3339_nano_go(t)))
+            .map(|t| Value::String(format_rfc3339_nano(t)))
             .unwrap_or(Value::Null),
     );
     view.insert("needsYou".to_owned(), json!(needs_you));
@@ -336,7 +336,7 @@ fn build_node_view(
     view.insert(
         "startedAt".to_owned(),
         node.started_at
-            .map(|t| Value::String(format_rfc3339_nano_go(t)))
+            .map(|t| Value::String(format_rfc3339_nano(t)))
             .unwrap_or(Value::Null),
     );
     view.insert("status".to_owned(), json!(node.status));
@@ -711,7 +711,7 @@ async fn run_activity_core(state: &AppState, ctx: &AuthContext, run_id: &str) ->
                 .unwrap_or_default();
             let at = row
                 .created_at
-                .map(|t| Value::String(format_rfc3339_nano_go(t)))
+                .map(|t| Value::String(format_rfc3339_nano(t)))
                 .unwrap_or(Value::Null);
             if row.action == "ai.run.explained" {
                 json!({
@@ -1291,7 +1291,7 @@ async fn tool_approval_decision_core(
                 _ => (None, false),
             };
             json!({
-                "finishedAt": step.finished_at.map(format_rfc3339_nano_go),
+                "finishedAt": step.finished_at.map(format_rfc3339_nano),
                 "nodeId": step.node_id,
                 "status": step.status,
                 "title": title,
@@ -1324,7 +1324,7 @@ async fn tool_approval_decision_core(
         .iter()
         .map(|r| {
             json!({
-                "decidedAt": format_rfc3339_nano_go(r.decided_at),
+                "decidedAt": format_rfc3339_nano(r.decided_at),
                 "decidedBy": names.actor(&r.decided_by),
                 "runId": r.run_id,
                 "status": r.status,
@@ -1343,10 +1343,10 @@ async fn tool_approval_decision_core(
 
     OpResult::ok(&json!({
         "approval": {
-            "createdAt": format_rfc3339_nano_go(row.created_at),
-            "decidedAt": row.decided_at.map(format_rfc3339_nano_go),
+            "createdAt": format_rfc3339_nano(row.created_at),
+            "decidedAt": row.decided_at.map(format_rfc3339_nano),
             "decidedBy": decided_by,
-            "expiresAt": format_rfc3339_nano_go(row.expires_at),
+            "expiresAt": format_rfc3339_nano(row.expires_at),
             "id": row.id,
             "maskedPaths": params.masked,
             "nodeId": row.node_id,

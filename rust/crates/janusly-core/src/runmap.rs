@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 
 pub const ACTOR_PERSON: &str = "person";
 pub const ACTOR_AGENT: &str = "agent";
@@ -432,13 +432,13 @@ impl InboxEntry {
         view.insert(
             "since".to_owned(),
             self.since
-                .map(|t| Value::String(format_rfc3339_nano_go(t)))
+                .map(|t| Value::String(format_rfc3339_nano(t)))
                 .unwrap_or(Value::Null),
         );
         view.insert(
             "expiresAt".to_owned(),
             self.expires_at
-                .map(|t| Value::String(format_rfc3339_nano_go(t)))
+                .map(|t| Value::String(format_rfc3339_nano(t)))
                 .unwrap_or(Value::Null),
         );
         view.insert(
@@ -512,7 +512,7 @@ pub fn lane_step(event_type: &str, created_at: Option<DateTime<Utc>>, payload_ra
     step.insert(
         "at".to_owned(),
         created_at
-            .map(|t| Value::String(format_rfc3339_nano_go(t)))
+            .map(|t| Value::String(format_rfc3339_nano(t)))
             .unwrap_or(Value::Null),
     );
     step.insert("type".to_owned(), Value::String(event_type.to_owned()));

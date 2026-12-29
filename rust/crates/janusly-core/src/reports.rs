@@ -7,10 +7,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::drills::{RecoveryValidationBreakdown, RecoveryValidationReport};
-use crate::evidence::format_go_sprint;
+use crate::evidence::format_canonical_value;
 use crate::orgconfig::scrub_secret_shapes;
 use crate::signature::{self, FailureCluster, SignatureContext};
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 
 pub const RUN_EXPLAIN_TIMELINE_CAP: usize = 50;
 pub const MAX_BRIEF_ACTIONS: usize = 3;
@@ -111,9 +111,9 @@ pub fn build_run_explain_report(
             continue;
         }
         let stamp = if let Some(f) = node.finished_at {
-            format_rfc3339_nano_go(f)
+            format_rfc3339_nano(f)
         } else if let Some(s) = node.started_at {
-            format_rfc3339_nano_go(s)
+            format_rfc3339_nano(s)
         } else {
             String::new()
         };
@@ -173,9 +173,9 @@ pub fn build_run_explain_report(
         json!({
             "attempts": f.attempts.max(1),
             "errorSummary": safe_text(&message, 240),
-            "finishedAt": f.finished_at.map(format_rfc3339_nano_go),
+            "finishedAt": f.finished_at.map(format_rfc3339_nano),
             "nodeId": safe_text(&f.node_id, 120),
-            "startedAt": f.started_at.map(format_rfc3339_nano_go),
+            "startedAt": f.started_at.map(format_rfc3339_nano),
             "status": f.status,
         })
     } else {
@@ -187,11 +187,11 @@ pub fn build_run_explain_report(
     sorted.sort_by(|a, b| {
         let left = a
             .created_at
-            .map(format_rfc3339_nano_go)
+            .map(format_rfc3339_nano)
             .unwrap_or_default();
         let right = b
             .created_at
-            .map(format_rfc3339_nano_go)
+            .map(format_rfc3339_nano)
             .unwrap_or_default();
         left.cmp(&right)
     });
@@ -208,7 +208,7 @@ pub fn build_run_explain_report(
                 Value::String(safe_text(&ev.node_id, 120))
             };
             json!({
-                "at": ev.created_at.map(format_rfc3339_nano_go),
+                "at": ev.created_at.map(format_rfc3339_nano),
                 "nodeId": node_id,
                 "type": safe_text(&ev.event_type, 120),
             })
@@ -249,7 +249,7 @@ pub fn build_run_explain_report(
             "envelopeKind": safe_text(envelope, 120),
             "mode": mode,
             "patchStyle": patch_style,
-            "suggestedAt": a.created_at.map(format_rfc3339_nano_go),
+            "suggestedAt": a.created_at.map(format_rfc3339_nano),
             "suggestionsCount": count,
             "topApproachLabel": safe_text(label, 120),
         })
@@ -267,12 +267,12 @@ pub fn build_run_explain_report(
 
     let report = json!({
         "failedNode": failed_block,
-        "generatedAt": format_rfc3339_nano_go(now),
+        "generatedAt": format_rfc3339_nano(now),
         "nextAction": next_action,
         "rootCause": root_cause,
         "suggestedFix": suggested_fix,
         "summary": {
-            "createdAt": run.created_at.map(format_rfc3339_nano_go),
+            "createdAt": run.created_at.map(format_rfc3339_nano),
             "isFailure": is_failure,
             "parentRunId": nil_if_empty(&run.parent_run_id),
             "replayMode": nil_if_empty(&run.replay_mode),
@@ -329,11 +329,11 @@ pub fn render_run_explain_markdown(report: &Value) -> String {
         ));
         lines.push(format!(
             "- **Category:** {}",
-            format_go_sprint(&rc["category"])
+            format_canonical_value(&rc["category"])
         ));
         lines.push(format!(
             "- **Suggested owner:** {}",
-            format_go_sprint(&rc["suggestedOwner"])
+            format_canonical_value(&rc["suggestedOwner"])
         ));
         lines.push(String::new());
     }
@@ -346,7 +346,7 @@ pub fn render_run_explain_markdown(report: &Value) -> String {
         ));
         lines.push(format!(
             "- **Status:** {}",
-            format_go_sprint(&failed["status"])
+            format_canonical_value(&failed["status"])
         ));
         lines.push(format!(
             "- **Attempts:** {}",
@@ -397,18 +397,18 @@ pub fn render_run_explain_markdown(report: &Value) -> String {
 
     lines.push("## Suggested fix".to_owned());
     if let Some(fix) = report["suggestedFix"].as_object() {
-        lines.push(format!("- **Mode:** {}", format_go_sprint(&fix["mode"])));
+        lines.push(format!("- **Mode:** {}", format_canonical_value(&fix["mode"])));
         lines.push(format!(
             "- **Approach:** {}",
-            format_go_sprint(&fix["topApproachLabel"])
+            format_canonical_value(&fix["topApproachLabel"])
         ));
         lines.push(format!(
             "- **Envelope:** {}",
-            format_go_sprint(&fix["envelopeKind"])
+            format_canonical_value(&fix["envelopeKind"])
         ));
         lines.push(format!(
             "- **Patch style:** {}",
-            format_go_sprint(&fix["patchStyle"])
+            format_canonical_value(&fix["patchStyle"])
         ));
         lines.push(format!(
             "- **Alternatives proposed:** {}",
@@ -672,7 +672,7 @@ pub fn render_value_dashboard_markdown(window_days: i32, metrics: &Value) -> Str
         let mut keys: Vec<&String> = map.keys().collect();
         keys.sort();
         for key in keys {
-            let _ = writeln!(out, "| {key} | {} |", format_go_sprint(&map[key]));
+            let _ = writeln!(out, "| {key} | {} |", format_canonical_value(&map[key]));
         }
     }
     out
@@ -699,38 +699,38 @@ pub fn render_evidence_markdown(report: &Value) -> String {
     lines.push("## Incident".to_owned());
     lines.push(format!(
         "- **Status:** {}",
-        format_go_sprint(&incident["status"])
+        format_canonical_value(&incident["status"])
     ));
     lines.push(format!(
         "- **Severity:** {}",
-        format_go_sprint(&incident["severity"])
+        format_canonical_value(&incident["severity"])
     ));
     lines.push(format!(
         "- **Owner:** {}",
-        format_go_sprint(&incident["owner"])
+        format_canonical_value(&incident["owner"])
     ));
     lines.push(format!(
         "- **Resolution:** {}",
-        format_go_sprint(&incident["resolutionReason"])
+        format_canonical_value(&incident["resolutionReason"])
     ));
     lines.push(String::new());
 
     if let Some(dl) = report["deadLetter"].as_object() {
         lines.push("## Dead letter".to_owned());
-        lines.push(format!("- **Id:** `{}`", format_go_sprint(&dl["id"])));
+        lines.push(format!("- **Id:** `{}`", format_canonical_value(&dl["id"])));
         lines.push(format!(
             "- **Run:** `{}` node `{}` attempt {}",
-            format_go_sprint(&dl["runId"]),
-            format_go_sprint(&dl["nodeId"]),
-            format_go_sprint(&dl["attempt"])
+            format_canonical_value(&dl["runId"]),
+            format_canonical_value(&dl["nodeId"]),
+            format_canonical_value(&dl["attempt"])
         ));
         lines.push(format!(
             "- **Status:** {}",
-            format_go_sprint(&dl["status"])
+            format_canonical_value(&dl["status"])
         ));
         lines.push(format!(
             "- **Signature:** {}",
-            format_go_sprint(&dl["signature"])
+            format_canonical_value(&dl["signature"])
         ));
         lines.push(String::new());
     }
@@ -739,9 +739,9 @@ pub fn render_evidence_markdown(report: &Value) -> String {
         lines.push("## Sandbox validation".to_owned());
         lines.push(format!(
             "- **Run:** `{}` — {} (evidence: {})",
-            format_go_sprint(&val["runId"]),
-            format_go_sprint(&val["status"]),
-            format_go_sprint(&val["evidenceLevel"])
+            format_canonical_value(&val["runId"]),
+            format_canonical_value(&val["status"]),
+            format_canonical_value(&val["evidenceLevel"])
         ));
         lines.push(String::new());
     }
@@ -764,10 +764,10 @@ pub fn render_evidence_markdown(report: &Value) -> String {
             }
             lines.push(format!(
                 "- {} — **{}** {} `{}`",
-                format_go_sprint(&row["at"]),
-                format_go_sprint(&row["action"]),
-                format_go_sprint(&row["targetType"]),
-                format_go_sprint(&row["targetId"])
+                format_canonical_value(&row["at"]),
+                format_canonical_value(&row["action"]),
+                format_canonical_value(&row["targetType"]),
+                format_canonical_value(&row["targetId"])
             ));
         }
         lines.push(String::new());
@@ -1023,7 +1023,7 @@ fn build_recovery_case_action(
                 destination: "recoveryCase".to_owned(),
             },
             allowed_actions: allowed,
-            created_at: format_rfc3339_nano_go(row.created_at),
+            created_at: format_rfc3339_nano(row.created_at),
         },
     }
 }
@@ -1066,7 +1066,7 @@ pub fn run_approval_action(
                 destination: "runs".to_owned(),
             },
             allowed_actions: allowed,
-            created_at: format_rfc3339_nano_go(created_at),
+            created_at: format_rfc3339_nano(created_at),
         },
     }
 }
@@ -1179,7 +1179,7 @@ pub fn dead_letter_action(
                 destination: "recover".to_owned(),
             },
             allowed_actions: allowed,
-            created_at: format_rfc3339_nano_go(ts),
+            created_at: format_rfc3339_nano(ts),
         },
     }
 }
@@ -1257,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn value_dashboard_markdown_matches_go_sprint_format() {
+    fn value_dashboard_markdown_canonical_format() {
         let md = render_value_dashboard_markdown(30, &json!({ "b": [1, 2], "a": { "k": null } }));
         assert!(md.contains("| a | map[k:<nil>] |"));
         assert!(md.contains("| b | [1 2] |"));

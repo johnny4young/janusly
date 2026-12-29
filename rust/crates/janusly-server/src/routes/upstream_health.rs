@@ -9,7 +9,7 @@ use janusly_core::upstream_feed::{
     DEFAULT_FAILURE_THRESHOLD, MAX_CHECK_INTERVAL_SECONDS, MAX_EXPECTED_COMPONENTS,
     MAX_FAILURE_THRESHOLD, MIN_CHECK_INTERVAL_SECONDS, MIN_FAILURE_THRESHOLD,
 };
-use janusly_core::wire::format_rfc3339_nano_go_local;
+use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::upstream::{
     self as db_up, NewUpstreamSource, UpdateUpstreamSource, UpstreamHealthSourceRow,
@@ -762,7 +762,7 @@ fn source_view(row: UpstreamHealthSourceRow) -> Value {
         "failureThreshold": row.failure_threshold,
         "id": row.id,
         "kind": row.kind,
-        "lastCheckedAt": row.last_checked_at.map(format_rfc3339_nano_go_local),
+        "lastCheckedAt": row.last_checked_at.map(format_rfc3339_nano_local),
         "lastDegraded": row.last_degraded,
         "lastErrorReason": row.last_error_reason,
         "lastStatus": row.last_status,

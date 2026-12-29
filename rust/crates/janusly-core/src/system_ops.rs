@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn close_reason_validation_matches_go() {
+    fn close_reason_validation_contract() {
         assert_eq!(validate_close_reason(None), Ok(None));
         assert_eq!(validate_close_reason(Some(&Value::Null)), Ok(None));
         assert_eq!(
@@ -353,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn bulk_dlq_ids_validation_matches_go() {
+    fn bulk_dlq_ids_validation_contract() {
         assert_eq!(validate_bulk_dlq_ids(None), Err(BulkDlqIdsError::Required));
         assert_eq!(
             validate_bulk_dlq_ids(Some(&[])),

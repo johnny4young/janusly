@@ -122,6 +122,83 @@ struct Principal {
     browser_session_id: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct PreloadedAuthz {
+    pub resolved_role: Option<ResolvedRole>,
+    pub permissions: HashSet<String>,
+}
+
+fn role_and_permissions_from_snapshot(
+    membership_role: &str,
+    mode: Mode,
+    snap: &db_auth::AuthRequestSnapshotRow,
+) -> PreloadedAuthz {
+    let resolved_role = if membership_role.is_empty() {
+        if mode == Mode::DevHeaders {
+            Some(ResolvedRole {
+                name: Role::Admin.as_str().to_owned(),
+                inherits_from: Role::Admin,
+            })
+        } else {
+            None
+        }
+    } else if let Some(builtin) = Role::parse(membership_role) {
+        Some(ResolvedRole {
+            name: membership_role.to_owned(),
+            inherits_from: builtin,
+        })
+    } else if let (Some(name), Some(inherits_raw)) =
+        (snap.role_name.as_deref(), snap.role_inherits_from.as_deref())
+        && let Some(inherits) = Role::parse(inherits_raw)
+    {
+        Some(ResolvedRole {
+            name: name.to_owned(),
+            inherits_from: inherits,
+        })
+    } else {
+        None
+    };
+
+    let permissions = match resolved_role.as_ref() {
+        None => HashSet::new(),
+        Some(role) => {
+            if let Some(ref raw) = snap.role_granted_permissions {
+                let text = raw.0.get();
+                if !text.is_empty() && text != "null" {
+                    let keys = serde_json::from_str::<Vec<String>>(text).unwrap_or_default();
+                    keys.into_iter().filter(|k| is_permission(k)).collect()
+                } else if Role::parse(&role.name).is_some() {
+                    default_permissions_for_role(role.inherits_from)
+                } else {
+                    HashSet::new()
+                }
+            } else if Role::parse(&role.name).is_some() {
+                default_permissions_for_role(role.inherits_from)
+            } else {
+                HashSet::new()
+            }
+        }
+    };
+
+    PreloadedAuthz {
+        resolved_role,
+        permissions,
+    }
+}
+
+fn parse_allowed_domains_json(raw: Option<&sqlx::types::Json<Box<serde_json::value::RawValue>>>) -> Vec<String> {
+    let Some(val) = raw else {
+        return Vec::new();
+    };
+    let Ok(s) = serde_json::from_str::<String>(val.0.get()) else {
+        return Vec::new();
+    };
+    s.split(',')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct AuthResolver {
     pool: PgPool,
@@ -167,55 +244,152 @@ impl AuthResolver {
         &self,
         headers: &HeaderMap,
     ) -> Result<Option<AuthContext>, sqlx::Error> {
+        Ok(self.resolve_context_with_snapshot(headers).await?.map(|(ctx, _)| ctx))
+    }
+
+    pub async fn resolve_context_with_snapshot(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<(AuthContext, Option<PreloadedAuthz>)>, sqlx::Error> {
         let Some(p) = self.extract(headers).await? else {
             return Ok(None);
         };
 
-        let resolved = match p.mode {
-            Mode::Supabase | Mode::JanuslySession => self.resolve_human_membership(&p).await?,
+        match p.mode {
             Mode::ServiceToken => {
                 let org_id = if p.org_hint.is_empty() {
                     "default".to_owned()
                 } else {
                     p.org_hint.clone()
                 };
-                let membership = db_auth::get_org_membership(&self.pool, &org_id, &p.user_id).await?;
-                Some(AuthContext {
+                let snap =
+                    db_auth::load_auth_request_snapshot(&self.pool, &org_id, &p.user_id, None)
+                        .await?;
+                let membership_role = snap.membership_role.clone().unwrap_or_default();
+                let preloaded =
+                    role_and_permissions_from_snapshot(&membership_role, Mode::ServiceToken, &snap);
+                let ctx = AuthContext {
                     org_id,
                     user_id: p.user_id,
                     mode: Mode::ServiceToken,
                     source: p.source,
                     service_token_suffix: p.service_token_suffix,
                     browser_session_id: String::new(),
-                    membership_role: membership.map(|m| m.role).unwrap_or_default(),
+                    membership_role,
                     email: String::new(),
-                })
+                };
+                Ok(Some((ctx, Some(preloaded))))
             }
             Mode::DevHeaders | Mode::Agent => {
-                let membership =
-                    db_auth::get_org_membership(&self.pool, &p.org_hint, &p.user_id).await?;
-                Some(AuthContext {
+                let snap = match db_auth::load_auth_request_snapshot(
+                    &self.pool,
+                    &p.org_hint,
+                    &p.user_id,
+                    Some(Role::Admin.as_str()),
+                )
+                .await
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::error!(error = %err, org_id = %p.org_hint, "auth snapshot read failed; denying");
+                        let tmp_ctx = AuthContext {
+                            org_id: p.org_hint,
+                            user_id: p.user_id,
+                            mode: Mode::DevHeaders,
+                            source: p.source,
+                            service_token_suffix: String::new(),
+                            browser_session_id: String::new(),
+                            membership_role: String::new(),
+                            email: p.email,
+                        };
+                        self.audit_policy_rejection(
+                            &tmp_ctx,
+                            POLICY_UNAVAILABLE,
+                            "auth policy store unavailable",
+                        )
+                        .await;
+                        return Ok(None);
+                    }
+                };
+                let membership_role = snap.membership_role.clone().unwrap_or_default();
+                let ctx = AuthContext {
                     org_id: p.org_hint,
                     user_id: p.user_id,
                     mode: Mode::DevHeaders,
                     source: p.source,
                     service_token_suffix: String::new(),
                     browser_session_id: String::new(),
-                    membership_role: membership.map(|m| m.role).unwrap_or_default(),
+                    membership_role: membership_role.clone(),
                     email: p.email,
-                })
+                };
+                if snap.active_enforced_sso && !self.cfg.dev_sso_bypass_effective() {
+                    self.audit_policy_rejection(&ctx, POLICY_ENFORCED_SSO, "org requires SSO login")
+                        .await;
+                    return Ok(None);
+                }
+                let preloaded =
+                    role_and_permissions_from_snapshot(&membership_role, Mode::DevHeaders, &snap);
+                Ok(Some((ctx, Some(preloaded))))
             }
-        };
-
-        let Some(ctx) = resolved else {
-            return Ok(None);
-        };
-
-        if !self.evaluate_policy(&ctx).await {
-            return Ok(None);
+            Mode::Supabase | Mode::JanuslySession => {
+                if !p.org_hint.is_empty() {
+                    let snap = db_auth::load_auth_request_snapshot(
+                        &self.pool,
+                        &p.org_hint,
+                        &p.user_id,
+                        None,
+                    )
+                    .await?;
+                    if let Some(ref role) = snap.membership_role {
+                        let ctx = AuthContext {
+                            org_id: p.org_hint.clone(),
+                            user_id: p.user_id.clone(),
+                            mode: p.mode,
+                            source: p.source,
+                            service_token_suffix: String::new(),
+                            browser_session_id: p.browser_session_id.clone(),
+                            membership_role: role.clone(),
+                            email: p.email.to_ascii_lowercase(),
+                        };
+                        if p.mode == Mode::Supabase
+                            && snap.active_enforced_sso
+                            && !self.cfg.dev_sso_bypass_effective()
+                        {
+                            self.audit_policy_rejection(
+                                &ctx,
+                                POLICY_ENFORCED_SSO,
+                                "org requires SSO login",
+                            )
+                            .await;
+                            return Ok(None);
+                        }
+                        let allowed_domains =
+                            parse_allowed_domains_json(snap.allowed_email_domains_json.as_ref());
+                        if !allowed_domains.is_empty()
+                            && !domain_allowed(&ctx.email, &allowed_domains)
+                        {
+                            self.audit_policy_rejection(
+                                &ctx,
+                                POLICY_ALLOWED_DOMAIN,
+                                "email domain not in allowed list",
+                            )
+                            .await;
+                            return Ok(None);
+                        }
+                        let preloaded =
+                            role_and_permissions_from_snapshot(role, p.mode, &snap);
+                        return Ok(Some((ctx, Some(preloaded))));
+                    }
+                }
+                let Some(ctx) = self.resolve_human_membership(&p).await? else {
+                    return Ok(None);
+                };
+                if !self.evaluate_policy(&ctx).await {
+                    return Ok(None);
+                }
+                Ok(Some((ctx, None)))
+            }
         }
-
-        Ok(Some(ctx))
     }
 
     async fn extract(&self, headers: &HeaderMap) -> Result<Option<Principal>, sqlx::Error> {
@@ -537,13 +711,28 @@ impl AuthResolver {
         ctx: &AuthContext,
         gate: RouteGate,
     ) -> Result<Option<OpResult>, sqlx::Error> {
-        let resolved = self
-            .resolve_role_from_membership(&ctx.org_id, &ctx.membership_role, ctx.mode)
-            .await?;
+        self.check_gate_with_snapshot(ctx, gate, None).await
+    }
+
+    pub async fn check_gate_with_snapshot(
+        &self,
+        ctx: &AuthContext,
+        gate: RouteGate,
+        preloaded: Option<&PreloadedAuthz>,
+    ) -> Result<Option<OpResult>, sqlx::Error> {
+        let owned_resolved;
+        let resolved = match preloaded {
+            Some(p) => p.resolved_role.as_ref(),
+            None => {
+                owned_resolved = self
+                    .resolve_role_from_membership(&ctx.org_id, &ctx.membership_role, ctx.mode)
+                    .await?;
+                owned_resolved.as_ref()
+            }
+        };
 
         if let Some(required_role) = gate.role {
             let clears = resolved
-                .as_ref()
                 .is_some_and(|r| r.inherits_from.rank() >= required_role.rank());
             if !clears {
                 return Ok(Some(OpResult::error(
@@ -556,10 +745,14 @@ impl AuthResolver {
         }
 
         if let Some(required_perm) = gate.permission {
-            let perms = self
-                .effective_permissions(&ctx.org_id, resolved.as_ref())
-                .await?;
-            if resolved.is_none() || !perms.contains(required_perm) {
+            let has_perm = match preloaded {
+                Some(p) => resolved.is_some() && p.permissions.contains(required_perm),
+                None => {
+                    let perms = self.effective_permissions(&ctx.org_id, resolved).await?;
+                    resolved.is_some() && perms.contains(required_perm)
+                }
+            };
+            if !has_perm {
                 return Ok(Some(OpResult::error(
                     StatusCode::FORBIDDEN,
                     "server_request_failed",

@@ -5,11 +5,11 @@ use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::orgconfig::matches_forbidden_value;
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano_go_local, parse_events_cursor, raw_or_null,
+    format_millis_utc, format_rfc3339_nano_local, parse_events_cursor, raw_or_null,
     BEFORE_ID_SENTINEL,
 };
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
-use janusly_db::wave3_extra as db_extra;
+use janusly_db::org_extras as db_extra;
 use janusly_db::workflow_meta::{self as db_meta, UpsertWorkflowMeta, WorkflowMetadataRow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1821,7 +1821,7 @@ fn input_preset_view(row: db_meta::WorkflowInputPresetRow) -> Value {
     map.insert("input".to_owned(), input_val);
     map.insert(
         "updatedAt".to_owned(),
-        Value::String(format_rfc3339_nano_go_local(row.updated_at)),
+        Value::String(format_rfc3339_nano_local(row.updated_at)),
     );
     if let Some(cb) = row.created_by {
         map.insert("createdBy".to_owned(), Value::String(cb));

@@ -17,7 +17,7 @@ use janusly_core::tools::{
     MAX_OPERATOR_REASON_RUNES, WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER,
     WORKFLOW_STATUS_PAUSED_MANUAL,
 };
-use janusly_core::wire::format_rfc3339_nano_go_local;
+use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_core::workflow::{
     agent_step_opted_in, agent_step_writes, canonical_workflow_document, ceiling_permissions,
     ceiling_tools, extract_workflow_schedules, mcp_write_tools, parse_permission_ceiling,
@@ -416,9 +416,9 @@ pub(crate) async fn build_authoring_catalog(pool: &PgPool, org_id: &str) -> Auth
                         name: r.name,
                         kind: r.kind,
                         configured: r.configured,
-                        expires_at: r.expires_at.map(format_rfc3339_nano_go_local),
+                        expires_at: r.expires_at.map(format_rfc3339_nano_local),
                         expired,
-                        updated_at: format_rfc3339_nano_go_local(r.updated_at),
+                        updated_at: format_rfc3339_nano_local(r.updated_at),
                     }
                 })
                 .collect();

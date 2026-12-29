@@ -10,7 +10,7 @@ use janusly_core::secretstore::{
     parse_credential_secret_ref, CredentialMasterKeyRing, SecretStoreError, StoredEnvelope,
     MAX_SECRET_BYTES,
 };
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go, raw_or_null};
+use janusly_core::wire::{format_millis_utc, format_rfc3339_nano, raw_or_null};
 use janusly_db::credentials::{self as db_cred, NewAuditLog, NewSecretVersion};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -647,7 +647,7 @@ async fn bulk_update_credential_core(
         return OpResult::ok(&serde_json::json!({
             "credentialName": name,
             "kind": credential.kind,
-            "updatedAt": credential.updated_at.map(format_rfc3339_nano_go),
+            "updatedAt": credential.updated_at.map(format_rfc3339_nano),
             "affected": affected,
             "affectedCount": affected.len(),
         }));
@@ -855,7 +855,7 @@ async fn bulk_update_credential_core(
         "credentialName": name,
         "affected": affected,
         "affectedCount": affected.len(),
-        "updatedAt": format_rfc3339_nano_go(rotated_at),
+        "updatedAt": format_rfc3339_nano(rotated_at),
     }))
 }
 
@@ -1056,7 +1056,7 @@ async fn set_credential_expiry_core(
         }
     };
 
-    let expires_iso = expires_at.map(format_rfc3339_nano_go);
+    let expires_iso = expires_at.map(format_rfc3339_nano);
     let mut audit = Map::new();
     audit.insert("hasExpiry".to_owned(), Value::Bool(expires_at.is_some()));
     if let Some(ref iso) = expires_iso {
@@ -1081,7 +1081,7 @@ async fn set_credential_expiry_core(
     OpResult::ok(&serde_json::json!({
         "ok": true,
         "credentialName": name,
-        "updatedAt": format_rfc3339_nano_go(updated_at),
+        "updatedAt": format_rfc3339_nano(updated_at),
         "expiresAt": expires_iso,
     }))
 }

@@ -10,9 +10,9 @@ use janusly_core::orgconfig::{
     RETENTION_ARCHIVE_RUN_EVENTS_KEY, TOOL_APPROVAL_POLICY_KEY,
 };
 use janusly_core::rbac::Role;
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go};
+use janusly_core::wire::{format_millis_utc, format_rfc3339_nano};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
-use janusly_db::wave3_extra as db_extra;
+use janusly_db::org_extras as db_extra;
 use janusly_db::workflow_meta::{self as db_meta, UpsertOrgConfig};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -300,7 +300,7 @@ async fn update_org_config_core(state: &AppState, ctx: &AuthContext, body: Body)
         &ctx.org_id,
         normalized,
         "tenant",
-        Value::String(format_rfc3339_nano_go(Utc::now())),
+        Value::String(format_rfc3339_nano(Utc::now())),
     ))
 }
 

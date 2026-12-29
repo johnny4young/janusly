@@ -7,7 +7,7 @@ use janusly_core::hookwire::{
     env_ref_allowed, mcp_allowed_commands_set, parse_mcp_env_refs, validate_mcp_transport_url,
 };
 use janusly_core::rbac::Role;
-use janusly_core::wire::{format_rfc3339_nano_go_local, raw_or_null};
+use janusly_core::wire::{format_rfc3339_nano_local, raw_or_null};
 use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
 use janusly_db::mcp::{
     self as db_mcp, McpToolDescriptorRow, NewMcpConnection, UpdateMcpToolFlagsParams,
@@ -185,11 +185,11 @@ async fn list_connections_core(state: &AppState, ctx: &AuthContext) -> OpResult 
             let review_required = c.map_or(0, |r| r.review_required);
             let last_discovery = row
                 .last_discovery_at
-                .map(|t| Value::String(format_rfc3339_nano_go_local(t)))
+                .map(|t| Value::String(format_rfc3339_nano_local(t)))
                 .unwrap_or(Value::Null);
             let created_at = row
                 .created_at
-                .map(|t| Value::String(format_rfc3339_nano_go_local(t)))
+                .map(|t| Value::String(format_rfc3339_nano_local(t)))
                 .unwrap_or(Value::Null);
             serde_json::json!({
                 "alias": row.alias,

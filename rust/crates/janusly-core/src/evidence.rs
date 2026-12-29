@@ -631,7 +631,7 @@ pub fn parse_strict_evidence_json(
     }
 }
 
-fn format_go_float_g(f: f64) -> String {
+fn format_canonical_float_g(f: f64) -> String {
     if f == 0.0 {
         return "0".to_owned();
     }
@@ -698,12 +698,12 @@ fn canonical_evidence_number(raw: &str) -> String {
     if let Ok(f) = trimmed.parse::<f64>()
         && f.is_finite()
     {
-        return format_go_float_g(f);
+        return format_canonical_float_g(f);
     }
     trimmed.to_owned()
 }
 
-fn write_go_json_string(out: &mut String, s: &str) {
+fn write_canonical_json_string(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -732,7 +732,7 @@ fn write_canonical_value(out: &mut String, value: &EvidenceValue) {
         EvidenceValue::Bool(true) => out.push_str("true"),
         EvidenceValue::Bool(false) => out.push_str("false"),
         EvidenceValue::Number(raw) => out.push_str(&canonical_evidence_number(raw)),
-        EvidenceValue::String(s) => write_go_json_string(out, s),
+        EvidenceValue::String(s) => write_canonical_json_string(out, s),
         EvidenceValue::Array(items) => {
             out.push('[');
             for (idx, item) in items.iter().enumerate() {
@@ -751,7 +751,7 @@ fn write_canonical_value(out: &mut String, value: &EvidenceValue) {
                     out.push(',');
                 }
                 first = false;
-                write_go_json_string(out, key);
+                write_canonical_json_string(out, key);
                 out.push(':');
                 write_canonical_value(out, val);
             }
@@ -772,7 +772,7 @@ pub fn canonical_decoded_evidence(payload: &BTreeMap<String, EvidenceValue>) -> 
             out.push(',');
         }
         first = false;
-        write_go_json_string(&mut out, key);
+        write_canonical_json_string(&mut out, key);
         out.push(':');
         write_canonical_value(&mut out, val);
     }
@@ -1013,7 +1013,7 @@ pub fn seal_recovery_evidence_value(
 }
 
 /// Formats a serde_json::Value identically to Go's `fmt.Sprint` (`%v`) on decoded JSON.
-pub fn format_go_sprint(value: &Value) -> String {
+pub fn format_canonical_value(value: &Value) -> String {
     match value {
         Value::Null => "<nil>".to_owned(),
         Value::Bool(b) => b.to_string(),
@@ -1023,14 +1023,14 @@ pub fn format_go_sprint(value: &Value) -> String {
             } else if let Some(u) = n.as_u64() {
                 u.to_string()
             } else if let Some(f) = n.as_f64() {
-                format_go_float_g(f)
+                format_canonical_float_g(f)
             } else {
                 n.to_string()
             }
         }
         Value::String(s) => s.clone(),
         Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(format_go_sprint).collect();
+            let parts: Vec<String> = items.iter().map(format_canonical_value).collect();
             format!("[{}]", parts.join(" "))
         }
         Value::Object(map) => {
@@ -1038,7 +1038,7 @@ pub fn format_go_sprint(value: &Value) -> String {
             keys.sort();
             let parts: Vec<String> = keys
                 .into_iter()
-                .map(|k| format!("{k}:{}", format_go_sprint(&map[k])))
+                .map(|k| format!("{k}:{}", format_canonical_value(&map[k])))
                 .collect();
             format!("map[{}]", parts.join(" "))
         }
@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_evidence_matches_go_number_and_string_formatting() {
+    fn canonical_evidence_number_and_string_formatting() {
         let parsed = parse_strict_evidence_json(
             br#"{"z":1e6,"a":-0.0,"b":1.50,"c":"<>&\b\f\u2028\u2029","d":123456.789,"e":0.00001,"integrity":{"algorithm":"sha256"}}"#,
         )

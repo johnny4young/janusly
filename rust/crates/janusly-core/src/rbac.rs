@@ -97,7 +97,7 @@ impl PermissionEntry {
     }
 }
 
-/// Closed 43-key permission catalog matching `internal/auth/catalog.go`.
+/// Closed 43-key permission catalog for RBAC authorization.
 pub const PERMISSION_CATALOG: &[PermissionEntry] = &[
     PermissionEntry { key: "workflows.read", category: "workflows", description: "View workflows + versions + health", viewer: true, editor: true, admin: true },
     PermissionEntry { key: "workflows.write", category: "workflows", description: "Save / validate / rollback workflows", viewer: false, editor: true, admin: true },

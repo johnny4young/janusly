@@ -9,7 +9,7 @@ use janusly_core::agentsession::{
     workflow_draft_digest, EventRow, SessionDraftError, MAX_STORED_PER_SESSION,
 };
 use janusly_core::rbac::{Mode, Role};
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::agent_sessions::{self as db_as, AgentSessionRow, NewSessionWorkflowDraft};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
@@ -380,8 +380,8 @@ async fn pending_gates(
         out.push(serde_json::json!({
             "agentId": row.agent_id,
             "contentCaptured": content_captured,
-            "createdAt": format_rfc3339_nano_go(row.created_at),
-            "expiresAt": format_rfc3339_nano_go(row.expires_at),
+            "createdAt": format_rfc3339_nano(row.created_at),
+            "expiresAt": format_rfc3339_nano(row.expires_at),
             "id": row.id,
             "input": input,
             "mcpServer": row.mcp_server,
@@ -566,7 +566,7 @@ fn gate_not_found() -> OpResult {
 fn session_view(row: &AgentSessionRow, now: DateTime<Utc>) -> Value {
     let ended_at = row
         .ended_at
-        .map(|t| Value::String(format_rfc3339_nano_go(t)))
+        .map(|t| Value::String(format_rfc3339_nano(t)))
         .unwrap_or(Value::Null);
     serde_json::json!({
         "agentClientId": row.agent_client_id,
@@ -574,18 +574,18 @@ fn session_view(row: &AgentSessionRow, now: DateTime<Utc>) -> Value {
         "endedAt": ended_at,
         "eventCount": row.event_count,
         "id": row.id,
-        "lastEventAt": format_rfc3339_nano_go(row.last_event_at),
+        "lastEventAt": format_rfc3339_nano(row.last_event_at),
         "model": row.model,
         "project": row.project,
         "runtime": row.runtime,
-        "startedAt": format_rfc3339_nano_go(row.started_at),
+        "startedAt": format_rfc3339_nano(row.started_at),
         "status": read_status(&row.status, row.last_event_at, now),
         "truncated": row.truncated,
     })
 }
 
 fn encode_cursor(at: DateTime<Utc>, id: &str) -> String {
-    URL_SAFE_NO_PAD.encode(format!("{}|{id}", format_rfc3339_nano_go(at)))
+    URL_SAFE_NO_PAD.encode(format!("{}|{id}", format_rfc3339_nano(at)))
 }
 
 fn decode_cursor(raw: &str) -> Option<(DateTime<Utc>, String)> {

@@ -20,7 +20,7 @@ use janusly_core::trigger_ingest::{
     validate_pagerduty_incident_config, validate_webhook_received_config,
     verify_pagerduty_signature, WebhookProviderKind, TRIGGER_DEDUPE_RESOLVED_KEY_MAX_BYTES,
 };
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go};
+use janusly_core::wire::{format_millis_utc, format_rfc3339_nano};
 use janusly_core::workflow::{parse_workflow, Workflow};
 use janusly_core::workflow_validate::validate_workflow_stored;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
@@ -2571,7 +2571,7 @@ pub async fn pagerduty_callback(
         ));
     };
 
-    let received_at = format_rfc3339_nano_go(now);
+    let received_at = format_rfc3339_nano(now);
     let mut event_payload = Map::new();
     event_payload.insert("eventId".to_owned(), json!(event.event_id));
     event_payload.insert("eventType".to_owned(), json!(event.event_type));

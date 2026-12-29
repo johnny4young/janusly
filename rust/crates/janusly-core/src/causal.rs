@@ -49,7 +49,7 @@ pub fn score_candidate_default(candidate: &DecisionCandidate) -> RankedDecisionC
 }
 
 /// Formats a float identically to Go's `fmt.Sprintf("%v", v)` for finite values.
-fn go_format_float(v: f64) -> String {
+fn format_causal_float(v: f64) -> String {
     if v == 0.0 {
         return "0".to_owned();
     }
@@ -108,7 +108,7 @@ pub fn replay_decision(
         (Some(ch), Some(b)) => format!(
             "Chosen {} because it ranked with score={}. Best replay candidate is {}.",
             ch.node_id,
-            go_format_float(ch.score),
+            format_causal_float(ch.score),
             b.node_id
         ),
         _ => "No candidate could be replayed.".to_owned(),

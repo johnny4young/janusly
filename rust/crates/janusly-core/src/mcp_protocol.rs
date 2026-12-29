@@ -1880,7 +1880,7 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_plain_http_and_host_allowlist_match_go() {
+    fn forwarded_plain_http_and_host_allowlist() {
         assert!(!forwarded_plain_http(["https"]));
         assert!(forwarded_plain_http(["http"]));
         assert!(forwarded_plain_http(["HTTP"]));
@@ -1927,7 +1927,7 @@ mod tests {
     }
 
     #[test]
-    fn page_bounds_and_subject_match_go_rules() {
+    fn page_bounds_and_subject_rules() {
         assert!(parse_page_bounds(-1, "").is_err());
         assert!(parse_page_bounds(101, "").is_err());
         assert_eq!(parse_page_bounds(0, "").unwrap().limit, 20);

@@ -1008,7 +1008,7 @@ mod tests {
     use crate::workflow::RecoveryContract;
 
     #[test]
-    fn stable_id_matches_go_sha256_nul_join() {
+    fn stable_id_sha256_nul_join_contract() {
         let id = stable_semantic_id("sem", &["org1", "run1", "det1"]);
         assert!(id.starts_with("sem_"));
         assert_eq!(id.len(), 36);

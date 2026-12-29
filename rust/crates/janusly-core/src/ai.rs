@@ -1998,7 +1998,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pricing_catalog_and_long_context_tier_match_go() {
+    fn pricing_catalog_and_long_context_tier() {
         let haiku = get_model_price_with_env("claude-haiku-5-5", &|_| None).unwrap();
         let short_usage = AiUsage {
             input_tokens: 1_000,

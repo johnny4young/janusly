@@ -16,7 +16,7 @@ use janusly_core::evidence::{
 use janusly_core::rbac::Role;
 use janusly_core::signature::{self, SignatureContext};
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano_go, format_rfc3339_nano_go_local, raw_or_null,
+    format_millis_utc, format_rfc3339_nano, format_rfc3339_nano_local, raw_or_null,
 };
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::recovery::{self as db_rec, RecoveryQueueFilter};
@@ -337,7 +337,7 @@ async fn recovery_home_core(pool: &PgPool, ctx: &AuthContext, uri: &Uri) -> OpRe
     let ledger = match db_rec::get_recovery_impact_rollup(pool, &ctx.org_id).await {
         Ok(Some(rollup)) => json!({
             "downtimeEndedMs": rollup.downtime_ended_ms,
-            "sinceIso": rollup.first_recovered_at.map(format_rfc3339_nano_go),
+            "sinceIso": rollup.first_recovered_at.map(format_rfc3339_nano),
             "totalRecovered": rollup.total_recovered,
         }),
         _ => json!({
@@ -427,7 +427,7 @@ async fn recovery_home_core(pool: &PgPool, ctx: &AuthContext, uri: &Uri) -> OpRe
                     .map(|row| {
                         json!({
                             "action": row.action,
-                            "createdAt": format_rfc3339_nano_go_local(row.created_at),
+                            "createdAt": format_rfc3339_nano_local(row.created_at),
                             "detectorId": row.detector_id,
                             "detectorKind": row.detector_kind,
                             "id": row.id,

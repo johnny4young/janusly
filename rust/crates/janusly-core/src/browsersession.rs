@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn verifies_go_wire_format_session_cookie_vector() {
+    fn verifies_wire_format_session_cookie_vector() {
         let ring = SigningKeyRing::from_keys(vec!["cross-runtime-secret".to_owned()]).unwrap();
         let go_token = "v1.eyJwdXJwb3NlIjoic3NvX3Nlc3Npb24iLCJwYXlsb2FkIjp7InNlc3Npb25JZCI6InNlc3MtY3Jvc3MtMSJ9LCJpc3N1ZWRBdCI6MTcwMDAwMDAwMCwiZXhwaXJlc0F0Ijo0MTAyNDQ0ODAwfQ.aPeRcnQw9sF4iCYDuysXuB4IqIcW2EmM_4mYa3hMQVU";
         let mut headers = HeaderMap::new();
@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn cookie_formatting_matches_go_attributes() {
+    fn cookie_formatting_attributes_contract() {
         assert_eq!(
             cookie_value("", 0, false),
             "janusly_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"

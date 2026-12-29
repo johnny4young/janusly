@@ -12,7 +12,7 @@ use janusly_core::orgcatalog::{
     MAX_LIST_LIMIT, MAX_LOOKUP_HOPS, MAX_REPORTED_OWNERS, MAX_SYNC_ENTRIES,
 };
 use janusly_core::rbac::Role;
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
 use janusly_db::org_catalog::{
     self as db_cat, CatalogEntryWithTypeRow, CatalogTypeRow, UpsertCatalogEntryParams,
@@ -140,13 +140,13 @@ pub async fn lookup(
 
 fn catalog_type_wire(row: &CatalogTypeRow, entry_count: i64) -> Value {
     serde_json::json!({
-        "createdAt": format_rfc3339_nano_go(row.created_at),
+        "createdAt": format_rfc3339_nano(row.created_at),
         "description": row.description,
         "entryCount": entry_count,
         "id": row.id,
         "name": row.name,
         "slug": row.slug,
-        "updatedAt": format_rfc3339_nano_go(row.updated_at),
+        "updatedAt": format_rfc3339_nano(row.updated_at),
     })
 }
 
@@ -412,14 +412,14 @@ async fn list_entries_core(
             let attrs = decode_sanitized_attributes(&row.attributes_json.0);
             serde_json::json!({
                 "attributes": attrs,
-                "createdAt": format_rfc3339_nano_go(row.created_at),
+                "createdAt": format_rfc3339_nano(row.created_at),
                 "externalKey": row.external_key,
                 "id": row.id,
                 "links": links,
                 "name": row.name,
                 "source": row.source,
                 "type": cat_type.slug,
-                "updatedAt": format_rfc3339_nano_go(row.updated_at),
+                "updatedAt": format_rfc3339_nano(row.updated_at),
             })
         })
         .collect();

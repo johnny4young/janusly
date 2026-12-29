@@ -29,7 +29,7 @@ use janusly_core::tokenhmac::{
     RESUME_TOKEN_MIN_TTL_SECONDS,
 };
 use janusly_core::tool_validation::{validate_tool_input, InputValidationOptions};
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::{parse_workflow, Node, Workflow};
 use janusly_db::dag_worker::{self as db_dw, ClaimedNodeRow, RunNodeContextRow};
 use janusly_db::engine_extras as db_ex;
@@ -1286,7 +1286,7 @@ impl DagEngine {
                 Ok(Some(row)) => {
                     cred_revs.insert(
                         name.to_owned(),
-                        json!([row.id, row.kind, row.secret_ref, format_rfc3339_nano_go(row.updated_at)]),
+                        json!([row.id, row.kind, row.secret_ref, format_rfc3339_nano(row.updated_at)]),
                     );
                 }
                 Ok(None) => {
@@ -3397,7 +3397,7 @@ impl DagEngine {
         let resumed_at = event_now();
         let output = json!({
             "resumed": true,
-            "resumedAt": format_rfc3339_nano_go(resumed_at),
+            "resumedAt": format_rfc3339_nano(resumed_at),
             "reason": "wait_until",
         });
         let state_json = safe_persist_value(&json!({ "output": &output }), STATE_JSON_MAX_BYTES);

@@ -1,5 +1,5 @@
 /**
- * Janusly smoke: the real React app served by the Go binary must boot,
+ * Janusly smoke: the real React app served by the Janusly binary must boot,
  * read the /v1 surfaces, and render real data.
  * Guarded behind JANUSLY_SMOKE=1 so the browser-only e2e lane never
  * runs it; driven by the repository E2E lane.
@@ -82,7 +82,7 @@ async function preparePage(page: Page, orgId: string): Promise<void> {
   await page.goto('/')
 }
 
-test('the real web boots against Go and renders live data', async ({ page, request }) => {
+test('the real web boots against Janusly and renders live data', async ({ page, request }) => {
   test.setTimeout(90_000)
   const orgId = `go-smoke-${Date.now()}`
   const pageErrors: string[] = []
@@ -94,7 +94,7 @@ test('the real web boots against Go and renders live data', async ({ page, reque
   await seed(request, orgId)
   await preparePage(page, orgId)
 
-  // The Activity workspace is the app's home: it must mount against Go.
+  // The Activity workspace is the app's home: it must mount cleanly.
   await expect(page.getByTestId('activity-workspace')).toBeVisible()
 
   // The feed reads /v1/runs from Go: both seeded runs render as rows.
@@ -131,7 +131,7 @@ test('the URL names the workspace: hash routes, deep links and the back button',
   await expect(page.getByTestId('activity-workspace')).toBeVisible()
 })
 
-test('operator loop against Go: redrive and approve through the real UI', async ({ page, request }) => {
+test('operator loop: redrive and approve through the real UI', async ({ page, request }) => {
   test.setTimeout(120_000)
   const orgId = `go-loop-${Date.now()}`
   const pageErrors: string[] = []
@@ -224,7 +224,7 @@ test('operator loop against Go: redrive and approve through the real UI', async 
   }
 })
 
-test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ page, request }) => {
+test('ai studio: $0 fallback generate, save, run, approve', async ({ page, request }) => {
   test.setTimeout(120_000)
   const orgId = `go-ai-${Date.now()}`
   const pageErrors: string[] = []
@@ -298,7 +298,7 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
   expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toHaveLength(0)
 })
 
-test('human form against Go: pause, fill through the real UI, resume', async ({ page, request }) => {
+test('human form: pause, fill through the real UI, resume', async ({ page, request }) => {
   test.setTimeout(120_000)
   const orgId = `go-form-${Date.now()}`
   const pageErrors: string[] = []
@@ -341,7 +341,7 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toHaveLength(0)
 })
 
-test('recovery queue, drawer, and bulk replay against Go', async ({ page, request }) => {
+test('recovery queue, drawer, and bulk replay', async ({ page, request }) => {
   test.setTimeout(120_000)
   const orgId = `go-queue-${Date.now()}`
   const pageErrors: string[] = []
@@ -518,7 +518,7 @@ test('recovery queue, drawer, and bulk replay against Go', async ({ page, reques
   }
 })
 
-test('every workspace tab mounts against Go without page errors', async ({ page, request }) => {
+test('every workspace tab mounts without page errors', async ({ page, request }) => {
   test.setTimeout(180_000)
   const orgId = `go-smoke-tabs-${Date.now()}`
   const pageErrors: string[] = []
@@ -559,7 +559,7 @@ test('every workspace tab mounts against Go without page errors', async ({ page,
   }
 })
 
-test('first kilometer against Go: Home cluster CTA lands on an actionable recovery dialog', async ({ page, request }) => {
+test('first kilometer: Home cluster CTA lands on an actionable recovery dialog', async ({ page, request }) => {
   test.setTimeout(120_000)
   const orgId = `go-firstkm-${Date.now()}`
   const pageErrors: string[] = []
@@ -628,7 +628,7 @@ test('first kilometer against Go: Home cluster CTA lands on an actionable recove
 })
 
 for (const locale of ['en', 'es'] as const) {
-  test(`Home evidence and provider-free first action against Go in ${locale}`, async ({ page, request }) => {
+  test(`Home evidence and provider-free first action in ${locale}`, async ({ page, request }) => {
     test.setTimeout(90_000)
     const orgId = `go-home-${locale}-${Date.now()}`
     const pageErrors: string[] = []

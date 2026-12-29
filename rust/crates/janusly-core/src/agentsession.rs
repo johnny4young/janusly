@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::wire::format_rfc3339_nano_go;
+use crate::wire::format_rfc3339_nano;
 use crate::workflow::parse_workflow;
 
 pub const MAX_LANE_STEPS: usize = 200;
@@ -225,7 +225,7 @@ pub fn project(events: &[EventRow]) -> Graph {
             .to_owned();
         target.steps.push(LaneStep {
             step_type,
-            at: format_rfc3339_nano_go(event.at),
+            at: format_rfc3339_nano(event.at),
             tool: event.tool.clone(),
             status: event.status.clone(),
             agent: event.agent_type.clone(),

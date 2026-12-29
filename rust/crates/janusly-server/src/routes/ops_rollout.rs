@@ -15,7 +15,7 @@ use janusly_core::rbac::Role;
 use janusly_core::recovery_ops::{qualify_recovery_candidate, to_receipt_summary};
 use janusly_core::signature::{normalize_json, SignatureContext};
 use janusly_core::tools::sanitize_operator_reason;
-use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_go_local};
+use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_local};
 use janusly_core::workflow::{parse_workflow, RecoveryContract, Workflow};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::ops_rollout::{
@@ -118,8 +118,8 @@ fn rollout_view(row: &WorkflowRolloutRow) -> Value {
         "canaryFailed": row.canary_failed,
         "rolledBackReason": row.rolled_back_reason,
         "decisionReason": row.decision_reason,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
         "endedAt": row.ended_at.map(format_millis_utc),
         "lastOutcomeAt": row.last_outcome_at.map(format_millis_utc),
     })
@@ -136,7 +136,7 @@ fn qualification_view(row: &WorkflowRecoveryQualificationRow) -> Value {
         "mode": row.mode,
         "status": row.status,
         "summary": serde_json::from_str::<Value>(row.summary_json.0.get()).unwrap_or(Value::Null),
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
     })
 }
 
@@ -1337,9 +1337,9 @@ pub(crate) fn recovery_case_detail_view(row: &RecoveryCaseDetailRow) -> Value {
         "state": row.state,
         "revision": row.revision,
         "createdBy": row.created_by,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
-        "updatedAt": format_rfc3339_nano_go_local(row.updated_at),
-        "resolvedAt": row.resolved_at.map(format_rfc3339_nano_go_local),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
+        "updatedAt": format_rfc3339_nano_local(row.updated_at),
+        "resolvedAt": row.resolved_at.map(format_rfc3339_nano_local),
     })
 }
 
@@ -1354,7 +1354,7 @@ fn recovery_transition_view(row: &RecoveryCaseTransitionRow) -> Value {
         "actorId": row.actor_id,
         "evidenceJson": raw_or_null(row.evidence_json.as_ref().map(|j| j.0.as_ref())),
         "reason": row.reason,
-        "occurredAt": format_rfc3339_nano_go_local(row.occurred_at),
+        "occurredAt": format_rfc3339_nano_local(row.occurred_at),
     })
 }
 
@@ -1367,7 +1367,7 @@ pub(crate) fn recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
         "sha256": row.payload_sha256,
         "actorKind": row.actor_kind,
         "actorId": row.actor_id,
-        "createdAt": format_rfc3339_nano_go_local(row.created_at),
+        "createdAt": format_rfc3339_nano_local(row.created_at),
     })
 }
 
@@ -1437,7 +1437,7 @@ async fn recovery_case_detail_core(pool: &PgPool, org_id: &str, case_id: &str) -
             "candidateArtifactId": grant.candidate_artifact_id,
             "validationArtifactId": grant.validation_artifact_id,
             "caseRevision": grant.case_revision,
-            "expiresAt": format_rfc3339_nano_go_local(grant.expires_at),
+            "expiresAt": format_rfc3339_nano_local(grant.expires_at),
         }),
         Ok(None) => Value::Null,
         Err(_) => return OpResult::internal_error(),

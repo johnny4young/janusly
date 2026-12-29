@@ -4,7 +4,7 @@ use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
 use janusly_core::rbac::{public_run_event_actor_id, run_event_actor_kind_of, Role};
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano_go, parse_events_cursor, raw_or_null, BEFORE_ID_SENTINEL,
+    format_millis_utc, format_rfc3339_nano, parse_events_cursor, raw_or_null, BEFORE_ID_SENTINEL,
 };
 use janusly_db::runs::{self as db_runs, RunRow, RunSummaryRow};
 use serde::Serialize;
@@ -373,7 +373,7 @@ fn run_summary_view(row: RunSummaryRow) -> RunSummaryView {
     };
     let cursor = row
         .created_at
-        .map(|at| format!("{}|{}", format_rfc3339_nano_go(at), row.id));
+        .map(|at| format!("{}|{}", format_rfc3339_nano(at), row.id));
 
     RunSummaryView {
         id: row.id,

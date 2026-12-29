@@ -15,7 +15,7 @@ use janusly_core::agentclient::{
     MAX_SCOPE_TAGS, MAX_SCOPE_WORKFLOW_IDS, MIN_ESCALATE_AFTER_SECONDS,
 };
 use janusly_core::rbac::{Mode, Role};
-use janusly_core::wire::format_rfc3339_nano_go;
+use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::agent_clients::{self as db_ac, AgentClientRow, NewAgentClient};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::org_admin as db_org;
@@ -1272,7 +1272,7 @@ fn optional_rfc3339(dt: Option<DateTime<Utc>>) -> Value {
 }
 
 fn encode_cursor(created_at: DateTime<Utc>, id: &str) -> String {
-    URL_SAFE_NO_PAD.encode(format!("{}|{id}", format_rfc3339_nano_go(created_at)))
+    URL_SAFE_NO_PAD.encode(format!("{}|{id}", format_rfc3339_nano(created_at)))
 }
 
 fn decode_cursor(raw: &str) -> Option<(DateTime<Utc>, String)> {

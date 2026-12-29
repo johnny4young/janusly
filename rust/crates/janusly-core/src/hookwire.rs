@@ -998,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_transport_url_validation_matches_go_rules() {
+    fn mcp_transport_url_validation_rules() {
         assert!(validate_mcp_transport_url("https://mcp.example.com/sse", false).is_ok());
         assert!(validate_mcp_transport_url("http://127.0.0.1:8080/mcp", false).is_ok());
         assert!(validate_mcp_transport_url("http://mcp.example.com/mcp", false).is_err());
@@ -1006,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_gate_request_and_ttl_match_go_rules() {
+    fn parse_gate_request_and_ttl_rules() {
         let raw = serde_json::json!({
             "sessionId": "sess-1",
             "toolUseId": "tu-1",
