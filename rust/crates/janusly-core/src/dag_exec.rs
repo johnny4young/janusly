@@ -677,7 +677,13 @@ pub fn execute_approval_config(
     }
     let on_timeout = trimmed_str(config.get("onTimeout")).unwrap_or("fail");
     let mut wake_at = None;
-    if let Some(dur) = trimmed_str(config.get("timeout"))
+    if let Some(ms) = config.get("decisionTimeoutMs").and_then(Value::as_f64)
+        && ms.is_finite()
+        && ms > 0.0
+    {
+        metadata.insert("decisionTimeoutMs".to_owned(), json!(ms));
+        metadata.insert("onTimeout".to_owned(), json!(on_timeout));
+    } else if let Some(dur) = trimmed_str(config.get("timeout"))
         && let Some(ms) = parse_iso_duration_millis(dur)
     {
         metadata.insert("decisionTimeoutMs".to_owned(), json!(ms));

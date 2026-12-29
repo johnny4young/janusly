@@ -1245,7 +1245,10 @@ impl DagEngine {
         let out = self
             .execute_raw_tool(claim, tool_name, &input, result_policy, dry_run)
             .await?;
-        Ok(NodeOutcome::Succeeded(out))
+        Ok(NodeOutcome::Succeeded(json!({
+            "tool": tool_name,
+            "result": out,
+        })))
     }
 
     async fn gate_tool_call(
@@ -3462,10 +3465,112 @@ impl DagEngine {
             return false;
         }
         let timed_out_at = event_now();
+        let Ok(Some(waiting_node)) = db_rl::get_run_node_tx(&mut tx, run_id, node_id).await else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        };
+        if waiting_node.status != "waiting" {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        }
+
+        let mut state_val: Value =
+            serde_json::from_str(waiting_node.state_json.0.get()).unwrap_or_else(|_| json!({}));
+        let on_timeout = state_val
+            .get("waiting")
+            .and_then(|w| w.get("onTimeout"))
+            .and_then(Value::as_str)
+            .unwrap_or("fail")
+            .to_owned();
+
+        if on_timeout == "escalate" {
+            let escalate_to = state_val
+                .get("waiting")
+                .and_then(|w| w.get("escalateTo"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            let already_escalated = state_val
+                .get("waiting")
+                .and_then(|w| w.get("timeoutState"))
+                .and_then(Value::as_str)
+                == Some("escalated");
+            if !escalate_to.is_empty() && !already_escalated {
+                let escalated_from = state_val
+                    .get("waiting")
+                    .and_then(|w| w.get("assignee"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_owned();
+                if let Some(waiting_obj) = state_val
+                    .get_mut("waiting")
+                    .and_then(Value::as_object_mut)
+                {
+                    waiting_obj.insert("assignee".to_owned(), json!(escalate_to));
+                    if !escalated_from.is_empty() {
+                        waiting_obj.insert("escalatedFrom".to_owned(), json!(escalated_from));
+                    }
+                    waiting_obj.insert("timeoutState".to_owned(), json!("escalated"));
+                    waiting_obj.insert(
+                        "escalatedAt".to_owned(),
+                        json!(format_millis_z(timed_out_at)),
+                    );
+                }
+                let updated = db_dw::update_waiting_node_state_tx(
+                    &mut tx,
+                    run_id,
+                    node_id,
+                    &state_val,
+                )
+                .await
+                .unwrap_or(0);
+                if updated == 0 {
+                    return false;
+                }
+                let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+                let events = vec![NewRunEventRow {
+                    id: new_uuid_v7(),
+                    run_id: run_id.to_owned(),
+                    org_id: run.org_id.clone(),
+                    node_id: Some(node_id.to_owned()),
+                    event_type: "approval.escalated".to_owned(),
+                    payload: json!({
+                        "escalatedFrom": escalated_from,
+                        "escalatedTo": escalate_to,
+                        "escalatedAt": format_millis_z(timed_out_at),
+                    }),
+                    created_at: timed_out_at,
+                    actor: ENGINE_ACTOR_ID.to_owned(),
+                }];
+                let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
+                let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
+                return tx.commit().await.is_ok();
+            }
+        }
+
+        let (err_name, err_code, err_msg, policy_event) = if on_timeout == "auto_reject" {
+            (
+                "ApprovalAutoRejectedError",
+                "approval_auto_rejected",
+                "Approval auto-rejected after deadline expired",
+                "approval.auto_rejected",
+            )
+        } else {
+            (
+                "ApprovalTimeoutError",
+                "approval_timed_out",
+                "Approval deadline expired",
+                "approval.timed_out",
+            )
+        };
         let err_json = json!({
-            "name": "ApprovalTimeoutError",
-            "code": "APPROVAL_TIMEOUT",
-            "message": "Approval deadline expired",
+            "name": err_name,
+            "code": err_code,
+            "message": err_msg,
         });
         let Ok(failed) =
             db_dw::fail_waiting_node_tx(&mut tx, run_id, node_id, &err_json, timed_out_at).await
@@ -3476,23 +3581,35 @@ impl DagEngine {
             return false;
         }
         let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
-        let mut events = vec![NewRunEventRow {
-            id: new_uuid_v7(),
-            run_id: run_id.to_owned(),
-            org_id: run.org_id.clone(),
-            node_id: Some(node_id.to_owned()),
-            event_type: "node.failed".to_owned(),
-            payload: json!({ "error": err_json }),
-            created_at: timed_out_at,
-            actor: ENGINE_ACTOR_ID.to_owned(),
-        }];
+        let mut events = vec![
+            NewRunEventRow {
+                id: new_uuid_v7(),
+                run_id: run_id.to_owned(),
+                org_id: run.org_id.clone(),
+                node_id: Some(node_id.to_owned()),
+                event_type: policy_event.to_owned(),
+                payload: json!({ "onTimeout": on_timeout, "code": err_code }),
+                created_at: timed_out_at,
+                actor: ENGINE_ACTOR_ID.to_owned(),
+            },
+            NewRunEventRow {
+                id: new_uuid_v7(),
+                run_id: run_id.to_owned(),
+                org_id: run.org_id.clone(),
+                node_id: Some(node_id.to_owned()),
+                event_type: "node.failed".to_owned(),
+                payload: json!({ "error": err_json }),
+                created_at: timed_out_at,
+                actor: ENGINE_ACTOR_ID.to_owned(),
+            },
+        ];
         let _ = flip_run_terminal_tx(
             &mut tx,
             &mut events,
             &run.org_id,
             run_id,
             "failed",
-            &json!({ "failedNodes": 1, "reason": "approval_timeout" }),
+            &json!({ "failedNodes": 1, "reason": err_code }),
             timed_out_at,
             None,
         )

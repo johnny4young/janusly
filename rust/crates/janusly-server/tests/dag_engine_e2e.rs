@@ -54,7 +54,7 @@ async fn dag_engine_executes_linear_conditional_fork_join_loop_and_outputs() {
             { "id": "upper", "type": "tool", "config": { "tool": "text.uppercase", "input": { "value": "{{context.prep.output.name}}" } } },
             { "id": "fork", "type": "parallel_fork", "config": { "branches": [{"label":"a"},{"label":"b"}] } },
             { "id": "branch_a", "type": "loop", "config": { "items": "{{context.prep.output.items}}", "mode": "reduce", "operation": "sum" } },
-            { "id": "branch_b", "type": "condition", "config": { "expression": "context.upper.output.value === 'JANUSLY'" } },
+            { "id": "branch_b", "type": "condition", "config": { "expression": "context.upper.output.result.value === 'JANUSLY'" } },
             { "id": "join", "type": "join", "config": { "sources": { "a": "branch_a", "b": "branch_b" } } },
             { "id": "yes_path", "type": "noop", "config": {} },
             { "id": "no_path", "type": "noop", "config": {} }
@@ -70,7 +70,7 @@ async fn dag_engine_executes_linear_conditional_fork_join_loop_and_outputs() {
             { "from": "join", "to": "no_path", "condition": "context.branch_b.output.result === false" }
         ],
         "outputs": {
-            "upper": "{{context.upper.output.value}}",
+            "upper": "{{context.upper.output.result.value}}",
             "sum": "{{context.branch_a.output.value}}"
         }
     });
@@ -378,7 +378,7 @@ async fn dag_engine_executes_subworkflow_and_human_form_signed_resume() {
             { "id": "echo", "type": "tool", "config": { "tool": "text.uppercase", "input": { "value": "{{context.input.msg}}" } } }
         ],
         "edges": [],
-        "outputs": { "loud": "{{context.echo.output.value}}" }
+        "outputs": { "loud": "{{context.echo.output.result.value}}" }
     });
     sqlx::query("INSERT INTO workflows (id, org_id, name) VALUES ($1, $2, $3)")
         .bind(&child_wf_id)
@@ -644,8 +644,8 @@ async fn dag_engine_executes_pdf_sheet_and_tool_approval_pause_resume() {
             { "from": "make_pdf", "to": "log_sheet" }
         ],
         "outputs": {
-            "pdfKey": "{{context.make_pdf.output.key}}",
-            "appended": "{{context.log_sheet.output.appendedRows}}"
+            "pdfKey": "{{context.make_pdf.output.result.key}}",
+            "appended": "{{context.log_sheet.output.result.appendedRows}}"
         }
     });
     let wf = parse_workflow(&serde_json::to_vec(&wf_json).unwrap()).unwrap();
