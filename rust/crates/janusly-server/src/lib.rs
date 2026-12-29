@@ -1,3 +1,4 @@
+pub mod ai_runtime;
 pub mod auth;
 pub mod outbound_http;
 pub mod proxy;

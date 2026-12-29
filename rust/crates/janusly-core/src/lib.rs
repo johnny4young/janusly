@@ -1,5 +1,6 @@
 pub mod agentclient;
 pub mod agentsession;
+pub mod ai;
 pub mod browsersession;
 pub mod causal;
 pub mod config;

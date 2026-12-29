@@ -1,5 +1,6 @@
 pub mod agent_clients;
 pub mod agent_sessions;
+pub mod ai_surfaces;
 pub mod alerts;
 pub mod audit;
 pub mod auth_context;
@@ -403,6 +404,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(evals::export_eval_dataset),
         )
         .route("/experiments", get(evals::list_experiments))
+        .route("/experiments/run", post(ai_surfaces::post_experiments_run))
         .route("/experiments/{id}", get(evals::get_experiment))
         // WorkOS SSO admin + public start/callback
         .route(
@@ -667,6 +669,31 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         )
         .route("/v1/openapi.json", get(system_ops::serve_openapi))
         .route("/ai/health", get(system_ops::get_ai_health))
+        .route(
+            "/ai/explain-workflow",
+            post(ai_surfaces::post_ai_explain_workflow),
+        )
+        .route("/ai/explain-run", post(ai_surfaces::post_ai_explain_run))
+        .route(
+            "/ai/review-workflow",
+            post(ai_surfaces::post_ai_review_workflow),
+        )
+        .route(
+            "/ai/suggest-improvement",
+            post(ai_surfaces::post_ai_suggest_improvement),
+        )
+        .route(
+            "/runs/semantic-search",
+            get(ai_surfaces::get_run_semantic_search_unversioned),
+        )
+        .route(
+            "/v1/runs/semantic-search",
+            get(ai_surfaces::get_run_semantic_search_v1),
+        )
+        .route(
+            "/recovery/feedback",
+            post(ai_surfaces::post_recovery_feedback),
+        )
         // Built-in tools catalog, unversioned DLQ list/detail, workflow delete/pause, authoring capabilities
         .route("/tools", get(workflow_lifecycle::get_tools_unversioned))
         .route("/v1/tools", get(workflow_lifecycle::get_tools_v1))

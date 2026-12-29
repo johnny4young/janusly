@@ -1231,6 +1231,26 @@ run_case "native-auto-healing-pending" "GET" "/auto-healing/pending" "$allowed_o
 run_case "native-auto-healing-pending-limit" "GET" "/auto-healing/pending?limit=10" "$allowed_origin" "parity-ah-lim" "auth"
 run_case "native-auto-healing-get-404" "GET" "/auto-healing/missing-ah" "$allowed_origin" "parity-ah-404" "auth"
 
+# AI surfaces, semantic run search, recovery feedback, and experiments run
+run_case "native-runs-semantic-search-400" "GET" "/runs/semantic-search" "$allowed_origin" "parity-sem-400" "auth"
+run_case "native-runs-semantic-search-200" "GET" "/runs/semantic-search?q=timeout" "$allowed_origin" "parity-sem-200" "auth"
+run_case "native-v1-runs-semantic-search-200" "GET" "/v1/runs/semantic-search?q=timeout" "$allowed_origin" "parity-v1sem-200" "auth"
+run_case "native-recovery-feedback-bad-400" "POST" "/recovery/feedback" "$allowed_origin" "parity-fb-400" "auth" '{"deadLetterId":"d1","suggestionMode":"ai","approachLabel":"add_retry"}'
+run_case "native-recovery-feedback-null-400" "POST" "/recovery/feedback" "$allowed_origin" "parity-fb-n400" "auth" '{"deadLetterId":"d1","suggestionMode":"ai","approachLabel":"add_retry","accepted":true,"comment":null}'
+run_case "native-recovery-feedback-dlq-404" "POST" "/recovery/feedback" "$allowed_origin" "parity-fb-404" "auth" '{"deadLetterId":"missing-dlq","suggestionMode":"ai","approachLabel":"add_retry","accepted":true}'
+run_case "native-ai-explain-workflow-bad" "POST" "/ai/explain-workflow" "$allowed_origin" "parity-aiew-bad" "auth" '{"workflow":{},"prompt":"summarize"}'
+run_case "native-ai-explain-workflow-cost" "POST" "/ai/explain-workflow" "$allowed_origin" "parity-aiew-cost" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-p","name":"Parity","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]},"prompt":"what is the cost?"}'
+run_case "native-ai-explain-workflow-rel" "POST" "/ai/explain-workflow" "$allowed_origin" "parity-aiew-rel" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-p","name":"Parity","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]},"prompt":"how do I improve reliability?"}'
+run_case "native-ai-explain-run-400" "POST" "/ai/explain-run" "$allowed_origin" "parity-aier-400" "auth" '{}'
+run_case "native-ai-explain-run-404" "POST" "/ai/explain-run" "$allowed_origin" "parity-aier-404" "auth" '{"runId":"missing-run"}'
+run_case "native-ai-review-workflow-bad" "POST" "/ai/review-workflow" "$allowed_origin" "parity-airw-bad" "auth" '{"workflow":{}}'
+run_case "native-ai-review-workflow-ok" "POST" "/ai/review-workflow" "$allowed_origin" "parity-airw-ok" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-p","name":"Parity","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}}'
+run_case "native-ai-suggest-improvement-bad" "POST" "/ai/suggest-improvement" "$allowed_origin" "parity-aisi-bad" "auth" '{"workflow":{}}'
+run_case "native-ai-suggest-improvement-ok" "POST" "/ai/suggest-improvement" "$allowed_origin" "parity-aisi-ok" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-p","name":"Parity","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}}'
+run_case "native-experiments-run-bad-400" "POST" "/experiments/run" "$allowed_origin" "parity-exp-400" "auth" '{"name":"","kind":"model"}'
+run_case "native-experiments-run-scorer-400" "POST" "/experiments/run" "$allowed_origin" "parity-exp-s400" "auth" '{"name":"Exp","kind":"model","controlRef":"claude-haiku-5-5","candidateRef":"claude-sonnet-5","evalDatasetId":"ds-1","scorerKind":"bogus"}'
+run_case "native-experiments-run-404" "POST" "/experiments/run" "$allowed_origin" "parity-exp-404" "auth" '{"name":"Exp","kind":"model","controlRef":"claude-haiku-5-5","candidateRef":"claude-sonnet-5","evalDatasetId":"missing-ds"}'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

@@ -83,7 +83,7 @@ struct ErrorMessageOnly {
     message: String,
 }
 
-async fn resolve_run_explain(
+pub(crate) async fn resolve_run_explain(
     pool: &PgPool,
     org_id: &str,
     run_id: &str,

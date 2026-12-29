@@ -60,7 +60,7 @@ fn eval_example_view(row: &EvalExampleRow) -> Value {
     })
 }
 
-fn experiment_view(row: &ExperimentRow) -> Value {
+pub(crate) fn experiment_view(row: &ExperimentRow) -> Value {
     let summary: Value = row
         .summary_json
         .as_ref()

@@ -735,7 +735,7 @@ fn validate_condition_node(
     }
 }
 
-fn parse_input_schema_value(val: Option<&Value>) -> Option<InputSchema> {
+pub fn parse_input_schema_value(val: Option<&Value>) -> Option<InputSchema> {
     let v = val?;
     let schema: InputSchema = serde_json::from_value(v.clone()).ok()?;
     if !valid_input_schema_shape(&schema) {

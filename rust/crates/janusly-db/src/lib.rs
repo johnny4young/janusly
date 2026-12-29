@@ -1,5 +1,6 @@
 pub mod agent_clients;
 pub mod agent_sessions;
+pub mod ai_ops;
 pub mod audit;
 pub mod auth;
 pub mod billing;
