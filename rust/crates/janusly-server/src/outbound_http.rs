@@ -70,6 +70,17 @@ impl OutboundPolicy {
     }
 }
 
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        out.push_str(": ");
+        out.push_str(&src.to_string());
+        cur = src.source();
+    }
+    out
+}
+
 fn system_dns_resolve(host: String, port: u16) -> ResolveFuture {
     Box::pin(async move {
         let addrs = tokio::net::lookup_host((host.as_str(), port))
@@ -158,7 +169,19 @@ pub async fn fetch_http_target_with_policy(
                 if err.is_timeout() {
                     return Err(OutboundHttpError::Timeout(timeout_ms));
                 }
-                return Err(OutboundHttpError::Transport(err.to_string()));
+                let chain = format_error_chain(&err);
+                let lower = chain.to_ascii_lowercase();
+                if lower.contains("dns")
+                    || lower.contains("failed to lookup address")
+                    || lower.contains("nodename nor servname")
+                    || lower.contains("name or service not known")
+                {
+                    let host = current_url.host_str().unwrap_or("");
+                    return Err(OutboundHttpError::DnsFailure(format!(
+                        "HTTP target did not resolve to any address: {host}"
+                    )));
+                }
+                return Err(OutboundHttpError::Transport(chain));
             }
             Err(_) => return Err(OutboundHttpError::Timeout(timeout_ms)),
         };

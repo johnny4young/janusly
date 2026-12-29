@@ -244,6 +244,77 @@ pub async fn get_system_workers(
     })))
 }
 
+pub async fn get_public_health(State(state): State<AppState>) -> Response<Body> {
+    let rate_limiter = state
+        .limiter
+        .as_ref()
+        .map(|l| l.tracker().public())
+        .unwrap_or(crate::ratelimit::PublicHealth {
+            healthy: true,
+            degraded_buckets: Vec::new(),
+        });
+    let queue_val = if let Some(resolver) = state.auth.as_ref() {
+        match state.queue_health.get(resolver.pool()).await {
+            Some(snap) => {
+                let degraded = snap
+                    .oldest_waiting_seconds
+                    .is_some_and(|age| age > snap.warn_seconds);
+                json!({ "degraded": degraded })
+            }
+            None => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let body = serde_json::to_vec(&json!({
+        "ok": true,
+        "rateLimiter": rate_limiter,
+        "queue": queue_val,
+    }))
+    .unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .body(Body::from(body))
+        .expect("health response")
+}
+
+pub async fn get_system_rate_limiter(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let _ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        ADMIN_SYSTEM_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let admin = state
+        .limiter
+        .as_ref()
+        .map(|l| l.tracker().admin())
+        .unwrap_or(crate::ratelimit::AdminHealth {
+            healthy: true,
+            degraded_buckets: Vec::new(),
+        });
+    let body = serde_json::to_vec(&admin).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .body(Body::from(body))
+        .expect("rate limiter response")
+}
+
 pub async fn get_dlq_cluster_members(
     State(state): State<AppState>,
     Extension(RequestId(req_id)): Extension<RequestId>,

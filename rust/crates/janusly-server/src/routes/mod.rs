@@ -779,9 +779,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/webhooks/external-runtimes/{id}",
             post(productsurface::external_runtime_callback),
         )
-        // System queue/workers, DLQ cluster-members & resolve/bulk-resolve, trigger events, OpenAPI, AI health
+        // System health, queue/workers/rate-limiter, DLQ cluster-members & resolve/bulk-resolve, trigger events, OpenAPI, AI health
+        .route("/health", get(system_ops::get_public_health))
         .route("/system/queue", get(system_ops::get_system_queue))
         .route("/system/workers", get(system_ops::get_system_workers))
+        .route(
+            "/system/rate-limiter",
+            get(system_ops::get_system_rate_limiter),
+        )
         .route(
             "/dlq/cluster-members",
             get(system_ops::get_dlq_cluster_members),

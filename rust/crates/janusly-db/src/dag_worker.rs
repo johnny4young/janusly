@@ -659,6 +659,72 @@ pub async fn insert_recovery_item_tx(
     .map(|_| ())
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DebounceRecoveryItemRow {
+    pub id: String,
+    pub dead_letter_id: String,
+}
+
+pub async fn find_open_recovery_item_for_debounce_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    workflow_id: &str,
+    error_signature: &str,
+    not_before: DateTime<Utc>,
+) -> Result<Option<DebounceRecoveryItemRow>, sqlx::Error> {
+    sqlx::query_as::<_, DebounceRecoveryItemRow>(
+        "SELECT id, dead_letter_id FROM recovery_items \
+         WHERE org_id = $1 AND workflow_id = $2 AND error_signature = $3 \
+           AND status <> 'resolved' AND last_occurred_at >= $4 \
+         ORDER BY last_occurred_at DESC \
+         LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(workflow_id)
+    .bind(error_signature)
+    .bind(not_before)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn insert_recovery_item_child_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    recovery_item_id: &str,
+    dead_letter_id: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO recovery_item_children (id, org_id, recovery_item_id, dead_letter_id, occurred_at) \
+         VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT (recovery_item_id, dead_letter_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(recovery_item_id)
+    .bind(dead_letter_id)
+    .execute(conn)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+pub async fn bump_recovery_item_occurrence_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    id: &str,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>(
+        "UPDATE recovery_items \
+         SET occurrence_count = occurrence_count + 1, last_occurred_at = now(), updated_at = now() \
+         WHERE org_id = $1 AND id = $2 \
+         RETURNING occurrence_count",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_semantic_recovery_case_tx(
     conn: &mut PgConnection,

@@ -6,7 +6,9 @@ pub mod background_loops;
 pub mod dag_engine;
 pub mod extended_tools;
 pub mod integration_tools;
+pub mod internal_server;
 pub mod mcp_client;
+pub mod migrate;
 pub mod objectstore;
 pub mod outbound_http;
 pub mod proxy;
@@ -17,6 +19,7 @@ pub mod run_engine;
 pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
+pub mod webdist;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -40,6 +43,7 @@ use crate::ratelimit::RateLimiter;
 use crate::routes::status_page::StatusPageCache;
 use crate::routes::system_ops::QueueHealthCache;
 use crate::stream_hub::StreamHub;
+use crate::webdist::WebDist;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -62,6 +66,7 @@ pub struct AppState {
     pub queue_health: QueueHealthCache,
     pub stream_hub: StreamHub,
     pub shutdown_rx: watch::Receiver<bool>,
+    pub web_dist: Option<WebDist>,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -156,10 +161,15 @@ pub(crate) async fn proxy_fallback_handler(
 
     match state.proxy.as_ref() {
         Some(proxy) => proxy.forward(req, &request_id).await,
-        None => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
-            .body(Body::from(r#"{"error":{"code":"not_found","message":"Not found"}}"#))
-            .expect("404 response must build"),
+        None => match state.web_dist.as_ref() {
+            Some(dist) => dist.serve(&req),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+                .body(Body::from(
+                    r#"{"error":{"code":"not_found","message":"Not found"}}"#,
+                ))
+                .expect("404 response must build"),
+        },
     }
 }

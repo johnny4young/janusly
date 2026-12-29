@@ -39,6 +39,7 @@ fn test_state(
         queue_health: QueueHealthCache::new(),
         stream_hub: StreamHub::new(),
         shutdown_rx,
+        web_dist: None,
     }
 }
 

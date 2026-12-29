@@ -1509,7 +1509,7 @@ impl DagEngine {
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("integration tool failed");
-                let mut err = ExecError::plain(msg);
+                let mut err = ExecError::coded("TOOL_RESULT_NOT_OK", msg);
                 err.write_side = true;
                 err.details = Some(Value::Object(envelope));
                 return Err(err);
@@ -1536,7 +1536,7 @@ impl DagEngine {
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("tool execution failed");
-                let mut err = ExecError::plain(msg);
+                let mut err = ExecError::coded("TOOL_RESULT_NOT_OK", msg);
                 err.write_side = is_write_side_tool(tool_name);
                 err.details = Some(envelope);
                 return Err(err);
@@ -2682,29 +2682,82 @@ impl DagEngine {
                 )
                 .signature;
                 let mut created_rec_id: Option<String> = None;
-                // Isolate recovery item creation in a savepoint so a hook failure never aborts node failure.
+                // Isolate recovery item creation/debounce in a savepoint so a hook failure never aborts node failure.
                 if sqlx::query("SAVEPOINT recovery_item_hook")
                     .execute(&mut *tx)
                     .await
                     .is_ok()
                 {
-                    let sla_target = failed_at + ChronoDuration::hours(24);
-                    let rec_id = Uuid::new_v4().to_string();
-                    match db_dw::insert_recovery_item_tx(
-                        &mut tx,
-                        &rec_id,
-                        &run.org_id,
-                        &dl_id,
-                        wf_id_opt,
-                        "p3",
-                        sla_target,
-                        &sig,
-                        "system",
-                    )
-                    .await
+                    let debounced = if let Some(wf_id) = wf_id_opt
+                        && !sig.is_empty()
                     {
+                        let not_before = failed_at - ChronoDuration::minutes(15);
+                        match db_dw::find_open_recovery_item_for_debounce_tx(
+                            &mut tx,
+                            &run.org_id,
+                            wf_id,
+                            &sig,
+                            not_before,
+                        )
+                        .await
+                        {
+                            Ok(Some(parent)) if parent.dead_letter_id != dl_id => {
+                                match db_dw::insert_recovery_item_child_tx(
+                                    &mut tx,
+                                    &Uuid::new_v4().to_string(),
+                                    &run.org_id,
+                                    &parent.id,
+                                    &dl_id,
+                                )
+                                .await
+                                {
+                                    Ok(inserted) if inserted > 0 => {
+                                        let _ = db_dw::bump_recovery_item_occurrence_tx(
+                                            &mut tx,
+                                            &run.org_id,
+                                            &parent.id,
+                                        )
+                                        .await;
+                                        Ok(true)
+                                    }
+                                    Ok(_) => Ok(true),
+                                    Err(e) => Err(e),
+                                }
+                            }
+                            Ok(Some(_)) => Ok(true),
+                            Ok(None) => Ok(false),
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Ok(false)
+                    };
+
+                    let hook_res = match debounced {
+                        Ok(true) => Ok(()),
+                        Ok(false) => {
+                            let sla_target = failed_at + ChronoDuration::hours(24);
+                            let rec_id = Uuid::new_v4().to_string();
+                            db_dw::insert_recovery_item_tx(
+                                &mut tx,
+                                &rec_id,
+                                &run.org_id,
+                                &dl_id,
+                                wf_id_opt,
+                                "p3",
+                                sla_target,
+                                &sig,
+                                "system",
+                            )
+                            .await
+                            .map(|()| {
+                                created_rec_id = Some(rec_id);
+                            })
+                        }
+                        Err(e) => Err(e),
+                    };
+
+                    match hook_res {
                         Ok(()) => {
-                            created_rec_id = Some(rec_id);
                             let _ = sqlx::query("RELEASE SAVEPOINT recovery_item_hook")
                                 .execute(&mut *tx)
                                 .await;
