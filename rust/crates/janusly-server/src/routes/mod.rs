@@ -26,6 +26,7 @@ pub mod recovery_ops;
 pub mod reports;
 pub mod roles;
 pub mod run_comparison;
+pub mod run_lifecycle;
 pub mod runmap;
 pub mod runs;
 pub mod schedule;
@@ -75,6 +76,31 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/run", get(runs::get_run_unversioned))
         .route("/v1/status", get(runs::get_run_v1))
         .route("/status", get(runs::get_run_unversioned))
+        // Run lifecycle: start, cancel, tool-approval decide, workflow resume, trigger-event replay
+        .route("/start", post(run_lifecycle::start_run_unversioned))
+        .route("/v1/start", post(run_lifecycle::start_run_v1))
+        .route("/run/cancel", post(run_lifecycle::cancel_run_unversioned))
+        .route("/v1/run/cancel", post(run_lifecycle::cancel_run_v1))
+        .route(
+            "/runs/tool-approvals/decide",
+            post(run_lifecycle::post_decide_tool_approval),
+        )
+        .route(
+            "/workflows/{id}/resume",
+            post(run_lifecycle::resume_workflow_unversioned),
+        )
+        .route(
+            "/v1/workflows/{id}/resume",
+            post(run_lifecycle::resume_workflow_v1),
+        )
+        .route(
+            "/workflows/{id}/replay-event",
+            post(run_lifecycle::replay_event_unversioned),
+        )
+        .route(
+            "/v1/workflows/{id}/replay-event",
+            post(run_lifecycle::replay_event_v1),
+        )
         // Live SSE stream, DLQ reads, audit reads, run usage
         .route("/runs/{runId}/stream", get(stream::stream_run))
         .route("/v1/dlq", get(dlq::list_dlq_v1))

@@ -23,6 +23,7 @@ pub mod recovery;
 pub mod recovery_ops;
 pub mod reports;
 pub mod runmap;
+pub mod runstart;
 pub mod scim;
 pub mod secretstore;
 pub mod signature;

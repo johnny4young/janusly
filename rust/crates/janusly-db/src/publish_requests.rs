@@ -154,8 +154,8 @@ pub async fn settle_draft_qualification(
 
 pub async fn cancel_fixture_run(pool: &PgPool, org_id: &str, run_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE runs SET status = 'cancelled', finished_at = COALESCE(finished_at, now()) \
-         WHERE org_id = $1 AND id = $2 AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+        "UPDATE runs SET status = 'cancelled' \
+         WHERE org_id = $1 AND id = $2 AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')",
     )
     .bind(org_id)
     .bind(run_id)

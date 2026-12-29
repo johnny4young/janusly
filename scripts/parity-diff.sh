@@ -1345,6 +1345,47 @@ else
   failures=$((failures + 1))
 fi
 
+# Run start, cancel, tool-approval decide, workflow resume, and trigger-event replay
+run_case "native-start-invalid-400" "POST" "/start" "$allowed_origin" "parity-st-400" "auth" '{"workflow":{}}'
+run_case "native-v1-start-missing-wf-404" "POST" "/v1/start" "$allowed_origin" "parity-st-404" "auth" '{"workflowId":"missing-wf"}'
+run_case "native-start-bad-input-400" "POST" "/start" "$allowed_origin" "parity-st-in400" "auth" '{"workflow":{"dslVersion":"1.0","id":"wf-in-test","name":"In","inputs":{"type":"object","required":["env"],"properties":{"env":{"type":"string","enum":["dev","prod"]}}},"nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]},"input":{"env":"staging"}}'
+run_case "native-cancel-missing-id-400" "POST" "/run/cancel" "$allowed_origin" "parity-cn-400" "auth" '{}'
+run_case "native-v1-cancel-404" "POST" "/v1/run/cancel" "$allowed_origin" "parity-cn-404" "auth" '{"runId":"missing-run"}'
+run_case "native-cancel-bad-reason-400" "POST" "/run/cancel" "$allowed_origin" "parity-cn-r400" "auth" '{"runId":"missing-run","reason":123}'
+run_case "native-tool-approval-decide-400" "POST" "/runs/tool-approvals/decide" "$allowed_origin" "parity-tad-400" "auth" '{}'
+run_case "native-tool-approval-decide-404" "POST" "/runs/tool-approvals/decide" "$allowed_origin" "parity-tad-404-n" "auth" '{"approvalId":"missing-ta","paramsDigest":"abc","decision":"approve"}'
+run_case "native-workflow-resume-404" "POST" "/workflows/missing-wf/resume" "$allowed_origin" "parity-wres-404" "auth" '{}'
+run_case "native-v1-workflow-resume-404" "POST" "/v1/workflows/missing-wf/resume" "$allowed_origin" "parity-wres-v1404" "auth" '{}'
+run_case "native-replay-event-bad-400" "POST" "/workflows/missing-wf/replay-event" "$allowed_origin" "parity-rev-400" "auth" '{}'
+run_case "native-v1-replay-event-wf-404" "POST" "/v1/workflows/missing-wf/replay-event" "$allowed_origin" "parity-rev-404" "auth" '{"triggerEventId":"te-1"}'
+
+checked=$((checked + 1))
+start_exec_ok=false
+st_idem="parity-start-$$"
+st_body='{"workflow":{"dslVersion":"1.0","id":"wf-parity-noop","name":"Parity Noop","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}}'
+st_r1=$(curl -fsS -X POST "$rust_base/v1/start" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -H "Idempotency-Key: $st_idem" -d "$st_body" | jq -r '.data.runId // empty')
+st_r2=$(curl -fsS -X POST "$go_base/v1/start" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -H "Idempotency-Key: $st_idem" -d "$st_body" | jq -r '.data.runId // empty')
+if [[ -n "$st_r1" && "$st_r1" == "$st_r2" ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    st_status=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$st_r1" | jq -r '.data.run.status // empty')
+    if [[ "$st_status" == "succeeded" ]]; then
+      start_exec_ok=true
+      break
+    fi
+    sleep 0.3
+  done
+fi
+if [[ "$start_exec_ok" == true ]]; then
+  printf 'PASS [cross-runtime-start-idempotency-and-worker-execution]\n'
+else
+  printf 'FAIL [cross-runtime-start-idempotency-and-worker-execution] r1=%s r2=%s status=%s\n' "${st_r1:-}" "${st_r2:-}" "${st_status:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
