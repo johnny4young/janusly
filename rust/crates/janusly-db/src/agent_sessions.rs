@@ -323,6 +323,9 @@ pub struct AgentClientAuthRow {
     pub gate_tools: Vec<String>,
     pub capture_content: bool,
     pub access_expires_at: Option<DateTime<Utc>>,
+    pub gate_assignee: Option<String>,
+    pub gate_escalate_to: Option<String>,
+    pub gate_escalate_after_seconds: Option<i32>,
 }
 
 pub async fn get_agent_client_by_token_digest(
@@ -332,7 +335,8 @@ pub async fn get_agent_client_by_token_digest(
     sqlx::query_as::<_, AgentClientAuthRow>(
         "SELECT id, org_id, name, capabilities, scope_workflow_ids, scope_tags, token_digest, \
                 rate_limit_per_minute, created_by, expires_at, revoked_at, last_used_at, \
-                gate_tools, capture_content, access_expires_at \
+                gate_tools, capture_content, access_expires_at, \
+                gate_assignee, gate_escalate_to, gate_escalate_after_seconds \
          FROM agent_clients \
          WHERE token_digest = $1",
     )
@@ -575,4 +579,217 @@ pub async fn insert_agent_session_event_tx(
     .execute(conn)
     .await?;
     Ok(res.rows_affected())
+}
+
+/* --------------------- Agent Session Gates (Open / Poll / Escalate) ------- */
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgentGateRow {
+    pub id: String,
+    pub org_id: String,
+    pub agent_client_id: String,
+    pub session_id: String,
+    pub tool_use_id: String,
+    pub tool: String,
+    pub mcp_server: Option<String>,
+    pub agent_id: Option<String>,
+    pub status: String,
+    pub reason: Option<String>,
+    pub expires_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub assignee: Option<String>,
+    pub escalate_to: Option<String>,
+    pub escalate_at: Option<DateTime<Utc>>,
+    pub escalated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgentGateClientRow {
+    pub id: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub expires_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub tool: String,
+    pub session_id: String,
+    pub assignee: Option<String>,
+    pub escalate_to: Option<String>,
+    pub escalate_at: Option<DateTime<Utc>>,
+    pub escalated_at: Option<DateTime<Utc>>,
+    pub external_session_id: String,
+}
+
+pub async fn get_agent_session_by_external_tx(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    agent_client_id: &str,
+    external_session_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM agent_sessions \
+         WHERE org_id = $1 AND agent_client_id = $2 AND external_session_id = $3",
+    )
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(external_session_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn get_agent_gate_by_call_tx(
+    conn: &mut sqlx::PgConnection,
+    session_id: &str,
+    tool_use_id: &str,
+) -> Result<Option<AgentGateRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentGateRow>(
+        "SELECT id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, \
+                agent_id, status, reason, expires_at, decided_at, assignee, escalate_to, \
+                escalate_at, escalated_at \
+         FROM agent_session_gates \
+         WHERE session_id = $1 AND tool_use_id = $2",
+    )
+    .bind(session_id)
+    .bind(tool_use_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn expire_agent_gates_for_client_tx(
+    conn: &mut sqlx::PgConnection,
+    agent_client_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE agent_session_gates SET status = 'expired' \
+         WHERE agent_client_id = $1 AND status = 'pending' AND expires_at <= $2",
+    )
+    .bind(agent_client_id)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn count_pending_agent_gates_tx(
+    conn: &mut sqlx::PgConnection,
+    agent_client_id: &str,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>(
+        "SELECT count(*)::int FROM agent_session_gates \
+         WHERE agent_client_id = $1 AND status = 'pending'",
+    )
+    .bind(agent_client_id)
+    .fetch_one(conn)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_agent_gate_tx(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    org_id: &str,
+    agent_client_id: &str,
+    session_id: &str,
+    tool_use_id: &str,
+    tool: &str,
+    mcp_server: Option<&str>,
+    agent_id: Option<&str>,
+    content: Option<&str>,
+    expires_at: DateTime<Utc>,
+    assignee: Option<&str>,
+    escalate_to: Option<&str>,
+    escalate_at: Option<DateTime<Utc>>,
+) -> Result<Option<AgentGateRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentGateRow>(
+        "INSERT INTO agent_session_gates ( \
+           id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, \
+           agent_id, content, expires_at, assignee, escalate_to, escalate_at \
+         ) VALUES ( \
+           $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13 \
+         ) \
+         ON CONFLICT (session_id, tool_use_id) DO NOTHING \
+         RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, \
+                   agent_id, status, reason, expires_at, decided_at, assignee, escalate_to, \
+                   escalate_at, escalated_at",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(session_id)
+    .bind(tool_use_id)
+    .bind(tool)
+    .bind(mcp_server)
+    .bind(agent_id)
+    .bind(content)
+    .bind(expires_at)
+    .bind(assignee)
+    .bind(escalate_to)
+    .bind(escalate_at)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn get_agent_gate_for_client(
+    pool: &PgPool,
+    org_id: &str,
+    agent_client_id: &str,
+    id: &str,
+) -> Result<Option<AgentGateClientRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentGateClientRow>(
+        "SELECT g.id, g.status, g.reason, g.expires_at, g.decided_at, g.tool, g.session_id, \
+                g.assignee, g.escalate_to, g.escalate_at, g.escalated_at, s.external_session_id \
+         FROM agent_session_gates g \
+         JOIN agent_sessions s ON s.id = g.session_id \
+         WHERE g.org_id = $1 AND g.agent_client_id = $2 AND g.id = $3",
+    )
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn expire_agent_gate(
+    pool: &PgPool,
+    org_id: &str,
+    agent_client_id: &str,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE agent_session_gates SET status = 'expired' \
+         WHERE org_id = $1 AND agent_client_id = $2 AND id = $3 \
+           AND status = 'pending' AND expires_at <= $4",
+    )
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(id)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn escalate_agent_gate_tx(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    agent_client_id: &str,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<AgentGateRow>, sqlx::Error> {
+    sqlx::query_as::<_, AgentGateRow>(
+        "UPDATE agent_session_gates SET assignee = escalate_to, escalated_at = $4 \
+         WHERE org_id = $1 AND agent_client_id = $2 AND id = $3 \
+           AND status = 'pending' AND expires_at > $4 \
+           AND escalated_at IS NULL AND escalate_at <= $4 \
+         RETURNING id, org_id, agent_client_id, session_id, tool_use_id, tool, mcp_server, \
+                   agent_id, status, reason, expires_at, decided_at, assignee, escalate_to, \
+                   escalate_at, escalated_at",
+    )
+    .bind(org_id)
+    .bind(agent_client_id)
+    .bind(id)
+    .bind(now)
+    .fetch_optional(conn)
+    .await
 }

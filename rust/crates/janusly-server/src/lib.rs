@@ -1,5 +1,6 @@
 pub mod ai_runtime;
 pub mod auth;
+pub mod integration_tools;
 pub mod mcp_client;
 pub mod outbound_http;
 pub mod proxy;

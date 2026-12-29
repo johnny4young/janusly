@@ -36,6 +36,22 @@ pub const TYPE_SUBAGENT_STOPPED: &str = "io.janusly.agent.subagent.stopped";
 pub const TYPE_TURN_STOPPED: &str = "io.janusly.agent.turn.stopped";
 pub const TYPE_SESSION_ENDED: &str = "io.janusly.agent.session.ended";
 
+pub const MAX_GATE_BODY_BYTES: usize = 64_000;
+pub const MAX_GATE_WAIT_SECONDS: i64 = 25;
+pub const GATE_WAIT_SLACK_SECS: i64 = 15;
+pub const GATE_CLOSE_MARGIN_SECS: i64 = 3;
+pub const DEFAULT_GATE_WAIT_SECS: i64 = 120;
+pub const MIN_GATE_TTL_SECS: i64 = 1;
+pub const MAX_GATE_TTL_SECS: i64 = 600;
+pub const GATE_APPROVAL_WINDOW_SECS: i64 = 120;
+pub const MAX_OPEN_GATES_PER_CLIENT: i32 = 20;
+pub const MAX_GATE_CONTENT_BYTES: usize = 8000;
+
+pub const DECISION_PENDING: &str = "pending";
+pub const DECISION_ALLOW: &str = "allow";
+pub const DECISION_DENY: &str = "deny";
+pub const DECISION_ASK: &str = "ask";
+
 static HEX_SIG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").expect("valid hex sig regex"));
 static REF_RE: LazyLock<Regex> =
@@ -761,6 +777,129 @@ pub fn mcp_allowed_commands_set(csv: &str) -> HashMap<String, bool> {
     out
 }
 
+/* -------------------------- Agent Session Gates --------------------------- */
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateContent {
+    pub input: Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRequest {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub tool_use_id: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub mcp_server: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub content: Option<GateContent>,
+    #[serde(default)]
+    pub wait_seconds: i32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateReply {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub gate_id: String,
+    pub decision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+pub fn parse_gate_request(raw: &[u8]) -> Result<GateRequest, &'static str> {
+    const INVALID: &str = "invalid agent session event";
+    const SENSITIVE: &str = "agent session event identity contains sensitive material";
+    const GATE_FIELDS: &[&str] = &[
+        "sessionId",
+        "toolUseId",
+        "tool",
+        "mcpServer",
+        "agentId",
+        "content",
+        "waitSeconds",
+    ];
+    let val: Value = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+    let top = check_strict_object_keys(&val, GATE_FIELDS).ok_or(INVALID)?;
+    if let Some(content_val) = top.get("content") {
+        check_strict_object_keys(content_val, &["input"]).ok_or(INVALID)?;
+    }
+    let req: GateRequest = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+    if !valid_text(&req.session_id, MAX_ID_CHARS, true)
+        || !valid_text(&req.tool_use_id, MAX_ID_CHARS, true)
+        || !valid_text(&req.tool, MAX_ID_CHARS, true)
+        || !valid_text(&req.mcp_server, MAX_NAME_CHARS, false)
+        || !valid_text(&req.agent_id, MAX_ID_CHARS, false)
+        || req.wait_seconds < 0
+        || req.wait_seconds > 3600
+    {
+        return Err(INVALID);
+    }
+    if identity_sensitive(&[
+        &req.session_id,
+        &req.tool_use_id,
+        &req.tool,
+        &req.mcp_server,
+        &req.agent_id,
+    ]) {
+        return Err(SENSITIVE);
+    }
+    Ok(req)
+}
+
+pub fn gate_decision(status: &str) -> &'static str {
+    match status {
+        "approved" => DECISION_ALLOW,
+        "denied" => DECISION_DENY,
+        "pending" => DECISION_PENDING,
+        _ => DECISION_ASK,
+    }
+}
+
+pub fn live_gate_decision(
+    status: &str,
+    expires_at: DateTime<Utc>,
+    decided_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    if status == "pending" && now >= expires_at {
+        return DECISION_ASK;
+    }
+    if status == "approved" {
+        let Some(at) = decided_at else {
+            return DECISION_ASK;
+        };
+        if (now - at).num_seconds() > GATE_APPROVAL_WINDOW_SECS {
+            return DECISION_ASK;
+        }
+    }
+    gate_decision(status)
+}
+
+fn bridge_wait_secs(wait_seconds: i32) -> i64 {
+    if wait_seconds <= 0 {
+        DEFAULT_GATE_WAIT_SECS
+    } else {
+        i64::from(wait_seconds) - GATE_WAIT_SLACK_SECS
+    }
+}
+
+pub fn gate_ttl_secs(wait_seconds: i32) -> i64 {
+    (bridge_wait_secs(wait_seconds) - GATE_CLOSE_MARGIN_SECS)
+        .clamp(MIN_GATE_TTL_SECS, MAX_GATE_TTL_SECS)
+}
+
+pub fn escalation_delay_secs(after_secs: i64, wait_seconds: i32) -> i64 {
+    after_secs.min(bridge_wait_secs(wait_seconds) / 2).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,5 +963,29 @@ mod tests {
         assert!(validate_mcp_transport_url("http://127.0.0.1:8080/mcp", false).is_ok());
         assert!(validate_mcp_transport_url("http://mcp.example.com/mcp", false).is_err());
         assert!(validate_mcp_transport_url("https://user:pass@mcp.example.com", false).is_err());
+    }
+
+    #[test]
+    fn parse_gate_request_and_ttl_match_go_rules() {
+        let raw = serde_json::json!({
+            "sessionId": "sess-1",
+            "toolUseId": "tu-1",
+            "tool": "Bash",
+            "waitSeconds": 120
+        })
+        .to_string();
+        let req = parse_gate_request(raw.as_bytes()).expect("valid gate request");
+        assert_eq!(req.tool, "Bash");
+        assert_eq!(gate_ttl_secs(120), 102);
+        assert_eq!(escalation_delay_secs(30, 120), 30);
+
+        let extra = serde_json::json!({
+            "sessionId": "sess-1",
+            "toolUseId": "tu-1",
+            "tool": "Bash",
+            "unknownField": true
+        })
+        .to_string();
+        assert!(parse_gate_request(extra.as_bytes()).is_err());
     }
 }

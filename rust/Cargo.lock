@@ -978,6 +978,7 @@ dependencies = [
  "chrono",
  "flate2",
  "hex",
+ "hmac",
  "http",
  "http-body-util",
  "hyper",

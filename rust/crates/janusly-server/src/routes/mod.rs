@@ -681,9 +681,13 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/recovery/evidence/verify",
             post(recovery_extra::verify_evidence_v1),
         )
-        // Reports exports and Operations Brief
+        // Reports exports, delivery, and Operations Brief
         .route("/reports/run-explain", get(reports::get_run_explain))
         .route("/v1/reports/run-explain", get(reports::get_run_explain))
+        .route(
+            "/reports/run-explain/deliver",
+            post(reports::deliver_run_explain),
+        )
         .route(
             "/reports/recovery-validation",
             get(reports::get_recovery_validation_report),
@@ -1034,10 +1038,19 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .map(|v| v.trim() == "true")
         .unwrap_or(false)
     {
-        router.route(
-            "/agent-sessions/events",
-            post(agent_hooks::post_agent_session_events),
-        )
+        router
+            .route(
+                "/agent-sessions/events",
+                post(agent_hooks::post_agent_session_events),
+            )
+            .route(
+                "/agent-sessions/gates",
+                post(agent_hooks::post_agent_session_gates),
+            )
+            .route(
+                "/agent-sessions/gates/{gateId}/decision",
+                get(agent_hooks::get_agent_session_gate_decision),
+            )
     } else {
         router
     };

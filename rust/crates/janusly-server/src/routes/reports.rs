@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
-use axum::body::Body;
+use axum::body::{to_bytes, Body};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
+use url::Url;
 use janusly_core::evidence::{
     earliest_evidence_rows, fit_evidence_trail, safe_failure_signature, scrub_evidence_metadata,
     scrub_evidence_text, scrub_evidence_value, scrub_failure_text, scrub_stored_signature,
@@ -33,6 +34,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
+use crate::integration_tools::execute_integration_tool;
+use crate::ratelimit::RateLimitOptions;
 use crate::response::{write_unversioned, write_versioned, OpResult};
 use crate::routes::recovery::{recovery_item_view, recovery_metrics_value};
 use crate::routes::recovery_extra::query_recovery_validation;
@@ -43,6 +46,13 @@ const REPORTS_READ_GATE: RouteGate = RouteGate {
     role: Some(Role::Viewer),
     permission: Some("reports.read"),
 };
+const REPORTS_DELIVER_GATE: RouteGate = RouteGate {
+    role: Some(Role::Editor),
+    permission: Some("reports.deliver"),
+};
+const REPORTS_DELIVER_RATE_LIMIT_PER_MIN: i32 = 60;
+const REPORT_SLACK_TEXT_MAX: usize = 3000;
+const MAX_DELIVER_BODY_BYTES: usize = 1 << 20;
 const EVIDENCE_GATE: RouteGate = RouteGate {
     role: Some(Role::Editor),
     permission: Some("recovery.read"),
@@ -1083,4 +1093,414 @@ pub async fn get_operations_brief(
         warnings: dedupe_sorted_warnings(warnings),
     };
     write_versioned(&request_id.0, OpResult::ok(&brief))
+}
+
+/* --------------------- Run Explain Delivery ------------------------------- */
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportDeliveryDestination {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    credential_name: String,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportDeliveryRequest {
+    #[serde(default)]
+    run_id: String,
+    #[serde(default)]
+    destination: ReportDeliveryDestination,
+}
+
+fn validate_report_delivery_request(body: &ReportDeliveryRequest) -> Option<&'static str> {
+    if body.run_id.trim().is_empty() {
+        return Some("runId is required");
+    }
+    let dest = &body.destination;
+    if !matches!(dest.kind.as_str(), "slack" | "github" | "webhook") {
+        return Some("destination.kind must be slack, github, or webhook");
+    }
+    if dest.credential_name.trim().is_empty() {
+        return Some("destination.credentialName is required");
+    }
+    if dest.kind == "github" {
+        if dest.owner.trim().is_empty() {
+            return Some("destination.owner is required for github destination");
+        }
+        if dest.repo.trim().is_empty() {
+            return Some("destination.repo is required for github destination");
+        }
+        if dest.labels.len() > 10 {
+            return Some("destination.labels must contain at most 10 labels");
+        }
+        if dest.labels.iter().any(|l| l.trim().is_empty()) {
+            return Some("destination.labels must not contain empty labels");
+        }
+    }
+    if dest.kind == "webhook" {
+        let Ok(parsed) = Url::parse(&dest.url) else {
+            return Some("destination.url must be an absolute http(s) URL");
+        };
+        if parsed.host_str().is_none_or(str::is_empty)
+            || !matches!(parsed.scheme(), "http" | "https")
+        {
+            return Some("destination.url must be an absolute http(s) URL");
+        }
+    }
+    None
+}
+
+fn build_run_explain_slack_text(report: &Value, workflow_name: &str, run_id: &str) -> String {
+    let status = report
+        .get("summary")
+        .and_then(|s| s.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let wf_name = if workflow_name.is_empty() {
+        "(ad-hoc workflow)"
+    } else {
+        workflow_name
+    };
+    let short_id = if run_id.len() > 8 { &run_id[..8] } else { run_id };
+    let mut lines = vec![format!(
+        "*Janusly run explain: {wf_name} – {status} – {short_id}*"
+    )];
+    if let Some(root) = report.get("rootCause").and_then(Value::as_object) {
+        let sig = root.get("signature").and_then(Value::as_str).unwrap_or("");
+        let cat = root.get("category").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!("Root cause: {sig} ({cat})"));
+    }
+    if let Some(failed) = report.get("failedNode").and_then(Value::as_object) {
+        let nid = failed.get("nodeId").and_then(Value::as_str).unwrap_or("");
+        let sum = failed
+            .get("errorSummary")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        lines.push(format!("Failed node: {nid} — {sum}"));
+    }
+    if let Some(next) = report
+        .get("nextAction")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Next action: {next}"));
+    }
+    if let Ok(public_base) = std::env::var("JANUSLY_PUBLIC_APP_URL") {
+        let trimmed = public_base.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            let esc: String = url::form_urlencoded::byte_serialize(run_id.as_bytes()).collect();
+            lines.push(format!(
+                "Full report: {trimmed}/reports/run-explain?runId={esc}"
+            ));
+        }
+    }
+    let text = lines.join("\n");
+    if text.len() > REPORT_SLACK_TEXT_MAX {
+        let mut cut = REPORT_SLACK_TEXT_MAX - 3;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        format!("{}…", &text[..cut])
+    } else {
+        text
+    }
+}
+
+fn build_run_explain_github_title(workflow_name: &str, run_status: &str, run_id: &str) -> String {
+    let wf_name = if workflow_name.is_empty() {
+        "(ad-hoc workflow)"
+    } else {
+        workflow_name
+    };
+    let short_id = if run_id.len() > 8 { &run_id[..8] } else { run_id };
+    format!("Janusly run explain: {wf_name} – {run_status} ({short_id})")
+}
+
+pub async fn deliver_run_explain(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        REPORTS_DELIVER_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(bytes) = to_bytes(body, MAX_DELIVER_BODY_BYTES).await else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "reports_invalid_request",
+            "Invalid request: body",
+            None,
+        ));
+    };
+    let Ok(parsed) = serde_json::from_slice::<ReportDeliveryRequest>(&bytes) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "reports_invalid_request",
+            "Invalid request: body",
+            None,
+        ));
+    };
+    if let Some(msg) = validate_report_delivery_request(&parsed) {
+        return write_unversioned(OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "reports_invalid_request",
+            format!("Invalid request: {msg}"),
+            None,
+        ));
+    }
+
+    let dest = &parsed.destination;
+    let audit_format = if dest.kind == "webhook" {
+        "json"
+    } else {
+        "markdown"
+    };
+    let write_delivery_audit = |mut meta: Map<String, Value>| {
+        let pool = pool.clone();
+        let org_id = ctx.org_id.clone();
+        let user_id = ctx.user_id.clone();
+        let run_id = parsed.run_id.clone();
+        let kind = dest.kind.clone();
+        let cred_name = dest.credential_name.clone();
+        async move {
+            meta.insert("destination".to_owned(), json!(kind));
+            meta.insert("format".to_owned(), json!(audit_format));
+            meta.insert("runId".to_owned(), json!(run_id));
+            meta.insert("credentialName".to_owned(), json!(cred_name));
+            let audit_id = Uuid::new_v4().to_string();
+            let actor = (!user_id.is_empty()).then_some(user_id.as_str());
+            let _ = insert_audit_log_row(
+                &pool,
+                NewAuditLog {
+                    id: &audit_id,
+                    org_id: &org_id,
+                    user_id: actor,
+                    action: "report.run_explain.delivered",
+                    target_type: Some("run"),
+                    target_id: Some(&run_id),
+                    metadata: &Value::Object(meta),
+                },
+            )
+            .await;
+        }
+    };
+
+    if let Some(limiter) = state.limiter.as_ref()
+        && let Err(err) = limiter
+            .enforce(
+                &ctx.org_id,
+                RateLimitOptions {
+                    name: "reports.deliver",
+                    max: REPORTS_DELIVER_RATE_LIMIT_PER_MIN,
+                    window: std::time::Duration::from_secs(60),
+                },
+            )
+            .await
+    {
+        let mut meta = Map::new();
+        meta.insert("ok".to_owned(), json!(false));
+        meta.insert("error".to_owned(), json!("rate_limit_exceeded"));
+        meta.insert("latencyMs".to_owned(), json!(0));
+        meta.insert("workflowId".to_owned(), Value::Null);
+        meta.insert("workflowName".to_owned(), Value::Null);
+        meta.insert("runStatus".to_owned(), Value::Null);
+        write_delivery_audit(meta).await;
+        return write_unversioned(OpResult::error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "reports_rate_limit_exceeded",
+            err.to_string(),
+            None,
+        ));
+    }
+
+    let run = match db_runs::get_run(pool, &parsed.run_id, &ctx.org_id).await {
+        Ok(Some(r)) => r,
+        _ => {
+            return write_unversioned(OpResult::error(
+                StatusCode::NOT_FOUND,
+                "reports_run_not_found",
+                "Run not found",
+                None,
+            ));
+        }
+    };
+    let (report, markdown) = match resolve_run_explain(pool, &ctx.org_id, &parsed.run_id).await {
+        Ok(Some(pair)) => pair,
+        _ => {
+            return write_unversioned(OpResult::error(
+                StatusCode::NOT_FOUND,
+                "reports_run_not_found",
+                "Run not found",
+                None,
+            ));
+        }
+    };
+
+    let mut wf_id = String::new();
+    let mut wf_name = String::new();
+    if let Some(raw) = run.input_json.as_ref()
+        && let Ok(val) = serde_json::from_str::<Value>(raw.0.get())
+        && let Some(wf) = val.get("workflow").and_then(Value::as_object)
+    {
+        if let Some(id) = wf.get("id").and_then(Value::as_str) {
+            wf_id = id.to_owned();
+        }
+        if let Some(name) = wf.get("name").and_then(Value::as_str) {
+            wf_name = name.to_owned();
+        }
+    }
+
+    let (tool_name, tool_input) = match dest.kind.as_str() {
+        "github" => {
+            let mut input = Map::new();
+            input.insert("credential".to_owned(), json!(dest.credential_name));
+            input.insert("owner".to_owned(), json!(dest.owner));
+            input.insert("repo".to_owned(), json!(dest.repo));
+            input.insert(
+                "title".to_owned(),
+                json!(build_run_explain_github_title(
+                    &wf_name,
+                    &run.status,
+                    &parsed.run_id
+                )),
+            );
+            input.insert("body".to_owned(), json!(markdown));
+            if !dest.labels.is_empty() {
+                input.insert("labels".to_owned(), json!(dest.labels));
+            }
+            ("github.create_issue", input)
+        }
+        "webhook" => {
+            let mut input = Map::new();
+            input.insert("credential".to_owned(), json!(dest.credential_name));
+            input.insert("url".to_owned(), json!(dest.url));
+            input.insert("payload".to_owned(), report.clone());
+            ("webhook.send", input)
+        }
+        _ => {
+            let mut input = Map::new();
+            input.insert("credential".to_owned(), json!(dest.credential_name));
+            input.insert(
+                "text".to_owned(),
+                json!(build_run_explain_slack_text(&report, &wf_name, &parsed.run_id)),
+            );
+            ("slack.post", input)
+        }
+    };
+
+    let outcome = execute_integration_tool(
+        &state,
+        pool,
+        &ctx.org_id,
+        &parsed.run_id,
+        "",
+        tool_name,
+        &tool_input,
+    )
+    .await;
+    match outcome.get("code").and_then(Value::as_str) {
+        Some("TOOL_APPROVAL_REQUIRED") => {
+            let msg = outcome
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Tool approval required");
+            return write_unversioned(OpResult::error(
+                StatusCode::CONFLICT,
+                "tool_approval_required",
+                msg,
+                None,
+            ));
+        }
+        Some("TOOL_APPROVAL_POLICY_UNAVAILABLE") => {
+            let msg = outcome
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Tool approval policy unavailable");
+            return write_unversioned(OpResult::error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tool_approval_policy_unavailable",
+                msg,
+                None,
+            ));
+        }
+        _ => {}
+    }
+
+    let ok_flag = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let latency_ms = outcome
+        .get("latencyMs")
+        .filter(|v| v.is_number())
+        .cloned()
+        .unwrap_or_else(|| json!(0));
+    let mut result = Map::new();
+    result.insert("ok".to_owned(), json!(ok_flag));
+    result.insert("destination".to_owned(), json!(dest.kind));
+    result.insert("latencyMs".to_owned(), latency_ms.clone());
+    for key in ["statusCode", "error"] {
+        if let Some(val) = outcome.get(key) {
+            result.insert(key.to_owned(), val.clone());
+        }
+    }
+    if let Some(issue_url) = outcome
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        result.insert("deliveryId".to_owned(), json!(issue_url));
+    }
+
+    let mut audit_meta = Map::new();
+    audit_meta.insert("ok".to_owned(), json!(ok_flag));
+    audit_meta.insert("latencyMs".to_owned(), latency_ms);
+    audit_meta.insert(
+        "workflowId".to_owned(),
+        if wf_id.is_empty() {
+            Value::Null
+        } else {
+            json!(wf_id)
+        },
+    );
+    audit_meta.insert(
+        "workflowName".to_owned(),
+        if wf_name.is_empty() {
+            Value::Null
+        } else {
+            json!(wf_name)
+        },
+    );
+    audit_meta.insert("runStatus".to_owned(), json!(run.status));
+    for key in ["statusCode", "error"] {
+        if let Some(val) = result.get(key) {
+            audit_meta.insert(key.to_owned(), val.clone());
+        }
+    }
+    write_delivery_audit(audit_meta).await;
+    write_unversioned(OpResult::ok(&Value::Object(result)))
 }

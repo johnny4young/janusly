@@ -1707,6 +1707,16 @@ else
   failures=$((failures + 1))
 fi
 
+# Report delivery (POST /reports/run-explain/deliver)
+run_case "native-report-deliver-empty-400" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-400a" "auth" '{}'
+run_case "native-report-deliver-bad-kind-400" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-400b" "auth" '{"runId":"r1","destination":{"kind":"email","credentialName":"c1"}}'
+run_case "native-report-deliver-github-owner-400" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-400c" "auth" '{"runId":"r1","destination":{"kind":"github","credentialName":"c1"}}'
+run_case "native-report-deliver-webhook-url-400" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-400d" "auth" '{"runId":"r1","destination":{"kind":"webhook","credentialName":"c1","url":"not-a-url"}}'
+run_case "native-report-deliver-missing-run-404" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-404" "auth" '{"runId":"missing-run","destination":{"kind":"slack","credentialName":"missing-slack"}}'
+if [[ -n "${wh_run:-}" ]]; then
+  run_case "native-report-deliver-missing-cred-200" "POST" "/reports/run-explain/deliver" "$allowed_origin" "parity-rd-200" "auth" "{\"runId\":\"$wh_run\",\"destination\":{\"kind\":\"slack\",\"credentialName\":\"missing-slack\"}}"
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2
