@@ -3539,9 +3539,11 @@ impl DagEngine {
                     node_id: Some(node_id.to_owned()),
                     event_type: "approval.escalated".to_owned(),
                     payload: json!({
+                        "assignee": escalate_to,
                         "escalatedFrom": escalated_from,
                         "escalatedTo": escalate_to,
                         "escalatedAt": format_millis_z(timed_out_at),
+                        "waiting": state_val.get("waiting").cloned().unwrap_or(Value::Null),
                     }),
                     created_at: timed_out_at,
                     actor: ENGINE_ACTOR_ID.to_owned(),
