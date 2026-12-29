@@ -33,13 +33,13 @@ export const es: Dictionary = {
     docs: 'Docs',
   },
   hero: {
-    pill: 'Self-hosted · un binario Go · PostgreSQL 18',
+    pill: 'Self-hosted · un binario Rust · PostgreSQL 18',
     titleBefore: 'El ',
     titleAccent: 'operador de IA',
     titleAfter: ' para tus workflows de negocio.',
     lede:
       'Janusly convierte la intención en un workflow revisable, detiene las escrituras sensibles en una bandeja de decisiones, gobierna agentes externos por Remote MCP y lleva los fallos a recuperación con la evidencia adjunta.',
-    note: 'Un solo binario en Go o imagen Docker. PostgreSQL 18. Supabase Auth para iniciar sesión en producción. Consola clara y oscura.',
+    note: 'Un solo binario en Rust o imagen Docker. PostgreSQL 18. Supabase Auth para iniciar sesión en producción. Consola clara y oscura.',
     statusBadge: '1 decisión · 2 abiertos',
     screenshotAlt:
       'Bandeja de decisiones en el Inicio de Janusly: una aprobación de herramienta pendiente con el payload exacto, reloj límite y regla de segunda persona junto a los fallos por recuperar',
@@ -48,7 +48,7 @@ export const es: Dictionary = {
   },
   trust: {
     ariaLabel: 'Datos de la plataforma',
-    binary: 'Un ejecutable en Go',
+    binary: 'Un ejecutable en Rust',
     postgres: 'Cola durable en PostgreSQL 18',
     mcp: 'Remote MCP + OAuth',
     lanes: 'Carriles por actor y aprobaciones',
@@ -155,7 +155,7 @@ export const es: Dictionary = {
     kicker: 'Agentes externos · Remote MCP',
     title: 'Gobierna Claude Code, Codex y Cursor sin entregar las llaves.',
     lede:
-      'Un solo binario en Go y PostgreSQL 18 gobiernan los agentes de código que tu equipo ya usa: Remote MCP con OAuth o tokens acotados, hooks --gate en vivo, escritura en tres llaves y sesiones observadas convertidas en borradores revisables.',
+      'Un solo binario en Rust y PostgreSQL 18 gobiernan los agentes de código que tu equipo ya usa: Remote MCP con OAuth o tokens acotados, hooks --gate en vivo, escritura en tres llaves y sesiones observadas convertidas en borradores revisables.',
     cliLabel: 'Configura Remote MCP para Claude Code, Cursor y Codex (sin guardar tokens en disco)',
     cliCmd: 'janusly mcp install --target claude-code,cursor,codex --url https://your-host',
     cards: [
@@ -188,7 +188,7 @@ export const es: Dictionary = {
     cta: 'Ver en GitHub',
     cardTitle: 'Ruta de evaluación',
     steps: [
-      'Revisa el runtime en Go, el esquema de PostgreSQL 18 y la suite de pruebas en GitHub.',
+      'Revisa el runtime en Rust, el esquema de PostgreSQL 18 y la suite de pruebas en GitHub.',
       'Ejecuta en local el recorrido de PagerDuty sin proveedores reales bajo GNU AGPLv3 antes de conectar credenciales.',
       'Contáctanos en GitHub si tu organización requiere una licencia comercial o Enterprise Edition.',
     ],
@@ -231,7 +231,7 @@ export const es: Dictionary = {
   waitlist: {
     kicker: 'Lista de espera v0.1',
     title: 'Recibe aviso cuando salga Janusly v0.1.',
-    body: 'Un solo correo cuando el primer binario Go y la imagen Docker self-hosted bajo AGPLv3 estén listos para evaluar en local.',
+    body: 'Un solo correo cuando el primer binario Rust y la imagen Docker self-hosted bajo AGPLv3 estén listos para evaluar en local.',
     emailLabel: 'Correo electrónico',
     emailPlaceholder: 'tu@empresa.com',
     crossPromo: 'También avísame cuando lance nuevas apps',
@@ -315,7 +315,7 @@ export const es: Dictionary = {
         {
           area: 'Huella de despliegue',
           n8n: 'Despliegue basado en Docker (sin npm/npx; Helm chart 2.0 para Kubernetes).',
-          janusly: 'Un ejecutable en Go o imagen Docker que sirve API, consola React, workers y mantenimiento. En producción, el inicio de sesión necesita Supabase Auth.',
+          janusly: 'Un ejecutable en Rust o imagen Docker que sirve API, consola React, workers y mantenimiento. En producción, el inicio de sesión necesita Supabase Auth.',
         },
         {
           area: 'Cola durable y estado',
@@ -342,7 +342,7 @@ export const es: Dictionary = {
     checklist: {
       kicker: 'Checklist de migración',
       title: 'Mapeo hacia las primitivas reales de Janusly.',
-      lede: 'Cada identificador listado abajo se verifica contra el código Go del runtime.',
+      lede: 'Cada identificador listado abajo se verifica contra el código Rust del runtime.',
       groups: [
         {
           title: 'Triggers',

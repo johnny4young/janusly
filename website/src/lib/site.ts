@@ -8,7 +8,7 @@ export const SITE = {
   name: 'Janusly',
   tagline: 'The AI operator for your business workflows.',
   description:
-    'Janusly designs, runs, recovers and governs business workflows and external AI agents from one Go executable: React control plane, PostgreSQL 18 durable queue, Remote MCP + OAuth, OpenTelemetry built in.',
+    'Janusly designs, runs, recovers and governs business workflows and external AI agents from one Rust executable: React control plane, PostgreSQL 18 durable queue, Remote MCP + OAuth, OpenTelemetry built in.',
   // No support mailbox exists yet: conversations start on GitHub until one does.
   contactUrl: 'https://github.com/johnny4young/janusly',
   social: {

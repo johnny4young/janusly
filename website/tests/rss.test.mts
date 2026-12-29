@@ -72,7 +72,7 @@ test('prefers released semver sections over Unreleased once releases exist', () 
     '',
     '## v0.1.0 — 2026-11-01',
     '',
-    '- Initial self-hostable Go binary and Docker image.',
+    '- Initial self-hostable Rust binary and Docker image.',
   ].join('\n');
 
   const xml = buildRssFromChangelog(sample, { ...FEED, now: new Date('2026-12-21T00:00:00Z') });
