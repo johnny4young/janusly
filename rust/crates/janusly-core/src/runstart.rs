@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ai::REDACTED_PLACEHOLDER;
 use crate::grammar::is_sensitive_key;
+use crate::signature::{normalize_json, SignatureContext};
 use crate::tools::{has_builtin_tool, is_write_side_tool};
 use crate::workflow::{canonical_workflow_document, parse_workflow, InputSchema, Node, Workflow};
 
@@ -893,6 +894,123 @@ pub fn rerun_idempotency_key(
         hasher.update(part);
     }
     format!("rerun:{}", hex::encode(hasher.finalize()))
+}
+
+/* --------------------- DLQ Redrive & Loop Replay Helpers ------------------ */
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopProgressSummary {
+    pub total_count: i32,
+    pub succeeded_count: i32,
+    pub failed_count: i32,
+    pub unknown_count: i32,
+    pub not_attempted_count: i32,
+    pub tool: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoopReplayConfirmationError {
+    pub reason: &'static str,
+    pub progress: LoopProgressSummary,
+}
+
+impl LoopReplayConfirmationError {
+    pub fn message(&self) -> &'static str {
+        match self.reason {
+            "both" => "for_each replay requires confirming both changed loop inputs and retrying items with unknown write outcomes",
+            "unknown_items" => "for_each replay requires confirming retry of items with unknown write outcomes",
+            _ => "for_each replay requires confirming changed loop inputs over previously succeeded items",
+        }
+    }
+}
+
+/// SHA-256 hex digest of a `for_each` loop node's `{input, items, tool}` fields,
+/// matching Go's `domain.LoopConfigDigest` (alphabetical map key order).
+pub fn loop_config_digest(config: &Map<String, Value>) -> String {
+    let mut canonical = BTreeMap::new();
+    canonical.insert(
+        "input",
+        config
+            .get("input")
+            .map(canonicalize_value_sorted)
+            .unwrap_or(Value::Null),
+    );
+    canonical.insert(
+        "items",
+        config
+            .get("items")
+            .map(canonicalize_value_sorted)
+            .unwrap_or(Value::Null),
+    );
+    canonical.insert(
+        "tool",
+        config
+            .get("tool")
+            .map(canonicalize_value_sorted)
+            .unwrap_or(Value::Null),
+    );
+    let raw = serde_json::to_vec(&canonical).unwrap_or_default();
+    hex::encode(Sha256::digest(&raw))
+}
+
+pub fn workflows_exact_equal(a: &Workflow, b: &Workflow) -> bool {
+    let Ok(va) = serde_json::to_value(a) else {
+        return false;
+    };
+    let Ok(vb) = serde_json::to_value(b) else {
+        return false;
+    };
+    canonicalize_value_sorted(&va) == canonicalize_value_sorted(&vb)
+}
+
+pub fn dead_letter_signature(
+    node_id: &str,
+    node_json: Option<&str>,
+    error_json: Option<&str>,
+) -> String {
+    let parsed_node = node_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let node_type = parsed_node
+        .as_ref()
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("node");
+    let tool_name = parsed_node
+        .as_ref()
+        .and_then(|v| v.get("config"))
+        .and_then(|c| c.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    normalize_json(
+        error_json,
+        SignatureContext {
+            node_type,
+            node_id,
+            tool_name,
+        },
+    )
+    .signature
+}
+
+pub fn fix_applies_to_member(
+    fix: Option<&Workflow>,
+    member_workflow_json: Option<&str>,
+    failing_node_id: &str,
+) -> bool {
+    let Some(wf) = fix else {
+        return false;
+    };
+    if wf.id.is_empty() {
+        return false;
+    }
+    let member_id = member_workflow_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned));
+    if member_id.as_deref() != Some(wf.id.as_str()) {
+        return false;
+    }
+    wf.nodes.iter().any(|n| n.id == failing_node_id)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ pub mod authoring;
 pub mod billing;
 pub mod credentials;
 pub mod dlq;
+pub mod dlq_replay;
 pub mod evals;
 pub mod identity;
 pub mod mcp;
@@ -89,6 +90,23 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(run_lifecycle::post_rerun_preview),
         )
         .route("/runs/rerun", post(run_lifecycle::post_rerun))
+        .route("/runs/redrive", post(dlq_replay::runs_redrive_unversioned))
+        .route("/v1/runs/redrive", post(dlq_replay::runs_redrive_v1))
+        .route("/runs/replay-lab", post(dlq_replay::post_replay_lab))
+        .route(
+            "/runs/replay-lab/fork",
+            post(dlq_replay::post_replay_lab_fork),
+        )
+        .route("/dlq/replay", post(dlq_replay::dlq_replay_unversioned))
+        .route("/v1/dlq/replay", post(dlq_replay::dlq_replay_v1))
+        .route("/v1/dlq/redrive", post(dlq_replay::dlq_redrive_v1))
+        .route(
+            "/dlq/validate-fix",
+            post(dlq_replay::validate_fix_unversioned),
+        )
+        .route("/v1/dlq/validate-fix", post(dlq_replay::validate_fix_v1))
+        .route("/dlq/bulk-replay", post(dlq_replay::post_bulk_replay))
+        .route("/dlq/cluster-apply", post(dlq_replay::post_cluster_apply))
         .route(
             "/runs/tool-approvals/decide",
             post(run_lifecycle::post_decide_tool_approval),

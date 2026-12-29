@@ -1489,6 +1489,59 @@ else
   failures=$((failures + 1))
 fi
 
+# DLQ replay, redrive, validate-fix, bulk-replay, cluster-apply, runs/redrive, replay-lab, replay-lab/fork
+run_case "native-dlq-replay-empty-400" "POST" "/dlq/replay" "$allowed_origin" "parity-dr-400" "auth" '{}'
+run_case "native-v1-dlq-replay-missing-404" "POST" "/v1/dlq/replay" "$allowed_origin" "parity-dr-404" "auth" '{"deadLetterId":"missing-dlq"}'
+run_case "native-dlq-replay-run-node-403" "POST" "/dlq/replay" "$allowed_origin" "parity-dr-403" "auth" '{"runId":"missing-run","nodeId":"n1"}'
+run_case "native-v1-dlq-redrive-empty-400" "POST" "/v1/dlq/redrive" "$allowed_origin" "parity-drd-400" "auth" '{}'
+run_case "native-v1-dlq-redrive-404" "POST" "/v1/dlq/redrive" "$allowed_origin" "parity-drd-404" "auth" '{"deadLetterId":"missing-dlq"}'
+run_case "native-runs-redrive-empty-400" "POST" "/runs/redrive" "$allowed_origin" "parity-rrd-400" "auth" '{}'
+run_case "native-v1-runs-redrive-404" "POST" "/v1/runs/redrive" "$allowed_origin" "parity-rrd-404" "auth" '{"runId":"missing-run","nodeId":"n1"}'
+run_case "native-validate-fix-empty-400" "POST" "/dlq/validate-fix" "$allowed_origin" "parity-vf-400" "auth" '{}'
+run_case "native-v1-validate-fix-sim-409" "POST" "/v1/dlq/validate-fix" "$allowed_origin" "parity-vf-409" "auth" '{"deadLetterId":"d1","suggestedWorkflow":{"dslVersion":"1.0","id":"w","name":"W","nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]},"validationEffectMode":"provider_simulation"}'
+run_case "native-v1-validate-fix-404" "POST" "/v1/dlq/validate-fix" "$allowed_origin" "parity-vf-404" "auth" '{"deadLetterId":"missing-dlq","suggestedWorkflow":{"dslVersion":"1.0","id":"w","name":"W","nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]}}'
+run_case "native-bulk-replay-empty-400" "POST" "/dlq/bulk-replay" "$allowed_origin" "parity-br-400" "auth" '{"deadLetterIds":[]}'
+run_case "native-bulk-replay-missing-200" "POST" "/dlq/bulk-replay" "$allowed_origin" "parity-br-200" "auth" '{"deadLetterIds":["missing-dlq"]}'
+run_case "native-cluster-apply-empty-400" "POST" "/dlq/cluster-apply" "$allowed_origin" "parity-ca-400" "auth" '{}'
+run_case "native-cluster-apply-missing-200" "POST" "/dlq/cluster-apply" "$allowed_origin" "parity-ca-200" "auth" '{"clusterSignature":"sig:test","deadLetterIds":["missing-dlq"]}'
+run_case "native-replay-lab-empty-400" "POST" "/runs/replay-lab" "$allowed_origin" "parity-rl-400" "auth" '{}'
+run_case "native-replay-lab-404" "POST" "/runs/replay-lab" "$allowed_origin" "parity-rl-404" "auth" '{"sourceRunId":"missing-run"}'
+run_case "native-replay-lab-fork-empty-400" "POST" "/runs/replay-lab/fork" "$allowed_origin" "parity-rlf-400" "auth" '{"sourceRunId":"r1"}'
+run_case "native-replay-lab-fork-404" "POST" "/runs/replay-lab/fork" "$allowed_origin" "parity-rlf-404" "auth" '{"sourceRunId":"missing-run","forkNodeId":"n1"}'
+
+# Cross-runtime Replay Lab & Fork over the completed approval run -> Go worker finishes both validation runs
+checked=$((checked + 1))
+lab_ok=false
+if [[ -n "${appr_run:-}" ]]; then
+  rl_run=$(curl -fsS -X POST "$rust_base/runs/replay-lab" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"sourceRunId\":\"$appr_run\",\"suggestedWorkflow\":{\"dslVersion\":\"1.0\",\"id\":\"wf-parity-appr\",\"name\":\"Patched\",\"nodes\":[{\"id\":\"prep\",\"type\":\"noop\",\"config\":{}}],\"edges\":[]}}" \
+    | jq -r '.runId // empty')
+  rlf_run=$(curl -fsS -X POST "$rust_base/runs/replay-lab/fork" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"sourceRunId\":\"$appr_run\",\"forkNodeId\":\"done\"}" \
+    | jq -r '.runId // empty')
+  if [[ -n "$rl_run" && -n "$rlf_run" ]]; then
+    rl_done=false
+    rlf_done=false
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      [[ "$rl_done" == false ]] && [[ "$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$rl_run" | jq -r '.data.run.status // empty')" == "succeeded" ]] && rl_done=true
+      [[ "$rlf_done" == false ]] && [[ "$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$rust_base/v1/run?runId=$rlf_run" | jq -r '.data.run.status // empty')" == "succeeded" ]] && rlf_done=true
+      if [[ "$rl_done" == true && "$rlf_done" == true ]]; then
+        lab_ok=true
+        break
+      fi
+      sleep 0.3
+    done
+  fi
+fi
+if [[ "$lab_ok" == true ]]; then
+  printf 'PASS [cross-runtime-replay-lab-and-fork-worker-execution]\n'
+else
+  printf 'FAIL [cross-runtime-replay-lab-and-fork-worker-execution] rl=%s rlf=%s\n' "${rl_run:-}" "${rlf_run:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

@@ -12,24 +12,26 @@ use janusly_core::orgconfig::{
 };
 use janusly_core::rbac::Mode;
 use janusly_core::runstart::{
-    apply_input_defaults, consumes_human_decision, deps_doomed, deps_satisfied, draft_step_scope,
-    extract_subworkflow_child_run_id, idempotency_matches, is_open_node_status,
-    is_terminal_run_status, new_uuid_v7, node_failure_handled, run_event_actor_id, start_actor,
-    start_request_hash, validate_input_value, workflow_documents_equal, workflow_rollout_bucket,
-    RerunPlan, RerunRejection, RerunSeed, CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED,
+    apply_input_defaults, collect_relatives, consumes_human_decision, dead_letter_signature,
+    deps_doomed, deps_satisfied, draft_step_scope, extract_subworkflow_child_run_id,
+    idempotency_matches, is_open_node_status, is_terminal_run_status, loop_config_digest,
+    new_uuid_v7, node_failure_handled, run_event_actor_id, start_actor, start_request_hash,
+    validate_input_value, workflow_documents_equal, workflow_rollout_bucket,
+    workflows_exact_equal, LoopProgressSummary, LoopReplayConfirmationError, RerunPlan,
+    RerunRejection, RerunSeed, CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED,
     CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY, CODE_UPSTREAM_DEGRADED,
     CODE_VALIDATION_FAILED, CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED, DRAFT_TEST_EVIDENCE,
     ENGINE_ACTOR_ID, RERUN_LINK_KIND, WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER,
     WORKFLOW_STATUS_PAUSED_MANUAL, WORKFLOW_STATUS_PAUSED_UPSTREAM,
 };
 use janusly_core::tokenhmac::{ResumeTokenBinding, SigningKeyRing, TokenHmacError};
-use janusly_core::workflow::{parse_workflow, DomainIssue, InputSchema, Workflow};
+use janusly_core::workflow::{parse_workflow, DomainIssue, InputSchema, Node, Workflow};
 use janusly_core::workflow_validate::validate_workflow_stored;
 use janusly_db::authoring as db_auth;
 use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
 use janusly_db::run_lifecycle::{
-    self as db_rl, NewRunEventRow, NewRunNodeRow, NewRunRow, RunNodeRow, RunParentLinkRow,
-    ToolApprovalRow, WorkflowRolloutRow,
+    self as db_rl, DeadLetterTxRow, NewRunEventRow, NewRunNodeRow, NewRunRow, RunNodeRow,
+    RunParentLinkRow, ToolApprovalRow, WorkflowRolloutRow,
 };
 use janusly_db::workflow_meta as db_meta;
 use serde_json::{json, Map, Value};
@@ -489,7 +491,7 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
                 .then_some(input.workflow_rollout_id),
             workflow_rollout_variant: (!input.workflow_rollout_variant.is_empty())
                 .then_some(input.workflow_rollout_variant),
-            trace_id: &trace_id,
+            trace_id: Some(&trace_id),
             workflow_id: run_workflow_id,
             trigger_kind,
         },
@@ -2258,4 +2260,862 @@ async fn child_decided(
         }
     }
     Ok(false)
+}
+
+/* ---------------- DLQ Redrive, Validate-Fix & Replay Lab ------------------ */
+
+pub const ERR_REDRIVE_RERUN_EXISTS: &str =
+    "this step already ran in a related rerun; open the latest run instead of replaying it";
+pub const ERR_REDRIVE_CANCELLED_ANCESTOR: &str =
+    "cannot replay a step whose parent workflow run was cancelled";
+
+#[derive(Debug, Clone, Default)]
+pub struct RedriveOptions {
+    pub playbook_id: String,
+    pub validation_run_id: String,
+    pub fix_workflow_json: Option<Value>,
+    pub signature_override: String,
+    pub requested_by: String,
+    pub actor: String,
+    pub confirm_changed_inputs: bool,
+    pub confirm_unknown_items: bool,
+}
+
+#[derive(Debug)]
+pub enum RedriveError {
+    NotFound,
+    Conflict(Option<&'static str>),
+    LoopConfirmation(LoopReplayConfirmationError),
+    Internal,
+}
+
+fn loop_node_from_workflow_value(wf_val: Option<&Value>, node_id: &str) -> Option<Node> {
+    let wf_bytes = serde_json::to_vec(wf_val?).ok()?;
+    let wf = parse_workflow(&wf_bytes).ok()?;
+    wf.nodes.into_iter().find(|n| n.id == node_id)
+}
+
+async fn check_loop_replay_confirmation_tx(
+    tx: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    effective_wf: Option<&Value>,
+    opts: &RedriveOptions,
+) -> Result<(), RedriveError> {
+    let Some(row) = db_rl::get_run_loop_item_summary_tx(tx, org_id, run_id, node_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+    else {
+        return Ok(());
+    };
+    if !row.has_loop_state {
+        return Ok(());
+    }
+    let node = loop_node_from_workflow_value(effective_wf, node_id);
+    let fallback_tool = node
+        .as_ref()
+        .and_then(|n| n.config.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let not_attempted = (row.total_count
+        - row.succeeded_count
+        - row.failed_count
+        - row.unknown_count
+        - row.in_flight_count)
+        .max(0);
+    let tool = if row.tool.is_empty() {
+        fallback_tool.to_owned()
+    } else {
+        row.tool
+    };
+    let progress = LoopProgressSummary {
+        total_count: row.total_count,
+        succeeded_count: row.succeeded_count,
+        failed_count: row.failed_count,
+        unknown_count: row.unknown_count,
+        not_attempted_count: not_attempted,
+        tool,
+    };
+
+    let needs_unknown = progress.unknown_count > 0 && !opts.confirm_unknown_items;
+    let mut needs_inputs = false;
+    if !opts.confirm_changed_inputs {
+        if row.node_error_code == "LOOP_INPUTS_CHANGED" {
+            needs_inputs = true;
+        } else if progress.succeeded_count > 0
+            && !row.loop_config_digest.is_empty()
+            && let Some(ref n) = node
+            && n.node_type == "loop"
+            && loop_config_digest(&n.config) != row.loop_config_digest
+        {
+            needs_inputs = true;
+        }
+    }
+
+    match (needs_unknown, needs_inputs) {
+        (true, true) => Err(RedriveError::LoopConfirmation(
+            LoopReplayConfirmationError {
+                reason: "both",
+                progress,
+            },
+        )),
+        (true, false) => Err(RedriveError::LoopConfirmation(
+            LoopReplayConfirmationError {
+                reason: "unknown_items",
+                progress,
+            },
+        )),
+        (false, true) => Err(RedriveError::LoopConfirmation(
+            LoopReplayConfirmationError {
+                reason: "inputs_changed",
+                progress,
+            },
+        )),
+        (false, false) => Ok(()),
+    }
+}
+
+pub async fn redrive_dead_letter_with_options(
+    pool: &PgPool,
+    org_id: &str,
+    dead_letter_id: &str,
+    opts: RedriveOptions,
+) -> Result<(), RedriveError> {
+    let mut tx = pool.begin().await.map_err(|_| RedriveError::Internal)?;
+    let dead_letter = db_rl::get_dead_letter_tx(&mut tx, org_id, dead_letter_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+        .ok_or(RedriveError::NotFound)?;
+
+    db_rl::acquire_run_completion_lock_tx(&mut tx, &dead_letter.run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+
+    if db_rl::run_node_superseded_by_rerun_tx(&mut tx, org_id, &dead_letter.run_id, &dead_letter.node_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+    {
+        return Err(RedriveError::Conflict(Some(ERR_REDRIVE_RERUN_EXISTS)));
+    }
+    if db_rl::has_cancelled_subworkflow_ancestor_tx(&mut tx, org_id, &dead_letter.run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+    {
+        return Err(RedriveError::Conflict(Some(ERR_REDRIVE_CANCELLED_ANCESTOR)));
+    }
+
+    let effective_wf: Option<Value> = if let Some(ref fix) = opts.fix_workflow_json {
+        Some(fix.clone())
+    } else if let Ok(Some(run)) = db_rl::get_run_for_org_tx(&mut tx, org_id, &dead_letter.run_id).await {
+        serde_json::from_str::<Value>(run.input_json.0.get())
+            .ok()
+            .and_then(|v| v.get("workflow").cloned())
+            .filter(|v| !v.is_null())
+            .or_else(|| serde_json::from_str::<Value>(dead_letter.workflow_json.0.get()).ok())
+    } else {
+        serde_json::from_str::<Value>(dead_letter.workflow_json.0.get()).ok()
+    };
+    check_loop_replay_confirmation_tx(
+        &mut tx,
+        org_id,
+        &dead_letter.run_id,
+        &dead_letter.node_id,
+        effective_wf.as_ref(),
+        &opts,
+    )
+    .await?;
+
+    let claimed = db_rl::claim_dead_letter_replay_tx(&mut tx, org_id, dead_letter_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    if claimed == 0 {
+        return Err(RedriveError::Conflict(None));
+    }
+
+    let attempt = db_rl::redrive_failed_run_node_tx(
+        &mut tx,
+        &dead_letter.run_id,
+        &dead_letter.node_id,
+        opts.confirm_changed_inputs,
+        opts.confirm_unknown_items,
+    )
+    .await
+    .map_err(|_| RedriveError::Internal)?
+    .ok_or(RedriveError::Conflict(None))?;
+
+    let actor = if !opts.actor.is_empty() {
+        opts.actor.as_str()
+    } else {
+        opts.requested_by.as_str()
+    };
+    let role = if opts.fix_workflow_json.is_some() {
+        "fix"
+    } else {
+        "redrive"
+    };
+    db_rl::record_run_actor_tx(&mut tx, &dead_letter.run_id, &dead_letter.node_id, role, actor)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::retire_tool_approvals_tx(&mut tx, &dead_letter.run_id, &dead_letter.node_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+
+    let claim_token = Uuid::new_v4().to_string();
+    db_rl::stamp_redrive_recovery_claim_tx(
+        &mut tx,
+        &dead_letter.run_id,
+        &dead_letter.node_id,
+        dead_letter_id,
+        (!opts.requested_by.is_empty()).then_some(opts.requested_by.as_str()),
+        &claim_token,
+        (!opts.playbook_id.is_empty()).then_some(opts.playbook_id.as_str()),
+        (!opts.validation_run_id.is_empty()).then_some(opts.validation_run_id.as_str()),
+    )
+    .await
+    .map_err(|_| RedriveError::Internal)?;
+
+    if let Some(ref fix_val) = opts.fix_workflow_json {
+        db_rl::update_run_workflow_snapshot_tx(&mut tx, &dead_letter.run_id, fix_val)
+            .await
+            .map_err(|_| RedriveError::Internal)?;
+    }
+
+    db_rl::revive_failed_run_tx(&mut tx, &dead_letter.run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+
+    let signature = if !opts.signature_override.is_empty() {
+        opts.signature_override.clone()
+    } else {
+        dead_letter_signature(
+            &dead_letter.node_id,
+            Some(dead_letter.node_json.0.get()),
+            Some(dead_letter.error_json.0.get()),
+        )
+    };
+    let workflow_id = serde_json::from_str::<Value>(dead_letter.workflow_json.0.get())
+        .ok()
+        .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+
+    let header = db_rl::get_run_header_tx(&mut tx, &dead_letter.run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+        .ok_or(RedriveError::Internal)?;
+    let sandbox = !header.replay_mode.as_deref().unwrap_or("").is_empty();
+    let now = Utc::now();
+    if !sandbox {
+        let item_id = Uuid::new_v4().to_string();
+        db_rl::insert_recovery_item_tx(
+            &mut tx,
+            &item_id,
+            org_id,
+            dead_letter_id,
+            (!workflow_id.is_empty()).then_some(workflow_id.as_str()),
+            "p3",
+            now + ChronoDuration::hours(24),
+            (!signature.is_empty()).then_some(signature.as_str()),
+        )
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    }
+
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: dead_letter.run_id.clone(),
+        org_id: org_id.to_owned(),
+        node_id: Some(dead_letter.node_id.clone()),
+        event_type: "node.redriven".to_owned(),
+        payload: json!({ "deadLetterId": dead_letter_id, "attempt": attempt }),
+        created_at: now,
+        actor: run_event_actor_id(actor).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::notify_wake_tx(&mut tx, &dead_letter.run_id, 1)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::notify_run_events_tx(&mut tx, &dead_letter.run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    tx.commit().await.map_err(|_| RedriveError::Internal)?;
+    Ok(())
+}
+
+pub async fn redrive_run_node_with_options(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    actor: &str,
+    opts: RedriveOptions,
+) -> Result<(), RedriveError> {
+    let mut tx = pool.begin().await.map_err(|_| RedriveError::Internal)?;
+    let run = db_rl::get_run_for_org_tx(&mut tx, org_id, run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+        .ok_or(RedriveError::NotFound)?;
+
+    db_rl::acquire_run_completion_lock_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+
+    if db_rl::run_node_superseded_by_rerun_tx(&mut tx, org_id, run_id, node_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+    {
+        return Err(RedriveError::Conflict(Some(ERR_REDRIVE_RERUN_EXISTS)));
+    }
+    if db_rl::has_cancelled_subworkflow_ancestor_tx(&mut tx, org_id, run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?
+    {
+        return Err(RedriveError::Conflict(Some(ERR_REDRIVE_CANCELLED_ANCESTOR)));
+    }
+
+    let effective_wf = serde_json::from_str::<Value>(run.input_json.0.get())
+        .ok()
+        .and_then(|v| v.get("workflow").cloned())
+        .filter(|v| !v.is_null());
+    check_loop_replay_confirmation_tx(&mut tx, org_id, run_id, node_id, effective_wf.as_ref(), &opts)
+        .await?;
+
+    let attempt = db_rl::redrive_failed_run_node_tx(
+        &mut tx,
+        run_id,
+        node_id,
+        opts.confirm_changed_inputs,
+        opts.confirm_unknown_items,
+    )
+    .await
+    .map_err(|_| RedriveError::Internal)?
+    .ok_or(RedriveError::Conflict(None))?;
+
+    db_rl::record_run_actor_tx(&mut tx, run_id, node_id, "redrive", actor)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::retire_tool_approvals_tx(&mut tx, run_id, node_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::revive_failed_run_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.to_owned(),
+        org_id: org_id.to_owned(),
+        node_id: Some(node_id.to_owned()),
+        event_type: "node.redriven".to_owned(),
+        payload: json!({ "attempt": attempt }),
+        created_at: Utc::now(),
+        actor: run_event_actor_id(actor).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::notify_wake_tx(&mut tx, run_id, 1)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    db_rl::notify_run_events_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| RedriveError::Internal)?;
+    tx.commit().await.map_err(|_| RedriveError::Internal)?;
+    Ok(())
+}
+
+pub async fn verify_playbook_replay_claim(
+    pool: &PgPool,
+    org_id: &str,
+    item: &DeadLetterTxRow,
+    workflow: &Workflow,
+    playbook_id: &str,
+    validation_run_id: &str,
+) -> bool {
+    let Ok(Some(playbook)) = db_rl::get_recovery_playbook_for_replay(pool, org_id, playbook_id).await
+    else {
+        return false;
+    };
+    let sig = dead_letter_signature(
+        &item.node_id,
+        Some(item.node_json.0.get()),
+        Some(item.error_json.0.get()),
+    );
+    if playbook.status != "active"
+        || playbook.workflow_id.as_deref().unwrap_or("") != workflow.id
+        || playbook.signature != sig
+    {
+        return false;
+    }
+    let Ok(Some(run)) = db_rl::get_run_for_org(pool, org_id, validation_run_id).await else {
+        return false;
+    };
+    if run.replay_mode.as_deref() != Some("validation")
+        || run.validation_evidence_level.is_none()
+        || run.validation_evidence_level.as_deref() == Some("writes_skipped")
+        || run.parent_run_id.as_deref() != Some(item.run_id.as_str())
+        || run.status != "succeeded"
+    {
+        return false;
+    }
+    let Ok(env) = serde_json::from_str::<Value>(run.input_json.0.get()) else {
+        return false;
+    };
+    if env.get("recoveryPlaybookId").and_then(Value::as_str) != Some(playbook_id) {
+        return false;
+    }
+    let Some(wf_val) = env.get("workflow") else {
+        return false;
+    };
+    let Ok(wf_bytes) = serde_json::to_vec(wf_val) else {
+        return false;
+    };
+    let Ok(validated) = parse_workflow(&wf_bytes) else {
+        return false;
+    };
+    workflows_exact_equal(&validated, workflow)
+}
+
+pub enum ValidateFixError {
+    NotFound,
+    FailingNodeMissing,
+    Internal,
+}
+
+pub async fn replay_dead_letter_as_validation_with_playbook(
+    pool: &PgPool,
+    org_id: &str,
+    dead_letter_id: &str,
+    suggested: &Workflow,
+    created_by: &str,
+    playbook_id: &str,
+) -> Result<String, ValidateFixError> {
+    let item = db_rl::get_dead_letter(pool, org_id, dead_letter_id)
+        .await
+        .map_err(|_| ValidateFixError::Internal)?
+        .ok_or(ValidateFixError::NotFound)?;
+
+    if !suggested.nodes.iter().any(|n| n.id == item.node_id) {
+        return Err(ValidateFixError::FailingNodeMissing);
+    }
+
+    let original_input = match db_rl::get_run_execution(pool, &item.run_id).await {
+        Ok(Some(exec)) => serde_json::from_str::<Value>(exec.input_json.0.get())
+            .ok()
+            .and_then(|v| v.get("input").cloned())
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+
+    let ancestors = collect_relatives(suggested, &item.node_id, true);
+    let descendants = collect_relatives(suggested, &item.node_id, false);
+    let original_rows = db_rl::list_run_nodes_by_run(pool, &item.run_id)
+        .await
+        .map_err(|_| ValidateFixError::Internal)?;
+    let original_by_id: HashMap<&str, &RunNodeRow> = original_rows
+        .iter()
+        .map(|r| (r.node_id.as_str(), r))
+        .collect();
+
+    let run_id = Uuid::new_v4().to_string();
+    let mut env = Map::new();
+    env.insert(
+        "workflow".to_owned(),
+        serde_json::to_value(suggested).map_err(|_| ValidateFixError::Internal)?,
+    );
+    env.insert("input".to_owned(), original_input);
+    env.insert("failingNodeId".to_owned(), json!(item.node_id));
+    env.insert("validationEffectMode".to_owned(), json!("skip"));
+    if !playbook_id.is_empty() {
+        env.insert("recoveryPlaybookId".to_owned(), json!(playbook_id));
+    }
+    let input_json = Value::Object(env);
+
+    let mut tx = pool.begin().await.map_err(|_| ValidateFixError::Internal)?;
+    if db_rl::lock_source_run_tx(&mut tx, org_id, &item.run_id)
+        .await
+        .map_err(|_| ValidateFixError::Internal)?
+        .is_none()
+    {
+        return Err(ValidateFixError::NotFound);
+    }
+
+    let wf_id = if !suggested.id.is_empty() {
+        Some(suggested.id.as_str())
+    } else {
+        Some(run_id.as_str())
+    };
+    db_rl::insert_run_tx(
+        &mut tx,
+        NewRunRow {
+            id: &run_id,
+            org_id,
+            workflow_version_id: &run_id,
+            status: "running",
+            input_json: &input_json,
+            created_by: (!created_by.is_empty()).then_some(created_by),
+            replay_mode: Some("validation"),
+            validation_evidence_level: Some("static"),
+            parent_run_id: Some(&item.run_id),
+            parent_node_id: None,
+            parent_link_kind: Some("replay"),
+            workflow_rollout_id: None,
+            workflow_rollout_variant: None,
+            trace_id: None,
+            workflow_id: wf_id,
+            trigger_kind: None,
+        },
+    )
+    .await
+    .map_err(|_| ValidateFixError::Internal)?;
+
+    let now = Utc::now();
+    let mut node_rows = Vec::with_capacity(suggested.nodes.len());
+    for node in &suggested.nodes {
+        let orig = original_by_id.get(node.id.as_str()).copied();
+        let starts_queued = node.id == item.node_id;
+        let can_copy = !starts_queued
+            && ancestors.contains(&node.id)
+            && orig.is_some_and(|o| matches!(o.status.as_str(), "succeeded" | "skipped"));
+        let continues = descendants.contains(&node.id);
+
+        let (status, attempts, state_json) = if can_copy {
+            let o = orig.expect("checked above");
+            let st = serde_json::from_str::<Value>(o.state_json.0.get())
+                .unwrap_or_else(|_| json!({}));
+            (o.status.clone(), o.attempts.unwrap_or(0), st)
+        } else if starts_queued {
+            ("queued".to_owned(), 1, json!({}))
+        } else if continues {
+            ("pending".to_owned(), 0, json!({}))
+        } else {
+            (
+                "skipped".to_owned(),
+                0,
+                json!({ "skipped": { "reason": "outside_validation_path" } }),
+            )
+        };
+        node_rows.push(NewRunNodeRow {
+            id: Uuid::new_v4().to_string(),
+            run_id: run_id.clone(),
+            org_id: org_id.to_owned(),
+            node_id: node.id.clone(),
+            status,
+            attempts,
+            state_json,
+            queue_publication_repair_after: starts_queued.then_some(now),
+            queue_publication_generation: if starts_queued { 1 } else { 0 },
+        });
+    }
+    db_rl::insert_run_nodes_tx(&mut tx, &node_rows)
+        .await
+        .map_err(|_| ValidateFixError::Internal)?;
+
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.clone(),
+        org_id: org_id.to_owned(),
+        node_id: None,
+        event_type: "run.started.validation".to_owned(),
+        payload: json!({
+            "originalRunId": item.run_id,
+            "failingNodeId": item.node_id,
+            "validationEffectMode": "skip",
+        }),
+        created_at: now,
+        actor: run_event_actor_id(created_by).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| ValidateFixError::Internal)?;
+    db_rl::notify_wake_tx(&mut tx, &run_id, 1)
+        .await
+        .map_err(|_| ValidateFixError::Internal)?;
+    tx.commit().await.map_err(|_| ValidateFixError::Internal)?;
+    Ok(run_id)
+}
+
+pub enum ReplayLabError {
+    SourceGone,
+    Unprocessable { code: &'static str, message: String },
+    Internal,
+}
+
+pub async fn replay_run_as_validation(
+    pool: &PgPool,
+    org_id: &str,
+    source_run_id: &str,
+    wf: &Workflow,
+    input: Option<Value>,
+    created_by: &str,
+    has_patch: bool,
+) -> Result<String, ReplayLabError> {
+    let run_id = Uuid::new_v4().to_string();
+    let input_val = input.unwrap_or_else(|| json!({}));
+    let wf_val = serde_json::to_value(wf).map_err(|_| ReplayLabError::Internal)?;
+    let input_json = json!({ "workflow": wf_val, "input": input_val });
+
+    let mut roots: HashSet<&str> = wf.nodes.iter().map(|n| n.id.as_str()).collect();
+    for edge in &wf.edges {
+        roots.remove(edge.to.as_str());
+    }
+
+    let mut tx = pool.begin().await.map_err(|_| ReplayLabError::Internal)?;
+    if db_rl::lock_source_run_tx(&mut tx, org_id, source_run_id)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?
+        .is_none()
+    {
+        return Err(ReplayLabError::SourceGone);
+    }
+
+    let wf_id = if !wf.id.is_empty() {
+        Some(wf.id.as_str())
+    } else {
+        Some(run_id.as_str())
+    };
+    db_rl::insert_run_tx(
+        &mut tx,
+        NewRunRow {
+            id: &run_id,
+            org_id,
+            workflow_version_id: &run_id,
+            status: "running",
+            input_json: &input_json,
+            created_by: (!created_by.is_empty()).then_some(created_by),
+            replay_mode: Some("validation"),
+            validation_evidence_level: Some("static"),
+            parent_run_id: Some(source_run_id),
+            parent_node_id: None,
+            parent_link_kind: Some("replay"),
+            workflow_rollout_id: None,
+            workflow_rollout_variant: None,
+            trace_id: None,
+            workflow_id: wf_id,
+            trigger_kind: None,
+        },
+    )
+    .await
+    .map_err(|_| ReplayLabError::Internal)?;
+
+    let now = Utc::now();
+    let mut node_rows = Vec::with_capacity(wf.nodes.len());
+    for node in &wf.nodes {
+        let is_root = roots.contains(node.id.as_str());
+        node_rows.push(NewRunNodeRow {
+            id: Uuid::new_v4().to_string(),
+            run_id: run_id.clone(),
+            org_id: org_id.to_owned(),
+            node_id: node.id.clone(),
+            status: if is_root {
+                "queued".to_owned()
+            } else {
+                "pending".to_owned()
+            },
+            attempts: if is_root { 1 } else { 0 },
+            state_json: json!({}),
+            queue_publication_repair_after: is_root.then_some(now),
+            queue_publication_generation: if is_root { 1 } else { 0 },
+        });
+    }
+    db_rl::insert_run_nodes_tx(&mut tx, &node_rows)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.clone(),
+        org_id: org_id.to_owned(),
+        node_id: None,
+        event_type: "run.started.replay-lab".to_owned(),
+        payload: json!({
+            "workflowVersionId": run_id,
+            "sourceRunId": source_run_id,
+            "hasPatch": has_patch,
+        }),
+        created_at: now,
+        actor: run_event_actor_id(created_by).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+    db_rl::notify_wake_tx(&mut tx, &run_id, roots.len().max(1) as i32)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+    tx.commit().await.map_err(|_| ReplayLabError::Internal)?;
+    Ok(run_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn replay_run_as_validation_fork(
+    pool: &PgPool,
+    org_id: &str,
+    source_run_id: &str,
+    wf: &Workflow,
+    fork_node_id: &str,
+    input_override: Option<&Value>,
+    input: Option<Value>,
+    created_by: &str,
+) -> Result<(String, usize), ReplayLabError> {
+    if !wf.nodes.iter().any(|n| n.id == fork_node_id) {
+        return Err(ReplayLabError::Unprocessable {
+            code: "fork_node_not_found",
+            message: format!(
+                "Fork node {:?} is not part of the source run's workflow.",
+                fork_node_id
+            ),
+        });
+    }
+
+    let predecessors = collect_relatives(wf, fork_node_id, true);
+    let downstream = collect_relatives(wf, fork_node_id, false);
+
+    let mut tx = pool.begin().await.map_err(|_| ReplayLabError::Internal)?;
+    if db_rl::lock_source_run_tx(&mut tx, org_id, source_run_id)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?
+        .is_none()
+    {
+        return Err(ReplayLabError::SourceGone);
+    }
+
+    let source_rows = db_rl::list_run_nodes_by_run_tx(&mut tx, source_run_id)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+    let source_by_id: HashMap<&str, &RunNodeRow> = source_rows
+        .iter()
+        .map(|r| (r.node_id.as_str(), r))
+        .collect();
+
+    for pred_id in &predecessors {
+        match source_by_id.get(pred_id.as_str()).copied() {
+            Some(row) if row.status == "succeeded" => {}
+            other => {
+                let st = other.map(|r| r.status.as_str()).unwrap_or("missing");
+                return Err(ReplayLabError::Unprocessable {
+                    code: "predecessor_not_succeeded",
+                    message: format!(
+                        "Predecessor node {:?} did not succeed in the source run (status: {st}).",
+                        pred_id
+                    ),
+                });
+            }
+        }
+    }
+
+    let run_id = Uuid::new_v4().to_string();
+    let input_val = input.unwrap_or_else(|| json!({}));
+    let wf_val = serde_json::to_value(wf).map_err(|_| ReplayLabError::Internal)?;
+    let input_json = json!({
+        "workflow": wf_val,
+        "input": input_val,
+        "fork": {
+            "sourceRunId": source_run_id,
+            "forkNodeId": fork_node_id,
+            "hasOverride": input_override.is_some(),
+        }
+    });
+
+    let wf_id = if !wf.id.is_empty() {
+        Some(wf.id.as_str())
+    } else {
+        Some(run_id.as_str())
+    };
+    db_rl::insert_run_tx(
+        &mut tx,
+        NewRunRow {
+            id: &run_id,
+            org_id,
+            workflow_version_id: &run_id,
+            status: "running",
+            input_json: &input_json,
+            created_by: (!created_by.is_empty()).then_some(created_by),
+            replay_mode: Some("validation"),
+            validation_evidence_level: Some("static"),
+            parent_run_id: Some(source_run_id),
+            parent_node_id: Some(fork_node_id),
+            parent_link_kind: Some("replay"),
+            workflow_rollout_id: None,
+            workflow_rollout_variant: None,
+            trace_id: None,
+            workflow_id: wf_id,
+            trigger_kind: None,
+        },
+    )
+    .await
+    .map_err(|_| ReplayLabError::Internal)?;
+
+    let now = Utc::now();
+    let mut node_rows = Vec::with_capacity(wf.nodes.len());
+    for node in &wf.nodes {
+        let is_fork = node.id == fork_node_id;
+        let (status, attempts, state_json) = if predecessors.contains(&node.id) {
+            let src = source_by_id.get(node.id.as_str()).copied();
+            let st = src
+                .and_then(|r| serde_json::from_str::<Value>(r.state_json.0.get()).ok())
+                .unwrap_or_else(|| json!({}));
+            ("succeeded".to_owned(), 0, st)
+        } else if is_fork {
+            let seed = match input_override {
+                Some(ov) => json!({ "input": ov }),
+                None => json!({}),
+            };
+            ("queued".to_owned(), 1, seed)
+        } else if downstream.contains(&node.id) {
+            ("pending".to_owned(), 0, json!({}))
+        } else {
+            (
+                "skipped".to_owned(),
+                0,
+                json!({
+                    "skipped": {
+                        "reason": "outside_replay_fork",
+                        "forkNodeId": fork_node_id,
+                    }
+                }),
+            )
+        };
+        node_rows.push(NewRunNodeRow {
+            id: Uuid::new_v4().to_string(),
+            run_id: run_id.clone(),
+            org_id: org_id.to_owned(),
+            node_id: node.id.clone(),
+            status,
+            attempts,
+            state_json,
+            queue_publication_repair_after: is_fork.then_some(now),
+            queue_publication_generation: if is_fork { 1 } else { 0 },
+        });
+    }
+    db_rl::insert_run_nodes_tx(&mut tx, &node_rows)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+
+    let pred_count = predecessors.len();
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: run_id.clone(),
+        org_id: org_id.to_owned(),
+        node_id: None,
+        event_type: "run.started.replay-lab-fork".to_owned(),
+        payload: json!({
+            "workflowVersionId": run_id,
+            "sourceRunId": source_run_id,
+            "forkNodeId": fork_node_id,
+            "predecessorCount": pred_count,
+            "hasOverride": input_override.is_some(),
+        }),
+        created_at: now,
+        actor: run_event_actor_id(created_by).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+    db_rl::notify_wake_tx(&mut tx, &run_id, 1)
+        .await
+        .map_err(|_| ReplayLabError::Internal)?;
+    tx.commit().await.map_err(|_| ReplayLabError::Internal)?;
+    Ok((run_id, pred_count))
 }

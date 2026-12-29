@@ -188,7 +188,7 @@ pub struct NewRunRow<'a> {
     pub parent_link_kind: Option<&'a str>,
     pub workflow_rollout_id: Option<&'a str>,
     pub workflow_rollout_variant: Option<&'a str>,
-    pub trace_id: &'a str,
+    pub trace_id: Option<&'a str>,
     pub workflow_id: Option<&'a str>,
     pub trigger_kind: Option<&'a str>,
 }
@@ -812,6 +812,7 @@ pub struct RunLookupRow {
     pub parent_run_id: Option<String>,
     pub parent_node_id: Option<String>,
     pub replay_mode: Option<String>,
+    pub validation_evidence_level: Option<String>,
     pub created_by: Option<String>,
 }
 
@@ -822,7 +823,7 @@ pub async fn get_run_for_org(
 ) -> Result<Option<RunLookupRow>, sqlx::Error> {
     sqlx::query_as::<_, RunLookupRow>(
         "SELECT id, org_id, workflow_version_id, status, input_json, output_json, \
-                parent_run_id, parent_node_id, replay_mode, created_by \
+                parent_run_id, parent_node_id, replay_mode, validation_evidence_level, created_by \
          FROM runs WHERE id = $1 AND org_id = $2",
     )
     .bind(run_id)
@@ -1232,4 +1233,403 @@ pub async fn record_playbook_validation_tx(
         .await?;
     }
     Ok(())
+}
+
+/* --------------------- DLQ Redrive & Replay Lab Queries ------------------- */
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DeadLetterTxRow {
+    pub id: String,
+    pub org_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub status: String,
+    pub workflow_json: Json<Box<RawValue>>,
+    pub node_json: Json<Box<RawValue>>,
+    pub error_json: Json<Box<RawValue>>,
+}
+
+pub async fn get_dead_letter(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<DeadLetterTxRow>, sqlx::Error> {
+    sqlx::query_as::<_, DeadLetterTxRow>(
+        "SELECT id, org_id, run_id, node_id, status, workflow_json, node_json, error_json \
+         FROM dead_letters WHERE id = $1 AND org_id = $2",
+    )
+    .bind(id)
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_dead_letter_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<DeadLetterTxRow>, sqlx::Error> {
+    sqlx::query_as::<_, DeadLetterTxRow>(
+        "SELECT id, org_id, run_id, node_id, status, workflow_json, node_json, error_json \
+         FROM dead_letters WHERE id = $1 AND org_id = $2",
+    )
+    .bind(id)
+    .bind(org_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn get_run_for_org_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+) -> Result<Option<RunLookupRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunLookupRow>(
+        "SELECT id, org_id, workflow_version_id, status, input_json, output_json, \
+                parent_run_id, parent_node_id, replay_mode, validation_evidence_level, created_by \
+         FROM runs WHERE id = $1 AND org_id = $2",
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn find_open_dead_letter_for_node(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM dead_letters \
+         WHERE org_id = $1 AND run_id = $2 AND node_id = $3 AND status = 'open' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn run_node_superseded_by_rerun_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "WITH RECURSIVE up AS ( \
+           SELECT r.id, r.parent_run_id, r.parent_link_kind FROM runs r \
+           WHERE r.org_id = $1 AND r.id = $2 \
+           UNION \
+           SELECT p.id, p.parent_run_id, p.parent_link_kind FROM runs p JOIN up ON p.id = up.parent_run_id \
+           WHERE up.parent_link_kind = 'rerun' AND p.org_id = $1 \
+         ), lineage AS ( \
+           SELECT up.id FROM up \
+           UNION \
+           SELECT c.id FROM runs c JOIN lineage l ON c.parent_run_id = l.id \
+           WHERE c.parent_link_kind = 'rerun' AND c.org_id = $1 \
+         ) \
+         SELECT EXISTS ( \
+           SELECT 1 FROM lineage l JOIN runs c ON c.id = l.id JOIN run_nodes n ON n.run_id = c.id \
+           WHERE c.id <> $2 AND n.node_id = $3 \
+             AND (n.status = 'succeeded' \
+               OR (c.created_at >= (SELECT s.created_at FROM runs s WHERE s.id = $2) \
+                   AND (n.attempts > 0 OR n.status IN ('pending', 'queued', 'running', 'waiting')))) \
+         )",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_one(conn)
+    .await
+}
+
+pub async fn has_cancelled_subworkflow_ancestor_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "WITH RECURSIVE ancestors AS ( \
+           SELECT r.id, r.org_id, r.parent_run_id, r.parent_node_id, \
+                  r.parent_link_kind, r.replay_mode, r.status, ARRAY[r.id] AS path \
+           FROM runs r WHERE r.id = $2 AND r.org_id = $1 \
+           UNION ALL \
+           SELECT p.id, p.org_id, p.parent_run_id, p.parent_node_id, \
+                  p.parent_link_kind, p.replay_mode, p.status, a.path || p.id \
+           FROM ancestors a \
+           JOIN runs p ON p.id = a.parent_run_id AND p.org_id = a.org_id \
+           WHERE a.parent_run_id IS NOT NULL AND a.parent_node_id IS NOT NULL \
+             AND (a.parent_link_kind = 'subworkflow' OR (a.parent_link_kind IS NULL AND a.replay_mode IS NULL)) \
+             AND NOT (p.id = ANY(a.path)) \
+         ) \
+         SELECT EXISTS (SELECT 1 FROM ancestors WHERE cardinality(path) > 1 AND status = 'cancelled')",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .fetch_one(conn)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RunLoopItemSummaryRow {
+    pub node_status: String,
+    pub node_error_code: String,
+    pub total_count: i32,
+    pub succeeded_count: i32,
+    pub failed_count: i32,
+    pub unknown_count: i32,
+    pub in_flight_count: i32,
+    pub tool: String,
+    pub loop_config_digest: String,
+    pub has_loop_state: bool,
+}
+
+pub async fn get_run_loop_item_summary_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<RunLoopItemSummaryRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunLoopItemSummaryRow>(
+        "SELECT \
+           rn.status AS node_status, \
+           COALESCE(rn.error_json->>'code', '')::text AS node_error_code, \
+           COALESCE(rn.loop_item_count, 0)::int AS total_count, \
+           COUNT(*) FILTER (WHERE rli.status = 'succeeded')::int AS succeeded_count, \
+           COUNT(*) FILTER (WHERE rli.status = 'failed')::int AS failed_count, \
+           COUNT(*) FILTER ( \
+             WHERE rli.status = 'unknown' \
+                OR (rli.status = 'in_flight' AND rn.status = 'failed') \
+           )::int AS unknown_count, \
+           COUNT(*) FILTER (WHERE rli.status = 'in_flight' AND rn.status <> 'failed')::int AS in_flight_count, \
+           COALESCE(MAX(rli.tool), '')::text AS tool, \
+           COALESCE(rn.loop_config_digest, '')::text AS loop_config_digest, \
+           (rn.loop_item_count IS NOT NULL)::boolean AS has_loop_state \
+         FROM run_nodes rn \
+         LEFT JOIN run_loop_items rli \
+           ON rli.org_id = rn.org_id AND rli.run_id = rn.run_id AND rli.node_id = rn.node_id \
+         WHERE rn.org_id = $1 AND rn.run_id = $2 AND rn.node_id = $3 \
+         GROUP BY rn.id",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn claim_dead_letter_replay_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE dead_letters \
+         SET replay_claimed_at = now(), status = 'replayed', replayed_at = now() \
+         WHERE id = $1 AND org_id = $2 AND replay_claimed_at IS NULL",
+    )
+    .bind(id)
+    .bind(org_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn redrive_failed_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    confirm_changed_inputs: bool,
+    confirm_unknown_items: bool,
+) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>(
+        "UPDATE run_nodes \
+         SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(), \
+             heartbeat_at = NULL, \
+             queue_publication_repair_after = clock_timestamp(), \
+             queue_publication_generation = queue_publication_generation + 1, \
+             loop_replay_confirm_inputs = $3::boolean, \
+             loop_replay_confirm_unknown = $4::boolean \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'failed' \
+         RETURNING COALESCE(attempts, 1)::int AS attempt",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(confirm_changed_inputs)
+    .bind(confirm_unknown_items)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn retire_tool_approvals_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE tool_approval_requests \
+         SET consumed_at = now(), status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END \
+         WHERE run_id = $1 AND node_id = $2 AND consumed_at IS NULL",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stamp_redrive_recovery_claim_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    dead_letter_id: &str,
+    requested_by: Option<&str>,
+    claim_token: &str,
+    playbook_id: Option<&str>,
+    validation_run_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE run_nodes \
+         SET recovery_dead_letter_id = $3, recovery_requested_by = $4, recovery_claim_token = $5, \
+             recovery_playbook_id = $6, recovery_validation_run_id = $7 \
+         WHERE run_id = $1 AND node_id = $2",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(dead_letter_id)
+    .bind(requested_by)
+    .bind(claim_token)
+    .bind(playbook_id)
+    .bind(validation_run_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn update_run_workflow_snapshot_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    workflow_json: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE runs SET input_json = jsonb_set(input_json, '{workflow}', $2::jsonb) WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(Json(workflow_json))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn revive_failed_run_tx(conn: &mut PgConnection, run_id: &str) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query("UPDATE runs SET status = 'running' WHERE id = $1 AND status = 'failed'")
+        .bind(run_id)
+        .execute(conn)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_recovery_item_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    dead_letter_id: &str,
+    workflow_id: Option<&str>,
+    severity: &str,
+    sla_target_at: DateTime<Utc>,
+    error_signature: Option<&str>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "INSERT INTO recovery_items \
+           (id, org_id, dead_letter_id, workflow_id, severity, status, sla_target_at, error_signature, created_by) \
+         VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, NULL) \
+         ON CONFLICT (org_id, dead_letter_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(dead_letter_id)
+    .bind(workflow_id)
+    .bind(severity)
+    .bind(sla_target_at)
+    .bind(error_signature)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RecoveryPlaybookMatchRow {
+    pub id: String,
+    pub workflow_id: Option<String>,
+    pub signature: String,
+    pub status: String,
+    pub source_workflow_version_id: String,
+}
+
+pub async fn get_recovery_playbook_for_replay(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<RecoveryPlaybookMatchRow>, sqlx::Error> {
+    sqlx::query_as::<_, RecoveryPlaybookMatchRow>(
+        "SELECT id, workflow_id, signature, status, source_workflow_version_id \
+         FROM recovery_playbooks WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn find_matching_active_playbook(
+    pool: &PgPool,
+    org_id: &str,
+    workflow_id: Option<&str>,
+    signature: &str,
+) -> Result<Option<RecoveryPlaybookMatchRow>, sqlx::Error> {
+    sqlx::query_as::<_, RecoveryPlaybookMatchRow>(
+        "SELECT p.id, p.workflow_id, p.signature, p.status, p.source_workflow_version_id \
+         FROM recovery_playbooks p \
+         WHERE p.org_id = $1 AND p.workflow_id = $2 AND p.signature = $3 AND p.status = 'active' \
+           AND EXISTS (SELECT 1 FROM workflows w WHERE w.id = p.workflow_id AND w.org_id = p.org_id AND w.deleted_at IS NULL) \
+           AND EXISTS (SELECT 1 FROM workflow_versions v WHERE v.id = p.source_workflow_version_id AND v.org_id = p.org_id AND v.workflow_id = p.workflow_id) \
+         ORDER BY p.version DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(workflow_id)
+    .bind(signature)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list_run_nodes_by_run(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Vec<RunNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeRow>(
+        "SELECT id, node_id, status, attempts, state_json, error_json, finished_at \
+         FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn get_run_execution(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<RunExecutionRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunExecutionRow>(
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
 }
