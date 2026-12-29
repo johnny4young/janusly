@@ -11,6 +11,7 @@ pub mod identity;
 pub mod mcp;
 pub mod members;
 pub mod oauth;
+pub mod ops_rollout;
 pub mod org_catalog;
 pub mod org_config;
 pub mod productsurface;
@@ -705,7 +706,45 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/workflows/rollback",
             post(workflow_lifecycle::rollback_workflow_v1),
         )
-        .route("/v1/write-keys", get(workflow_lifecycle::get_write_keys_v1));
+        .route("/v1/write-keys", get(workflow_lifecycle::get_write_keys_v1))
+        // Rollouts, recovery qualification reads, run investigation, and recovery case detail
+        .route(
+            "/workflows/{workflowId}/rollout",
+            get(ops_rollout::get_rollout_unversioned).post(ops_rollout::create_rollout_unversioned),
+        )
+        .route(
+            "/v1/workflows/{workflowId}/rollout",
+            post(ops_rollout::create_rollout_v1),
+        )
+        .route(
+            "/workflows/{workflowId}/rollout/{rolloutId}/{decision}",
+            post(ops_rollout::decide_rollout_unversioned),
+        )
+        .route(
+            "/v1/workflows/{workflowId}/rollout/{rolloutId}/{decision}",
+            post(ops_rollout::decide_rollout_v1),
+        )
+        // Keep POST qualification proxied until semantic qualification evaluator lands in Rust.
+        .route(
+            "/workflows/{workflowId}/rollout/qualification",
+            get(ops_rollout::get_qualification_unversioned).post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/v1/workflows/{workflowId}/rollout/qualification",
+            get(ops_rollout::get_qualification_v1).post(crate::proxy_fallback_handler),
+        )
+        .route(
+            "/v1/runs/{runId}/investigation",
+            get(ops_rollout::get_run_investigation_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}",
+            get(ops_rollout::get_recovery_case_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}",
+            get(ops_rollout::get_recovery_case_v1),
+        );
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

@@ -1135,6 +1135,28 @@ run_case "native-v1-workflow-rollback-400" "POST" "/v1/workflows/rollback" "$all
 run_case "native-workflow-rollback-404" "POST" "/workflows/rollback" "$allowed_origin" "parity-wfrb-404" "auth" '{"workflowId":"missing-wf","sourceVersionId":"v1"}'
 run_case "native-v1-workflow-rollback-404" "POST" "/v1/workflows/rollback" "$allowed_origin" "parity-wfrb-v1404" "auth" '{"workflowId":"missing-wf","sourceVersionId":"v1"}'
 
+# Rollouts, recovery qualification reads, run investigation, and recovery case detail
+run_case "native-rollout-get-missing-wf" "GET" "/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-g404" "auth"
+if [[ -n "${sched_wf_id:-}" ]]; then
+  run_case "native-rollout-get-seeded-wf" "GET" "/workflows/$sched_wf_id/rollout" "$allowed_origin" "parity-ro-g200" "auth"
+fi
+run_case "native-rollout-create-bad-400" "POST" "/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-c400" "auth" '{}'
+run_case "native-v1-rollout-create-bad-400" "POST" "/v1/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-v1c400" "auth" '{}'
+run_case "native-rollout-create-bounds-422" "POST" "/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-c422" "auth" '{"baselineVersionId":"v1","canaryVersionId":"v2","trafficPercent":90,"minimumSampleSize":5,"minimumSuccessRatePercent":90}'
+run_case "native-rollout-create-404" "POST" "/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-c404" "auth" '{"baselineVersionId":"v1","canaryVersionId":"v2","trafficPercent":10,"minimumSampleSize":5,"minimumSuccessRatePercent":90}'
+run_case "native-v1-rollout-create-404" "POST" "/v1/workflows/missing-wf/rollout" "$allowed_origin" "parity-ro-v1c404" "auth" '{"baselineVersionId":"v1","canaryVersionId":"v2","trafficPercent":10,"minimumSampleSize":5,"minimumSuccessRatePercent":90}'
+run_case "native-rollout-decide-bad-path-400" "POST" "/workflows/missing-wf/rollout/r1/pause" "$allowed_origin" "parity-ro-dp400" "auth" '{}'
+run_case "native-rollout-decide-force-no-reason-400" "POST" "/workflows/missing-wf/rollout/r1/promote" "$allowed_origin" "parity-ro-df400" "auth" '{"force":true}'
+run_case "native-v1-rollout-decide-404" "POST" "/v1/workflows/missing-wf/rollout/r1/rollback" "$allowed_origin" "parity-ro-v1d404" "auth" '{}'
+run_case "native-rollout-qualification-missing-params-400" "GET" "/workflows/missing-wf/rollout/qualification" "$allowed_origin" "parity-roq-400" "auth"
+run_case "native-v1-rollout-qualification-404" "GET" "/v1/workflows/missing-wf/rollout/qualification?baselineVersionId=v1&candidateVersionId=v2" "$allowed_origin" "parity-roq-404" "auth"
+run_case "native-run-investigation-404" "GET" "/v1/runs/missing-run/investigation" "$allowed_origin" "parity-inv-404" "auth"
+if [[ -n "${first_run_id:-}" ]]; then
+  run_case_strip_timestamps "native-run-investigation-seeded" "GET" "/v1/runs/$first_run_id/investigation" "$allowed_origin" "parity-inv-seed" "auth"
+fi
+run_case "native-recovery-case-detail-404" "GET" "/recovery/cases/missing-case" "$allowed_origin" "parity-rcd-404" "auth"
+run_case "native-v1-recovery-case-detail-404" "GET" "/v1/recovery/cases/missing-case" "$allowed_origin" "parity-rcd-v1404" "auth"
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

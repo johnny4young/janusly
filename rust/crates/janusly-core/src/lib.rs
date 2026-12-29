@@ -8,6 +8,7 @@ pub mod drills;
 pub mod evidence;
 pub mod headers;
 pub mod oauth;
+pub mod ops_rollout;
 pub mod orgcatalog;
 pub mod orgconfig;
 pub mod productsurface;
