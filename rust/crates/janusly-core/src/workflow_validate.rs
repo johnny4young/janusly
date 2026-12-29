@@ -1917,7 +1917,7 @@ fn parse_iso_duration_millis(value: &str) -> Option<f64> {
     if empty { None } else { Some(total) }
 }
 
-fn validate_wait_until_config(config: &Map<String, Value>) -> Result<(), (&'static str, String)> {
+pub fn validate_wait_until_config(config: &Map<String, Value>) -> Result<(), (&'static str, String)> {
     let has_dur = config.contains_key("duration");
     let has_until = config.contains_key("until");
     if has_dur && has_until {

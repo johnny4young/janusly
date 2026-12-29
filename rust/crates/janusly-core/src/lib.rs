@@ -1,6 +1,8 @@
 pub mod agentclient;
 pub mod agentsession;
 pub mod ai;
+pub mod authoring;
+pub mod authoring_pagerduty;
 pub mod browsersession;
 pub mod causal;
 pub mod config;

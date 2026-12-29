@@ -363,30 +363,7 @@ pub async fn pause_workflow_v1(
 
 /* --------------------- GET /v1/authoring/capabilities --------------------- */
 
-pub async fn get_authoring_capabilities_v1(
-    State(state): State<AppState>,
-    Extension(RequestId(req_id)): Extension<RequestId>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AUTHORING_CAPABILITIES_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
-    let Some(resolver) = state.auth.as_ref() else {
-        return write_versioned(&req_id, OpResult::internal_error());
-    };
-    let pool = resolver.pool();
+pub(crate) async fn build_authoring_catalog(pool: &PgPool, org_id: &str) -> AuthoringCatalog {
     let now = Utc::now();
 
     let mut catalog = AuthoringCatalog {
@@ -401,7 +378,7 @@ pub async fn get_authoring_capabilities_v1(
         warnings: Vec::new(),
     };
 
-    match db_wfl::list_exposed_mcp_tools_for_ai(pool, &ctx.org_id).await {
+    match db_wfl::list_exposed_mcp_tools_for_ai(pool, org_id).await {
         Ok(rows) => {
             let raw_rows: Vec<RawExposedMcpRow<'_>> = rows
                 .iter()
@@ -424,7 +401,7 @@ pub async fn get_authoring_capabilities_v1(
         }
     }
 
-    match db_wfl::list_authoring_credential_capabilities(pool, &ctx.org_id).await {
+    match db_wfl::list_authoring_credential_capabilities(pool, org_id).await {
         Ok(mut rows) => {
             if rows.len() > MAX_DYNAMIC_CATALOG_ENTRIES {
                 catalog.warnings.push("credentials_truncated".to_owned());
@@ -451,7 +428,7 @@ pub async fn get_authoring_capabilities_v1(
         }
     }
 
-    match db_wfl::list_authoring_subworkflow_capabilities(pool, &ctx.org_id).await {
+    match db_wfl::list_authoring_subworkflow_capabilities(pool, org_id).await {
         Ok(mut rows) => {
             if rows.len() > MAX_DYNAMIC_CATALOG_ENTRIES {
                 catalog.warnings.push("subworkflows_truncated".to_owned());
@@ -473,6 +450,33 @@ pub async fn get_authoring_capabilities_v1(
     }
 
     catalog.version = catalog_digest(&catalog);
+    catalog
+}
+
+pub async fn get_authoring_capabilities_v1(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AUTHORING_CAPABILITIES_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let Some(resolver) = state.auth.as_ref() else {
+        return write_versioned(&req_id, OpResult::internal_error());
+    };
+    let catalog = build_authoring_catalog(resolver.pool(), &ctx.org_id).await;
     write_versioned(&req_id, OpResult::ok(&catalog))
 }
 

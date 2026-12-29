@@ -808,13 +808,13 @@ pub async fn get_handoff_v1(
 }
 
 #[derive(Serialize)]
-struct HandoffEnvelope {
-    handoff: HandoffView,
+pub(crate) struct HandoffEnvelope {
+    pub(crate) handoff: HandoffView,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HandoffView {
+pub(crate) struct HandoffView {
     answer: Option<String>,
     answered_at: Option<String>,
     answered_by: Option<String>,
@@ -852,7 +852,7 @@ async fn get_handoff_core(state: &AppState, ctx: &AuthContext, handoff_id: &str)
     })
 }
 
-fn handoff_view(row: HandoffRow) -> HandoffView {
+pub(crate) fn handoff_view(row: HandoffRow) -> HandoffView {
     #[derive(Deserialize, Default)]
     struct DraftCtx {
         #[serde(default)]

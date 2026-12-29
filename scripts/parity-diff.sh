@@ -1259,6 +1259,58 @@ run_case "native-agent-session-draft-bad-id-404" "POST" "/agent-sessions/not-a-u
 run_case "native-agent-session-draft-missing-404" "POST" "/agent-sessions/00000000-0000-0000-0000-000000000099/draft" "$allowed_origin" "parity-asd-m404" "auth" '{}'
 run_case "native-v1-agent-session-draft-missing-404" "POST" "/v1/agent-sessions/00000000-0000-0000-0000-000000000099/draft" "$allowed_origin" "parity-v1asd-m404" "auth" '{}'
 
+# Authoring briefs, proposals, workflow generation, experiences registry, and handoff answers
+run_case "native-brief-compile-short-en" "POST" "/ai/workflow-briefs/compile" "$allowed_origin" "parity-bc-en" "auth" '{"prompt":"Sync invoices"}'
+run_case "native-v1-brief-compile-complete" "POST" "/v1/ai/workflow-briefs/compile" "$allowed_origin" "parity-bc-v1ok" "auth" '{"prompt":"Run manually to inspect order status locally with no external effects and return a JSON summary"}'
+run_case "native-brief-compile-null-400" "POST" "/ai/workflow-briefs/compile" "$allowed_origin" "parity-bc-null" "auth" '{"prompt":null}'
+run_case "native-v1-brief-compile-unknown-400" "POST" "/v1/ai/workflow-briefs/compile" "$allowed_origin" "parity-bc-unk" "auth" '{"bogus":1}'
+run_case "native-brief-compile-pagerduty-es" "POST" "/ai/workflow-briefs/compile" "$allowed_origin" "parity-bc-pdes" "auth" '{"prompt":"Haz acknowledge y snooze de alertas PagerDuty en horario laboral"}'
+run_case "native-proposal-null-400" "POST" "/ai/workflow-proposals" "$allowed_origin" "parity-prop-null" "auth" '{"prompt":null}'
+run_case "native-v1-proposal-empty-422" "POST" "/v1/ai/workflow-proposals" "$allowed_origin" "parity-prop-422" "auth" '{"prompt":""}'
+run_case "native-proposal-complete-200" "POST" "/ai/workflow-proposals" "$allowed_origin" "parity-prop-ok" "auth" '{"prompt":"Run manually to inspect order status locally with no external effects and return a JSON summary"}'
+run_case "native-v1-proposal-catalog-changed-200" "POST" "/v1/ai/workflow-proposals" "$allowed_origin" "parity-prop-cat" "auth" '{"prompt":"Run manually to inspect order status locally with no external effects and return a JSON summary","catalogVersion":"stale-catalog-version"}'
+run_case "native-proposal-bad-receipt-400" "POST" "/ai/workflow-proposals" "$allowed_origin" "parity-prop-rec" "auth" '{"prompt":"Run manually with no external effects","experienceReceipt":{}}'
+run_case "native-generate-workflow-fallback-200" "POST" "/ai/generate-workflow" "$allowed_origin" "parity-gen-fb" "auth" '{"prompt":"Fetch order status via HTTP and summarize it"}'
+run_case "native-generate-workflow-pagerduty-422" "POST" "/ai/generate-workflow" "$allowed_origin" "parity-gen-pd422" "auth" '{"prompt":"Acknowledge and snooze PagerDuty alerts during working hours"}'
+run_case "native-v1-exp-list-bad-query-400" "GET" "/v1/authoring/experiences" "$allowed_origin" "parity-expl-400" "auth"
+run_case "native-v1-exp-list-disabled-403" "GET" "/v1/authoring/experiences?workflowId=wf-1" "$allowed_origin" "parity-expl-403" "auth"
+run_case "native-v1-exp-register-disabled-403" "POST" "/v1/authoring/experiences/register" "$allowed_origin" "parity-expr-403" "auth" '{}'
+run_case "native-v1-exp-revoke-bad-400" "POST" "/v1/authoring/experiences/revoke" "$allowed_origin" "parity-expv-400" "auth" '{}'
+run_case "native-v1-exp-revoke-missing-200" "POST" "/v1/authoring/experiences/revoke" "$allowed_origin" "parity-expv-200" "auth" '{"id":"missing-exp"}'
+run_case "native-handoff-answer-empty-400" "POST" "/handoffs/missing-h/answer" "$allowed_origin" "parity-ha-400" "auth" '{"answer":"   "}'
+run_case "native-v1-handoff-answer-404" "POST" "/v1/handoffs/missing-h/answer" "$allowed_origin" "parity-ha-v1404" "auth" '{"answer":"Run manually with no external effects"}'
+
+checked=$((checked + 1))
+handoff_flow_ok=false
+hf_prompt="Summarize parity draft $$"
+hf_rust_res=$(curl -sS -w '\n%{http_code}' -X POST "$rust_base/v1/ai/workflow-proposals" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"prompt\":\"$hf_prompt\"}")
+hf_rust_code=$(printf '%s' "$hf_rust_res" | tail -n1)
+hf_rust_id=$(printf '%s' "$hf_rust_res" | sed '$d' | jq -r '.data.handoff.id // empty')
+hf_go_res=$(curl -sS -w '\n%{http_code}' -X POST "$go_base/v1/ai/workflow-proposals" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"prompt\":\"$hf_prompt\"}")
+hf_go_code=$(printf '%s' "$hf_go_res" | tail -n1)
+hf_go_id=$(printf '%s' "$hf_go_res" | sed '$d' | jq -r '.data.handoff.id // empty')
+if [[ "$hf_rust_code" == "202" && "$hf_go_code" == "202" && -n "$hf_rust_id" && "$hf_rust_id" == "$hf_go_id" ]]; then
+  hf_ans_res=$(curl -fsS -X POST "$rust_base/v1/handoffs/$hf_rust_id/answer" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d '{"answer":"Run manually with no external effects and return a JSON summary"}')
+  hf_ans_status=$(printf '%s' "$hf_ans_res" | jq -r '.data.handoff.status // empty')
+  hf_ans_kind=$(printf '%s' "$hf_ans_res" | jq -r '.data.handoff.outcome.kind // empty')
+  if [[ "$hf_ans_status" == "answered" && ( "$hf_ans_kind" == "proposal" || "$hf_ans_kind" == "handoff" ) ]]; then
+    handoff_flow_ok=true
+  fi
+fi
+if [[ "$handoff_flow_ok" == true ]]; then
+  printf 'PASS [cross-runtime-handoff-open-dedupe-and-answer]\n'
+else
+  printf 'FAIL [cross-runtime-handoff-open-dedupe-and-answer] r_code=%s g_code=%s r_id=%s g_id=%s ans=%s/%s\n' \
+    "${hf_rust_code:-}" "${hf_go_code:-}" "${hf_rust_id:-}" "${hf_go_id:-}" "${hf_ans_status:-}" "${hf_ans_kind:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

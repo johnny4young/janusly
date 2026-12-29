@@ -4,6 +4,7 @@ pub mod ai_surfaces;
 pub mod alerts;
 pub mod audit;
 pub mod auth_context;
+pub mod authoring;
 pub mod billing;
 pub mod credentials;
 pub mod dlq;
@@ -382,6 +383,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(prompts::get_handoff_unversioned),
         )
         .route("/v1/handoffs/{handoffId}", get(prompts::get_handoff_v1))
+        .route(
+            "/handoffs/{handoffId}/answer",
+            post(authoring::answer_handoff_unversioned),
+        )
+        .route(
+            "/v1/handoffs/{handoffId}/answer",
+            post(authoring::answer_handoff_v1),
+        )
         .route("/templates", get(prompts::get_templates_unversioned))
         .route("/v1/templates", get(prompts::get_templates_v1))
         .route("/v1/usage/costs", get(prompts::get_usage_costs_v1))
@@ -733,6 +742,36 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/authoring/capabilities",
             get(workflow_lifecycle::get_authoring_capabilities_v1),
+        )
+        // Authoring briefs, proposals, workflow generation, and experiences registry
+        .route(
+            "/ai/workflow-briefs/compile",
+            post(authoring::compile_workflow_brief_unversioned),
+        )
+        .route(
+            "/v1/ai/workflow-briefs/compile",
+            post(authoring::compile_workflow_brief_v1),
+        )
+        .route(
+            "/ai/workflow-proposals",
+            post(authoring::workflow_proposal_unversioned),
+        )
+        .route(
+            "/v1/ai/workflow-proposals",
+            post(authoring::workflow_proposal_v1),
+        )
+        .route("/ai/generate-workflow", post(authoring::generate_workflow))
+        .route(
+            "/v1/authoring/experiences",
+            get(authoring::list_authoring_experiences_v1),
+        )
+        .route(
+            "/v1/authoring/experiences/register",
+            post(authoring::register_authoring_experience_v1),
+        )
+        .route(
+            "/v1/authoring/experiences/revoke",
+            post(authoring::revoke_authoring_experience_v1),
         )
         // Workflow health rollup & before/after delta
         .route(

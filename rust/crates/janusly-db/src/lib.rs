@@ -3,6 +3,7 @@ pub mod agent_sessions;
 pub mod ai_ops;
 pub mod audit;
 pub mod auth;
+pub mod authoring;
 pub mod billing;
 pub mod credentials;
 pub mod dlq;
