@@ -1,4 +1,6 @@
+use crate::credentials::{insert_audit_log_row_tx, NewAuditLog};
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -337,7 +339,7 @@ pub struct PreparedRollback {
     pub schedules: Vec<ScheduleSyncEntry>,
 }
 
-const WORKFLOW_VERSION_WRITE_ATTEMPTS: i32 = 3;
+pub const WORKFLOW_VERSION_WRITE_ATTEMPTS: i32 = 3;
 
 fn is_retryable_version_conflict(err: &sqlx::Error) -> bool {
     if let sqlx::Error::Database(db_err) = err
@@ -600,4 +602,321 @@ pub async fn list_callable_write_side_mcp_tools(
     .bind(org_id)
     .fetch_all(pool)
     .await
+}
+
+/* --------------------- Workflow Version Save ------------------------------ */
+
+pub struct SaveWorkflowVersionParams<'a> {
+    pub org_id: &'a str,
+    pub user_id: &'a str,
+    pub workflow_id: &'a str,
+    pub workflow_name: &'a str,
+    pub canonical_dag_json: &'a str,
+    pub upstream_health_sources: Option<&'a str>,
+    pub upstream_health_sources_provided: bool,
+    pub expected_base_version_id: Option<&'a str>,
+    pub source: &'a str,
+    pub schedules: &'a [ScheduleSyncEntry],
+}
+
+#[derive(Debug, Clone)]
+pub struct SaveWorkflowVersionResult {
+    pub version_id: String,
+    pub version: i32,
+    pub attempts: i32,
+}
+
+#[derive(Debug)]
+pub enum SaveWorkflowVersionError {
+    NotFound,
+    IdTaken,
+    RolloutActive,
+    BaseMoved,
+    Conflict,
+    Other(String),
+}
+
+enum SaveAttemptErr {
+    Retryable,
+    Final(SaveWorkflowVersionError),
+}
+
+fn is_retryable_save_pg_error(err: &sqlx::Error) -> bool {
+    if let sqlx::Error::Database(db_err) = err
+        && db_err.code().as_deref() == Some("23505")
+    {
+        return matches!(
+            db_err.constraint(),
+            Some("workflow_versions_org_workflow_version_idx") | Some("workflows_pkey")
+        );
+    }
+    false
+}
+
+pub async fn save_workflow_version<F>(
+    pool: &PgPool,
+    params: &SaveWorkflowVersionParams<'_>,
+    mut new_id: F,
+) -> Result<SaveWorkflowVersionResult, SaveWorkflowVersionError>
+where
+    F: FnMut() -> String,
+{
+    for attempt in 1..=WORKFLOW_VERSION_WRITE_ATTEMPTS {
+        match save_workflow_version_attempt(pool, params, &mut new_id).await {
+            Ok((version_id, version)) => {
+                return Ok(SaveWorkflowVersionResult {
+                    version_id,
+                    version,
+                    attempts: attempt,
+                });
+            }
+            Err(SaveAttemptErr::Retryable) if attempt < WORKFLOW_VERSION_WRITE_ATTEMPTS => {
+                continue;
+            }
+            Err(SaveAttemptErr::Retryable) => return Err(SaveWorkflowVersionError::Conflict),
+            Err(SaveAttemptErr::Final(err)) => return Err(err),
+        }
+    }
+    Err(SaveWorkflowVersionError::Conflict)
+}
+
+async fn save_workflow_version_attempt<F>(
+    pool: &PgPool,
+    params: &SaveWorkflowVersionParams<'_>,
+    new_id: &mut F,
+) -> Result<(String, i32), SaveAttemptErr>
+where
+    F: FnMut() -> String,
+{
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+    let created_by = (!params.user_id.is_empty()).then_some(params.user_id);
+
+    let existing = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM workflows WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(params.workflow_id)
+    .bind(params.org_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+    if existing.is_some() {
+        let locked = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM workflows WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(params.org_id)
+        .bind(params.workflow_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+        if locked.is_none() {
+            return Err(SaveAttemptErr::Final(SaveWorkflowVersionError::NotFound));
+        }
+        sqlx::query(
+            "UPDATE workflows SET name = $3 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(params.workflow_id)
+        .bind(params.org_id)
+        .bind(params.workflow_name)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+    } else {
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO workflows (id, org_id, name, created_by)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT DO NOTHING
+            "#,
+        )
+        .bind(params.workflow_id)
+        .bind(params.org_id)
+        .bind(params.workflow_name)
+        .bind(created_by)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            if is_retryable_save_pg_error(&e) {
+                SaveAttemptErr::Retryable
+            } else {
+                SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string()))
+            }
+        })?
+        .rows_affected();
+
+        if inserted == 0 {
+            let owner_state = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+                "SELECT deleted_at FROM workflows WHERE org_id = $1 AND id = $2",
+            )
+            .bind(params.org_id)
+            .bind(params.workflow_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+            return match owner_state {
+                None => Err(SaveAttemptErr::Final(SaveWorkflowVersionError::IdTaken)),
+                Some(Some(_)) => Err(SaveAttemptErr::Final(SaveWorkflowVersionError::NotFound)),
+                Some(None) => Err(SaveAttemptErr::Retryable),
+            };
+        }
+    }
+
+    if let Some(expected_base) = params.expected_base_version_id {
+        let current = sqlx::query_scalar::<_, String>(
+            r#"
+            SELECT id FROM workflow_versions
+            WHERE workflow_id = $1 AND org_id = $2
+            ORDER BY version DESC LIMIT 1
+            "#,
+        )
+        .bind(params.workflow_id)
+        .bind(params.org_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?
+        .unwrap_or_default();
+        if current != expected_base {
+            return Err(SaveAttemptErr::Final(SaveWorkflowVersionError::BaseMoved));
+        }
+    }
+
+    let active_rollout = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM workflow_rollouts WHERE org_id = $1 AND workflow_id = $2 AND status = 'active' LIMIT 1",
+    )
+    .bind(params.org_id)
+    .bind(params.workflow_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+    if active_rollout.is_some() {
+        return Err(SaveAttemptErr::Final(
+            SaveWorkflowVersionError::RolloutActive,
+        ));
+    }
+
+    let latest = sqlx::query_as::<_, (i32, Option<Json<Box<RawValue>>>, Option<Json<Box<RawValue>>>)>(
+        r#"
+        SELECT version, slo_json, upstream_health_sources
+        FROM workflow_versions
+        WHERE workflow_id = $1 AND org_id = $2
+        ORDER BY version DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(params.workflow_id)
+    .bind(params.org_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+    let mut version = 0_i32;
+    let mut resolved_slo: Option<String> = None;
+    let mut resolved_upstream: Option<String> = params.upstream_health_sources.map(str::to_owned);
+    if let Some((latest_ver, latest_slo, latest_up)) = latest {
+        version = latest_ver;
+        resolved_slo = latest_slo.map(|j| j.0.get().to_owned());
+        if !params.upstream_health_sources_provided {
+            resolved_upstream = latest_up.map(|j| j.0.get().to_owned());
+        }
+    }
+
+    let version_id = new_id();
+    let next_version = version + 1;
+    let insert_res = sqlx::query(
+        r#"
+        INSERT INTO workflow_versions
+          (id, org_id, workflow_id, version, dag_json, created_by, upstream_health_sources, slo_json, source)
+        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9)
+        "#,
+    )
+    .bind(&version_id)
+    .bind(params.org_id)
+    .bind(params.workflow_id)
+    .bind(next_version)
+    .bind(params.canonical_dag_json)
+    .bind(created_by)
+    .bind(resolved_upstream.as_deref())
+    .bind(resolved_slo.as_deref())
+    .bind(params.source)
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(err) = insert_res {
+        if is_retryable_save_pg_error(&err) {
+            return Err(SaveAttemptErr::Retryable);
+        }
+        return Err(SaveAttemptErr::Final(SaveWorkflowVersionError::Other(
+            err.to_string(),
+        )));
+    }
+
+    sync_workflow_schedules_tx(
+        &mut tx,
+        params.org_id,
+        params.workflow_id,
+        &version_id,
+        created_by,
+        params.schedules,
+    )
+    .await
+    .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+    if params.upstream_health_sources_provided {
+        let resumed = sqlx::query_scalar::<_, String>(
+            r#"
+            UPDATE workflows AS w
+            SET status = 'active', paused_reason = NULL
+            WHERE w.org_id = $1
+              AND w.id = $2
+              AND w.deleted_at IS NULL
+              AND w.status = 'paused_upstream_degraded'
+              AND NOT EXISTS (
+                SELECT 1 FROM upstream_health_sources AS s
+                WHERE s.org_id = w.org_id
+                  AND s.enabled = true
+                  AND s.last_degraded = true
+                  AND (
+                    SELECT v.upstream_health_sources FROM workflow_versions AS v
+                    WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+                    ORDER BY v.version DESC LIMIT 1
+                  ) @> jsonb_build_array(s.name)
+              )
+            RETURNING w.id
+            "#,
+        )
+        .bind(params.org_id)
+        .bind(params.workflow_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+        for wf_id in resumed {
+            let audit_id = new_id();
+            let meta = json!({ "via": "workflow_version_saved", "versionId": version_id });
+            insert_audit_log_row_tx(
+                &mut tx,
+                NewAuditLog {
+                    id: &audit_id,
+                    org_id: params.org_id,
+                    user_id: created_by,
+                    action: "workflow.resumed.upstream",
+                    target_type: Some("workflow"),
+                    target_id: Some(&wf_id),
+                    metadata: &meta,
+                },
+            )
+            .await
+            .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+        }
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| SaveAttemptErr::Final(SaveWorkflowVersionError::Other(e.to_string())))?;
+
+    Ok((version_id, next_version))
 }

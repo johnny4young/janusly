@@ -1157,6 +1157,63 @@ fi
 run_case "native-recovery-case-detail-404" "GET" "/recovery/cases/missing-case" "$allowed_origin" "parity-rcd-404" "auth"
 run_case "native-v1-recovery-case-detail-404" "GET" "/v1/recovery/cases/missing-case" "$allowed_origin" "parity-rcd-v1404" "auth"
 
+# Workflow validation, production readiness check, workflow save, and snippets create/update
+run_case "native-validate-valid" "POST" "/validate" "$allowed_origin" "parity-val-ok" "auth" '{"nodes":[{"id":"a","type":"noop","config":{}},{"id":"b","type":"tool","config":{"tool":"text.uppercase","input":{"value":"hi"}}}],"edges":[{"from":"a","to":"b","condition":"context.input.ok === true"}]}'
+run_case "native-v1-validate-envelope-cycle" "POST" "/v1/validate" "$allowed_origin" "parity-val-cyc" "auth" '{"workflow":{"nodes":[{"id":"a","type":"noop","config":{}},{"id":"b","type":"noop","config":{}}],"edges":[{"from":"a","to":"b"},{"from":"b","to":"a"}]}}'
+run_case "native-validate-bad-tool" "POST" "/validate" "$allowed_origin" "parity-val-tool" "auth" '{"nodes":[{"id":"c","type":"tool","config":{"tool":"http.request","input":{"url":"https://example.com","maxRedirects":21}}}],"edges":[]}'
+run_case "native-v1-validate-word-op" "POST" "/v1/validate" "$allowed_origin" "parity-val-word" "auth" '{"nodes":[{"id":"c","type":"condition","config":{"expression":"context.input.a === 1 and context.input.b === 2"}}],"edges":[]}'
+run_case "native-readiness-valid" "POST" "/workflows/readiness" "$allowed_origin" "parity-rdy-ok" "auth" '{"nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]}'
+run_case "native-v1-readiness-invalid" "POST" "/v1/workflows/readiness" "$allowed_origin" "parity-rdy-inv" "auth" '{"workflow":{"nodes":[{"id":"a","type":"http","config":{}}],"edges":[]}}'
+run_case "native-workflow-save-unknown-field-400" "POST" "/workflows/save" "$allowed_origin" "parity-wfs-unk" "auth" '{"bogus":1,"nodes":[{"id":"a","type":"noop","config":{}}],"edges":[]}'
+run_case "native-v1-workflow-save-validation-400" "POST" "/v1/workflows/save" "$allowed_origin" "parity-wfs-val" "auth" '{"nodes":[{"id":"a","type":"tool","config":{"tool":"text.uppercase","input":{}}}],"edges":[]}'
+run_case "native-workflow-save-validation-unversioned-400" "POST" "/workflows/save" "$allowed_origin" "parity-wfs-uval" "auth" '{"nodes":[{"id":"a","type":"tool","config":{"tool":"text.uppercase","input":{}}}],"edges":[]}'
+run_case "native-snippets-create-invalid-422" "POST" "/snippets" "$allowed_origin" "parity-snip-c422-n" "auth" '{"name":"","category":"custom","nodes":[],"edges":[]}'
+run_case "native-snippets-update-builtin-409" "POST" "/snippets/builtin:retry-with-backoff" "$allowed_origin" "parity-snip-ub409" "auth" '{"name":"X","category":"custom","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}'
+run_case "native-snippets-update-404" "POST" "/snippets/missing-snip" "$allowed_origin" "parity-snip-u404" "auth" '{"name":"Missing","category":"custom","nodes":[{"id":"n1","type":"noop","config":{}}],"edges":[]}'
+
+checked=$((checked + 1))
+wf_save_ok=false
+wfs_id="parity-save-wf-$$"
+wfs_res=$(curl -fsS -X POST "$rust_base/v1/workflows/save" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"id\":\"$wfs_id\",\"name\":\"Parity Saved WF\",\"nodes\":[{\"id\":\"start\",\"type\":\"noop\",\"config\":{}}],\"edges\":[]}")
+wfs_ver=$(printf '%s' "$wfs_res" | jq -r '.data.version // 0')
+wfs_go_latest=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" "$go_base/v1/workflows/latest?workflowId=$wfs_id" | jq -r '.data.version // 0')
+if [[ "$wfs_ver" == "1" && "$wfs_go_latest" == "1" ]]; then
+  wf_save_ok=true
+fi
+if [[ "$wf_save_ok" == true ]]; then
+  printf 'PASS [cross-runtime-workflow-save-and-go-latest]\n'
+else
+  printf 'FAIL [cross-runtime-workflow-save-and-go-latest] ver=%s go=%s\n' "${wfs_ver:-}" "${wfs_go_latest:-}" >&2
+  failures=$((failures + 1))
+fi
+
+checked=$((checked + 1))
+snip_crud_ok=false
+snip_name="Parity Snippet $$"
+snip_id=$(curl -fsS -X POST "$rust_base/snippets" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "{\"name\":\"$snip_name\",\"description\":\"Test\",\"category\":\"custom\",\"tags\":[\"parity\"],\"nodes\":[{\"id\":\"n1\",\"type\":\"noop\",\"config\":{}}],\"edges\":[],\"entryNodeId\":\"n1\"}" \
+  | jq -r '.snippet.id // empty')
+if [[ -n "$snip_id" ]]; then
+  snip_upd=$(curl -fsS -X POST "$rust_base/snippets/$snip_id" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"name\":\"$snip_name Updated\",\"description\":\"Updated\",\"category\":\"custom\",\"tags\":[\"parity\"],\"nodes\":[{\"id\":\"n1\",\"type\":\"noop\",\"config\":{}}],\"edges\":[],\"entryNodeId\":\"n1\"}" \
+    | jq -r '.snippet.name // empty')
+  snip_del=$(curl -fsS -X DELETE "$rust_base/snippets/$snip_id" \
+    -H "x-org-id: $org_id" -H "x-user-id: $user_id" | jq -r '.ok')
+  if [[ "$snip_upd" == "$snip_name Updated" && "$snip_del" == "true" ]]; then
+    snip_crud_ok=true
+  fi
+fi
+if [[ "$snip_crud_ok" == true ]]; then
+  printf 'PASS [cross-runtime-snippet-create-update-delete]\n'
+else
+  printf 'FAIL [cross-runtime-snippet-create-update-delete] id=%s upd=%s del=%s\n' "${snip_id:-}" "${snip_upd:-}" "${snip_del:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

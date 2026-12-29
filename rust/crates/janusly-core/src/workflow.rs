@@ -83,6 +83,13 @@ pub struct WorkflowUi {
     pub positions: BTreeMap<String, WorkflowPosition>,
 }
 
+fn deserialize_explicit_some<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputSchema {
     #[serde(rename = "type")]
@@ -97,7 +104,11 @@ pub struct InputSchema {
     pub items: Option<Box<InputSchema>>,
     #[serde(rename = "enum", default, skip_serializing_if = "Vec::is_empty")]
     pub enum_values: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_explicit_some"
+    )]
     pub default: Option<Value>,
 }
 

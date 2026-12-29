@@ -729,13 +729,7 @@ async fn create_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpResul
         "client": with_access(client_view(&row, now), grants.access(&row)),
         "token": generated.token,
     });
-    OpResult {
-        status: StatusCode::CREATED,
-        code: None,
-        message: None,
-        params: None,
-        data_raw: serde_json::value::to_raw_value(&payload).ok(),
-    }
+    OpResult::ok_status(StatusCode::CREATED, &payload)
 }
 
 async fn rotate_core(state: &AppState, ctx: &AuthContext, id: &str, body: Body) -> OpResult {

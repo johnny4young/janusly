@@ -36,6 +36,7 @@ pub mod usage;
 pub mod workflow_health;
 pub mod workflow_lifecycle;
 pub mod workflow_meta;
+pub mod workflow_save;
 pub mod workflows;
 
 use axum::body::Body;
@@ -578,14 +579,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/needs-you/tool-approvals/{approvalId}",
             get(runmap::get_tool_approval_decision_v1),
         )
-        // Snippets (read/delete/inserted; create & update stay proxied until domain.Parse lands)
+        // Snippets CRUD and insertion audit
         .route(
             "/snippets",
-            get(productsurface::list_snippets).post(crate::proxy_fallback_handler),
+            get(productsurface::list_snippets).post(productsurface::create_snippet),
         )
         .route(
             "/snippets/{id}",
-            delete(productsurface::delete_snippet).post(crate::proxy_fallback_handler),
+            delete(productsurface::delete_snippet).post(productsurface::update_snippet),
         )
         .route(
             "/snippets/{id}/inserted",
@@ -744,7 +745,23 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/recovery/cases/{caseId}",
             get(ops_rollout::get_recovery_case_v1),
-        );
+        )
+        // Workflow structural validation, production readiness check, and versioned save
+        .route("/validate", post(workflow_save::validate_unversioned))
+        .route("/v1/validate", post(workflow_save::validate_v1))
+        .route(
+            "/workflows/readiness",
+            post(workflow_save::readiness_unversioned),
+        )
+        .route(
+            "/v1/workflows/readiness",
+            post(workflow_save::readiness_v1),
+        )
+        .route(
+            "/workflows/save",
+            post(workflow_save::save_workflow_unversioned),
+        )
+        .route("/v1/workflows/save", post(workflow_save::save_workflow_v1));
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router

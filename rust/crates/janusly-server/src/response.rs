@@ -11,6 +11,7 @@ pub struct OpResult {
     pub code: Option<String>,
     pub message: Option<String>,
     pub params: Option<Map<String, Value>>,
+    pub unversioned_extras: Option<Box<Map<String, Value>>>,
     /// Serialized JSON payload stored raw so embedded `jsonb` `RawValue` fields
     /// preserve key order and numeric formatting end-to-end.
     pub data_raw: Option<Box<RawValue>>,
@@ -24,10 +25,19 @@ impl OpResult {
                 code: None,
                 message: None,
                 params: None,
+                unversioned_extras: None,
                 data_raw: Some(raw),
             },
             Err(_) => Self::internal_error(),
         }
+    }
+
+    pub fn ok_status<T: Serialize>(status: StatusCode, data: &T) -> Self {
+        let mut res = Self::ok(data);
+        if res.succeeded() {
+            res.status = status;
+        }
+        res
     }
 
     pub fn ok_null() -> Self {
@@ -36,6 +46,7 @@ impl OpResult {
             code: None,
             message: None,
             params: None,
+            unversioned_extras: None,
             data_raw: Some(RawValue::from_string("null".to_owned()).expect("valid null")),
         }
     }
@@ -55,8 +66,16 @@ impl OpResult {
             code: Some(code),
             message: Some(message.into()),
             params,
+            unversioned_extras: None,
             data_raw: None,
         }
+    }
+
+    pub fn with_unversioned_extras(mut self, extras: Map<String, Value>) -> Self {
+        if self.code.as_deref() != Some("internal_error") {
+            self.unversioned_extras = Some(Box::new(extras));
+        }
+        self
     }
 
     pub fn internal_error() -> Self {
@@ -65,6 +84,7 @@ impl OpResult {
             code: Some("internal_error".to_owned()),
             message: Some("Internal error".to_owned()),
             params: None,
+            unversioned_extras: None,
             data_raw: None,
         }
     }
@@ -134,20 +154,30 @@ pub fn write_unversioned(result: OpResult) -> Response<Body> {
     }
 
     let code = result.code.unwrap_or_else(|| "internal_error".to_owned());
-    let (status, message, params) = if code == "internal_error" {
-        (StatusCode::INTERNAL_SERVER_ERROR, "Internal error".to_owned(), None)
+    let (status, message, params, extras) = if code == "internal_error" {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error".to_owned(),
+            None,
+            None,
+        )
     } else {
         (
             result.status,
             result.message.unwrap_or_default(),
             result.params,
+            result.unversioned_extras,
         )
     };
 
     let mut body = Map::new();
     body.insert("code".to_owned(), Value::String(code));
     body.insert("error".to_owned(), Value::String(message));
-    if let Some(p) = params {
+    if let Some(ex) = extras {
+        for (k, v) in *ex {
+            body.insert(k, v);
+        }
+    } else if let Some(p) = params {
         body.insert("params".to_owned(), Value::Object(p));
     }
     let bytes = serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec());

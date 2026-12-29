@@ -266,13 +266,7 @@ async fn create_source_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     .await;
 
     let payload = serde_json::json!({ "source": source_view(row) });
-    OpResult {
-        status: StatusCode::CREATED,
-        code: None,
-        message: None,
-        params: None,
-        data_raw: serde_json::value::to_raw_value(&payload).ok(),
-    }
+    OpResult::ok_status(StatusCode::CREATED, &payload)
 }
 
 async fn update_source_core(

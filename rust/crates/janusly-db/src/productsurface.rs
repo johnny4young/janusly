@@ -77,6 +77,98 @@ pub async fn delete_snippet(
     .await
 }
 
+pub async fn find_snippet_by_name(
+    pool: &PgPool,
+    org_id: &str,
+    name: &str,
+) -> Result<Option<SnippetRow>, sqlx::Error> {
+    sqlx::query_as::<_, SnippetRow>(
+        r#"
+        SELECT id, org_id, name, description, category, tags, builtin,
+               nodes_json, edges_json, entry_node_id, created_by, created_at, updated_at
+        FROM snippets
+        WHERE org_id = $1 AND lower(name) = lower($2)
+        "#,
+    )
+    .bind(org_id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_snippet(
+    pool: &PgPool,
+    id: &str,
+    org_id: &str,
+    name: &str,
+    description: &str,
+    category: &str,
+    tags_json: &str,
+    nodes_json: &str,
+    edges_json: &str,
+    entry_node_id: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<SnippetRow, sqlx::Error> {
+    sqlx::query_as::<_, SnippetRow>(
+        r#"
+        INSERT INTO snippets (id, org_id, name, description, category, tags, builtin,
+                              nodes_json, edges_json, entry_node_id, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, false, $7::jsonb, $8::jsonb, $9, $10)
+        RETURNING id, org_id, name, description, category, tags, builtin,
+                  nodes_json, edges_json, entry_node_id, created_by, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(name)
+    .bind(description)
+    .bind(category)
+    .bind(tags_json)
+    .bind(nodes_json)
+    .bind(edges_json)
+    .bind(entry_node_id)
+    .bind(created_by)
+    .fetch_one(pool)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_snippet(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+    name: &str,
+    description: &str,
+    category: &str,
+    tags_json: &str,
+    nodes_json: &str,
+    edges_json: &str,
+    entry_node_id: Option<&str>,
+) -> Result<Option<SnippetRow>, sqlx::Error> {
+    sqlx::query_as::<_, SnippetRow>(
+        r#"
+        UPDATE snippets
+        SET name = $3, description = $4, category = $5, tags = $6::jsonb,
+            nodes_json = $7::jsonb, edges_json = $8::jsonb, entry_node_id = $9, updated_at = now()
+        WHERE org_id = $1 AND id = $2 AND builtin = false
+        RETURNING id, org_id, name, description, category, tags, builtin,
+                  nodes_json, edges_json, entry_node_id, created_by, created_at, updated_at
+        "#,
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(name)
+    .bind(description)
+    .bind(category)
+    .bind(tags_json)
+    .bind(nodes_json)
+    .bind(edges_json)
+    .bind(entry_node_id)
+    .fetch_optional(pool)
+    .await
+}
+
 /* ----------------------------- onboarding ----------------------------- */
 
 #[derive(Debug, Clone, FromRow)]

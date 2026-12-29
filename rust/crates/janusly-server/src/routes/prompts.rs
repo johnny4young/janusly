@@ -285,13 +285,7 @@ async fn create_prompt_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
         return OpResult::internal_error();
     };
     let payload = serde_json::json!({ "prompt": prompt_view(&created) });
-    OpResult {
-        status: StatusCode::CREATED,
-        code: None,
-        message: None,
-        params: None,
-        data_raw: serde_json::value::to_raw_value(&payload).ok(),
-    }
+    OpResult::ok_status(StatusCode::CREATED, &payload)
 }
 
 async fn create_prompt_version_core(
@@ -441,13 +435,7 @@ async fn create_prompt_version_core(
         let payload = PromptVersionResponse {
             version: prompt_version_view(created),
         };
-        return OpResult {
-            status: StatusCode::CREATED,
-            code: None,
-            message: None,
-            params: None,
-            data_raw: serde_json::value::to_raw_value(&payload).ok(),
-        };
+        return OpResult::ok_status(StatusCode::CREATED, &payload);
     }
 
     OpResult::error(

@@ -17,6 +17,7 @@ use janusly_core::rbac::Role;
 use janusly_core::wire::{
     format_millis_utc, format_rfc3339_nano_go, format_rfc3339_nano_go_local, raw_or_null,
 };
+use janusly_core::workflow_validate::{validate_snippet_body, SnippetMutationBody};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::org_admin as db_org;
 use janusly_db::productsurface::{
@@ -39,6 +40,7 @@ use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 1 << 20;
+const SNIPPET_BODY_MAX_BYTES: usize = 256 << 10;
 
 const SNIPPETS_READ_GATE: RouteGate = RouteGate {
     role: Some(Role::Viewer),
@@ -131,6 +133,240 @@ pub async fn list_snippets(
         views.push(custom_snippet_view(row));
     }
     write_unversioned(OpResult::ok(&json!({ "snippets": views })))
+}
+
+pub async fn create_snippet(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        SNIPPETS_WRITE_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+
+    let Ok(bytes) = to_bytes(body, SNIPPET_BODY_MAX_BYTES).await else {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            "invalid snippet body",
+            None,
+        ));
+    };
+    let Ok(mut parsed) = serde_json::from_slice::<SnippetMutationBody>(&bytes) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            "invalid snippet body",
+            None,
+        ));
+    };
+    if let Err(msg) = validate_snippet_body(&mut parsed) {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            msg,
+            None,
+        ));
+    }
+    if let Ok(Some(_)) = db_ps::find_snippet_by_name(pool, &ctx.org_id, &parsed.name).await {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "snippet_name_exists",
+            "A snippet with that name already exists",
+            None,
+        ));
+    }
+    let Ok(tags_json) = serde_json::to_string(&parsed.tags) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(nodes_json) = serde_json::to_string(&parsed.nodes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(edges_json) = serde_json::to_string(&parsed.edges) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let entry_node_id = (!parsed.entry_node_id.is_empty()).then_some(parsed.entry_node_id.as_str());
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let snippet_id = Uuid::new_v4().to_string();
+    let Ok(row) = db_ps::insert_snippet(
+        pool,
+        &snippet_id,
+        &ctx.org_id,
+        &parsed.name,
+        &parsed.description,
+        &parsed.category,
+        &tags_json,
+        &nodes_json,
+        &edges_json,
+        entry_node_id,
+        actor,
+    )
+    .await
+    else {
+        return write_unversioned(OpResult::internal_error());
+    };
+
+    let audit_id = Uuid::new_v4().to_string();
+    let meta = json!({
+        "name": row.name,
+        "category": row.category,
+        "nodeCount": parsed.nodes.len(),
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "snippet.created",
+            target_type: Some("snippet"),
+            target_id: Some(&row.id),
+            metadata: &meta,
+        },
+    )
+    .await;
+
+    write_unversioned(OpResult::ok_status(
+        StatusCode::CREATED,
+        &json!({ "snippet": custom_snippet_view(&row) }),
+    ))
+}
+
+pub async fn update_snippet(
+    State(state): State<AppState>,
+    Extension(request_id): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        SNIPPETS_WRITE_GATE,
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+
+    if id.starts_with(BUILTIN_SNIPPET_PREFIX) {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "snippet_builtin_immutable",
+            "Built-in snippets are read-only",
+            None,
+        ));
+    }
+
+    let Ok(bytes) = to_bytes(body, SNIPPET_BODY_MAX_BYTES).await else {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            "invalid snippet body",
+            None,
+        ));
+    };
+    let Ok(mut parsed) = serde_json::from_slice::<SnippetMutationBody>(&bytes) else {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            "invalid snippet body",
+            None,
+        ));
+    };
+    if let Err(msg) = validate_snippet_body(&mut parsed) {
+        return write_unversioned(OpResult::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "snippet_invalid",
+            msg,
+            None,
+        ));
+    }
+    if let Ok(Some(clash)) = db_ps::find_snippet_by_name(pool, &ctx.org_id, &parsed.name).await
+        && clash.id != id
+    {
+        return write_unversioned(OpResult::error(
+            StatusCode::CONFLICT,
+            "snippet_name_exists",
+            "A snippet with that name already exists",
+            None,
+        ));
+    }
+    let Ok(tags_json) = serde_json::to_string(&parsed.tags) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(nodes_json) = serde_json::to_string(&parsed.nodes) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let Ok(edges_json) = serde_json::to_string(&parsed.edges) else {
+        return write_unversioned(OpResult::internal_error());
+    };
+    let entry_node_id = (!parsed.entry_node_id.is_empty()).then_some(parsed.entry_node_id.as_str());
+    let Ok(Some(row)) = db_ps::update_snippet(
+        pool,
+        &ctx.org_id,
+        &id,
+        &parsed.name,
+        &parsed.description,
+        &parsed.category,
+        &tags_json,
+        &nodes_json,
+        &edges_json,
+        entry_node_id,
+    )
+    .await
+    else {
+        return write_unversioned(OpResult::error(
+            StatusCode::NOT_FOUND,
+            "snippet_not_found",
+            "Snippet not found",
+            None,
+        ));
+    };
+
+    let audit_id = Uuid::new_v4().to_string();
+    let actor = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
+    let meta = json!({ "name": row.name, "category": row.category });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &audit_id,
+            org_id: &ctx.org_id,
+            user_id: actor,
+            action: "snippet.updated",
+            target_type: Some("snippet"),
+            target_id: Some(&id),
+            metadata: &meta,
+        },
+    )
+    .await;
+
+    write_unversioned(OpResult::ok(&json!({ "snippet": custom_snippet_view(&row) })))
 }
 
 pub async fn delete_snippet(

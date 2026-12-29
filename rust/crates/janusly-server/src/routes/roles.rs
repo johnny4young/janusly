@@ -605,6 +605,7 @@ async fn delete_role_core(state: &AppState, ctx: &AuthContext, raw_name: &str) -
             code: Some("role_in_use".to_owned()),
             message: Some("cannot delete a role with active members".to_owned()),
             params: None,
+            unversioned_extras: None,
             data_raw: serde_json::value::to_raw_value(&payload).ok(),
         };
     }
