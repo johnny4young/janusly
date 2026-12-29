@@ -7,6 +7,7 @@ pub mod browsersession;
 pub mod causal;
 pub mod config;
 pub mod cron;
+pub mod dag_exec;
 pub mod drills;
 pub mod evidence;
 pub mod grammar;

@@ -1889,7 +1889,7 @@ fn parse_absolute_instant(value: &str) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
-fn parse_iso_duration_millis(value: &str) -> Option<f64> {
+pub fn parse_iso_duration_millis(value: &str) -> Option<f64> {
     let caps = WAIT_ISO_DURATION_PATTERN.captures(value)?;
     let units = [
         365.0 * 86_400_000.0,

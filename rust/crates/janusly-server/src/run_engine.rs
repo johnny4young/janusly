@@ -321,6 +321,7 @@ pub struct RawStartInput<'a> {
     pub draft_test: Option<&'a DraftTestSpec>,
 }
 
+#[derive(Debug)]
 pub enum RawStartError {
     InputInvalid(Vec<String>),
     IdempotencyReplay {
@@ -2028,7 +2029,7 @@ fn append_status_checked(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn flip_run_terminal_tx(
+pub(crate) async fn flip_run_terminal_tx(
     tx: &mut PgConnection,
     events: &mut Vec<NewRunEventRow>,
     org_id: &str,

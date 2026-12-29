@@ -1,0 +1,817 @@
+use chrono::{DateTime, Utc};
+use serde_json::value::RawValue;
+use serde_json::Value;
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ClaimedNodeRow {
+    pub id: String,
+    pub run_id: String,
+    pub org_id: String,
+    pub node_id: String,
+    pub attempt: i32,
+    pub queue_publication_generation: i32,
+    pub queue_wait_seconds: f64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunExecutionRow {
+    pub status: String,
+    pub org_id: String,
+    pub workflow_version_id: String,
+    pub input_json: Option<Json<Box<RawValue>>>,
+    pub replay_mode: Option<String>,
+    pub parent_link_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunHeaderRow {
+    pub status: String,
+    pub org_id: String,
+    pub workflow_version_id: String,
+    pub replay_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunNodeContextRow {
+    pub node_id: String,
+    pub status: String,
+    pub attempts: Option<i32>,
+    pub state_json: Option<Json<Box<RawValue>>>,
+    pub error_json: Option<Json<Box<RawValue>>>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunNodeStatusRow {
+    pub node_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunNodeClaimRow {
+    pub status: String,
+    pub queue_publication_generation: i32,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DueWaitingWakeupRow {
+    pub run_node_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub wake_at: DateTime<Utc>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunParentLinkRow {
+    pub parent_run_id: Option<String>,
+    pub parent_node_id: Option<String>,
+    pub parent_link_kind: Option<String>,
+    pub replay_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RoutingStatRow {
+    pub node_id: String,
+    pub mean_reward: f32,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SemanticCaseCountRow {
+    pub total: i64,
+    pub open_quarantines: i64,
+}
+
+pub async fn lock_claimable_run_nodes_tx(
+    conn: &mut PgConnection,
+    batch_size: i32,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT rn.id \
+         FROM run_nodes rn \
+         WHERE rn.status = 'queued' \
+           AND rn.enqueued_at <= now() \
+           AND EXISTS (SELECT 1 FROM runs r WHERE r.id = rn.run_id AND (r.status = 'running') IS TRUE) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM run_wakeups w \
+             WHERE w.run_node_id = rn.id AND w.wake_at > now() \
+           ) \
+         ORDER BY rn.enqueued_at, rn.id \
+         LIMIT $1 \
+         FOR UPDATE OF rn SKIP LOCKED",
+    )
+    .bind(batch_size)
+    .fetch_all(conn)
+    .await
+}
+
+pub async fn mark_locked_nodes_running_tx(
+    conn: &mut PgConnection,
+    ids: &[String],
+) -> Result<Vec<ClaimedNodeRow>, sqlx::Error> {
+    sqlx::query_as::<_, ClaimedNodeRow>(
+        "UPDATE run_nodes \
+         SET status = 'running', started_at = now(), heartbeat_at = now(), \
+             queue_publication_repair_after = NULL \
+         WHERE id = ANY($1::text[]) \
+           AND status = 'queued' \
+           AND enqueued_at <= now() \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM run_wakeups w \
+             WHERE w.run_node_id = run_nodes.id AND w.wake_at > now() \
+           ) \
+         RETURNING id, run_id, org_id, node_id, COALESCE(attempts, 1)::int AS attempt, \
+           queue_publication_generation, \
+           GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - enqueued_at), 0)::float8 \
+             AS queue_wait_seconds",
+    )
+    .bind(ids)
+    .fetch_all(conn)
+    .await
+}
+
+pub async fn touch_run_node_heartbeat(
+    pool: &PgPool,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET heartbeat_at = now() \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn get_run_execution(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<RunExecutionRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunExecutionRow>(
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_run_execution_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Option<RunExecutionRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunExecutionRow>(
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn get_run_header_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Option<RunHeaderRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunHeaderRow>(
+        "SELECT status, org_id, workflow_version_id, replay_mode FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn list_run_nodes_for_context(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Vec<RunNodeContextRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeContextRow>(
+        "SELECT node_id, status, attempts, state_json, error_json FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn list_run_nodes_for_context_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Vec<RunNodeContextRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeContextRow>(
+        "SELECT node_id, status, attempts, state_json, error_json FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+pub async fn list_run_node_statuses_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<Vec<RunNodeStatusRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeStatusRow>(
+        "SELECT node_id, status FROM run_nodes WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+pub async fn get_run_node_claim_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<RunNodeClaimRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunNodeClaimRow>(
+        "SELECT status, queue_publication_generation FROM run_nodes WHERE run_id = $1 AND node_id = $2",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn complete_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'succeeded', state_json = $4, finished_at = $5, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn fail_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    error_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'failed', error_json = $4, finished_at = $5, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(Json(error_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn requeue_run_node_for_retry_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    attempt: i32,
+    wake_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'queued', attempts = $4, \
+             enqueued_at = COALESCE($5, clock_timestamp()), \
+             heartbeat_at = NULL, \
+             queue_publication_repair_after = $5, \
+             queue_publication_generation = queue_publication_generation + 1 \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(attempt)
+    .bind(wake_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn mark_run_node_waiting_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    state_json: &Value,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'waiting', state_json = $4, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(Json(state_json))
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn cancel_running_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'cancelled', finished_at = $4, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 \
+           AND status = 'running' \
+           AND queue_publication_generation = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn skip_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'skipped', state_json = $3, finished_at = $4 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn queue_run_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'queued', attempts = 1, enqueued_at = clock_timestamp(), \
+             queue_publication_repair_after = clock_timestamp(), \
+             queue_publication_generation = queue_publication_generation + 1 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn demote_queued_run_nodes_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET status = 'pending', attempts = 0, heartbeat_at = NULL \
+         WHERE run_id = $1 AND status = 'queued'",
+    )
+    .bind(run_id)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn upsert_wakeup_tx(
+    conn: &mut PgConnection,
+    run_node_id: &str,
+    wake_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO run_wakeups (run_node_id, wake_at, reason) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT (run_node_id) DO UPDATE SET wake_at = EXCLUDED.wake_at, reason = EXCLUDED.reason",
+    )
+    .bind(run_node_id)
+    .bind(wake_at)
+    .bind(reason)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn delete_wakeup_tx(conn: &mut PgConnection, run_node_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM run_wakeups WHERE run_node_id = $1")
+        .bind(run_node_id)
+        .execute(conn)
+        .await
+        .map(|_| ())
+}
+
+pub async fn sweep_due_wakeups(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "DELETE FROM run_wakeups w \
+         WHERE w.wake_at <= now() \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM run_nodes rn \
+             WHERE rn.id = w.run_node_id AND rn.status = 'waiting' \
+           )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn list_due_waiting_wakeups(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<DueWaitingWakeupRow>, sqlx::Error> {
+    sqlx::query_as::<_, DueWaitingWakeupRow>(
+        "SELECT run_node_id, run_id, node_id, wake_at, reason \
+         FROM ( \
+           SELECT w.run_node_id, rn.run_id, rn.node_id, w.wake_at, w.reason, \
+                  ROW_NUMBER() OVER (PARTITION BY rn.run_id ORDER BY w.wake_at, w.run_node_id) AS run_rank \
+           FROM run_wakeups w \
+           JOIN run_nodes rn ON rn.id = w.run_node_id \
+           JOIN runs r ON r.id = rn.run_id \
+           WHERE w.wake_at <= now() \
+             AND rn.status = 'waiting' \
+             AND r.status = 'running' \
+         ) ranked \
+         WHERE run_rank = 1 \
+         ORDER BY wake_at, run_node_id \
+         LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn complete_waiting_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    state_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'succeeded', state_json = $3, finished_at = $4, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'waiting'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(state_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn fail_waiting_node_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    error_json: &Value,
+    finished_at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'failed', error_json = $3, finished_at = $4, heartbeat_at = NULL \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'waiting'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(error_json))
+    .bind(finished_at)
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn update_waiting_node_state_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+    state_json: &Value,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE run_nodes SET state_json = $3 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'waiting'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(Json(state_json))
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_routing_outcome_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    node_id: &str,
+    reward: f32,
+    success_count: i32,
+    failure_count: i32,
+    updated_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO routing_stats ( \
+           id, org_id, node_id, pulls, value, mean_reward, \
+           success_count, failure_count, updated_at \
+         ) \
+         VALUES ($1, $2, $3, 1, $4, $4, $5, $6, $7) \
+         ON CONFLICT (org_id, node_id) DO UPDATE SET \
+           pulls = routing_stats.pulls + 1, \
+           value = routing_stats.value + EXCLUDED.value, \
+           mean_reward = (routing_stats.value + EXCLUDED.value) / (routing_stats.pulls + 1), \
+           success_count = routing_stats.success_count + EXCLUDED.success_count, \
+           failure_count = routing_stats.failure_count + EXCLUDED.failure_count, \
+           updated_at = EXCLUDED.updated_at",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(node_id)
+    .bind(reward)
+    .bind(success_count)
+    .bind(failure_count)
+    .bind(updated_at)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn list_routing_stats_for_nodes(
+    pool: &PgPool,
+    org_id: &str,
+    node_ids: &[String],
+) -> Result<Vec<RoutingStatRow>, sqlx::Error> {
+    if node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, RoutingStatRow>(
+        "SELECT node_id, mean_reward FROM routing_stats WHERE org_id = $1 AND node_id = ANY($2::text[])",
+    )
+    .bind(org_id)
+    .bind(node_ids)
+    .fetch_all(pool)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_dead_letter_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    attempt: i32,
+    workflow_json: &Value,
+    node_json: &Value,
+    error_json: &Value,
+    replay_mode: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO dead_letters (id, org_id, run_id, node_id, attempt, workflow_json, node_json, error_json, replay_mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(attempt)
+    .bind(Json(workflow_json))
+    .bind(Json(node_json))
+    .bind(Json(error_json))
+    .bind(replay_mode)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_recovery_item_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    dead_letter_id: &str,
+    workflow_id: Option<&str>,
+    severity: &str,
+    sla_target_at: DateTime<Utc>,
+    error_signature: &str,
+    created_by: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO recovery_items (id, org_id, dead_letter_id, workflow_id, severity, status, sla_target_at, error_signature, created_by) \
+         VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, $8) \
+         ON CONFLICT (org_id, dead_letter_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(dead_letter_id)
+    .bind(workflow_id)
+    .bind(severity)
+    .bind(sla_target_at)
+    .bind(error_signature)
+    .bind(created_by)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_semantic_recovery_case_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    run_id: &str,
+    workflow_id: Option<&str>,
+    workflow_version_id: &str,
+    detector_id: &str,
+    source_node_id: &str,
+    detector_kind: &str,
+    action: &str,
+    message: &str,
+    details_json: &Value,
+    state: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO recovery_cases ( \
+           id, org_id, run_id, workflow_id, workflow_version_id, source, \
+           detector_id, source_node_id, detector_kind, action, message, details_json, state \
+         ) \
+         VALUES ($1, $2, $3, $4, $5, 'semantic_outcome', $6, $7, $8, $9, $10, $11, $12) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(run_id)
+    .bind(workflow_id)
+    .bind(workflow_version_id)
+    .bind(detector_id)
+    .bind(source_node_id)
+    .bind(detector_kind)
+    .bind(action)
+    .bind(message)
+    .bind(Json(details_json))
+    .bind(state)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn insert_semantic_containment_transition_tx(
+    conn: &mut PgConnection,
+    id: &str,
+    org_id: &str,
+    case_id: &str,
+    evidence_json: &Value,
+    occurred_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO recovery_case_transitions ( \
+           id, org_id, case_id, from_state, to_state, actor_kind, evidence_json, occurred_at \
+         ) \
+         VALUES ($1, $2, $3, 'detected', 'contained', 'system', $4, $5) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(case_id)
+    .bind(Json(evidence_json))
+    .bind(occurred_at)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn count_run_semantic_cases_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+) -> Result<SemanticCaseCountRow, sqlx::Error> {
+    sqlx::query_as::<_, SemanticCaseCountRow>(
+        "SELECT count(*)::bigint AS total, \
+                count(*) FILTER (WHERE action = 'quarantine' AND state NOT IN ('resolved', 'failed', 'cancelled'))::bigint AS open_quarantines \
+         FROM recovery_cases \
+         WHERE org_id = $1 AND run_id = $2 AND source = 'semantic_outcome'",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .fetch_one(conn)
+    .await
+}
+
+pub async fn set_run_semantic_outcome_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    quarantine: bool,
+    outcome_status: &str,
+    violation_count: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE runs \
+         SET status = CASE WHEN $2 AND status = 'running' THEN 'waiting' ELSE status END, \
+             outcome_status = $3, \
+             semantic_violation_count = $4, \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(quarantine)
+    .bind(outcome_status)
+    .bind(violation_count)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn retire_tool_approvals_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE tool_approvals SET status = 'expired', decided_at = now() \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+pub async fn get_run_parent_link(
+    pool: &PgPool,
+    run_id: &str,
+) -> Result<Option<RunParentLinkRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunParentLinkRow>(
+        "SELECT parent_run_id, parent_node_id, parent_link_kind, replay_mode FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn upsert_worker_heartbeat(
+    pool: &PgPool,
+    instance_id: &str,
+    worker_concurrency: i32,
+    build_commit: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO worker_instances (instance_id, worker_concurrency, build_commit, started_at, last_heartbeat_at) \
+         VALUES ($1, $2, $3, now(), now()) \
+         ON CONFLICT (instance_id) DO UPDATE SET \
+           worker_concurrency = EXCLUDED.worker_concurrency, \
+           build_commit = EXCLUDED.build_commit, \
+           last_heartbeat_at = now()",
+    )
+    .bind(instance_id)
+    .bind(worker_concurrency)
+    .bind(build_commit)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}

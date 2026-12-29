@@ -6,6 +6,7 @@ pub mod auth;
 pub mod authoring;
 pub mod billing;
 pub mod credentials;
+pub mod dag_worker;
 pub mod dlq;
 pub mod evals;
 pub mod identity;

@@ -1,0 +1,1600 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
+use chrono_tz::Tz;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+use crate::grammar::{evaluate_expression, get_by_path, Scope};
+use crate::runmap::parse_absolute_instant;
+use crate::signature::{is_network_failure, is_timeout_failure};
+use crate::workflow::{Node, Workflow};
+use crate::workflow_validate::{
+    parse_input_schema_value, parse_iso_duration_millis, validate_input_value,
+    validate_wait_until_config,
+};
+
+pub const RETRY_MAX_DELAY_MS: f64 = 3_600_000.0;
+pub const LOOP_SUPERSEDED_CODE: &str = "LOOP_EXECUTION_SUPERSEDED";
+pub const JSON_TOOL_MAX_BYTES: usize = 2 << 20;
+pub const JSON_TOOL_MAX_DEPTH: usize = 64;
+pub const JSON_PATH_MAX_BYTES: usize = 1_024;
+pub const JSON_PATH_MAX_PARTS: usize = 64;
+pub const CSV_BUFFERED_MAX_BYTES: usize = 2 << 20;
+pub const CSV_MAX_ROWS: usize = 10_000;
+pub const CSV_MAX_COLUMNS: usize = 500;
+pub const CSV_MAX_CELL_BYTES: usize = 256 << 10;
+
+static HTTP_STATUS_FAMILY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d)xx$").expect("valid status regex"));
+static TEMPLATE_SPAN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{([^{}]+)\}\}").expect("valid template regex"));
+static PERSISTENCE_ONLY_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\{\{\s*(?:secret|env)\.[^}]+\s*\}\}").expect("valid mask re"));
+
+/* --------------------- DAG Readiness & On-Error Routing ------------------ */
+
+pub fn is_open_node_status(status: &str) -> bool {
+    matches!(status, "pending" | "queued" | "running" | "waiting")
+}
+
+pub fn deps_satisfied(wf: &Workflow, node_id: &str, statuses: &HashMap<String, String>) -> bool {
+    for edge in &wf.edges {
+        if edge.to != node_id {
+            continue;
+        }
+        let from = statuses.get(&edge.from).map(String::as_str).unwrap_or("");
+        if edge.on_error {
+            if from != "failed" {
+                return false;
+            }
+        } else if !matches!(from, "succeeded" | "skipped") {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn deps_doomed(wf: &Workflow, node_id: &str, statuses: &HashMap<String, String>) -> bool {
+    for edge in &wf.edges {
+        if edge.to != node_id {
+            continue;
+        }
+        let from = statuses.get(&edge.from).map(String::as_str).unwrap_or("");
+        if edge.on_error {
+            if matches!(from, "succeeded" | "skipped") {
+                return true;
+            }
+        } else if from == "failed" {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn node_failure_handled(wf: &Workflow, node_id: &str) -> bool {
+    wf.edges.iter().any(|e| e.on_error && e.from == node_id)
+}
+
+/* --------------------- Structured Errors & Retry Policy ------------------ */
+
+#[derive(Debug, Clone)]
+pub struct ExecError {
+    pub message: String,
+    pub name: String,
+    pub code: String,
+    pub status_code: i32,
+    pub details: Option<Value>,
+    pub write_side: bool,
+}
+
+impl ExecError {
+    pub fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            name: "Error".to_owned(),
+            code: String::new(),
+            status_code: 0,
+            details: None,
+            write_side: false,
+        }
+    }
+
+    pub fn coded(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            name: "Error".to_owned(),
+            code: code.into(),
+            status_code: 0,
+            details: None,
+            write_side: false,
+        }
+    }
+
+    pub fn http_status(status: u16, message: impl Into<String>, details: Option<Value>) -> Self {
+        Self {
+            message: message.into(),
+            name: "HttpError".to_owned(),
+            code: format!("HTTP_{status}"),
+            status_code: status as i32,
+            details,
+            write_side: false,
+        }
+    }
+
+    pub fn to_serialized_map(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("message".to_owned(), json!(self.message));
+        out.insert(
+            "name".to_owned(),
+            json!(if self.name.is_empty() { "Error" } else { &self.name }),
+        );
+        if !self.code.is_empty() {
+            out.insert("code".to_owned(), json!(self.code));
+        }
+        if self.status_code != 0 {
+            out.insert("statusCode".to_owned(), json!(self.status_code));
+        }
+        if let Some(ref details) = self.details {
+            out.insert("details".to_owned(), details.clone());
+        }
+        if self.write_side {
+            out.insert("writeSide".to_owned(), json!(true));
+        }
+        out
+    }
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ExecError {}
+
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    pub max_attempts: i32,
+    pub delay_ms: f64,
+    pub backoff: String,
+    pub max_delay_ms: Option<f64>,
+    pub jitter: bool,
+    pub retry_on: Vec<String>,
+    pub ignore_on: Vec<String>,
+}
+
+pub fn parse_retry_policy(config: &Map<String, Value>) -> Option<RetryPolicy> {
+    let raw = config.get("retry")?.as_object()?;
+    let max_attempts = raw
+        .get("maxAttempts")
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .clamp(1, 10) as i32;
+    let delay_ms = raw
+        .get("delayMs")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(1000.0)
+        .min(RETRY_MAX_DELAY_MS);
+    let backoff = raw
+        .get("backoff")
+        .and_then(Value::as_str)
+        .filter(|b| matches!(*b, "fixed" | "exponential"))
+        .unwrap_or("exponential")
+        .to_owned();
+    let max_delay_ms = raw
+        .get("maxDelayMs")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let jitter = raw.get("jitter").and_then(Value::as_bool).unwrap_or(false);
+    let str_vec = |key: &str| -> Vec<String> {
+        raw.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(RetryPolicy {
+        max_attempts,
+        delay_ms,
+        backoff,
+        max_delay_ms,
+        jitter,
+        retry_on: str_vec("retryOn"),
+        ignore_on: str_vec("ignoreOn"),
+    })
+}
+
+pub fn classify_error(serr: &Map<String, Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut labels = Vec::new();
+    let mut add = |label: String| {
+        if !label.is_empty() && seen.insert(label.clone()) {
+            labels.push(label);
+        }
+    };
+    let name = serr.get("name").and_then(Value::as_str).unwrap_or("");
+    let code = serr.get("code").and_then(Value::as_str).unwrap_or("");
+    add(name.to_owned());
+    add(code.to_owned());
+    let status = serr.get("statusCode").and_then(Value::as_i64).unwrap_or(0);
+    if status != 0 {
+        add(status.to_string());
+        add(format!("{}xx", status / 100));
+    }
+    let message = serr.get("message").and_then(Value::as_str).unwrap_or("");
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || is_timeout_failure(message)
+        || is_timeout_failure(code)
+        || code == "NODE_TIMEOUT"
+    {
+        add("timeout".to_owned());
+    }
+    let message_network =
+        status == 0 && (lower.contains("network") || is_network_failure(message));
+    if message_network || is_network_failure(code) {
+        add("network".to_owned());
+    }
+    labels
+}
+
+fn matches_pattern(label: &str, pattern: &str) -> bool {
+    if label == pattern {
+        return true;
+    }
+    if let Some(caps) = HTTP_STATUS_FAMILY_RE.captures(pattern) {
+        let prefix = &caps[1];
+        return label.len() == 3 && label.starts_with(prefix);
+    }
+    false
+}
+
+pub fn should_retry(serr: &Map<String, Value>, policy: Option<&RetryPolicy>) -> bool {
+    let Some(policy) = policy else {
+        return false;
+    };
+    let code = serr.get("code").and_then(Value::as_str).unwrap_or("");
+    let name = serr.get("name").and_then(Value::as_str).unwrap_or("");
+    let write_side = serr
+        .get("writeSide")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if write_side
+        || name == "ToolApprovalError"
+        || matches!(
+            code,
+            "LOOP_INPUTS_CHANGED" | "LOOP_AMBIGUOUS_ITEMS" | LOOP_SUPERSEDED_CODE
+        )
+    {
+        return false;
+    }
+    let labels = classify_error(serr);
+    let matches_any = |patterns: &[String]| {
+        patterns
+            .iter()
+            .any(|p| labels.iter().any(|l| matches_pattern(l, p)))
+    };
+    if matches_any(&policy.ignore_on) {
+        return false;
+    }
+    if policy.retry_on.is_empty() {
+        return true;
+    }
+    matches_any(&policy.retry_on)
+}
+
+pub fn compute_retry_delay_ms(attempt: i32, policy: &RetryPolicy, rand_unit: f64) -> f64 {
+    let raw = if policy.backoff == "exponential" {
+        policy.delay_ms * 2_f64.powi((attempt - 1).max(0))
+    } else {
+        policy.delay_ms
+    };
+    let mut capped = raw;
+    if let Some(max_d) = policy.max_delay_ms {
+        capped = capped.min(max_d);
+    }
+    capped = capped.min(RETRY_MAX_DELAY_MS);
+    if !policy.jitter {
+        return capped;
+    }
+    let min_val = (capped * 0.5).floor();
+    (min_val + rand_unit.clamp(0.0, 1.0) * (capped - min_val)).floor()
+}
+
+pub fn retry_delay_ms(
+    serr: &Map<String, Value>,
+    attempt: i32,
+    policy: &RetryPolicy,
+    rand_unit: f64,
+) -> f64 {
+    let delay = compute_retry_delay_ms(attempt, policy, rand_unit);
+    if serr.get("code").and_then(Value::as_str) != Some("HTTP_AUTH_RATE_LIMITED") {
+        return delay;
+    }
+    let seconds = serr
+        .get("details")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("retryAfterSec"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    delay.max(seconds * 1000.0).min(RETRY_MAX_DELAY_MS)
+}
+
+/* --------------------- Template Rendering & Redaction -------------------- */
+
+pub struct RenderOutput {
+    pub rendered: Value,
+    pub unresolved_paths: Vec<String>,
+    pub redacted_values: Vec<String>,
+}
+
+pub fn template_spans(expression: &str) -> Vec<String> {
+    TEMPLATE_SPAN_RE
+        .find_iter(expression)
+        .map(|m| m.as_str().to_owned())
+        .collect()
+}
+
+pub fn mask_persistence_only_refs(template: &str) -> String {
+    PERSISTENCE_ONLY_REF_RE
+        .replace_all(template, "[redacted]")
+        .into_owned()
+}
+
+pub fn render_template_with_redactions<FS, FE>(
+    value: &Value,
+    scope: &Value,
+    deferred_roots: &[&str],
+    lookup_secret: &mut FS,
+    lookup_env: &FE,
+) -> Result<RenderOutput, String>
+where
+    FS: FnMut(&str) -> Result<Option<String>, String>,
+    FE: Fn(&str) -> Option<String>,
+{
+    let mut unresolved = Vec::new();
+    let mut redacted = Vec::new();
+    let rendered = render_value_rec(
+        value,
+        scope,
+        deferred_roots,
+        lookup_secret,
+        lookup_env,
+        &mut unresolved,
+        &mut redacted,
+    )?;
+    Ok(RenderOutput {
+        rendered,
+        unresolved_paths: unresolved,
+        redacted_values: redacted,
+    })
+}
+
+fn render_value_rec<FS, FE>(
+    value: &Value,
+    scope: &Value,
+    deferred_roots: &[&str],
+    lookup_secret: &mut FS,
+    lookup_env: &FE,
+    unresolved: &mut Vec<String>,
+    redacted: &mut Vec<String>,
+) -> Result<Value, String>
+where
+    FS: FnMut(&str) -> Result<Option<String>, String>,
+    FE: Fn(&str) -> Option<String>,
+{
+    match value {
+        Value::String(text) => render_string(
+            text,
+            scope,
+            deferred_roots,
+            lookup_secret,
+            lookup_env,
+            unresolved,
+            redacted,
+        ),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(render_value_rec(
+                    item,
+                    scope,
+                    deferred_roots,
+                    lookup_secret,
+                    lookup_env,
+                    unresolved,
+                    redacted,
+                )?);
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(
+                    k.clone(),
+                    render_value_rec(
+                        v,
+                        scope,
+                        deferred_roots,
+                        lookup_secret,
+                        lookup_env,
+                        unresolved,
+                        redacted,
+                    )?,
+                );
+            }
+            Ok(Value::Object(out))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+fn is_deferred_path(expr: &str, deferred_roots: &[&str]) -> bool {
+    let root = expr.split('.').next().unwrap_or("");
+    deferred_roots.contains(&root)
+}
+
+fn resolve_expr<FS, FE>(
+    expr: &str,
+    scope: &Value,
+    lookup_secret: &mut FS,
+    lookup_env: &FE,
+    unresolved: &mut Vec<String>,
+    redacted: &mut Vec<String>,
+) -> Result<Option<Value>, String>
+where
+    FS: FnMut(&str) -> Result<Option<String>, String>,
+    FE: Fn(&str) -> Option<String>,
+{
+    if let Some(secret_name) = expr.strip_prefix("secret.") {
+        match lookup_secret(secret_name)? {
+            Some(val) => {
+                if !val.is_empty() {
+                    redacted.push(val.clone());
+                }
+                return Ok(Some(Value::String(val)));
+            }
+            None => return Err(format!("Missing secret: {secret_name}")),
+        }
+    }
+    if let Some(env_name) = expr.strip_prefix("env.") {
+        match lookup_env(env_name) {
+            Some(val) => {
+                if !val.is_empty() {
+                    redacted.push(val.clone());
+                }
+                return Ok(Some(Value::String(val)));
+            }
+            None => return Err(format!("Missing env variable: {env_name}")),
+        }
+    }
+    match get_by_path(scope, expr) {
+        Some(v) => Ok(Some(v.clone())),
+        None => {
+            if !unresolved.iter().any(|p| p == expr) {
+                unresolved.push(expr.to_owned());
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn render_string<FS, FE>(
+    text: &str,
+    scope: &Value,
+    deferred_roots: &[&str],
+    lookup_secret: &mut FS,
+    lookup_env: &FE,
+    unresolved: &mut Vec<String>,
+    redacted: &mut Vec<String>,
+) -> Result<Value, String>
+where
+    FS: FnMut(&str) -> Result<Option<String>, String>,
+    FE: Fn(&str) -> Option<String>,
+{
+    if !text.contains("{{") {
+        return Ok(Value::String(text.to_owned()));
+    }
+    let trimmed = text.trim();
+    if let Some(inner) = trimmed.strip_prefix("{{").and_then(|s| s.strip_suffix("}}"))
+        && !inner.contains("{{")
+        && !inner.contains("}}")
+    {
+        let expr = inner.trim();
+        if is_deferred_path(expr, deferred_roots) {
+            return Ok(Value::String(text.to_owned()));
+        }
+        return match resolve_expr(
+            expr,
+            scope,
+            lookup_secret,
+            lookup_env,
+            unresolved,
+            redacted,
+        )? {
+            Some(v) => Ok(v),
+            None => Ok(Value::String(String::new())),
+        };
+    }
+
+    let mut result = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for caps in TEMPLATE_SPAN_RE.captures_iter(text) {
+        let m = caps.get(0).unwrap();
+        result.push_str(&text[last..m.start()]);
+        let expr = caps[1].trim();
+        if is_deferred_path(expr, deferred_roots) {
+            result.push_str(m.as_str());
+        } else if let Some(val) = resolve_expr(
+            expr,
+            scope,
+            lookup_secret,
+            lookup_env,
+            unresolved,
+            redacted,
+        )? {
+            match val {
+                Value::Null => {}
+                Value::String(s) => result.push_str(&s),
+                Value::Number(n) => result.push_str(&n.to_string()),
+                Value::Bool(b) => result.push_str(if b { "true" } else { "false" }),
+                other => result.push_str(&serde_json::to_string(&other).unwrap_or_default()),
+            }
+        }
+        last = m.end();
+    }
+    result.push_str(&text[last..]);
+    Ok(Value::String(result))
+}
+
+pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
+    if secrets.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::String(s) => {
+            let mut out = s.clone();
+            for secret in secrets {
+                if !secret.is_empty() && out.contains(secret.as_str()) {
+                    out = out.replace(secret.as_str(), "[redacted]");
+                }
+            }
+            Value::String(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|v| redact_values(v, secrets)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_values(v, secrets)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/* --------------------- Fork / Join / Router / Waiting -------------------- */
+
+pub fn resolve_parallel_fork_branches(config: &Map<String, Value>) -> Result<Vec<Value>, ExecError> {
+    let Some(arr) = config.get("branches").and_then(Value::as_array) else {
+        return Err(ExecError::plain(
+            "parallel_fork requires config.branches with at least 2 entries",
+        ));
+    };
+    if arr.len() < 2 {
+        return Err(ExecError::plain(
+            "parallel_fork requires config.branches with at least 2 entries",
+        ));
+    }
+    Ok(arr.clone())
+}
+
+pub fn resolve_join_sources(config: &Map<String, Value>) -> Result<BTreeMap<String, String>, ExecError> {
+    let Some(obj) = config.get("sources").and_then(Value::as_object) else {
+        return Err(ExecError::plain("join requires config.sources object"));
+    };
+    let mut sources = BTreeMap::new();
+    for (label, pred) in obj {
+        let Some(pred_id) = pred.as_str().filter(|s| !s.trim().is_empty()) else {
+            return Err(ExecError::plain(format!(
+                "join source {label:?} must be a non-empty node id"
+            )));
+        };
+        sources.insert(label.clone(), pred_id.to_owned());
+    }
+    if sources.is_empty() {
+        return Err(ExecError::plain("join requires at least one source"));
+    }
+    Ok(sources)
+}
+
+#[derive(Debug, Clone)]
+pub struct WaitingSignal {
+    pub reason: String,
+    pub metadata: Map<String, Value>,
+    pub wake_at: Option<DateTime<Utc>>,
+}
+
+pub fn execute_wait_until_config(
+    config: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Result<WaitingSignal, ExecError> {
+    if let Err((code, msg)) = validate_wait_until_config(config) {
+        return Err(ExecError::coded(code, msg));
+    }
+    let (delay_ms, wake_at, source) = if let Some(dur) = config.get("duration").and_then(Value::as_str)
+    {
+        let ms = parse_iso_duration_millis(dur)
+            .ok_or_else(|| ExecError::coded("wait_until_invalid_duration", "Invalid ISO duration"))?;
+        let wake = now + ChronoDuration::milliseconds(ms.round() as i64);
+        (ms, wake, "duration")
+    } else {
+        let until = config.get("until").and_then(Value::as_str).unwrap_or("");
+        let instant = parse_absolute_instant(until)
+            .ok_or_else(|| ExecError::coded("wait_until_invalid_until", "Invalid absolute instant"))?;
+        let diff = (instant - now).num_milliseconds().max(0) as f64;
+        (diff, instant, "until")
+    };
+    let mut metadata = Map::new();
+    metadata.insert("kind".to_owned(), json!("timer"));
+    metadata.insert("wakeAt".to_owned(), json!(format_millis_z(wake_at)));
+    metadata.insert("durationMs".to_owned(), json!(delay_ms));
+    metadata.insert("source".to_owned(), json!(source));
+    Ok(WaitingSignal {
+        reason: "Waiting for scheduled time".to_owned(),
+        metadata,
+        wake_at: Some(wake_at),
+    })
+}
+
+pub fn execute_approval_config(
+    run_id: &str,
+    node_id: &str,
+    config: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Result<WaitingSignal, ExecError> {
+    let mut metadata = Map::new();
+    metadata.insert("kind".to_owned(), json!("approval"));
+    metadata.insert("resumeToken".to_owned(), json!(format!("{run_id}:{node_id}")));
+    if let Some(title) = trimmed_str(config.get("title")) {
+        metadata.insert("title".to_owned(), json!(title));
+    } else if let Some(msg) = trimmed_str(config.get("message")) {
+        metadata.insert("title".to_owned(), json!(msg));
+    }
+    if let Some(desc) = trimmed_str(config.get("description")) {
+        metadata.insert("description".to_owned(), json!(desc));
+    }
+    if let Some(assignee) = trimmed_str(config.get("assignee")) {
+        metadata.insert("assignee".to_owned(), json!(assignee));
+    }
+    let on_timeout = trimmed_str(config.get("onTimeout")).unwrap_or("fail");
+    let mut wake_at = None;
+    if let Some(dur) = trimmed_str(config.get("timeout"))
+        && let Some(ms) = parse_iso_duration_millis(dur)
+    {
+        metadata.insert("decisionTimeoutMs".to_owned(), json!(ms));
+        metadata.insert("onTimeout".to_owned(), json!(on_timeout));
+    } else if let Some(until) = trimmed_str(config.get("deadlineAt"))
+        && let Some(inst) = parse_absolute_instant(until)
+    {
+        let delay = (inst - now).num_milliseconds().max(0) as f64;
+        metadata.insert("deadlineAt".to_owned(), json!(format_millis_z(inst)));
+        metadata.insert("delayMs".to_owned(), json!(delay));
+        metadata.insert("onTimeout".to_owned(), json!(on_timeout));
+        wake_at = Some(inst);
+    }
+    if let Some(esc) = trimmed_str(config.get("escalateTo")) {
+        metadata.insert("escalateTo".to_owned(), json!(esc));
+    }
+    if let Some(nudge) = trimmed_str(config.get("nudgeEvery"))
+        && let Some(ms) = parse_iso_duration_millis(nudge)
+    {
+        metadata.insert("nudgeEveryMs".to_owned(), json!(ms));
+        let max_nudges = config
+            .get("maxNudges")
+            .and_then(Value::as_i64)
+            .unwrap_or(3)
+            .clamp(1, 20);
+        metadata.insert("maxNudges".to_owned(), json!(max_nudges));
+    }
+    Ok(WaitingSignal {
+        reason: "Waiting for human approval".to_owned(),
+        metadata,
+        wake_at,
+    })
+}
+
+pub fn materialize_approval_waiting_metadata(
+    metadata: &mut Map<String, Value>,
+    checkpoint_at: DateTime<Utc>,
+) {
+    if metadata.get("kind").and_then(Value::as_str) != Some("approval") {
+        return;
+    }
+    if let Some(timeout_ms) = metadata.get("decisionTimeoutMs").and_then(Value::as_f64)
+        && timeout_ms > 0.0
+        && !metadata.contains_key("deadlineAt")
+    {
+        let deadline = checkpoint_at + ChronoDuration::milliseconds(timeout_ms.round() as i64);
+        metadata.insert("deadlineAt".to_owned(), json!(format_millis_z(deadline)));
+        metadata.insert("delayMs".to_owned(), json!(timeout_ms));
+    }
+    if let Some(nudge_ms) = metadata.get("nudgeEveryMs").and_then(Value::as_f64)
+        && nudge_ms > 0.0
+        && !metadata.contains_key("nextNudgeAt")
+    {
+        let next = checkpoint_at + ChronoDuration::milliseconds(nudge_ms.round() as i64);
+        metadata.insert("nextNudgeAt".to_owned(), json!(format_millis_z(next)));
+        metadata.insert("nudgesSent".to_owned(), json!(0));
+    }
+}
+
+pub fn execute_human_form_config(config: &Map<String, Value>) -> Result<WaitingSignal, ExecError> {
+    let Some(schema_val) = config.get("schema") else {
+        return Err(ExecError::coded(
+            "human_form_schema_required",
+            "human_form requires config.schema with at least one property",
+        ));
+    };
+    let Some(schema_obj) = schema_val.as_object() else {
+        return Err(ExecError::coded(
+            "human_form_schema_required",
+            "human_form requires config.schema with at least one property",
+        ));
+    };
+    let props = schema_obj
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|p| !p.is_empty());
+    let Some(props) = props else {
+        return Err(ExecError::coded(
+            "human_form_schema_required",
+            "human_form requires config.schema with at least one property",
+        ));
+    };
+    let Some(input_schema) = parse_input_schema_value(Some(schema_val)) else {
+        return Err(ExecError::coded(
+            "human_form_schema_required",
+            "human_form requires config.schema with at least one property",
+        ));
+    };
+    if let Some(st) = schema_obj.get("type").and_then(Value::as_str)
+        && st != "object"
+    {
+        return Err(ExecError::coded(
+            "human_form_schema_required",
+            "human_form schema must be an object schema",
+        ));
+    }
+    let required_set: HashSet<&str> = schema_obj
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let fields: Vec<Value> = names
+        .into_iter()
+        .map(|name| {
+            let ftype = props[name]
+                .as_object()
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("string");
+            json!({ "name": name, "type": ftype, "required": required_set.contains(name) })
+        })
+        .collect();
+    let mut metadata = Map::new();
+    metadata.insert("kind".to_owned(), json!("human_form"));
+    metadata.insert(
+        "title".to_owned(),
+        json!(trimmed_str(config.get("title")).unwrap_or("Human input required")),
+    );
+    if let Some(desc) = trimmed_str(config.get("description")) {
+        metadata.insert("description".to_owned(), json!(desc));
+    }
+    metadata.insert("schema".to_owned(), schema_val.clone());
+    metadata.insert("fields".to_owned(), Value::Array(fields));
+    if let Some(initial) = config.get("initialValues") {
+        let errs = validate_input_value(&input_schema, initial, "$");
+        if !errs.is_empty() {
+            return Err(ExecError::plain(format!(
+                "human_form.initialValues invalid: {}",
+                errs.join("; ")
+            )));
+        }
+        metadata.insert("initialValues".to_owned(), initial.clone());
+    }
+    Ok(WaitingSignal {
+        reason: "Waiting for form submission".to_owned(),
+        metadata,
+        wake_at: None,
+    })
+}
+
+pub fn format_millis_z(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+fn trimmed_str(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/* --------------------- Deterministic Router Execution -------------------- */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouterCandidateSpec {
+    pub node_id: String,
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default)]
+    pub priority: Option<f64>,
+    #[serde(default)]
+    pub weight: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RouterPlan {
+    pub decision: Value,
+    pub candidate_node_ids: Vec<String>,
+    pub successor_ids: HashSet<String>,
+}
+
+pub fn execute_router_deterministic(
+    wf: &Workflow,
+    node: &Node,
+    rendered_config: &Map<String, Value>,
+    run_context: &Value,
+    stats: &HashMap<String, f64>,
+) -> Result<RouterPlan, ExecError> {
+    let successor_ids: HashSet<String> = wf
+        .edges
+        .iter()
+        .filter(|e| e.from == node.id && !e.on_error)
+        .map(|e| e.to.clone())
+        .collect();
+    let Some(raw_cands) = rendered_config.get("candidates").and_then(Value::as_array) else {
+        return Err(ExecError::plain("router requires config.candidates"));
+    };
+    let mut candidates = Vec::with_capacity(raw_cands.len());
+    for raw in raw_cands {
+        let cand: RouterCandidateSpec = serde_json::from_value(raw.clone())
+            .map_err(|_| ExecError::plain("invalid router candidate"))?;
+        if cand.node_id.is_empty() || !successor_ids.contains(&cand.node_id) {
+            return Err(ExecError::plain(format!(
+                "router candidate {:?} is not a direct successor",
+                cand.node_id
+            )));
+        }
+        candidates.push(cand);
+    }
+    if candidates.is_empty() {
+        return Err(ExecError::plain("router requires at least one candidate"));
+    }
+
+    let mut chosen = String::new();
+    let mut best_score = f64::NEG_INFINITY;
+    let mut scored = Vec::new();
+    let inputs_val = Value::Object(rendered_config.clone());
+    for cand in &candidates {
+        let mut eligible = true;
+        if let Some(expr) = cand.condition.as_deref().filter(|s| !s.trim().is_empty()) {
+            let scope = Scope {
+                context: run_context.clone(),
+                inputs: inputs_val.clone(),
+                template_values: None,
+                catalog_refused: None,
+            };
+            eligible = evaluate_expression(expr, &scope).unwrap_or(false);
+        }
+        let base = cand.priority.or(cand.weight).unwrap_or(0.0);
+        let reward = stats.get(&cand.node_id).copied().unwrap_or(0.0);
+        let score = base + reward;
+        scored.push(json!({
+            "nodeId": cand.node_id,
+            "eligible": eligible,
+            "score": score,
+        }));
+        if eligible && score > best_score {
+            best_score = score;
+            chosen = cand.node_id.clone();
+        }
+    }
+    if chosen.is_empty() {
+        if let Some(fallback) = rendered_config
+            .get("fallbackNodeId")
+            .and_then(Value::as_str)
+            .filter(|id| successor_ids.contains(*id))
+        {
+            chosen = fallback.to_owned();
+        } else {
+            chosen = candidates[0].node_id.clone();
+        }
+    }
+    let decision = json!({
+        "chosenNodeId": chosen,
+        "strategy": rendered_config.get("strategy").and_then(Value::as_str).unwrap_or("deterministic"),
+        "candidates": scored,
+    });
+    let candidate_node_ids = candidates.into_iter().map(|c| c.node_id).collect();
+    Ok(RouterPlan {
+        decision,
+        candidate_node_ids,
+        successor_ids,
+    })
+}
+
+/* --------------------- Pure Built-in Tools ------------------------------- */
+
+fn is_prototype_key(k: &str) -> bool {
+    matches!(k, "__proto__" | "prototype" | "constructor")
+}
+
+fn check_json_tree(value: &Value, depth: usize, reject_proto: bool) -> Result<(), ExecError> {
+    if depth > JSON_TOOL_MAX_DEPTH {
+        return Err(ExecError::plain(format!(
+            "JSON nesting exceeds {JSON_TOOL_MAX_DEPTH} levels"
+        )));
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if reject_proto && is_prototype_key(k) {
+                    return Err(ExecError::plain(format!(
+                        "JSON contains forbidden object key {k}"
+                    )));
+                }
+                check_json_tree(v, depth + 1, reject_proto)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                check_json_tree(item, depth + 1, reject_proto)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_json_path(path: &str) -> Result<Vec<&str>, ExecError> {
+    if path.is_empty() || path != path.trim() || path.len() > JSON_PATH_MAX_BYTES {
+        return Err(ExecError::plain(format!(
+            "path must be a trimmed non-empty string of at most {JSON_PATH_MAX_BYTES} bytes"
+        )));
+    }
+    let parts: Vec<&str> = path.split('.').collect();
+    if parts.len() > JSON_PATH_MAX_PARTS {
+        return Err(ExecError::plain(format!(
+            "path must contain at most {JSON_PATH_MAX_PARTS} segments"
+        )));
+    }
+    for part in &parts {
+        if part.is_empty() {
+            return Err(ExecError::plain("path segments must not be empty"));
+        }
+        if is_prototype_key(part) {
+            return Err(ExecError::plain(format!(
+                "path contains forbidden segment {part}"
+            )));
+        }
+    }
+    Ok(parts)
+}
+
+fn set_by_path(source: &Value, parts: &[&str], value: Value) -> Result<Value, ExecError> {
+    if parts.is_empty() {
+        return Ok(value);
+    }
+    let mut root = match source {
+        Value::Object(m) => m.clone(),
+        _ => Map::new(),
+    };
+    if parts.len() == 1 {
+        root.insert(parts[0].to_owned(), value);
+        return Ok(Value::Object(root));
+    }
+    let child = root
+        .get(parts[0])
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let updated = set_by_path(&child, &parts[1..], value)?;
+    root.insert(parts[0].to_owned(), updated);
+    Ok(Value::Object(root))
+}
+
+fn deep_merge(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Object(ma), Value::Object(mb)) => {
+            let mut out = ma.clone();
+            for (k, vb) in mb {
+                if is_prototype_key(k) {
+                    continue;
+                }
+                let merged = match out.get(k) {
+                    Some(va) => deep_merge(va, vb),
+                    None => vb.clone(),
+                };
+                out.insert(k.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        (_, other) => other.clone(),
+    }
+}
+
+pub fn execute_pure_builtin_tool(
+    name: &str,
+    input: &Map<String, Value>,
+) -> Option<Result<Value, ExecError>> {
+    match name {
+        "text.uppercase" => Some(tool_text_uppercase(input)),
+        "json.parse" => Some(tool_json_parse(input)),
+        "json.pick" => Some(tool_json_pick(input)),
+        "json.set" => Some(tool_json_set(input)),
+        "json.merge" => Some(tool_json_merge(input)),
+        "csv.parse" => Some(tool_csv_parse(input)),
+        "csv.filter" => Some(tool_csv_filter(input)),
+        "csv.stringify" => Some(tool_csv_stringify(input)),
+        "time.now" => Some(tool_time_now()),
+        "time.window" => Some(tool_time_window(input)),
+        _ => None,
+    }
+}
+
+fn tool_text_uppercase(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let val = input.get("value").and_then(Value::as_str).unwrap_or("");
+    let upper = val.to_uppercase();
+    if val.len() > JSON_TOOL_MAX_BYTES || upper.len() > JSON_TOOL_MAX_BYTES {
+        return Err(ExecError::plain(format!(
+            "uppercase input or output exceeds {JSON_TOOL_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(json!({ "value": upper }))
+}
+
+fn tool_json_parse(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let text = input
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecError::plain("json.parse requires string value"))?;
+    if text.len() > JSON_TOOL_MAX_BYTES {
+        return Err(ExecError::plain(format!(
+            "JSON text exceeds {JSON_TOOL_MAX_BYTES} bytes"
+        )));
+    }
+    let parsed: Value =
+        serde_json::from_str(text).map_err(|_| ExecError::plain("value must contain valid JSON"))?;
+    check_json_tree(&parsed, 0, false)?;
+    Ok(json!({ "value": parsed }))
+}
+
+fn tool_json_pick(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let path = input
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecError::plain("json.pick requires string path"))?;
+    validate_json_path(path)?;
+    let source = input.get("source").unwrap_or(&Value::Null);
+    check_json_tree(source, 0, true)?;
+    let found = get_by_path(source, path).cloned();
+    Ok(json!({
+        "found": found.is_some(),
+        "value": found.unwrap_or(Value::Null),
+    }))
+}
+
+fn tool_json_set(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let path = input
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecError::plain("json.set requires string path"))?;
+    let parts = validate_json_path(path)?;
+    let source = input.get("source").unwrap_or(&Value::Null);
+    let value = input.get("value").cloned().unwrap_or(Value::Null);
+    check_json_tree(source, 0, true)?;
+    check_json_tree(&value, 0, true)?;
+    let result = set_by_path(source, &parts, value)?;
+    let size = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(usize::MAX);
+    if size > JSON_TOOL_MAX_BYTES {
+        return Err(ExecError::plain(format!(
+            "result: JSON value exceeds {JSON_TOOL_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(json!({ "value": result }))
+}
+
+fn tool_json_merge(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let a = input.get("a").unwrap_or(&Value::Null);
+    let b = input.get("b").unwrap_or(&Value::Null);
+    check_json_tree(a, 0, true)?;
+    check_json_tree(b, 0, true)?;
+    let result = deep_merge(a, b);
+    let size = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(usize::MAX);
+    if size > JSON_TOOL_MAX_BYTES {
+        return Err(ExecError::plain(format!(
+            "result: JSON value exceeds {JSON_TOOL_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(json!({ "value": result }))
+}
+
+fn resolve_csv_delimiter(input: &Map<String, Value>) -> Result<u8, ExecError> {
+    let Some(raw) = input.get("delimiter").and_then(Value::as_str) else {
+        return Ok(b',');
+    };
+    match raw {
+        "," => Ok(b','),
+        ";" => Ok(b';'),
+        "|" => Ok(b'|'),
+        "\t" | r"\t" => Ok(b'\t'),
+        _ => Err(ExecError::plain(
+            r#"delimiter must be one of "," ";" "|" or "\t""#,
+        )),
+    }
+}
+
+fn parse_csv_rows(text: &str, delim: u8) -> Result<Vec<Vec<String>>, ExecError> {
+    let body = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    if body.len() > CSV_BUFFERED_MAX_BYTES {
+        return Err(ExecError::plain("CSV input exceeds 2 MiB"));
+    }
+    let bytes = body.as_bytes();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field: Vec<u8> = Vec::new();
+    let mut i = 0;
+    let mut in_quotes = false;
+    let mut field_started = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    field.push(b'"');
+                    i += 2;
+                } else {
+                    in_quotes = false;
+                    i += 1;
+                }
+            } else {
+                if field.len() >= CSV_MAX_CELL_BYTES {
+                    return Err(ExecError::plain("CSV field exceeds the size bound"));
+                }
+                field.push(b);
+                i += 1;
+            }
+            continue;
+        }
+        if !field_started && b == b'"' {
+            in_quotes = true;
+            field_started = true;
+            i += 1;
+            continue;
+        }
+        if b == delim {
+            row.push(String::from_utf8_lossy(&field).into_owned());
+            field.clear();
+            field_started = false;
+            if row.len() > CSV_MAX_COLUMNS {
+                return Err(ExecError::plain("CSV row exceeds column limit"));
+            }
+            i += 1;
+        } else if b == b'\r' || b == b'\n' {
+            if b == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            row.push(String::from_utf8_lossy(&field).into_owned());
+            field.clear();
+            field_started = false;
+            if !(row.len() == 1 && row[0].is_empty()) {
+                rows.push(std::mem::take(&mut row));
+                if rows.len() > CSV_MAX_ROWS + 1 {
+                    return Err(ExecError::plain("CSV exceeds row limit"));
+                }
+            } else {
+                row.clear();
+            }
+        } else {
+            field_started = true;
+            if field.len() >= CSV_MAX_CELL_BYTES {
+                return Err(ExecError::plain("CSV field exceeds the size bound"));
+            }
+            field.push(b);
+            i += 1;
+        }
+    }
+    if in_quotes {
+        return Err(ExecError::plain("unterminated quoted CSV field"));
+    }
+    if field_started || !row.is_empty() {
+        row.push(String::from_utf8_lossy(&field).into_owned());
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn tool_csv_parse(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let text = input
+        .get("csv")
+        .or_else(|| input.get("value"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecError::plain("csv.parse requires string csv"))?;
+    let delim = resolve_csv_delimiter(input)?;
+    let has_header = input
+        .get("hasHeader")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let raw_rows = parse_csv_rows(text, delim)?;
+    if raw_rows.is_empty() {
+        return Ok(json!({ "headers": [], "rows": [], "rowCount": 0 }));
+    }
+    if has_header {
+        let headers = raw_rows[0].clone();
+        let mut out_rows = Vec::with_capacity(raw_rows.len().saturating_sub(1));
+        for row in raw_rows.into_iter().skip(1) {
+            let mut obj = Map::new();
+            for (idx, header) in headers.iter().enumerate() {
+                if is_prototype_key(header) {
+                    continue;
+                }
+                let val = row.get(idx).cloned().unwrap_or_default();
+                obj.insert(header.clone(), Value::String(val));
+            }
+            out_rows.push(Value::Object(obj));
+        }
+        let count = out_rows.len();
+        Ok(json!({ "headers": headers, "rows": out_rows, "rowCount": count }))
+    } else {
+        let count = raw_rows.len();
+        let out_rows: Vec<Value> = raw_rows.into_iter().map(|r| json!(r)).collect();
+        Ok(json!({ "headers": [], "rows": out_rows, "rowCount": count }))
+    }
+}
+
+fn tool_csv_filter(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let rows = input
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ExecError::plain("csv.filter requires rows array"))?;
+    let column = input
+        .get("column")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecError::plain("csv.filter requires column"))?;
+    let op = input
+        .get("operator")
+        .or_else(|| input.get("op"))
+        .and_then(Value::as_str)
+        .unwrap_or("equals");
+    let target = input.get("value").cloned().unwrap_or(Value::Null);
+    let target_str = match &target {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    let mut matched = Vec::new();
+    for row in rows {
+        let cell = row
+            .as_object()
+            .and_then(|o| o.get(column))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let cell_str = match &cell {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let keep = match op {
+            "equals" | "eq" | "==" => cell == target || cell_str == target_str,
+            "not_equals" | "neq" | "!=" => cell != target && cell_str != target_str,
+            "contains" => cell_str.contains(&target_str),
+            "starts_with" => cell_str.starts_with(&target_str),
+            "ends_with" => cell_str.ends_with(&target_str),
+            "gt" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a > b),
+            "gte" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a >= b),
+            "lt" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a < b),
+            "lte" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a <= b),
+            _ => return Err(ExecError::plain(format!("unsupported csv.filter operator: {op}"))),
+        };
+        if keep {
+            matched.push(row.clone());
+        }
+    }
+    let count = matched.len();
+    Ok(json!({ "rows": matched, "rowCount": count }))
+}
+
+fn tool_csv_stringify(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let rows = input
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ExecError::plain("csv.stringify requires rows array"))?;
+    let delim = resolve_csv_delimiter(input)? as char;
+    let headers: Vec<String> = if let Some(h) = input.get("columns").or_else(|| input.get("headers")).and_then(Value::as_array) {
+        h.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+    } else if let Some(first) = rows.first().and_then(Value::as_object) {
+        let mut keys: Vec<String> = first.keys().cloned().collect();
+        keys.sort();
+        keys
+    } else {
+        Vec::new()
+    };
+    let escape_cell = |s: &str| -> String {
+        if s.contains(delim) || s.contains('"') || s.contains('\n') || s.contains('\r') {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_owned()
+        }
+    };
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    if !headers.is_empty() {
+        lines.push(
+            headers
+                .iter()
+                .map(|h| escape_cell(h))
+                .collect::<Vec<_>>()
+                .join(&delim.to_string()),
+        );
+    }
+    for row in rows {
+        if let Some(obj) = row.as_object() {
+            let line = headers
+                .iter()
+                .map(|h| match obj.get(h) {
+                    None | Some(Value::Null) => String::new(),
+                    Some(Value::String(s)) => escape_cell(s),
+                    Some(other) => escape_cell(&other.to_string()),
+                })
+                .collect::<Vec<_>>()
+                .join(&delim.to_string());
+            lines.push(line);
+        }
+    }
+    let csv = lines.join("\n");
+    Ok(json!({ "csv": csv, "rowCount": rows.len() }))
+}
+
+fn tool_time_now() -> Result<Value, ExecError> {
+    let now = Utc::now();
+    let iso = crate::wire::format_rfc3339_nano_go(now);
+    Ok(json!({
+        "at": iso,
+        "iso": iso,
+        "epochMs": now.timestamp_millis(),
+    }))
+}
+
+fn tool_time_window(input: &Map<String, Value>) -> Result<Value, ExecError> {
+    let tz_name = input
+        .get("timeZone")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ExecError::plain("time.window requires timeZone"))?;
+    let tz: Tz = tz_name
+        .parse()
+        .map_err(|_| ExecError::plain(format!("Invalid IANA time zone: {tz_name}")))?;
+    let raw_windows = input
+        .get("windows")
+        .and_then(Value::as_array)
+        .filter(|w| !w.is_empty() && w.len() <= 14)
+        .ok_or_else(|| ExecError::plain("time.window requires 1..14 windows"))?;
+    let at_utc = match input.get("at") {
+        None | Some(Value::Null) => Utc::now(),
+        Some(Value::Number(n)) => {
+            let ms = n
+                .as_i64()
+                .ok_or_else(|| ExecError::plain("Invalid date/time"))?;
+            Utc.timestamp_millis_opt(ms)
+                .single()
+                .ok_or_else(|| ExecError::plain("Invalid date/time"))?
+        }
+        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s)
+            .map(|d| d.with_timezone(&Utc))
+            .map_err(|_| ExecError::plain(format!("Invalid date/time: {s}")))?,
+        _ => return Err(ExecError::plain("Invalid date/time")),
+    };
+    let local = at_utc.with_timezone(&tz);
+    let weekday = local.weekday().num_days_from_sunday() as i64;
+    let prev_weekday = (weekday + 6) % 7;
+    let local_mins = (local.hour() * 60 + local.minute()) as i64;
+
+    let parse_hhmm = |s: &str| -> Result<i64, ExecError> {
+        let (h, m) = s
+            .split_once(':')
+            .ok_or_else(|| ExecError::plain(format!("Invalid HH:MM time: {s}")))?;
+        let hh: i64 = h
+            .parse()
+            .map_err(|_| ExecError::plain(format!("Invalid HH:MM time: {s}")))?;
+        let mm: i64 = m
+            .parse()
+            .map_err(|_| ExecError::plain(format!("Invalid HH:MM time: {s}")))?;
+        if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) {
+            return Err(ExecError::plain(format!("Invalid HH:MM time: {s}")));
+        }
+        Ok(hh * 60 + mm)
+    };
+
+    let mut matched_window: Option<Value> = None;
+    for win in raw_windows {
+        let obj = win
+            .as_object()
+            .ok_or_else(|| ExecError::plain("time.window windows must be objects"))?;
+        let days: Vec<i64> = obj
+            .get("days")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ExecError::plain("time.window days must list 1..7 weekdays"))?
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        let start = parse_hhmm(obj.get("start").and_then(Value::as_str).unwrap_or(""))?;
+        let end = parse_hhmm(obj.get("end").and_then(Value::as_str).unwrap_or(""))?;
+        let inside = if start < end {
+            days.contains(&weekday) && local_mins >= start && local_mins < end
+        } else if start > end {
+            (days.contains(&weekday) && local_mins >= start)
+                || (days.contains(&prev_weekday) && local_mins < end)
+        } else {
+            false
+        };
+        if inside {
+            matched_window = Some(win.clone());
+            break;
+        }
+    }
+    Ok(json!({
+        "inWindow": matched_window.is_some(),
+        "matchedWindow": matched_window,
+        "timeZone": tz_name,
+        "localTime": local.format("%H:%M").to_string(),
+        "localWeekday": weekday,
+        "at": crate::wire::format_rfc3339_nano_go(at_utc),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::parse_workflow;
+
+    #[test]
+    fn readiness_handles_normal_skipped_and_on_error_edges() {
+        let wf = parse_workflow(
+            br#"{
+                "dslVersion":"1.0","id":"w","name":"W",
+                "nodes":[
+                    {"id":"a","type":"noop","config":{}},
+                    {"id":"ok","type":"noop","config":{}},
+                    {"id":"err","type":"noop","config":{}}
+                ],
+                "edges":[
+                    {"from":"a","to":"ok"},
+                    {"from":"a","to":"err","onError":true}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(node_failure_handled(&wf, "a"));
+        assert!(!node_failure_handled(&wf, "ok"));
+
+        let s_ok = HashMap::from([("a".to_owned(), "succeeded".to_owned())]);
+        assert!(deps_satisfied(&wf, "ok", &s_ok));
+        assert!(!deps_doomed(&wf, "ok", &s_ok));
+        assert!(!deps_satisfied(&wf, "err", &s_ok));
+        assert!(deps_doomed(&wf, "err", &s_ok));
+
+        let s_fail = HashMap::from([("a".to_owned(), "failed".to_owned())]);
+        assert!(!deps_satisfied(&wf, "ok", &s_fail));
+        assert!(deps_doomed(&wf, "ok", &s_fail));
+        assert!(deps_satisfied(&wf, "err", &s_fail));
+        assert!(!deps_doomed(&wf, "err", &s_fail));
+    }
+
+    #[test]
+    fn retry_classification_honors_write_side_and_status_families() {
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            delay_ms: 100.0,
+            backoff: "exponential".to_owned(),
+            max_delay_ms: Some(1000.0),
+            jitter: false,
+            retry_on: vec!["5xx".to_owned(), "timeout".to_owned()],
+            ignore_on: vec!["404".to_owned()],
+        };
+        let err503 = ExecError::http_status(503, "upstream unavailable", None).to_serialized_map();
+        assert!(should_retry(&err503, Some(&policy)));
+        assert_eq!(retry_delay_ms(&err503, 2, &policy, 0.5), 200.0);
+
+        let mut ws = ExecError::http_status(503, "write side fail", None);
+        ws.write_side = true;
+        assert!(!should_retry(&ws.to_serialized_map(), Some(&policy)));
+
+        let err404 = ExecError::http_status(404, "not found", None).to_serialized_map();
+        assert!(!should_retry(&err404, Some(&policy)));
+    }
+
+    #[test]
+    fn template_rendering_tracks_redactions_and_deferred_roots() {
+        let scope = json!({
+            "context": { "input": { "name": "alice" }, "s1": { "output": { "n": 42 } } },
+            "inputs": {}
+        });
+        let tmpl = json!({
+            "greeting": "hi {{context.input.name}}",
+            "num": "{{context.s1.output.n}}",
+            "token": "Bearer {{secret.api_key}}",
+            "deferred": "{{item.id}}",
+            "missing": "{{context.nope.x}}"
+        });
+        let out = render_template_with_redactions(
+            &tmpl,
+            &scope,
+            &["item"],
+            &mut |k| {
+                if k == "api_key" {
+                    Ok(Some("super-secret-value".to_owned()))
+                } else {
+                    Ok(None)
+                }
+            },
+            &|_| None,
+        )
+        .unwrap();
+        assert_eq!(out.rendered["greeting"], json!("hi alice"));
+        assert_eq!(out.rendered["num"], json!(42));
+        assert_eq!(out.rendered["token"], json!("Bearer super-secret-value"));
+        assert_eq!(out.rendered["deferred"], json!("{{item.id}}"));
+        assert_eq!(out.unresolved_paths, vec!["context.nope.x"]);
+        assert_eq!(out.redacted_values, vec!["super-secret-value"]);
+        let scrubbed = redact_values(&out.rendered, &out.redacted_values);
+        assert_eq!(scrubbed["token"], json!("Bearer [redacted]"));
+    }
+
+    #[test]
+    fn pure_builtin_tools_work_and_block_prototype_keys() {
+        let up = execute_pure_builtin_tool("text.uppercase", json!({"value":"hola"}).as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(up["value"], json!("HOLA"));
+
+        let parsed = execute_pure_builtin_tool("csv.parse", json!({"csv":"a,b\n1,2\n3,4"}).as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed["rowCount"], json!(2));
+
+        let bad_set = execute_pure_builtin_tool(
+            "json.set",
+            json!({"source":{},"path":"__proto__.polluted","value":true}).as_object().unwrap(),
+        )
+        .unwrap();
+        assert!(bad_set.is_err());
+
+        let win = execute_pure_builtin_tool(
+            "time.window",
+            json!({
+                "timeZone": "UTC",
+                "at": "2026-06-01T14:00:00Z",
+                "windows": [{"days":[1,2,3,4,5],"start":"09:00","end":"17:00"}]
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(win["inWindow"], json!(true));
+    }
+}

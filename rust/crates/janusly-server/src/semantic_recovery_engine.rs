@@ -1945,7 +1945,7 @@ pub(crate) async fn finalize_semantic_recovery_monitoring_tx(
 
 /* --------------------- Recovery Impact Helper ----------------------------- */
 
-async fn record_recovery_impact_tx(
+pub(crate) async fn record_recovery_impact_tx(
     tx: &mut PgConnection,
     run_id: &str,
     node_id: &str,

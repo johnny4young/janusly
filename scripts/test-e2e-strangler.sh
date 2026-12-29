@@ -55,6 +55,9 @@ JANUSLY_DATABASE_URL="$db_url" "$tmp_dir/janusly-go" migrate
 (
   cd "$root/rust"
   cargo build --bin janusly-server
+  JANUSLY_DATABASE_URL="$db_url" \
+    JANUSLY_RESUME_TOKEN_SECRET="$e2e_signing_secret" \
+    cargo test --test dag_engine_e2e -- --nocapture
 )
 
 (
