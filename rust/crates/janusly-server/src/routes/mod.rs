@@ -32,6 +32,7 @@ pub mod runmap;
 pub mod runs;
 pub mod schedule;
 pub mod scim;
+pub mod semantic_recovery;
 pub mod slack_interactions;
 pub mod sso;
 pub mod status_page;
@@ -921,6 +922,46 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/recovery/cases/{caseId}",
             get(ops_rollout::get_recovery_case_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}/diagnose",
+            post(semantic_recovery::diagnose_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}/diagnose",
+            post(semantic_recovery::diagnose_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}/candidates",
+            post(semantic_recovery::candidates_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}/candidates",
+            post(semantic_recovery::candidates_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}/validate",
+            post(semantic_recovery::validate_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}/validate",
+            post(semantic_recovery::validate_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}/approve",
+            post(semantic_recovery::approve_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}/approve",
+            post(semantic_recovery::approve_v1),
+        )
+        .route(
+            "/recovery/cases/{caseId}/apply",
+            post(semantic_recovery::apply_unversioned),
+        )
+        .route(
+            "/v1/recovery/cases/{caseId}/apply",
+            post(semantic_recovery::apply_v1),
         )
         // Workflow structural validation, production readiness check, and versioned save
         .route("/validate", post(workflow_save::validate_unversioned))

@@ -80,7 +80,7 @@ async fn load_org_bool(pool: &PgPool, org_id: &str, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn load_approvals_require_second_person_tx(
+pub(crate) async fn load_approvals_require_second_person_tx(
     conn: &mut sqlx::PgConnection,
     org_id: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -894,7 +894,7 @@ pub enum CancelRunError {
     Internal,
 }
 
-fn safe_persist_value(value: &Value, max_bytes: usize) -> Value {
+pub(crate) fn safe_persist_value(value: &Value, max_bytes: usize) -> Value {
     let raw = safe_persist_payload(value, &[], Some(max_bytes));
     serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
 }
@@ -930,8 +930,9 @@ async fn cancel_run_single(
         .await
         .map_err(|_| CancelRunError::Internal)?;
 
+    let event_id = new_uuid_v7();
     let event = NewRunEventRow {
-        id: new_uuid_v7(),
+        id: event_id.clone(),
         run_id: run_id.to_owned(),
         org_id: owner.org_id.clone(),
         node_id: None,
@@ -943,6 +944,15 @@ async fn cancel_run_single(
     db_rl::insert_run_events_tx(&mut tx, &[event])
         .await
         .map_err(|_| CancelRunError::Internal)?;
+    crate::semantic_recovery_engine::finalize_semantic_recovery_monitoring_tx(
+        &mut tx,
+        run_id,
+        "cancelled",
+        &event_id,
+        cancelled_at,
+    )
+    .await
+    .map_err(|_| CancelRunError::Internal)?;
     db_rl::notify_run_cancel_tx(&mut tx, run_id)
         .await
         .map_err(|_| CancelRunError::Internal)?;
@@ -1562,7 +1572,7 @@ pub async fn resume_run_as(
     Ok(())
 }
 
-fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
+pub(crate) fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
     let mut ctx = Map::with_capacity(rows.len());
     for row in rows {
         let state = serde_json::from_str::<Value>(row.state_json.0.get())
@@ -1629,7 +1639,7 @@ fn edge_allows_run(wf: &Workflow, node_id: &str, run_context: &Value) -> Result<
     Ok(incoming == 0)
 }
 
-async fn schedule_downstream_tx(
+pub(crate) async fn schedule_downstream_tx(
     tx: &mut PgConnection,
     events: &mut Vec<NewRunEventRow>,
     run_id: &str,
@@ -1927,16 +1937,27 @@ async fn flip_run_terminal_tx(
             .await
             .map_err(|_| "record playbook validation")?;
     }
+    let terminal_event_id = new_uuid_v7();
+    let terminal_at = cause_at + ChronoDuration::milliseconds(1);
     events.push(NewRunEventRow {
-        id: new_uuid_v7(),
+        id: terminal_event_id.clone(),
         run_id: run_id.to_owned(),
         org_id: org_id.to_owned(),
         node_id: None,
         event_type: format!("run.{status}"),
         payload: payload.clone(),
-        created_at: cause_at + ChronoDuration::milliseconds(1),
+        created_at: terminal_at,
         actor: ENGINE_ACTOR_ID.to_owned(),
     });
+    crate::semantic_recovery_engine::finalize_semantic_recovery_monitoring_tx(
+        tx,
+        run_id,
+        status,
+        &terminal_event_id,
+        terminal_at,
+    )
+    .await
+    .map_err(|_| "finalize semantic recovery monitoring")?;
     Ok(())
 }
 

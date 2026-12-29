@@ -7,6 +7,7 @@ pub mod ratelimit;
 pub mod response;
 pub mod routes;
 pub mod run_engine;
+pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
 

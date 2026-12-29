@@ -1031,7 +1031,7 @@ fn earlier(left: Option<DateTime<Utc>>, right: Option<DateTime<Utc>>) -> bool {
     }
 }
 
-async fn resolve_effective_permissions(
+pub(crate) async fn resolve_effective_permissions(
     state: &AppState,
     ctx: &AuthContext,
 ) -> Result<HashSet<String>, OpResult> {
@@ -1320,7 +1320,7 @@ async fn run_investigation_core(
 
 /* --------------------- Recovery Case Detail ------------------------------- */
 
-fn recovery_case_detail_view(row: &RecoveryCaseDetailRow) -> Value {
+pub(crate) fn recovery_case_detail_view(row: &RecoveryCaseDetailRow) -> Value {
     json!({
         "id": row.id,
         "orgId": row.org_id,
@@ -1358,7 +1358,7 @@ fn recovery_transition_view(row: &RecoveryCaseTransitionRow) -> Value {
     })
 }
 
-fn recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
+pub(crate) fn recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
     json!({
         "id": row.id,
         "caseId": row.case_id,

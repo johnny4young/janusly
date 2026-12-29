@@ -26,6 +26,7 @@ pub mod runmap;
 pub mod runstart;
 pub mod scim;
 pub mod secretstore;
+pub mod semantic_recovery;
 pub mod signature;
 pub mod signedtoken;
 pub mod ssostate;

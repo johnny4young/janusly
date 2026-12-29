@@ -1575,6 +1575,89 @@ else
   failures=$((failures + 1))
 fi
 
+# Semantic recovery cases actions (diagnose, candidates, validate, approve, apply — unversioned + /v1)
+run_case "native-rec-diagnose-400" "POST" "/recovery/cases/missing-case/diagnose" "$allowed_origin" "parity-rcd-400" "auth" '{"expectedRevision":0}'
+run_case "native-rec-diagnose-unknown-400" "POST" "/v1/recovery/cases/missing-case/diagnose" "$allowed_origin" "parity-rcd-u400" "auth" '{"expectedRevision":1,"extra":true}'
+run_case "native-rec-diagnose-404" "POST" "/recovery/cases/missing-case/diagnose" "$allowed_origin" "parity-rcd-404" "auth" '{"expectedRevision":1}'
+run_case "native-v1-rec-diagnose-404" "POST" "/v1/recovery/cases/missing-case/diagnose" "$allowed_origin" "parity-rcd-v404" "auth" '{"expectedRevision":1}'
+run_case "native-rec-candidates-400" "POST" "/recovery/cases/missing-case/candidates" "$allowed_origin" "parity-rcc-400" "auth" '{"expectedRevision":1,"manualReplacement":null}'
+run_case "native-rec-candidates-404" "POST" "/v1/recovery/cases/missing-case/candidates" "$allowed_origin" "parity-rcc-404" "auth" '{"expectedRevision":1}'
+run_case "native-rec-validate-400" "POST" "/recovery/cases/missing-case/validate" "$allowed_origin" "parity-rcv-400" "auth" '{"expectedRevision":1}'
+run_case "native-rec-validate-404" "POST" "/v1/recovery/cases/missing-case/validate" "$allowed_origin" "parity-rcv-404" "auth" '{"expectedRevision":1,"candidateArtifactId":"rca_missing"}'
+run_case "native-rec-approve-400" "POST" "/recovery/cases/missing-case/approve" "$allowed_origin" "parity-rca-400" "auth" '{"expectedRevision":1,"candidateArtifactId":"rca_1"}'
+run_case "native-rec-approve-404" "POST" "/v1/recovery/cases/missing-case/approve" "$allowed_origin" "parity-rca-404" "auth" '{"expectedRevision":1,"candidateArtifactId":"rca_1","validationArtifactId":"rca_2"}'
+run_case "native-rec-apply-400" "POST" "/recovery/cases/missing-case/apply" "$allowed_origin" "parity-rcap-400" "auth" '{"expectedRevision":0,"candidateArtifactId":"rca_1","validationArtifactId":"rca_2"}'
+run_case "native-rec-apply-404" "POST" "/v1/recovery/cases/missing-case/apply" "$allowed_origin" "parity-rcap-404" "auth" '{"expectedRevision":1,"candidateArtifactId":"rca_1","validationArtifactId":"rca_2"}'
+
+# Cross-runtime semantic recovery lifecycle:
+# V2 workflow triggers Go worker semantic quarantine -> Rust diagnose -> candidates -> validate -> approve -> apply
+# -> Go worker resumes downstream & finishes run -> case reaches verified_recovered
+checked=$((checked + 1))
+sem_ok=false
+sem_wf='{"workflow":{"dslVersion":"1.0","id":"wf-parity-sem","name":"Parity Semantic","nodes":[{"id":"produce","type":"transform","config":{"mapping":{"total":0}}},{"id":"finish","type":"noop","config":{}}],"edges":[{"from":"produce","to":"finish"}],"recovery":{"contract":{"version":"2","autonomyLevel":3,"effects":[],"failure":{"technical":{"terminalNodeFailure":true,"stalledNode":true},"semantic":{"mode":"deterministic","detectors":[{"id":"det_total","sourceNodeId":"produce","kind":"expression","passWhen":"context.produce.output.total > 0","action":"quarantine","message":"Total must be positive"}],"evaluationFixtures":[{"id":"fx_pass","sourceNodeId":"produce","output":{"total":5},"expected":"pass"},{"id":"fx_fail","sourceNodeId":"produce","output":{"total":0},"expected":"violation"}]}},"evidence":{"required":["failure_snapshot","audit_trail","terminal_outcome"]},"repairs":{"allowed":["retry"]},"validation":{"minimumEvidenceLevel":"static"},"approval":{"productionMutation":"required","permission":"recovery.write"},"verification":{"kind":"generation_bound_terminal_success"},"recurrence":{"windowDays":7}}}}}'
+sem_run=$(curl -fsS -X POST "$rust_base/v1/start" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "$sem_wf" | jq -r '.data.runId // empty')
+sem_case=""
+if [[ -n "$sem_run" ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    sem_case=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      "$rust_base/v1/recovery/cases?runId=$sem_run" | jq -r '.data.cases[0].id // empty')
+    if [[ -n "$sem_case" ]]; then
+      break
+    fi
+    sleep 0.3
+  done
+fi
+if [[ -n "$sem_case" ]]; then
+  sem_rev=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    "$rust_base/v1/recovery/cases/$sem_case" | jq -r '.data.case.revision // 0')
+  diag_rev=$(curl -fsS -X POST "$rust_base/v1/recovery/cases/$sem_case/diagnose" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"expectedRevision\":$sem_rev}" | jq -r '.data.case.revision // 0')
+  cand_out=$(curl -fsS -X POST "$rust_base/v1/recovery/cases/$sem_case/candidates" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"expectedRevision\":$diag_rev,\"manualReplacement\":{\"output\":{\"total\":42},\"reason\":\"Fix zero total\"}}")
+  cand_rev=$(printf '%s' "$cand_out" | jq -r '.data.case.revision // 0')
+  cand_id=$(printf '%s' "$cand_out" | jq -r '.data.candidates[] | select(.payload.decision=="replace") | .id' | head -n 1)
+  val_out=$(curl -fsS -X POST "$rust_base/v1/recovery/cases/$sem_case/validate" \
+    -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+    -d "{\"expectedRevision\":$cand_rev,\"candidateArtifactId\":\"$cand_id\"}")
+  val_rev=$(printf '%s' "$val_out" | jq -r '.data.case.revision // 0')
+  val_id=$(printf '%s' "$val_out" | jq -r '.data.validation.id // empty')
+  val_passed=$(printf '%s' "$val_out" | jq -r '.data.passed // false')
+  if [[ "$val_passed" == "true" && -n "$val_id" ]]; then
+    appr_id=$(curl -fsS -X POST "$rust_base/v1/recovery/cases/$sem_case/approve" \
+      -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      -d "{\"expectedRevision\":$val_rev,\"candidateArtifactId\":\"$cand_id\",\"validationArtifactId\":\"$val_id\"}" \
+      | jq -r '.data.approval.id // empty')
+    if [[ -n "$appr_id" ]]; then
+      apply_resumed=$(curl -fsS -X POST "$rust_base/v1/recovery/cases/$sem_case/apply" \
+        -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+        -d "{\"expectedRevision\":$val_rev,\"candidateArtifactId\":\"$cand_id\",\"validationArtifactId\":\"$val_id\"}" \
+        | jq -r '.data.resumed // false')
+      if [[ "$apply_resumed" == "true" ]]; then
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          final_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+            "$rust_base/v1/recovery/cases/$sem_case" | jq -r '.data.case.state // empty')
+          if [[ "$final_st" == "verified_recovered" ]]; then
+            sem_ok=true
+            break
+          fi
+          sleep 0.3
+        done
+      fi
+    fi
+  fi
+fi
+if [[ "$sem_ok" == true ]]; then
+  printf 'PASS [cross-runtime-semantic-recovery-diagnose-candidates-validate-approve-apply-verified]\n'
+else
+  printf 'FAIL [cross-runtime-semantic-recovery-diagnose-candidates-validate-approve-apply-verified] run=%s case=%s diag_rev=%s cand=%s val=%s passed=%s appr=%s resumed=%s final=%s\n' \
+    "${sem_run:-}" "${sem_case:-}" "${diag_rev:-}" "${cand_id:-}" "${val_id:-}" "${val_passed:-}" "${appr_id:-}" "${apply_resumed:-}" "${final_st:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

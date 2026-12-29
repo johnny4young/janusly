@@ -286,6 +286,50 @@ pub fn resolve_recovery_autonomy_profile(
     }
 }
 
+pub fn combine_recovery_autonomy_profiles(
+    profiles: &[RecoveryAutonomyProfile],
+) -> RecoveryAutonomyProfile {
+    if profiles.is_empty() {
+        return build_autonomy_profile(
+            None,
+            "unavailable",
+            Vec::new(),
+            Some("failure_policy_missing"),
+        );
+    }
+    let mut detector_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for item in profiles {
+        for id in &item.detector_ids {
+            if seen.insert(id.clone()) {
+                detector_ids.push(id.clone());
+            }
+        }
+    }
+    for item in profiles {
+        if item.level.is_none() {
+            let reason = item
+                .unavailable_reason
+                .filter(|r| !r.is_empty())
+                .unwrap_or("failure_policy_missing");
+            return build_autonomy_profile(None, "unavailable", detector_ids, Some(reason));
+        }
+    }
+    let mut minimum = profiles[0].level.expect("checked above");
+    for item in &profiles[1..] {
+        let lvl = item.level.expect("checked above");
+        if lvl < minimum {
+            minimum = lvl;
+        }
+    }
+    let source = if profiles.len() == 1 {
+        profiles[0].source
+    } else {
+        "strictest_failure"
+    };
+    build_autonomy_profile(Some(minimum), source, detector_ids, None)
+}
+
 /* --------------------- Run Investigation Engine --------------------------- */
 
 static SECRET_TEMPLATE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {

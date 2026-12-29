@@ -27,6 +27,7 @@ pub mod runmap;
 pub mod runs;
 pub mod schedule;
 pub mod scim;
+pub mod semantic_recovery;
 pub mod slack_interactions;
 pub mod sso;
 pub mod system_ops;
