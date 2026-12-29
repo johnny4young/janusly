@@ -1145,7 +1145,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition {
         key: "mcp.stdioMaxVmKb",
         category: "mcp",
-        description: "Reserved virtual-memory cap (KB) for stdio MCP children. NOT enforced by the current runtime: the production image is distroless and carries no prlimit, and Go cannot set a child rlimit without one. The active sandbox bounds are the command allowlist, env whitelist, bounded lifetime, and capped stderr; the container's own memory limit bounds the process tree. Kept for forward compatibility. Range 131072..4194304 (128 MiB..4 GiB).",
+        description: "Reserved virtual-memory cap (KB) for stdio MCP children. NOT enforced by the current runtime: the production image is distroless and carries no prlimit, and the runtime does not set a child rlimit without one. The active sandbox bounds are the command allowlist, env whitelist, bounded lifetime, and capped stderr; the container's own memory limit bounds the process tree. Kept for forward compatibility. Range 131072..4194304 (128 MiB..4 GiB).",
         value_type: ValueType::Number,
         default: DefaultVal::Num(524288.0),
         env_keys: &["JANUSLY_MCP_STDIO_MAX_VM_KB"],

@@ -624,20 +624,26 @@ impl DagEngine {
 
         if !render_out.unresolved_paths.is_empty() {
             let strict = wf.template_policy.eq_ignore_ascii_case("strict");
+            let policy_str = if strict { "strict" } else { "lenient" };
             let ev = NewRunEventRow {
                 id: new_uuid_v7(),
                 run_id: claim.run_id.clone(),
                 org_id: claim.org_id.clone(),
                 node_id: Some(claim.node_id.clone()),
-                event_type: "node.template_unresolved".to_owned(),
-                payload: json!({ "paths": render_out.unresolved_paths }),
+                event_type: "template.unresolved_path".to_owned(),
+                payload: json!({
+                    "count": render_out.unresolved_paths.len(),
+                    "paths": render_out.unresolved_paths,
+                    "policy": policy_str,
+                    "truncated": false,
+                }),
                 created_at: event_now(),
                 actor: ENGINE_ACTOR_ID.to_owned(),
             };
             let _ = insert_single_event_best_effort(&self.pool, &ev).await;
             if strict {
                 return Err(ExecError::coded(
-                    "TEMPLATE_UNRESOLVED",
+                    "UNRESOLVED_TEMPLATE_PATH",
                     format!(
                         "Unresolved template paths: {}",
                         render_out.unresolved_paths.join(", ")
@@ -1049,11 +1055,6 @@ impl DagEngine {
         .map_err(|e| ExecError::plain(e.to_string()))?;
 
         let body_text = resp.body;
-        let parsed_json = if body_text.len() <= HTTP_JSON_PROJECTION_MAX {
-            serde_json::from_str::<Value>(&body_text).ok()
-        } else {
-            None
-        };
         if !(200..300).contains(&resp.status_code) {
             let preview: String = body_text.chars().take(500).collect();
             return Err(ExecError::http_status(
@@ -1062,12 +1063,39 @@ impl DagEngine {
                 Some(json!({ "statusCode": resp.status_code, "body": preview })),
             ));
         }
-        Ok(json!({
-            "statusCode": resp.status_code,
-            "ok": true,
-            "body": body_text,
-            "json": parsed_json.unwrap_or(Value::Null),
-        }))
+
+        let media_type = resp
+            .content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let expects_json = media_type == "application/json" || media_type.ends_with("+json");
+        let mut out = Map::new();
+        out.insert("statusCode".to_owned(), json!(resp.status_code));
+        out.insert("ok".to_owned(), json!(true));
+        out.insert("body".to_owned(), json!(body_text));
+
+        if body_text.len() > HTTP_JSON_PROJECTION_MAX {
+            out.insert("json".to_owned(), Value::Null);
+            if expects_json {
+                out.insert("jsonParseSkipped".to_owned(), json!("body_too_large"));
+            }
+        } else {
+            match serde_json::from_str::<Value>(&body_text) {
+                Ok(parsed) => {
+                    out.insert("json".to_owned(), parsed);
+                }
+                Err(_) => {
+                    out.insert("json".to_owned(), Value::Null);
+                    if expects_json {
+                        out.insert("jsonParseError".to_owned(), json!(true));
+                    }
+                }
+            }
+        }
+        Ok(Value::Object(out))
     }
 
     async fn execute_mcp_tool_node(
@@ -1557,10 +1585,31 @@ impl DagEngine {
         run_context: &Value,
         dry_run: bool,
     ) -> Result<Value, ExecError> {
-        let items = config
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| ExecError::plain("loop requires config.items to resolve to an array"))?;
+        let items: Vec<Value> = match config.get("items") {
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Vec::new()
+                } else if trimmed.starts_with('[')
+                    && let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed)
+                {
+                    arr
+                } else {
+                    trimmed
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Value::String(s.to_owned()))
+                        .collect()
+                }
+            }
+            _ => {
+                return Err(ExecError::plain(
+                    "loop requires config.items to resolve to an array",
+                ));
+            }
+        };
         let mode = config
             .get("mode")
             .and_then(Value::as_str)
@@ -1639,7 +1688,7 @@ impl DagEngine {
                     "count" => json!(items.len()),
                     "concat" => {
                         let mut acc = initial.as_array().cloned().unwrap_or_default();
-                        for item in items {
+                        for item in &items {
                             if let Some(arr) = item.as_array() {
                                 acc.extend(arr.iter().cloned());
                             } else {
@@ -1651,7 +1700,7 @@ impl DagEngine {
                     _ => {
                         let mut sum = initial.as_f64().unwrap_or(0.0);
                         let field = config.get("field").and_then(Value::as_str);
-                        for item in items {
+                        for item in &items {
                             let val = match field {
                                 Some(f) => item.get(f).and_then(Value::as_f64).unwrap_or(0.0),
                                 None => item.as_f64().unwrap_or(0.0),
@@ -1672,7 +1721,36 @@ impl DagEngine {
                     .get("input")
                     .cloned()
                     .unwrap_or_else(|| Value::Object(Map::new()));
-                let mut results = Vec::with_capacity(items.len());
+                let tolerated_failures = config
+                    .get("toleratedFailureCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let total = items.len();
+                let _ = insert_single_event_best_effort(
+                    &self.pool,
+                    &NewRunEventRow {
+                        id: new_uuid_v7(),
+                        run_id: claim.run_id.clone(),
+                        org_id: claim.org_id.clone(),
+                        node_id: Some(claim.node_id.clone()),
+                        event_type: "loop.for_each.started".to_owned(),
+                        payload: json!({
+                            "tool": tool_name,
+                            "count": total,
+                            "itemCount": total,
+                            "toleratedFailureCount": tolerated_failures,
+                        }),
+                        created_at: event_now(),
+                        actor: ENGINE_ACTOR_ID.to_owned(),
+                    },
+                )
+                .await;
+
+                let mut results = Vec::with_capacity(total);
+                let mut succeeded_count = 0usize;
+                let mut failed_indices: Vec<usize> = Vec::new();
+                let mut failures: Vec<Value> = Vec::new();
+
                 for (index, item) in items.iter().enumerate() {
                     let idem_key = format!("{}:{}:{index}", claim.run_id, claim.node_id);
                     let scope = json!({
@@ -1682,26 +1760,108 @@ impl DagEngine {
                         "index": index,
                         "idempotencyKey": idem_key,
                     });
-                    let rendered = render_template_with_redactions(
+                    let item_res = match render_template_with_redactions(
                         &raw_input,
                         &scope,
                         &[],
                         &mut |_| Ok(None),
                         &|_| None,
-                    )
-                    .map_err(ExecError::plain)?;
-                    let tool_input = rendered
-                        .rendered
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
-                    let out = self
-                        .execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
-                        .await?;
-                    results.push(out);
+                    ) {
+                        Ok(rendered) => {
+                            let tool_input = rendered
+                                .rendered
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_default();
+                            self.execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
+                                .await
+                        }
+                        Err(e) => Err(ExecError::plain(e)),
+                    };
+
+                    match item_res {
+                        Ok(out) => {
+                            succeeded_count += 1;
+                            results.push(out);
+                        }
+                        Err(err) => {
+                            failed_indices.push(index);
+                            failures.push(json!({
+                                "index": index,
+                                "error": {
+                                    "message": err.message,
+                                    "name": err.name,
+                                    "code": err.code,
+                                },
+                            }));
+                            results.push(Value::Null);
+                        }
+                    }
                 }
-                let count = results.len();
-                Ok(json!({ "results": results, "count": count }))
+
+                let failed_count = failed_indices.len();
+                if failed_count > tolerated_failures {
+                    let details = json!({
+                        "mode": "for_each",
+                        "count": total,
+                        "succeededCount": succeeded_count,
+                        "failedCount": failed_count,
+                        "toleratedFailureCount": tolerated_failures,
+                        "failedIndices": failed_indices,
+                        "failures": failures,
+                    });
+                    let _ = insert_single_event_best_effort(
+                        &self.pool,
+                        &NewRunEventRow {
+                            id: new_uuid_v7(),
+                            run_id: claim.run_id.clone(),
+                            org_id: claim.org_id.clone(),
+                            node_id: Some(claim.node_id.clone()),
+                            event_type: "loop.failure_budget.exceeded".to_owned(),
+                            payload: details.clone(),
+                            created_at: event_now(),
+                            actor: ENGINE_ACTOR_ID.to_owned(),
+                        },
+                    )
+                    .await;
+                    let mut err = ExecError::coded(
+                        "LOOP_FAILURE_BUDGET_EXCEEDED",
+                        format!(
+                            "Loop failure budget exceeded ({failed_count} failed, max tolerated {tolerated_failures})"
+                        ),
+                    );
+                    err.details = Some(details);
+                    return Err(err);
+                }
+                let _ = insert_single_event_best_effort(
+                    &self.pool,
+                    &NewRunEventRow {
+                        id: new_uuid_v7(),
+                        run_id: claim.run_id.clone(),
+                        org_id: claim.org_id.clone(),
+                        node_id: Some(claim.node_id.clone()),
+                        event_type: "loop.completed".to_owned(),
+                        payload: json!({
+                            "mode": "for_each",
+                            "count": total,
+                            "succeededCount": succeeded_count,
+                            "failedCount": failed_count,
+                            "failedIndices": failed_indices,
+                        }),
+                        created_at: event_now(),
+                        actor: ENGINE_ACTOR_ID.to_owned(),
+                    },
+                )
+                .await;
+
+                Ok(json!({
+                    "mode": "for_each",
+                    "results": results,
+                    "count": total,
+                    "succeededCount": succeeded_count,
+                    "failedCount": failed_count,
+                    "failedIndices": failed_indices,
+                }))
             }
             other => Err(ExecError::plain(format!("Unsupported loop mode: {other}"))),
         }

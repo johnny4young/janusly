@@ -867,12 +867,12 @@ pub async fn upsert_worker_heartbeat(
     build_commit: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO worker_instances (instance_id, worker_concurrency, build_commit, started_at, last_heartbeat_at) \
+        "INSERT INTO worker_instances (instance_id, worker_concurrency, build_commit, started_at, last_seen_at) \
          VALUES ($1, $2, $3, now(), now()) \
          ON CONFLICT (instance_id) DO UPDATE SET \
            worker_concurrency = EXCLUDED.worker_concurrency, \
            build_commit = EXCLUDED.build_commit, \
-           last_heartbeat_at = now()",
+           last_seen_at = now()",
     )
     .bind(instance_id)
     .bind(worker_concurrency)

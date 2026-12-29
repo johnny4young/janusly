@@ -134,7 +134,7 @@ pub async fn get_credential_by_org_name_tx(
 ) -> Result<Option<CredentialRevisionRow>, sqlx::Error> {
     sqlx::query_as::<_, CredentialRevisionRow>(
         "SELECT id, kind, secret_ref, updated_at FROM credentials \
-         WHERE org_id = $1 AND name = $2 AND revoked_at IS NULL \
+         WHERE org_id = $1 AND name = $2 \
          LIMIT 1",
     )
     .bind(org_id)

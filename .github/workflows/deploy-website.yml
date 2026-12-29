@@ -1,7 +1,7 @@
 name: Deploy website (Cloudflare Pages)
 
 # The marketing site under website/ is a standalone npm package (Astro). It
-# deploys on its own so a copy change never runs the Go/web lanes, and the
+# deploys on its own so a copy change never runs the Rust/web lanes, and the
 # product CI never waits on Cloudflare.
 on:
   workflow_dispatch:

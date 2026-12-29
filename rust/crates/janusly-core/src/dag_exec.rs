@@ -849,6 +849,12 @@ pub struct RouterCandidateSpec {
     pub priority: Option<f64>,
     #[serde(default)]
     pub weight: Option<f64>,
+    #[serde(default)]
+    pub avg_cost: Option<f64>,
+    #[serde(default)]
+    pub avg_latency_ms: Option<f64>,
+    #[serde(default)]
+    pub success_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -890,9 +896,21 @@ pub fn execute_router_deterministic(
         return Err(ExecError::plain("router requires at least one candidate"));
     }
 
+    let strategy = rendered_config
+        .get("strategy")
+        .and_then(Value::as_str)
+        .unwrap_or("deterministic");
+    let has_metric_specs = candidates
+        .iter()
+        .any(|c| c.avg_cost.is_some() || c.avg_latency_ms.is_some() || c.success_rate.is_some());
+
     let mut chosen = String::new();
-    let mut best_score = f64::NEG_INFINITY;
-    let mut scored = Vec::new();
+    let mut best_score = if has_metric_specs {
+        f64::INFINITY
+    } else {
+        f64::NEG_INFINITY
+    };
+    let mut ranking_entries: Vec<(f64, Value)> = Vec::with_capacity(candidates.len());
     let inputs_val = Value::Object(rendered_config.clone());
     for cand in &candidates {
         let mut eligible = true;
@@ -905,19 +923,55 @@ pub fn execute_router_deterministic(
             };
             eligible = evaluate_expression(expr, &scope).unwrap_or(false);
         }
-        let base = cand.priority.or(cand.weight).unwrap_or(0.0);
-        let reward = stats.get(&cand.node_id).copied().unwrap_or(0.0);
-        let score = base + reward;
-        scored.push(json!({
-            "nodeId": cand.node_id,
-            "eligible": eligible,
-            "score": score,
-        }));
-        if eligible && score > best_score {
+        let cost = cand.avg_cost.unwrap_or(0.0);
+        let latency = cand.avg_latency_ms.unwrap_or(0.0);
+        let quality = cand.success_rate.unwrap_or(1.0);
+        let penalty = 1.0 - quality;
+        let score = if has_metric_specs {
+            let ranked = crate::causal::score_candidate_default(&crate::causal::DecisionCandidate {
+                node_id: cand.node_id.clone(),
+                avg_cost: cost,
+                avg_latency_ms: latency,
+                success_rate: quality,
+            });
+            match strategy {
+                "cheapest" => ranked.cost,
+                "fastest" => ranked.latency,
+                _ => ranked.score,
+            }
+        } else {
+            let base = cand.priority.or(cand.weight).unwrap_or(0.0);
+            let reward = stats.get(&cand.node_id).copied().unwrap_or(0.0);
+            base + reward
+        };
+        ranking_entries.push((
+            score,
+            json!({
+                "nodeId": cand.node_id,
+                "eligible": eligible,
+                "score": score,
+                "breakdown": {
+                    "cost": cost,
+                    "latency": latency,
+                    "penalty": penalty,
+                    "quality": quality,
+                },
+            }),
+        ));
+        if eligible
+            && ((has_metric_specs && score < best_score)
+                || (!has_metric_specs && score > best_score))
+        {
             best_score = score;
             chosen = cand.node_id.clone();
         }
     }
+    if has_metric_specs {
+        ranking_entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    } else {
+        ranking_entries.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
+    let ranking: Vec<Value> = ranking_entries.into_iter().map(|(_, v)| v).collect();
     if chosen.is_empty() {
         if let Some(fallback) = rendered_config
             .get("fallbackNodeId")
@@ -931,8 +985,9 @@ pub fn execute_router_deterministic(
     }
     let decision = json!({
         "chosenNodeId": chosen,
-        "strategy": rendered_config.get("strategy").and_then(Value::as_str).unwrap_or("deterministic"),
-        "candidates": scored,
+        "strategy": strategy,
+        "ranking": ranking,
+        "candidates": ranking,
     });
     let candidate_node_ids = candidates.into_iter().map(|c| c.node_id).collect();
     Ok(RouterPlan {
@@ -1061,7 +1116,16 @@ pub fn execute_pure_builtin_tool(
 }
 
 fn tool_text_uppercase(input: &Map<String, Value>) -> Result<Value, ExecError> {
-    let val = input.get("value").and_then(Value::as_str).unwrap_or("");
+    let Some(raw) = input.get("value") else {
+        return Err(ExecError::plain(
+            "Invalid tool input for text.uppercase: value: Required",
+        ));
+    };
+    let Some(val) = raw.as_str() else {
+        return Err(ExecError::plain(
+            "Invalid tool input for text.uppercase: value: Expected string",
+        ));
+    };
     let upper = val.to_uppercase();
     if val.len() > JSON_TOOL_MAX_BYTES || upper.len() > JSON_TOOL_MAX_BYTES {
         return Err(ExecError::plain(format!(
@@ -1075,14 +1139,15 @@ fn tool_json_parse(input: &Map<String, Value>) -> Result<Value, ExecError> {
     let text = input
         .get("value")
         .and_then(Value::as_str)
-        .ok_or_else(|| ExecError::plain("json.parse requires string value"))?;
+        .ok_or_else(|| ExecError::plain("Invalid tool input for json.parse: value: Expected string"))?;
     if text.len() > JSON_TOOL_MAX_BYTES {
         return Err(ExecError::plain(format!(
             "JSON text exceeds {JSON_TOOL_MAX_BYTES} bytes"
         )));
     }
-    let parsed: Value =
-        serde_json::from_str(text).map_err(|_| ExecError::plain("value must contain valid JSON"))?;
+    let parsed: Value = serde_json::from_str(text).map_err(|_| {
+        ExecError::plain("Invalid tool input for json.parse: value must contain valid JSON")
+    })?;
     check_json_tree(&parsed, 0, false)?;
     Ok(json!({ "value": parsed }))
 }
