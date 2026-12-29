@@ -1125,6 +1125,16 @@ if [[ -n "${sched_wf_id:-}" ]]; then
   run_case "native-v1-workflow-health-delta-200" "GET" "/v1/workflows/health/delta?workflowId=$sched_wf_id&afterVersion=1&priorFailureSignature=http:500" "$allowed_origin" "parity-whd-v1200" "auth"
 fi
 
+# Publish requests detail, write-keys governance, workflow restore and rollback
+run_case "native-publish-request-detail-404" "GET" "/publish-requests/missing-pr" "$allowed_origin" "parity-prd-404" "auth"
+run_case "native-v1-publish-request-detail-404" "GET" "/v1/publish-requests/missing-pr" "$allowed_origin" "parity-prd-v1404" "auth"
+run_case "native-v1-write-keys" "GET" "/v1/write-keys" "$allowed_origin" "parity-wk-v1" "auth"
+run_case "native-workflow-restore-404" "POST" "/workflows/missing-wf/restore" "$allowed_origin" "parity-wfr-404" "auth" '{}'
+run_case "native-workflow-rollback-400" "POST" "/workflows/rollback" "$allowed_origin" "parity-wfrb-400" "auth" '{}'
+run_case "native-v1-workflow-rollback-400" "POST" "/v1/workflows/rollback" "$allowed_origin" "parity-wfrb-v1400" "auth" '{}'
+run_case "native-workflow-rollback-404" "POST" "/workflows/rollback" "$allowed_origin" "parity-wfrb-404" "auth" '{"workflowId":"missing-wf","sourceVersionId":"v1"}'
+run_case "native-v1-workflow-rollback-404" "POST" "/v1/workflows/rollback" "$allowed_origin" "parity-wfrb-v1404" "auth" '{"workflowId":"missing-wf","sourceVersionId":"v1"}'
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

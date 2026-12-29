@@ -883,6 +883,12 @@ pub fn builtin_catalog_entries() -> &'static [CatalogEntry] {
     BUILTIN_CATALOG.get_or_init(|| registry_tools().iter().map(|t| t.entry.clone()).collect())
 }
 
+pub fn has_builtin_tool(name: &str) -> bool {
+    registry_tools()
+        .binary_search_by(|t| t.entry.name.as_str().cmp(name))
+        .is_ok()
+}
+
 pub fn is_write_side_tool(name: &str) -> bool {
     registry_tools()
         .binary_search_by(|t| t.entry.name.as_str().cmp(name))

@@ -1,13 +1,18 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use url::Url;
 
+use crate::agentclient::Capability;
+use crate::cron;
 use crate::orgcatalog::is_sensitive_key;
 use crate::orgconfig::json_number;
-use crate::tools::{is_external_tool, is_write_side_tool};
+use crate::rbac::is_permission;
+use crate::tools::{has_builtin_tool, is_external_tool, is_write_side_tool};
 
 pub const DSL_VERSION: &str = "1.0";
 pub const CODE_INVALID_CONTRACT: &str = "invalid_contract";
@@ -2533,6 +2538,557 @@ pub fn parse_integer_number(raw: &str) -> Option<i32> {
     Some(val as i32)
 }
 
+/* --------------------- Canonicalization & Schedules ----------------------- */
+
+pub fn canonical_workflow_document(wf: &Workflow) -> Result<Vec<u8>, serde_json::Error> {
+    let mut doc = Map::new();
+    doc.insert("dslVersion".to_owned(), json!(wf.dsl_version));
+    doc.insert("edges".to_owned(), serde_json::to_value(&wf.edges)?);
+    if !wf.id.is_empty() {
+        doc.insert("id".to_owned(), json!(wf.id));
+    }
+    if let Some(ref inputs) = wf.inputs {
+        doc.insert("inputs".to_owned(), serde_json::to_value(inputs)?);
+    }
+    doc.insert("metadata".to_owned(), serde_json::to_value(&wf.metadata)?);
+    if !wf.name.is_empty() {
+        doc.insert("name".to_owned(), json!(wf.name));
+    }
+    doc.insert("nodes".to_owned(), serde_json::to_value(&wf.nodes)?);
+    if let Some(ref outputs) = wf.outputs {
+        doc.insert("outputs".to_owned(), serde_json::to_value(outputs)?);
+    }
+    if let Some(ref recovery) = wf.recovery {
+        doc.insert("recovery".to_owned(), serde_json::to_value(recovery)?);
+    }
+    if !wf.template_policy.is_empty() {
+        doc.insert("templatePolicy".to_owned(), json!(wf.template_policy));
+    }
+    if let Some(ref ui) = wf.ui {
+        doc.insert("ui".to_owned(), serde_json::to_value(ui)?);
+    }
+    serde_json::to_vec(&Value::Object(doc))
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleConfig {
+    pub cron_expression: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduledNodeEntry {
+    pub node_id: String,
+    pub cron_expression: String,
+    pub next_fire_at: DateTime<Utc>,
+}
+
+pub fn resolve_schedule_config(config: &Map<String, Value>) -> Result<ScheduleConfig, String> {
+    let Some(raw_expr) = config.get("cronExpression") else {
+        return Err(r#"schedule.cronExpression is required (e.g. "0 9 * * *")"#.to_owned());
+    };
+    let Some(expr) = raw_expr.as_str() else {
+        return Err(r#"schedule.cronExpression is required (e.g. "0 9 * * *")"#.to_owned());
+    };
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return Err(r#"schedule.cronExpression is required (e.g. "0 9 * * *")"#.to_owned());
+    }
+    if trimmed.split_whitespace().count() != 5 {
+        return Err(format!(
+            "schedule.cronExpression must be a 5-field cron expression, got: {expr}"
+        ));
+    }
+    if let Err(err) = cron::validate(trimmed) {
+        return Err(format!(
+            "schedule.cronExpression must be a valid cron expression, got: {expr} ({err})"
+        ));
+    }
+    let mut enabled = true;
+    if let Some(raw_enabled) = config.get("enabled") {
+        match raw_enabled.as_bool() {
+            Some(b) => enabled = b,
+            None => {
+                let kind = match raw_enabled {
+                    Value::String(_) => "string",
+                    Value::Number(_) => "number",
+                    Value::Bool(_) => "boolean",
+                    _ => "object",
+                };
+                return Err(format!(
+                    "schedule.enabled must be a boolean when set, got: {kind}"
+                ));
+            }
+        }
+    }
+    Ok(ScheduleConfig {
+        cron_expression: trimmed.to_owned(),
+        enabled,
+    })
+}
+
+pub fn extract_workflow_schedules(
+    wf: &Workflow,
+    now: DateTime<Utc>,
+) -> Result<Vec<ScheduledNodeEntry>, String> {
+    let mut out = Vec::new();
+    for node in &wf.nodes {
+        if node.node_type != "schedule" {
+            continue;
+        }
+        let cfg = resolve_schedule_config(&node.config)
+            .map_err(|e| format!("resolve schedule node {:?}: {e}", node.id))?;
+        if !cfg.enabled {
+            continue;
+        }
+        let sched = cron::parse(&cfg.cron_expression)
+            .map_err(|e| format!("parse schedule node {:?}: {e}", node.id))?;
+        let next = sched
+            .next(now)
+            .map_err(|e| format!("advance schedule node {:?}: {e}", node.id))?;
+        out.push(ScheduledNodeEntry {
+            node_id: node.id.clone(),
+            cron_expression: cfg.cron_expression,
+            next_fire_at: next,
+        });
+    }
+    Ok(out)
+}
+
+/* --------------------- Publish Gate & Authority Helpers ------------------- */
+
+static SECRET_REF_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}").expect("valid secret ref regex")
+});
+
+pub fn credential_names_from_value(value: &Value) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    if let Some(obj) = value.as_object() {
+        if let Some(name) = obj.get("credential").and_then(Value::as_str)
+            && !name.is_empty()
+        {
+            names.insert(name.to_owned());
+        }
+        if let Some(name) = obj
+            .get("input")
+            .and_then(Value::as_object)
+            .and_then(|inp| inp.get("credential"))
+            .and_then(Value::as_str)
+            && !name.is_empty()
+        {
+            names.insert(name.to_owned());
+        }
+    }
+    if let Ok(raw) = serde_json::to_string(value) {
+        for cap in SECRET_REF_PATTERN.captures_iter(&raw) {
+            if let Some(m) = cap.get(1) {
+                names.insert(m.as_str().to_owned());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+pub fn step_target(config: &Map<String, Value>) -> String {
+    if let Some(raw) = config.get("url").and_then(Value::as_str)
+        && !raw.contains("{{")
+        && let Ok(parsed) = Url::parse(raw.trim())
+        && let Some(host) = parsed.host_str()
+        && !host.is_empty()
+    {
+        return match parsed.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+    }
+    config
+        .get("connectionAlias")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned()
+}
+
+pub fn node_may_have_effect(node: &Node) -> bool {
+    if node.node_type == "subworkflow" {
+        return true;
+    }
+    if node.node_type == "tool" {
+        return node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !has_builtin_tool(name) || is_write_side_tool(name));
+    }
+    if node.node_type == "loop"
+        && node.config.get("mode").and_then(Value::as_str) == Some("for_each")
+    {
+        return node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !has_builtin_tool(name) || is_write_side_tool(name));
+    }
+    is_sensitive_action(node)
+}
+
+fn is_logic_node_type(t: &str) -> bool {
+    matches!(
+        t,
+        "transform" | "condition" | "noop" | "router" | "parallel_fork" | "join" | "wait_until"
+    )
+}
+
+fn is_person_node_type(t: &str) -> bool {
+    matches!(t, "approval" | "human_form")
+}
+
+fn is_trigger_node_type(t: &str) -> bool {
+    matches!(
+        t,
+        "schedule"
+            | "webhook"
+            | "webhook_received"
+            | "email_received"
+            | "file_dropped"
+            | "pagerduty_incident"
+            | "mcp_server_event"
+    )
+}
+
+fn is_pure_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "text.uppercase"
+            | "json.parse"
+            | "json.pick"
+            | "json.set"
+            | "json.merge"
+            | "csv.parse"
+            | "csv.filter"
+            | "csv.stringify"
+            | "time.now"
+            | "time.window"
+    )
+}
+
+fn mentions_sensitive_value(value: &Value) -> bool {
+    let raw = serde_json::to_string(value).unwrap_or_default();
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("secret") || lower.contains("env.")
+}
+
+fn mentions_catalog_value(value: &Value) -> bool {
+    let raw = serde_json::to_string(value).unwrap_or_default();
+    raw.contains("catalog(")
+}
+
+fn pure_step(node: &Node) -> bool {
+    let cfg = Value::Object(node.config.clone());
+    if mentions_sensitive_value(&cfg) || mentions_catalog_value(&cfg) {
+        return false;
+    }
+    if node.node_type == "tool" {
+        let name = node.config.get("tool").and_then(Value::as_str).unwrap_or("");
+        return is_pure_tool(name);
+    }
+    is_logic_node_type(&node.node_type) || is_person_node_type(&node.node_type)
+}
+
+pub fn outputs_reach_out(wf: &Workflow) -> bool {
+    let Some(ref outputs) = wf.outputs else {
+        return false;
+    };
+    let val = serde_json::to_value(outputs).unwrap_or(Value::Null);
+    mentions_sensitive_value(&val) || mentions_catalog_value(&val)
+}
+
+pub fn reaches_out(wf: &Workflow) -> Vec<String> {
+    let mut branches: HashSet<&str> = HashSet::new();
+    for edge in &wf.edges {
+        if mentions_catalog_value(&Value::String(edge.condition.clone())) {
+            branches.insert(edge.from.as_str());
+        }
+    }
+    let mut ids = Vec::new();
+    for node in &wf.nodes {
+        if !pure_step(node) || branches.contains(node.id.as_str()) {
+            ids.push(node.id.clone());
+        }
+    }
+    if outputs_reach_out(wf) {
+        ids.push("/outputs".to_owned());
+    }
+    ids
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishShrink {
+    pub triggers_changed: Vec<String>,
+    pub steps_removed: Vec<String>,
+    pub outputs_removed: Vec<String>,
+}
+
+pub fn compute_shrinks(live: &Workflow, draft: &Workflow) -> PublishShrink {
+    let drafted: HashMap<&str, &Node> = draft.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut shrink = PublishShrink::default();
+    let mut live_triggers: HashSet<&str> = HashSet::new();
+    for node in &live.nodes {
+        let next = drafted.get(node.id.as_str()).copied();
+        if is_trigger_node_type(&node.node_type) {
+            live_triggers.insert(node.id.as_str());
+            let unchanged = next.is_some_and(|n| {
+                n.node_type == node.node_type && n.config == node.config
+            });
+            if !unchanged {
+                shrink.triggers_changed.push(node.id.clone());
+            }
+            continue;
+        }
+        fn tool_of(n: &Node) -> &str {
+            n.config.get("tool").and_then(Value::as_str).unwrap_or("")
+        }
+        let unchanged = next
+            .is_some_and(|n| n.node_type == node.node_type && tool_of(n) == tool_of(node));
+        if !unchanged {
+            shrink.steps_removed.push(node.id.clone());
+        }
+    }
+    for node in &draft.nodes {
+        if is_trigger_node_type(&node.node_type) && !live_triggers.contains(node.id.as_str()) {
+            shrink.triggers_changed.push(node.id.clone());
+        }
+    }
+    if let Some(ref live_outputs) = live.outputs {
+        for key in live_outputs.keys() {
+            let kept = draft
+                .outputs
+                .as_ref()
+                .is_some_and(|d| d.contains_key(key));
+            if !kept {
+                shrink.outputs_removed.push(key.clone());
+            }
+        }
+    }
+    shrink.triggers_changed.sort();
+    shrink.steps_removed.sort();
+    shrink
+}
+
+/* ------------------------------ Write Gate -------------------------------- */
+
+#[derive(Debug, Clone, Copy)]
+pub struct WriteGate {
+    pub setting: &'static str,
+    pub consent: &'static str,
+}
+
+pub const MCP_WRITE_GATE: WriteGate = WriteGate {
+    setting: "JANUSLY_MCP_WRITES_ENABLED",
+    consent: "mcp.writeConsent",
+};
+pub const AGENT_WRITE_GATE: WriteGate = WriteGate {
+    setting: "JANUSLY_AGENT_WRITES_ENABLED",
+    consent: "ai.agentWriteConsent",
+};
+pub const CLIENT_WRITE_GATE: WriteGate = WriteGate {
+    setting: "JANUSLY_MCP_CLIENT_WRITES_ENABLED",
+    consent: "mcp.clientWriteConsent",
+};
+pub const MCP_CEILING_SETTING: &str = "JANUSLY_MCP_PERMISSIONS";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteGateResult {
+    Allowed,
+    BlockedByServer,
+    BlockedByConsent,
+    BlockedByCeiling,
+}
+
+impl WriteGateResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::BlockedByServer => "blocked_by_server",
+            Self::BlockedByConsent => "blocked_by_consent",
+            Self::BlockedByCeiling => "blocked_by_ceiling",
+        }
+    }
+
+    pub fn with_ceiling(self, in_ceiling: bool) -> Self {
+        if self == Self::Allowed && !in_ceiling {
+            Self::BlockedByCeiling
+        } else {
+            self
+        }
+    }
+}
+
+impl WriteGate {
+    pub fn check<F: Fn(&str) -> Option<String>, C: Fn(&str) -> bool>(
+        self,
+        lookup_env: &F,
+        consented: &C,
+    ) -> WriteGateResult {
+        if lookup_env(self.setting).as_deref() != Some("true") {
+            return WriteGateResult::BlockedByServer;
+        }
+        if !consented(self.consent) {
+            return WriteGateResult::BlockedByConsent;
+        }
+        WriteGateResult::Allowed
+    }
+}
+
+pub fn agent_step_opted_in(node: &Node) -> bool {
+    node.config
+        .get("allowWriteTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && matches!(node.node_type.as_str(), "agent" | "multi_agent")
+}
+
+pub fn agent_step_writes(wf: &Workflow, node: &Node) -> bool {
+    agent_step_opted_in(node) && has_approval_ancestor(wf, &node.id, &mut HashMap::new())
+}
+
+const MCP_WRITE_TOOLS: &[(&str, &str)] = &[
+    ("dlq.redrive", "dlq.replay"),
+    ("recovery.cases.apply", "recovery.write"),
+    ("recovery.cases.diagnose", "recovery.write"),
+    ("recovery.cases.validate", "recovery.write"),
+    ("runs.cancel", "runs.cancel"),
+    ("runs.start", "runs.start"),
+    ("workflows.deactivate", "workflows.write"),
+    ("workflows.pause", "workflows.write"),
+    ("workflows.publish", "workflows.write"),
+    ("workflows.reactivate", "workflows.write"),
+    ("workflows.resume", "workflows.write"),
+    ("workflows.rollback", "workflows.write"),
+    ("workflows.save", "workflows.write"),
+];
+
+pub fn mcp_write_tools(
+    permissions: &HashSet<String>,
+    allowed_tools: Option<&HashSet<&str>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(tool, perm) in MCP_WRITE_TOOLS {
+        if permissions.contains(perm) && allowed_tools.is_none_or(|set| set.contains(tool)) {
+            out.push(tool.to_owned());
+        }
+    }
+    out
+}
+
+pub fn ceiling_permissions(capabilities: &[Capability]) -> HashSet<&'static str> {
+    let mut out = HashSet::new();
+    for cap in capabilities {
+        let perms: &[&str] = match cap {
+            Capability::Read => &[
+                "workflows.read",
+                "runs.read",
+                "dlq.read",
+                "recovery.read",
+                "credentials.read",
+            ],
+            Capability::Propose | Capability::Publish => &["workflows.write"],
+            Capability::Test => &["runs.start"],
+            Capability::Operate => &[
+                "runs.start",
+                "runs.cancel",
+                "dlq.replay",
+                "workflows.write",
+                "recovery.write",
+            ],
+            Capability::Report => &[],
+        };
+        for &p in perms {
+            out.insert(p);
+        }
+    }
+    out
+}
+
+pub fn ceiling_tools(capabilities: &[Capability]) -> HashSet<&'static str> {
+    let mut out = HashSet::new();
+    for cap in capabilities {
+        let tools: &[&str] = match cap {
+            Capability::Read => &[
+                "agent.info",
+                "catalog.describe",
+                "catalog.list_types",
+                "catalog.lookup",
+                "workflows.list",
+                "workflows.get",
+                "workflows.assure",
+                "workflows.validate",
+                "runs.list",
+                "runs.status",
+                "runs.inspect",
+                "runs.output",
+                "dlq.list",
+                "operations.brief",
+                "recovery.cases.inspect",
+                "drafts.get",
+                "drafts.list",
+                "qualifications.get",
+                "publish.status",
+            ],
+            Capability::Propose => &["drafts.save", "credentials.request", "sessions.to_draft"],
+            Capability::Test => &["workflows.test", "workflows.qualify"],
+            Capability::Publish => &["workflows.publish"],
+            Capability::Operate => &[
+                "runs.start",
+                "runs.cancel",
+                "dlq.redrive",
+                "workflows.rollback",
+                "workflows.deactivate",
+                "workflows.reactivate",
+                "workflows.pause",
+                "workflows.resume",
+                "recovery.cases.diagnose",
+                "recovery.cases.validate",
+                "recovery.cases.apply",
+            ],
+            Capability::Report => &[],
+        };
+        for &t in tools {
+            out.insert(t);
+        }
+    }
+    out
+}
+
+pub fn stdio_org<F: Fn(&str) -> Option<String>>(lookup_env: &F) -> String {
+    lookup_env("JANUSLY_ORG")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".to_owned())
+}
+
+pub fn parse_permission_ceiling(raw: &str) -> Result<HashSet<String>, String> {
+    let defaults = ["workflows.read", "runs.read", "dlq.read", "recovery.read"];
+    let values: Vec<&str> = if raw.trim().is_empty() {
+        defaults.to_vec()
+    } else {
+        raw.split([',', ' ', '\n', '\t'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut permissions = HashSet::with_capacity(values.len());
+    for value in values {
+        if !is_permission(value) {
+            return Err(format!(
+                "invalid configuration: {MCP_CEILING_SETTING} contains an unknown permission"
+            ));
+        }
+        permissions.insert(value.to_owned());
+    }
+    Ok(permissions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2611,5 +3167,66 @@ mod tests {
         assert!(breaches.success_rate);
         assert!(breaches.p95);
         assert!(breaches.any_breach);
+    }
+
+    #[test]
+    fn publishgate_reaches_out_shrinks_and_writegate_match_go() {
+        let live = parse_workflow(
+            br#"{
+                "nodes":[
+                    {"id":"t1","type":"schedule","config":{"cronExpression":"0 9 * * *"}},
+                    {"id":"step1","type":"http","config":{"method":"POST","url":"https://api.example.com/v1","credential":"crm"}},
+                    {"id":"pure","type":"tool","config":{"tool":"text.uppercase","input":{"value":"hi"}}}
+                ],
+                "edges":[{"from":"t1","to":"step1"},{"from":"step1","to":"pure"}],
+                "outputs":{"a":"{{context.pure.output.value}}","b":"ok"}
+            }"#,
+        )
+        .unwrap();
+        let draft = parse_workflow(
+            br#"{
+                "nodes":[
+                    {"id":"t1","type":"schedule","config":{"cronExpression":"0 10 * * *"}},
+                    {"id":"step1","type":"http","config":{"method":"POST","url":"https://api.example.com/v1","credential":"crm"}}
+                ],
+                "edges":[{"from":"t1","to":"step1"}],
+                "outputs":{"a":"{{context.step1.output.body}}"}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(reaches_out(&live), vec!["t1", "step1"]);
+        assert_eq!(step_target(&live.nodes[1].config), "api.example.com");
+        assert!(node_may_have_effect(&live.nodes[1]));
+        assert!(!node_may_have_effect(&live.nodes[2]));
+        assert_eq!(
+            credential_names_from_value(&Value::Object(live.nodes[1].config.clone())),
+            vec!["crm"]
+        );
+
+        let shrink = compute_shrinks(&live, &draft);
+        assert_eq!(shrink.triggers_changed, vec!["t1"]);
+        assert_eq!(shrink.steps_removed, vec!["pure"]);
+        assert_eq!(shrink.outputs_removed, vec!["b"]);
+
+        let env_off = |_: &str| None;
+        let env_on = |_: &str| Some("true".to_owned());
+        assert_eq!(
+            MCP_WRITE_GATE.check(&env_off, &|_| true),
+            WriteGateResult::BlockedByServer
+        );
+        assert_eq!(
+            MCP_WRITE_GATE.check(&env_on, &|_| false),
+            WriteGateResult::BlockedByConsent
+        );
+        assert_eq!(
+            MCP_WRITE_GATE
+                .check(&env_on, &|_| true)
+                .with_ceiling(false),
+            WriteGateResult::BlockedByCeiling
+        );
+        let perms = parse_permission_ceiling("runs.start,runs.cancel,runs.read").unwrap();
+        assert_eq!(mcp_write_tools(&perms, None), vec!["runs.cancel", "runs.start"]);
+        assert!(parse_permission_ceiling("runs.read,made.up").is_err());
     }
 }

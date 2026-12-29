@@ -1,4 +1,6 @@
 use chrono::{DateTime, Utc};
+use serde_json::value::RawValue;
+use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -38,6 +40,72 @@ pub struct AgentClientNameRow {
     pub id: String,
     pub name: String,
     pub created_by: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WorkflowDraftDocRow {
+    pub id: String,
+    pub document: Json<Box<RawValue>>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DraftQualificationRow {
+    pub id: String,
+    pub status: String,
+    pub checks: Option<Json<Box<RawValue>>>,
+    pub fixture_runs: Option<Json<Box<RawValue>>>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct LatestWorkflowVersionRawRow {
+    pub id: String,
+    pub version: i32,
+    pub dag_json: Json<Box<RawValue>>,
+}
+
+pub async fn get_workflow_draft(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<WorkflowDraftDocRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkflowDraftDocRow>(
+        "SELECT id, document FROM workflow_drafts WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_draft_qualification(
+    pool: &PgPool,
+    org_id: &str,
+    id: &str,
+) -> Result<Option<DraftQualificationRow>, sqlx::Error> {
+    sqlx::query_as::<_, DraftQualificationRow>(
+        "SELECT id, status, checks, fixture_runs FROM draft_qualifications \
+         WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_latest_workflow_version_raw(
+    pool: &PgPool,
+    org_id: &str,
+    workflow_id: &str,
+) -> Result<Option<LatestWorkflowVersionRawRow>, sqlx::Error> {
+    sqlx::query_as::<_, LatestWorkflowVersionRawRow>(
+        "SELECT id, version, dag_json FROM workflow_versions \
+         WHERE org_id = $1 AND workflow_id = $2 \
+         ORDER BY version DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(workflow_id)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn list_publish_requests(

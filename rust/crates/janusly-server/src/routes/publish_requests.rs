@@ -5,6 +5,10 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use janusly_core::rbac::{Mode, Role};
+use janusly_core::workflow::{
+    compute_shrinks, credential_names_from_value, node_may_have_effect, outputs_reach_out,
+    parse_workflow, reaches_out, step_target, Workflow,
+};
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::publish_requests::{
     self as db_pr, AgentClientNameRow, PublishRequestContextRow, PublishRequestRow,
@@ -66,6 +70,42 @@ pub async fn list_v1(
             Err(res) => return res,
         };
     write_versioned(&req_id, list_core(&state, &ctx, &uri).await)
+}
+
+pub async fn detail_unversioned(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_READ_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_unversioned(detail_core(&state, &ctx, &id).await)
+}
+
+pub async fn detail_v1(
+    State(state): State<AppState>,
+    Extension(RequestId(req_id)): Extension<RequestId>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_READ_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
+    write_versioned(&req_id, detail_core(&state, &ctx, &id).await)
 }
 
 pub async fn reject_unversioned(
@@ -142,6 +182,161 @@ async fn list_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpResult {
     let now = Utc::now();
     let requests: Vec<Value> = rows.iter().map(|row| viewer.view(row, now)).collect();
     OpResult::ok(&serde_json::json!({ "requests": requests }))
+}
+
+fn decode_workflow_doc_map(raw: &str) -> Value {
+    let mut map = match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    for key in ["nodes", "edges"] {
+        if !map.get(key).is_some_and(Value::is_array) {
+            map.insert(key.to_owned(), Value::Array(Vec::new()));
+        }
+    }
+    Value::Object(map)
+}
+
+fn decode_json_list(raw: Option<&str>) -> Value {
+    match raw.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+        Some(Value::Array(arr)) => Value::Array(arr),
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+fn project_publish_effects(wf: &Workflow) -> Value {
+    let mut reaching: HashMap<String, i32> = HashMap::new();
+    for id in reaches_out(wf) {
+        *reaching.entry(id).or_insert(0) += 1;
+    }
+    let outputs_out = outputs_reach_out(wf);
+    if outputs_out {
+        *reaching.entry("/outputs".to_owned()).or_insert(0) -= 1;
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for node in &wf.nodes {
+        if reaching.get(&node.id).copied().unwrap_or(0) <= 0 {
+            continue;
+        }
+        let tool = node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let target = step_target(&node.config);
+        let writes = node_may_have_effect(node);
+        let creds = credential_names_from_value(&Value::Object(node.config.clone()));
+        out.push(serde_json::json!({
+            "kind": "step",
+            "nodeId": node.id,
+            "type": node.node_type,
+            "tool": tool,
+            "target": target,
+            "writes": writes,
+            "credentials": creds,
+        }));
+    }
+    if outputs_out {
+        let outputs_val = wf
+            .outputs
+            .as_ref()
+            .and_then(|o| serde_json::to_value(o).ok())
+            .unwrap_or(Value::Null);
+        let creds = credential_names_from_value(&serde_json::json!({ "outputs": outputs_val }));
+        out.push(serde_json::json!({
+            "kind": "outputs",
+            "nodeId": "",
+            "type": "",
+            "tool": "",
+            "target": "",
+            "writes": false,
+            "credentials": creds,
+        }));
+    }
+    Value::Array(out)
+}
+
+async fn detail_core(state: &AppState, ctx: &AuthContext, id: &str) -> OpResult {
+    let Some(resolver) = state.auth.as_ref() else {
+        return OpResult::internal_error();
+    };
+    let pool = resolver.pool();
+    let request = match db_pr::get_publish_request(pool, &ctx.org_id, id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return OpResult::error(
+                StatusCode::NOT_FOUND,
+                "publish_request_not_found",
+                "publish request not found",
+                None,
+            );
+        }
+        Err(_) => return OpResult::internal_error(),
+    };
+    let draft = match db_pr::get_workflow_draft(pool, &ctx.org_id, &request.draft_id).await {
+        Ok(Some(d)) => d,
+        _ => return OpResult::internal_error(),
+    };
+    let receipt =
+        match db_pr::get_draft_qualification(pool, &ctx.org_id, &request.qualification_id).await {
+            Ok(Some(q)) => q,
+            _ => return OpResult::internal_error(),
+        };
+    let viewer = match Viewer::build(resolver, ctx, std::slice::from_ref(&request)).await {
+        Ok(v) => v,
+        Err(_) => return OpResult::internal_error(),
+    };
+
+    let draft_raw = draft.document.0.get();
+    let proposed = decode_workflow_doc_map(draft_raw);
+    let wf = parse_workflow(draft_raw.as_bytes()).ok();
+    let effects = match &wf {
+        Some(parsed) => project_publish_effects(parsed),
+        None => Value::Null,
+    };
+
+    let mut data = Map::new();
+    data.insert("proposed".to_owned(), proposed);
+    data.insert("effects".to_owned(), effects);
+    data.insert("changes".to_owned(), Value::Null);
+    data.insert(
+        "qualification".to_owned(),
+        serde_json::json!({
+            "status": receipt.status,
+            "checks": decode_json_list(receipt.checks.as_ref().map(|j| j.0.get())),
+            "fixtureRuns": decode_json_list(receipt.fixture_runs.as_ref().map(|j| j.0.get())),
+        }),
+    );
+
+    match db_pr::get_latest_workflow_version_raw(pool, &ctx.org_id, &request.workflow_id).await {
+        Ok(Some(latest)) => {
+            let latest_raw = latest.dag_json.0.get();
+            data.insert(
+                "current".to_owned(),
+                serde_json::json!({
+                    "versionId": latest.id,
+                    "version": latest.version,
+                    "document": decode_workflow_doc_map(latest_raw),
+                }),
+            );
+            if let (Ok(live), Some(parsed)) = (parse_workflow(latest_raw.as_bytes()), &wf) {
+                let shrink = compute_shrinks(&live, parsed);
+                data.insert(
+                    "changes".to_owned(),
+                    serde_json::json!({
+                        "triggersChanged": shrink.triggers_changed,
+                        "stepsRemoved": shrink.steps_removed,
+                        "outputsRemoved": shrink.outputs_removed,
+                    }),
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(_) => return OpResult::internal_error(),
+    }
+
+    data.insert("request".to_owned(), viewer.view(&request, Utc::now()));
+    OpResult::ok(&Value::Object(data))
 }
 
 #[derive(Deserialize, Default)]

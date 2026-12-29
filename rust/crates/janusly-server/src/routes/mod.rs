@@ -261,9 +261,14 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/agent-sessions/gates/{gateId}/decide",
             post(agent_sessions::decide_gate_v1),
         )
-        // Publish requests list and reject
+        // Publish requests list, detail, and reject
         .route("/publish-requests", get(publish_requests::list_unversioned))
         .route("/v1/publish-requests", get(publish_requests::list_v1))
+        .route(
+            "/publish-requests/{id}",
+            get(publish_requests::detail_unversioned),
+        )
+        .route("/v1/publish-requests/{id}", get(publish_requests::detail_v1))
         .route(
             "/publish-requests/{id}/reject",
             post(publish_requests::reject_unversioned),
@@ -686,7 +691,21 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/workflows/health/delta",
             get(workflow_health::get_workflow_health_delta_v1),
-        );
+        )
+        // Workflow restore, rollback, and write-keys governance read model
+        .route(
+            "/workflows/{workflowId}/restore",
+            post(workflow_lifecycle::restore_workflow),
+        )
+        .route(
+            "/workflows/rollback",
+            post(workflow_lifecycle::rollback_workflow_unversioned),
+        )
+        .route(
+            "/v1/workflows/rollback",
+            post(workflow_lifecycle::rollback_workflow_v1),
+        )
+        .route("/v1/write-keys", get(workflow_lifecycle::get_write_keys_v1));
 
     if janusly_core::oauth::resolve_oauth_issuer_from_env().is_some() {
         router
