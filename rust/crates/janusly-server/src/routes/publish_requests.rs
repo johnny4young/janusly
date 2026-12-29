@@ -435,6 +435,17 @@ async fn decide_core(
         }
     };
 
+    decide_publish_request_by_actor(resolver, ctx, id, approve, &raw_reason, None).await
+}
+
+pub(crate) async fn decide_publish_request_by_actor(
+    resolver: &AuthResolver,
+    ctx: &AuthContext,
+    id: &str,
+    approve: bool,
+    raw_reason: &str,
+    extra_audit_metadata: Option<&Map<String, Value>>,
+) -> OpResult {
     let reason = raw_reason.trim();
     if reason.chars().count() > MAX_REASON_LENGTH
         || reason
@@ -481,7 +492,7 @@ async fn decide_core(
         );
     }
 
-    let result = decide_under_lock(resolver, ctx, id, approve, reason).await;
+    let result = decide_under_lock(resolver, ctx, id, approve, reason, extra_audit_metadata).await;
     db_pr::advisory_unlock_publish_workflow(&mut conn, &ctx.org_id, &found.workflow_id).await;
     result
 }
@@ -692,6 +703,7 @@ async fn decide_under_lock(
     id: &str,
     approve: bool,
     reason: &str,
+    extra_audit_metadata: Option<&Map<String, Value>>,
 ) -> OpResult {
     let pool = resolver.pool();
     if db_pr::expire_publish_request(pool, &ctx.org_id, id)
@@ -729,7 +741,16 @@ async fn decide_under_lock(
     }
 
     if !approve {
-        return settle_decision(resolver, ctx, &request, "rejected", None, reason, None).await;
+        return settle_decision(
+            resolver,
+            ctx,
+            &request,
+            "rejected",
+            None,
+            reason,
+            extra_audit_metadata.cloned(),
+        )
+        .await;
     }
 
     let Some(draft) = db_pr::get_workflow_draft(pool, &ctx.org_id, &request.draft_id)
@@ -853,7 +874,7 @@ async fn decide_under_lock(
         Err(SaveWorkflowVersionError::Other(_)) => return OpResult::internal_error(),
     };
 
-    let mut extra = Map::new();
+    let mut extra = extra_audit_metadata.cloned().unwrap_or_default();
     extra.insert("versionId".to_owned(), json!(saved.version_id));
     extra.insert("version".to_owned(), json!(saved.version));
     settle_decision(

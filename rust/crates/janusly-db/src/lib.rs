@@ -31,6 +31,7 @@ pub mod semantic_recovery;
 pub mod slack_interactions;
 pub mod sso;
 pub mod system_ops;
+pub mod trigger_ingest;
 pub mod upstream;
 pub mod usage;
 pub mod wave3_extra;

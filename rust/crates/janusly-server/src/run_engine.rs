@@ -1013,6 +1013,131 @@ pub async fn cancel_run_with_result(
     Ok(cancelled_children)
 }
 
+pub enum CancelWaitingApprovalError {
+    NodeNotFound,
+    Conflict,
+    AlreadyTerminal,
+    Internal,
+}
+
+pub async fn cancel_waiting_approval(
+    pool: &PgPool,
+    run_id: &str,
+    node_id: &str,
+    actor: &str,
+    reason: Option<&Value>,
+) -> Result<(), CancelWaitingApprovalError> {
+    let reason_val = reason.cloned().unwrap_or_else(|| json!({}));
+    let cancelled_at = Utc::now();
+    let state_json = safe_persist_value(&json!({ "cancelled": reason_val }), STATE_JSON_MAX_BYTES);
+    let event_json = safe_persist_value(&reason_val, EVENT_PAYLOAD_MAX_BYTES);
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    db_rl::acquire_run_completion_lock_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+
+    let Some(node) = db_rl::get_run_node_tx(&mut tx, run_id, node_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?
+    else {
+        return Err(CancelWaitingApprovalError::NodeNotFound);
+    };
+    let state_val: Value = serde_json::from_str(node.state_json.0.get()).unwrap_or(Value::Null);
+    let waiting_kind = state_val
+        .get("waiting")
+        .and_then(|w| w.get("kind"))
+        .and_then(Value::as_str);
+    if node.status != "waiting" || waiting_kind != Some("approval") {
+        return Err(CancelWaitingApprovalError::Conflict);
+    }
+
+    let Some(owner) = db_rl::get_run_owner_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?
+    else {
+        return Err(CancelWaitingApprovalError::AlreadyTerminal);
+    };
+    let cancelled = db_rl::cancel_run_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    if cancelled == 0 {
+        return Err(CancelWaitingApprovalError::AlreadyTerminal);
+    }
+    db_rl::cancel_run_nodes_tx(&mut tx, run_id, &state_json, cancelled_at)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+
+    let event_id = new_uuid_v7();
+    let event = NewRunEventRow {
+        id: event_id.clone(),
+        run_id: run_id.to_owned(),
+        org_id: owner.org_id.clone(),
+        node_id: None,
+        event_type: "run.cancelled".to_owned(),
+        payload: event_json,
+        created_at: cancelled_at,
+        actor: run_event_actor_id(actor).to_owned(),
+    };
+    db_rl::insert_run_events_tx(&mut tx, &[event])
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    crate::semantic_recovery_engine::finalize_semantic_recovery_monitoring_tx(
+        &mut tx,
+        run_id,
+        "cancelled",
+        &event_id,
+        cancelled_at,
+    )
+    .await
+    .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    db_rl::notify_run_cancel_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    db_rl::notify_run_events_tx(&mut tx, run_id)
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+    tx.commit()
+        .await
+        .map_err(|_| CancelWaitingApprovalError::Internal)?;
+
+    let org_id = owner.org_id;
+    let _ = tokio::time::timeout(SUBWORKFLOW_CANCEL_CASCADE_TIMEOUT, async {
+        let mut queue = VecDeque::new();
+        let mut visited = HashSet::new();
+        queue.push_back(run_id.to_owned());
+        visited.insert(run_id.to_owned());
+        while let Some(parent_id) = queue.pop_front() {
+            let Ok(children) = db_rl::list_subworkflow_children(pool, &org_id, &parent_id).await
+            else {
+                continue;
+            };
+            for child in children {
+                if visited.contains(&child.id) || visited.len() >= SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES
+                {
+                    continue;
+                }
+                visited.insert(child.id.clone());
+                queue.push_back(child.id.clone());
+                if is_terminal_run_status(&child.status) && child.status != "failed" {
+                    continue;
+                }
+                let child_reason = json!({
+                    "reason": "parent_run_cancelled",
+                    "parentRunId": run_id,
+                });
+                let _ = cancel_run_single(pool, &child.id, actor, Some(&child_reason)).await;
+            }
+        }
+    })
+    .await;
+
+    Ok(())
+}
+
 /* --------------------- Tool Approval Decision ----------------------------- */
 
 pub enum ToolApprovalError {

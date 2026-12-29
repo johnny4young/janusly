@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{Map, Value};
 
+#[derive(Clone)]
 pub struct OpResult {
     pub status: StatusCode,
     pub code: Option<String>,

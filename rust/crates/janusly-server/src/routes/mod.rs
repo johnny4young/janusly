@@ -38,6 +38,7 @@ pub mod sso;
 pub mod status_page;
 pub mod stream;
 pub mod system_ops;
+pub mod trigger_ingest;
 pub mod upstream_health;
 pub mod usage;
 pub mod workflow_health;
@@ -370,7 +371,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/mcp/connections/{alias}/tools/{toolName}",
             post(mcp::set_tool_flags),
         )
-        // Slack interaction connections CRUD
+        // Slack interaction connections CRUD & public signed webhook/trigger callbacks
         .route(
             "/integrations/slack/interactions",
             get(slack_interactions::list_connections).post(slack_interactions::create_connection),
@@ -379,6 +380,38 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/integrations/slack/interactions/{id}",
             post(slack_interactions::update_connection)
                 .delete(slack_interactions::delete_connection),
+        )
+        .route(
+            "/webhooks/slack/interactions/{id}",
+            post(slack_interactions::slack_callback),
+        )
+        .route(
+            "/webhooks/inbound/{provider}/{workflowId}/{nodeId}",
+            post(trigger_ingest::inbound_webhook_callback),
+        )
+        .route(
+            "/webhooks/pagerduty/{workflowId}/{nodeId}",
+            post(trigger_ingest::pagerduty_callback),
+        )
+        .route(
+            "/triggers/webhook/ingest",
+            post(trigger_ingest::ingest_webhook_by_selector),
+        )
+        .route(
+            "/v1/webhooks/{workflowId}",
+            post(trigger_ingest::ingest_webhook_v1),
+        )
+        .route(
+            "/v1/triggers/email/ingest",
+            post(trigger_ingest::ingest_email_v1),
+        )
+        .route(
+            "/v1/triggers/file/ingest",
+            post(trigger_ingest::ingest_file_v1),
+        )
+        .route(
+            "/v1/triggers/mcp/ingest",
+            post(trigger_ingest::ingest_mcp_v1),
         )
         // Org catalog types, entries sync, and bounded lookup
         .route("/v1/catalog/types", get(org_catalog::list_types))

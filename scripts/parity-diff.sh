@@ -1658,6 +1658,55 @@ else
   failures=$((failures + 1))
 fi
 
+# Inbound webhooks, triggers ingest & Slack interaction callback
+run_case "native-webhook-selector-400" "POST" "/triggers/webhook/ingest" "$allowed_origin" "parity-whs-400" "auth" '{}'
+run_case "native-webhook-selector-404" "POST" "/triggers/webhook/ingest" "$allowed_origin" "parity-whs-404" "auth" '{"endpointKey":"missing-ep","eventId":"ev-1"}'
+run_case "native-v1-webhook-400" "POST" "/v1/webhooks/missing-wf" "$allowed_origin" "parity-wh1-400" "auth" '{}'
+run_case "native-v1-webhook-404" "POST" "/v1/webhooks/missing-wf" "$allowed_origin" "parity-wh1-404" "auth" '{"endpointKey":"missing-ep","eventId":"ev-1"}'
+run_case "native-v1-email-ingest-400" "POST" "/v1/triggers/email/ingest" "$allowed_origin" "parity-em-400" "auth" '{}'
+run_case "native-v1-email-ingest-404" "POST" "/v1/triggers/email/ingest" "$allowed_origin" "parity-em-404" "auth" '{"aliasKey":"missing-alias","from":"a@example.com"}'
+run_case "native-v1-file-ingest-400" "POST" "/v1/triggers/file/ingest" "$allowed_origin" "parity-fl-400" "auth" '{}'
+run_case "native-v1-file-ingest-404" "POST" "/v1/triggers/file/ingest" "$allowed_origin" "parity-fl-404" "auth" '{"bucket":"missing-bkt","key":"a.csv"}'
+run_case "native-v1-mcp-ingest-400" "POST" "/v1/triggers/mcp/ingest" "$allowed_origin" "parity-mc-400" "auth" '{}'
+run_case "native-v1-mcp-ingest-404" "POST" "/v1/triggers/mcp/ingest" "$allowed_origin" "parity-mc-404" "auth" '{"connectionAlias":"missing-mcp","resourceUri":"file:///a","eventType":"updated"}'
+run_case "native-inbound-webhook-unknown-provider-403" "POST" "/webhooks/inbound/unknown/wf1/n1" "$allowed_origin" "parity-iw-403a" "none" '{}'
+run_case "native-inbound-webhook-github-missing-sig-403" "POST" "/webhooks/inbound/github/wf1/n1" "$allowed_origin" "parity-iw-403b" "none" '{}'
+run_case "native-pagerduty-missing-sig-403" "POST" "/webhooks/pagerduty/wf1/n1" "$allowed_origin" "parity-pd-403" "none" '{}'
+run_case "native-slack-callback-missing-conn-404" "POST" "/webhooks/slack/interactions/missing-conn" "$allowed_origin" "parity-sl-404" "none" ''
+
+# Cross-runtime webhook ingest + dedupe + Go worker execution
+checked=$((checked + 1))
+wh_ok=false
+wh_save='{"dslVersion":"1.0","id":"wf-parity-wh","name":"Parity Webhook","nodes":[{"id":"trig","type":"webhook_received","config":{"endpointKey":"parity-ep-1"}},{"id":"done","type":"noop","config":{}}],"edges":[{"from":"trig","to":"done"}]}'
+curl -fsS -X POST "$rust_base/workflows/save" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d "$wh_save" >/dev/null
+wh_first=$(curl -fsS -X POST "$rust_base/triggers/webhook/ingest" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"endpointKey":"parity-ep-1","eventId":"ev-parity-1","payload":{"hello":"world"}}')
+wh_run=$(printf '%s' "$wh_first" | jq -r '.runId // empty')
+wh_dup=$(curl -fsS -X POST "$rust_base/triggers/webhook/ingest" \
+  -H "Content-Type: application/json" -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+  -d '{"endpointKey":"parity-ep-1","eventId":"ev-parity-1","payload":{"hello":"world"}}' | jq -r '.duplicate // false')
+if [[ -n "$wh_run" && "$wh_dup" == "true" ]]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    wh_st=$(curl -fsS -H "x-org-id: $org_id" -H "x-user-id: $user_id" \
+      "$rust_base/v1/run?runId=$wh_run" | jq -r '.data.run.status // empty')
+    if [[ "$wh_st" == "succeeded" ]]; then
+      wh_ok=true
+      break
+    fi
+    sleep 0.3
+  done
+fi
+if [[ "$wh_ok" == true ]]; then
+  printf 'PASS [cross-runtime-webhook-trigger-ingest-dedupe-and-worker-execution]\n'
+else
+  printf 'FAIL [cross-runtime-webhook-trigger-ingest-dedupe-and-worker-execution] run=%s dup=%s st=%s\n' \
+    "${wh_run:-}" "${wh_dup:-}" "${wh_st:-}" >&2
+  failures=$((failures + 1))
+fi
+
 if (( checked == 0 )); then
   printf 'parity-diff: no cases executed\n' >&2
   exit 2

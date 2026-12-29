@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use janusly_core::wire::format_millis_utc;
 use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
 use janusly_db::ratelimit as db_rl;
+use janusly_db::trigger_ingest as db_ti;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -34,6 +35,13 @@ impl std::fmt::Display for LimitError {
             self.bucket, self.retry_after_sec
         )
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum TriggerRateLimitError {
+    Settled { status: String },
+    Limit(LimitError),
+    Indeterminate,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,6 +299,138 @@ impl RateLimiter {
                 Ok(())
             }
         }
+    }
+
+    /// Atomic trigger-event storm guard: locks the trigger_events row, counts
+    /// one fixed-window hit once per event, and marks rate_admitted_at or
+    /// status=skipped inside the same transaction. Store errors before commit
+    /// fail open; commit ambiguity fails closed so the caller retries cleanly.
+    pub async fn enforce_trigger_event(
+        &self,
+        key: &str,
+        org_id: &str,
+        event_id: &str,
+        opts: RateLimitOptions<'_>,
+    ) -> Result<(), TriggerRateLimitError> {
+        let now = Utc::now();
+        let (window_start, expires_at) = truncate_window(now, opts.window);
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(err) => {
+                let msg = err.to_string();
+                self.tracker.record_error(opts.name, key, &msg).await;
+                tracing::warn!(bucket = opts.name, error = %msg, "[rate-limit] postgres error, failing open");
+                return Ok(());
+            }
+        };
+
+        let admission = match db_ti::get_trigger_event_rate_admission_for_update_tx(
+            &mut tx, org_id, event_id,
+        )
+        .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                self.tracker
+                    .record_error(opts.name, key, "trigger event missing")
+                    .await;
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                let msg = err.to_string();
+                self.tracker.record_error(opts.name, key, &msg).await;
+                tracing::warn!(bucket = opts.name, error = %msg, "[rate-limit] postgres error, failing open");
+                return Ok(());
+            }
+        };
+
+        if admission.status != "received" {
+            let _ = tx.rollback().await;
+            self.tracker.record_recovery(opts.name).await;
+            return Err(TriggerRateLimitError::Settled {
+                status: admission.status,
+            });
+        }
+        if admission.rate_admitted_at.is_some() {
+            let _ = tx.rollback().await;
+            self.tracker.record_recovery(opts.name).await;
+            return Ok(());
+        }
+
+        let count = match db_ti::bump_rate_window_tx(
+            &mut tx,
+            opts.name,
+            key,
+            window_start,
+            expires_at,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                let msg = err.to_string();
+                self.tracker.record_error(opts.name, key, &msg).await;
+                tracing::warn!(bucket = opts.name, error = %msg, "[rate-limit] postgres error, failing open");
+                return Ok(());
+            }
+        };
+
+        if count > opts.max {
+            match db_ti::mark_trigger_event_rate_limited_tx(&mut tx, org_id, event_id).await {
+                Ok(1) => {}
+                Ok(n) => {
+                    let _ = tx.rollback().await;
+                    let msg = format!("trigger event rate-limit settlement updated {n} rows");
+                    self.tracker.record_error(opts.name, key, &msg).await;
+                    return Ok(());
+                }
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    let msg = err.to_string();
+                    self.tracker.record_error(opts.name, key, &msg).await;
+                    return Ok(());
+                }
+            }
+            if let Err(err) = tx.commit().await {
+                let msg = err.to_string();
+                self.tracker.record_error(opts.name, key, &msg).await;
+                tracing::error!(bucket = opts.name, error = %msg, "[rate-limit] trigger admission commit indeterminate");
+                return Err(TriggerRateLimitError::Indeterminate);
+            }
+            self.tracker.record_recovery(opts.name).await;
+            let rem_secs = (expires_at - now).num_seconds().max(0) as u64 + 1;
+            return Err(TriggerRateLimitError::Limit(LimitError {
+                bucket: opts.name.to_owned(),
+                retry_after_sec: rem_secs.max(1),
+            }));
+        }
+
+        match db_ti::mark_trigger_event_rate_admitted_tx(&mut tx, org_id, event_id, now).await {
+            Ok(1) => {}
+            Ok(n) => {
+                let _ = tx.rollback().await;
+                let msg = format!("trigger event rate admission updated {n} rows");
+                self.tracker.record_error(opts.name, key, &msg).await;
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                let msg = err.to_string();
+                self.tracker.record_error(opts.name, key, &msg).await;
+                return Ok(());
+            }
+        }
+        if let Err(err) = tx.commit().await {
+            let msg = err.to_string();
+            self.tracker.record_error(opts.name, key, &msg).await;
+            tracing::error!(bucket = opts.name, error = %msg, "[rate-limit] trigger admission commit indeterminate");
+            return Err(TriggerRateLimitError::Indeterminate);
+        }
+        self.tracker.record_recovery(opts.name).await;
+        Ok(())
     }
 }
 

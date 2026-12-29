@@ -434,12 +434,25 @@ async fn decide_gate_core(
         );
     };
 
-    let status = match parsed.decision.as_deref() {
-        Some("approve") => "approved",
-        Some("deny") => "denied",
+    let decision = parsed.decision.as_deref().unwrap_or("");
+    let reason = parsed.reason.as_deref().unwrap_or("");
+    decide_gate_by_actor(resolver.pool(), ctx, gate_id, decision, reason, None).await
+}
+
+pub(crate) async fn decide_gate_by_actor(
+    pool: &sqlx::PgPool,
+    ctx: &AuthContext,
+    gate_id: &str,
+    decision: &str,
+    raw_reason: &str,
+    extra_audit_metadata: Option<&serde_json::Map<String, Value>>,
+) -> OpResult {
+    let status = match decision {
+        "approve" => "approved",
+        "deny" => "denied",
         _ => "",
     };
-    let reason = parsed.reason.as_deref().unwrap_or("").trim();
+    let reason = raw_reason.trim();
     if status.is_empty() || reason.len() > 500 {
         return OpResult::error(
             StatusCode::BAD_REQUEST,
@@ -452,7 +465,6 @@ async fn decide_gate_core(
         return gate_not_found();
     }
 
-    let pool = resolver.pool();
     let Some(gate) = (match db_as::get_agent_gate(pool, &ctx.org_id, gate_id).await {
         Ok(g) => g,
         Err(_) => return OpResult::internal_error(),
@@ -499,13 +511,27 @@ async fn decide_gate_core(
 
     let audit_id = Uuid::new_v4().to_string();
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
-    let audit_meta = serde_json::json!({
-        "agentClientId": decided.agent_client_id,
-        "contentCaptured": gate.content.is_some(),
-        "decision": decided.status,
-        "sessionId": decided.session_id,
-        "tool": decided.tool,
-    });
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert(
+        "agentClientId".to_owned(),
+        Value::String(decided.agent_client_id.clone()),
+    );
+    meta_map.insert(
+        "contentCaptured".to_owned(),
+        Value::Bool(gate.content.is_some()),
+    );
+    meta_map.insert("decision".to_owned(), Value::String(decided.status.clone()));
+    meta_map.insert(
+        "sessionId".to_owned(),
+        Value::String(decided.session_id.clone()),
+    );
+    meta_map.insert("tool".to_owned(), Value::String(decided.tool.clone()));
+    if let Some(extra) = extra_audit_metadata {
+        for (k, v) in extra {
+            meta_map.insert(k.clone(), v.clone());
+        }
+    }
+    let audit_meta = Value::Object(meta_map);
     let _ = insert_audit_log_row(
         pool,
         NewAuditLog {

@@ -1122,6 +1122,51 @@ async fn create_secret_version_tx(
     Ok(credential_secret_ref(&id))
 }
 
+pub(crate) async fn resolve_credential_secret_ref_checked(
+    pool: &PgPool,
+    master_keys: Option<&CredentialMasterKeyRing>,
+    org_id: &str,
+    secret_ref: &str,
+) -> Result<Option<String>, &'static str> {
+    if let Some(id) = parse_credential_secret_ref(secret_ref) {
+        let Some(ring) = master_keys else {
+            return Ok(None);
+        };
+        let row = db_cred::get_credential_secret_version(pool, id, org_id)
+            .await
+            .map_err(|_| "db_error")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let env = StoredEnvelope {
+            org_id: &row.org_id,
+            credential_id: &row.credential_id,
+            version: row.version,
+            key_version: row.key_version,
+            ciphertext: &row.ciphertext,
+            data_nonce: &row.data_nonce,
+            data_tag: &row.data_tag,
+            wrapped_key: &row.wrapped_key,
+            wrap_nonce: &row.wrap_nonce,
+            wrap_tag: &row.wrap_tag,
+        };
+        return Ok(ring
+            .open(&env)
+            .ok()
+            .filter(|val| !val.is_empty())
+            .map(|z| z.to_string()));
+    }
+    if secret_ref.starts_with(janusly_core::secretstore::SECRET_REF_PREFIX) {
+        return Ok(None);
+    }
+    if !env_ref_allowed(secret_ref) {
+        return Ok(None);
+    }
+    Ok(std::env::var(secret_ref)
+        .ok()
+        .filter(|v| !v.trim().is_empty()))
+}
+
 pub(crate) async fn resolve_credential_secret_ref(
     pool: &PgPool,
     master_keys: Option<&CredentialMasterKeyRing>,

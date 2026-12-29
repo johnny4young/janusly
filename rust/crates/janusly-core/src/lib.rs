@@ -35,6 +35,7 @@ pub mod system_ops;
 pub mod tokenhmac;
 pub mod tool_validation;
 pub mod tools;
+pub mod trigger_ingest;
 pub mod upstream_feed;
 pub mod webhooksig;
 pub mod wire;
