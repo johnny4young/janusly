@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{DB_QUEUE_LOCK, run_until_settled, test_pool};
+use common::{DB_QUEUE_LOCK, local_store, run_until_settled, test_pool};
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::parse_workflow;
 use janusly_server::dag_engine::DagEngine;
@@ -588,6 +588,7 @@ async fn dag_engine_executes_pdf_sheet_and_tool_approval_pause_resume() {
     let Some(pool) = test_pool().await else {
         return;
     };
+    let _store = local_store();
     let org_id = format!("dag-tools-{}", Uuid::new_v4());
     let ring = SigningKeyRing::load(|_| None).expect("dev ring");
     let engine = DagEngine::new(pool.clone(), None, ring);

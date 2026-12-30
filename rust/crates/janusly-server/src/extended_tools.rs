@@ -31,7 +31,7 @@ use crate::ai_runtime::{
 };
 use crate::db_tools::{check_db_input, run_db_tool, safe_db_error};
 use crate::exec_scope::ExecScope;
-use crate::objectstore;
+use crate::objectstore::{self, Owner};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
 
@@ -125,7 +125,7 @@ pub async fn execute_extended_tool(
         "email.send" => {
             execute_email_send(state, pool, org_id, run_id, node_id, input, scope).await
         }
-        "pdf.generate" => execute_pdf_generate(org_id, run_id, node_id, input).await,
+        "pdf.generate" => execute_pdf_generate(pool, org_id, run_id, input).await,
         "sheet.append" => execute_sheet_append(pool, org_id, input).await,
         "github.list_pull_requests"
         | "github.get_pull_request"
@@ -603,15 +603,15 @@ async fn execute_email_send(
 /* ------------------------------ pdf.generate ------------------------------ */
 
 async fn execute_pdf_generate(
+    pool: &PgPool,
     org_id: &str,
     run_id: &str,
-    node_id: &str,
     input: &Map<String, Value>,
 ) -> Value {
     let template = input.get("template").and_then(Value::as_str).unwrap_or("");
     if template.trim().is_empty() || template.len() > PDF_TEMPLATE_MAX {
         return json!({
-            "ok": false,
+            "ok": false, "dispatched": false,
             "error": format!("template must be non-empty and at most {PDF_TEMPLATE_MAX} bytes")
         });
     }
@@ -620,7 +620,7 @@ async fn execute_pdf_generate(
         .and_then(Value::as_str)
         .unwrap_or("markdown");
     if format != "markdown" && format != "html" {
-        return json!({ "ok": false, "error": "format must be markdown or html" });
+        return json!({ "ok": false, "dispatched": false, "error": "format must be markdown or html" });
     }
     let filename = input
         .get("filename")
@@ -628,7 +628,7 @@ async fn execute_pdf_generate(
         .filter(|s| !s.is_empty())
         .unwrap_or("document.pdf");
     if let Err(err) = validate_pdf_filename(filename) {
-        return json!({ "ok": false, "error": err });
+        return json!({ "ok": false, "dispatched": false, "error": err });
     }
     let mut vars = HashMap::new();
     if let Some(obj) = input.get("variables").and_then(Value::as_object) {
@@ -645,7 +645,7 @@ async fn execute_pdf_generate(
     let Some(expanded) =
         substitute_pdf_variables_bounded(template, &vars, PDF_EXPANDED_TEMPLATE_MAX)
     else {
-        return json!({ "ok": false, "error": "expanded template exceeds maximum size" });
+        return json!({ "ok": false, "dispatched": false, "error": "expanded template exceeds maximum size" });
     };
     let pdf_bytes = if format == "html" {
         render_html_pdf(&expanded)
@@ -657,12 +657,27 @@ async fn execute_pdf_generate(
     } else {
         format!("{filename}.pdf")
     };
-    let key = format!(
-        "orgs/{org_id}/runs/{}/nodes/{}/{final_name}",
-        if run_id.is_empty() { "adhoc" } else { run_id },
-        if node_id.is_empty() { "pdf" } else { node_id },
-    );
-    let put_res = objectstore::put("", &key, &pdf_bytes, "application/pdf").await;
+    let key = format!("orgs/{org_id}/pdf/{}/{final_name}", Uuid::new_v4());
+    let owner = Owner::Run(run_id);
+    let put_res = match objectstore::put_owned(
+        pool,
+        org_id,
+        owner,
+        &key,
+        &pdf_bytes,
+        "application/pdf",
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(run_id, %error, "run file not stored");
+            return json!({
+                "ok": false, "dispatched": false, "provider": objectstore::provider(),
+                "error": "stored object could not be recorded",
+            });
+        }
+    };
     if !put_res.ok {
         return json!({
             "ok": false,
@@ -675,6 +690,7 @@ async fn execute_pdf_generate(
         "provider": put_res.provider,
         "key": put_res.key,
         "filename": final_name,
+        "bytes": put_res.size_bytes,
         "sizeBytes": put_res.size_bytes,
         "url": put_res.url,
         "contentType": "application/pdf",
@@ -705,14 +721,14 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
         .map(str::trim)
         .unwrap_or("");
     if raw_name.is_empty() || raw_name.contains("..") || raw_name.contains(['/', '\\']) {
-        return json!({ "ok": false, "error": "sheet.append requires a safe base name" });
+        return json!({ "ok": false, "dispatched": false, "error": "sheet.append requires a safe base name" });
     }
     let Some(rows) = input.get("rows").and_then(Value::as_array) else {
-        return json!({ "ok": false, "error": "sheet.append requires a non-empty rows array" });
+        return json!({ "ok": false, "dispatched": false, "error": "sheet.append requires a non-empty rows array" });
     };
     if rows.is_empty() || rows.len() > SHEET_MAX_ROWS_PER_CALL {
         return json!({
-            "ok": false,
+            "ok": false, "dispatched": false,
             "error": format!("rows must contain 1..{SHEET_MAX_ROWS_PER_CALL} entries")
         });
     }
@@ -725,18 +741,18 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
     let key = format!("orgs/{org_id}/sheets/{file_name}");
 
     let Ok(mut tx) = pool.begin().await else {
-        return json!({ "ok": false, "error": "failed to acquire sheet lock" });
+        return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
     };
     if db_ex::acquire_sheet_lock_tx(&mut tx, &format!("sheet:{key}"))
         .await
         .is_err()
     {
-        return json!({ "ok": false, "error": "failed to acquire sheet lock" });
+        return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
     }
 
-    let existing = objectstore::get("", &key, SHEET_MAX_BYTES).await;
+    let existing = objectstore::get(&key, SHEET_MAX_BYTES).await;
     if !existing.ok {
-        return json!({ "ok": false, "error": existing.error });
+        return json!({ "ok": false, "dispatched": false, "error": existing.error });
     }
     let existing_text = if existing.found {
         String::from_utf8_lossy(&existing.body).into_owned()
@@ -791,19 +807,21 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
                     .collect()
             }
             Value::Array(arr) => arr.iter().map(csv_escape_cell).collect(),
-            _ => return json!({ "ok": false, "error": "each row must be an object or array" }),
+            _ => {
+                return json!({ "ok": false, "dispatched": false, "error": "each row must be an object or array" });
+            }
         };
         buffer.push_str(&cells.join(","));
         buffer.push('\n');
         if buffer.len() > SHEET_MAX_BYTES {
             return json!({
-                "ok": false,
+                "ok": false, "dispatched": false,
                 "error": format!("sheet exceeds {SHEET_MAX_BYTES} byte cap")
             });
         }
     }
 
-    let put_res = objectstore::put("", &key, buffer.as_bytes(), "text/csv").await;
+    let put_res = objectstore::put(&key, buffer.as_bytes(), "text/csv").await;
     let _ = tx.commit().await;
     if !put_res.ok {
         return json!({ "ok": false, "provider": put_res.provider, "error": put_res.error });
@@ -812,6 +830,7 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
         "ok": true,
         "provider": put_res.provider,
         "key": put_res.key,
+        "appended": rows.len(),
         "appendedRows": rows.len(),
         "sizeBytes": put_res.size_bytes,
         "url": put_res.url,

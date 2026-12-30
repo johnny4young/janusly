@@ -1,4 +1,3 @@
-use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -34,6 +33,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
+use crate::objectstore::{self, Owner};
 use crate::ratelimit::{RateLimitOptions, TriggerRateLimitError};
 use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
@@ -1149,126 +1149,15 @@ fn short_hash(value: &str, length: usize) -> String {
     hex_str[..length.min(hex_str.len())].to_owned()
 }
 
-fn sanitize_object_key(key: &str) -> Option<String> {
-    if key.is_empty() || key.contains('\0') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for seg in key.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            return None;
-        }
-        parts.push(seg);
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    let normalized = parts.join("/");
-    (normalized == key).then_some(normalized)
-}
-
-fn local_object_store_dir() -> Option<PathBuf> {
-    let provider = std::env::var("JANUSLY_OBJECT_STORE_PROVIDER")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if provider != "local" {
-        return None;
-    }
-    let dir = std::env::var("JANUSLY_OBJECT_STORE_LOCAL_DIR").unwrap_or_default();
-    (!dir.is_empty()).then(|| PathBuf::from(dir))
-}
-
-fn prepare_local_store_location(root: &FsPath) -> Result<String, std::io::Error> {
-    let abs_root = if root.is_absolute() {
-        root.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(root)
-    };
-    let id_file = abs_root.join(".janusly-object-store-id");
-    let id = match std::fs::read_to_string(&id_file) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            Uuid::parse_str(trimmed)
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad id"))?;
-            trimmed.to_owned()
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(&abs_root)?;
-            let new_id = Uuid::new_v4().to_string();
-            let _ = std::fs::write(&id_file, format!("{new_id}\n"));
-            let raw = std::fs::read_to_string(&id_file)?;
-            raw.trim().to_owned()
-        }
-        Err(err) => return Err(err),
-    };
-    Ok(format!("{}#{id}", abs_root.to_string_lossy()))
-}
-
-fn local_put_object(root: &FsPath, safe_key: &str, bytes: &[u8]) -> bool {
-    let Ok(abs_root) = (if root.is_absolute() {
-        Ok(root.to_path_buf())
-    } else {
-        std::env::current_dir().map(|d| d.join(root))
-    }) else {
-        return false;
-    };
-    let mut rel = PathBuf::new();
-    for seg in safe_key.split('/') {
-        rel.push(seg);
-    }
-    if rel.components().any(|c| {
-        matches!(
-            c,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    }) {
-        return false;
-    }
-    let dest = abs_root.join(rel);
-    let Some(parent) = dest.parent() else {
-        return false;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return false;
-    }
-    let (Ok(res_root), Ok(res_parent)) = (
-        std::fs::canonicalize(&abs_root),
-        std::fs::canonicalize(parent),
-    ) else {
-        return false;
-    };
-    if !res_parent.starts_with(&res_root) {
-        return false;
-    }
-    let Some(file_name) = dest.file_name() else {
-        return false;
-    };
-    let target = res_parent.join(file_name);
-    let tmp = res_parent.join(format!(".janusly-object-{}", Uuid::new_v4()));
-    if std::fs::write(&tmp, bytes).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    if std::fs::rename(&tmp, &target).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    true
-}
-
 async fn offload_email_attachments(
     pool: &PgPool,
     org_id: &str,
     event_id: &str,
     attachments: &[EmailAttachmentMeta],
     bodies: Option<&std::collections::HashMap<String, String>>,
-) -> Result<Vec<Value>, &'static str> {
+) -> Result<Vec<Value>, String> {
     let mut out = Vec::with_capacity(attachments.len());
     let delivery_id = Uuid::new_v4().to_string();
-    let local_root = local_object_store_dir();
 
     for (index, meta) in attachments.iter().enumerate() {
         let mut entry = Map::new();
@@ -1317,27 +1206,18 @@ async fn offload_email_attachments(
         let object_key =
             format!("orgs/{org_id}/email/{event_id}/{delivery_id}/{index}-{safe_name}");
 
-        if let Some(ref root) = local_root {
-            let location = prepare_local_store_location(root).map_err(|_| "store_location")?;
-            if let Some(valid_key) = sanitize_object_key(&object_key) {
-                let stored_id = Uuid::new_v4().to_string();
-                db_ti::insert_stored_object(
-                    pool,
-                    &stored_id,
-                    org_id,
-                    None,
-                    Some(event_id),
-                    "local",
-                    &location,
-                    &valid_key,
-                )
-                .await
-                .map_err(|_| "record_stored_object")?;
-                if local_put_object(root, &valid_key, &decoded) {
-                    entry.insert("stored".to_owned(), json!(true));
-                    entry.insert("objectKey".to_owned(), json!(valid_key));
-                }
-            }
+        let stored = objectstore::put_owned(
+            pool,
+            org_id,
+            Owner::TriggerEvent(event_id),
+            &object_key,
+            &decoded,
+            &meta.content_type,
+        )
+        .await?;
+        if stored.ok {
+            entry.insert("stored".to_owned(), json!(true));
+            entry.insert("objectKey".to_owned(), json!(object_key));
         }
         out.push(Value::Object(entry));
     }
@@ -1545,7 +1425,7 @@ async fn email_ingest_core(
     } else {
         parsed.received_at.trim().to_owned()
     };
-    let Ok(stored_attachments) = offload_email_attachments(
+    let stored_attachments = match offload_email_attachments(
         pool,
         &ctx.org_id,
         &event_id,
@@ -1553,8 +1433,12 @@ async fn email_ingest_core(
         parsed.attachment_bodies.as_ref(),
     )
     .await
-    else {
-        return OpResult::internal_error();
+    {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::error!(%error, "email attachment not recorded");
+            return OpResult::internal_error();
+        }
     };
 
     let mut event_payload = Map::new();

@@ -7,6 +7,7 @@ use std::time::Duration;
 use common::*;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
 use janusly_server::background_loops::sweep_due_schedules_once;
+use janusly_server::dag_engine::DagEngine;
 use janusly_server::run_engine::{
     TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, decide_tool_approval,
 };
@@ -16,28 +17,6 @@ use uuid::Uuid;
 
 fn org(prefix: &str) -> String {
     format!("{prefix}-{}", Uuid::new_v4())
-}
-
-/// Turns one process switch on for as long as the caller holds DB_QUEUE_LOCK.
-struct EnvSwitch(&'static str);
-
-impl EnvSwitch {
-    fn on(name: &'static str) -> Self {
-        Self::set(name, "true")
-    }
-
-    fn set(name: &'static str, value: &str) -> Self {
-        // SAFETY: the caller holds DB_QUEUE_LOCK, so no engine code reads the environment.
-        unsafe { std::env::set_var(name, value) };
-        Self(name)
-    }
-}
-
-impl Drop for EnvSwitch {
-    fn drop(&mut self) {
-        // SAFETY: as above.
-        unsafe { std::env::remove_var(self.0) };
-    }
 }
 
 async fn refused_by(pool: &PgPool, org_id: &str, action: &str) -> Vec<String> {
@@ -100,6 +79,7 @@ async fn agent_write_needs_every_key() {
     assert_eq!(refused["error"], json!("agent_write_not_authorized"));
     {
         let _server = EnvSwitch::on(AGENT_WRITE_GATE.setting);
+        let _store = local_store();
         let mut errors = vec![attempt(opted_in.clone(), true).await];
         set_org_config(&pool, &org_id, AGENT_WRITE_GATE.consent, json!(true)).await;
         errors.push(attempt(json!({}), true).await);
@@ -1027,4 +1007,84 @@ async fn database_tools_convert_types_and_bound_their_work() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+async fn run_tool(
+    engine: &DagEngine,
+    pool: &PgPool,
+    org_id: &str,
+    tool: &str,
+    input: Value,
+) -> (String, Value) {
+    let node = json!([{ "id": "t", "type": "tool", "config": { "tool": tool, "resultPolicy": "envelope", "input": input } }]);
+    let run_id = start(pool, org_id, node, json!([]), "").await;
+    run_until_settled(engine, 3).await;
+    let (_, state, error) = step(pool, &run_id, "t").await;
+    assert!(error.is_null(), "{error}");
+    (run_id, state["output"]["result"].clone())
+}
+
+#[tokio::test]
+async fn files_go_to_the_documented_store() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("store");
+    let pdf = || json!({ "template": "# Total", "filename": "a b.pdf" });
+    let (_, refused) = run_tool(&engine, &pool, &org_id, "pdf.generate", pdf()).await;
+    assert_eq!(refused["provider"], json!("noop"), "{refused}");
+
+    let recorded = async |run_id: &str| -> (String, String, String) {
+        sqlx::query_as("SELECT provider, location, object_key FROM stored_objects WHERE org_id = $1 AND root_run_id = $2")
+            .bind(&org_id)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    {
+        let store = local_store();
+        let (run_id, stored) = run_tool(&engine, &pool, &org_id, "pdf.generate", pdf()).await;
+        assert_eq!(stored["ok"], json!(true), "{stored}");
+        let id = std::fs::read_to_string(store.dir.join(".janusly-store-id")).unwrap();
+        let (provider, location, key) = recorded(&run_id).await;
+        assert_eq!(provider, "local");
+        assert!(location.ends_with(&format!("#{}", id.trim())), "{location}");
+        assert!(
+            std::fs::read(store.dir.join(&key))
+                .unwrap()
+                .starts_with(b"%PDF")
+        );
+    }
+
+    let (url, seen) = http_stub(200, "").await;
+    let _settings = [
+        EnvSwitch::set("JANUSLY_OBJECT_STORE_PROVIDER", "s3"),
+        EnvSwitch::set("JANUSLY_OBJECT_STORE_BUCKET", "files"),
+        EnvSwitch::set("JANUSLY_OBJECT_STORE_ENDPOINT", &url),
+        EnvSwitch::set("JANUSLY_OBJECT_STORE_REGION", "eu-west-1"),
+        EnvSwitch::set("AWS_ACCESS_KEY_ID", "key-id"),
+        EnvSwitch::set("AWS_SECRET_ACCESS_KEY", "key-value"),
+    ];
+    let (run_id, stored) = run_tool(&engine, &pool, &org_id, "pdf.generate", pdf()).await;
+    assert_eq!(stored["ok"], json!(true), "{stored}");
+    let (_, location, key) = recorded(&run_id).await;
+    assert_eq!(
+        location,
+        format!("{}/files", url.trim_start_matches("http://"))
+    );
+    let request = seen.lock().await[0].clone();
+    let path = format!("/files/{}", key.replace(' ', "%20"));
+    assert!(
+        request.starts_with(&format!("PUT {path} HTTP/1.1")),
+        "{request}"
+    );
+    assert!(request.contains("/eu-west-1/s3/aws4_request"), "{request}");
+    let link = stored["url"].as_str().unwrap();
+    assert!(
+        link.starts_with(&format!("{url}{path}?")) && link.contains("X-Amz-Signature="),
+        "{link}"
+    );
 }

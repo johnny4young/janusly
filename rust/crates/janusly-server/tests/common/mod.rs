@@ -205,3 +205,48 @@ pub async fn http_stub(status: u16, body: &'static str) -> (String, Arc<Mutex<Ve
     });
     (base, seen)
 }
+
+/// Turns one process switch on for as long as the caller holds DB_QUEUE_LOCK.
+pub struct EnvSwitch(&'static str);
+
+impl EnvSwitch {
+    pub fn on(name: &'static str) -> Self {
+        Self::set(name, "true")
+    }
+
+    pub fn set(name: &'static str, value: &str) -> Self {
+        // SAFETY: the caller holds DB_QUEUE_LOCK, so no engine code reads the environment.
+        unsafe { std::env::set_var(name, value) };
+        Self(name)
+    }
+}
+
+impl Drop for EnvSwitch {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(self.0) };
+    }
+}
+
+/// A folder that is the object store until the value is dropped.
+pub struct LocalStore {
+    pub dir: std::path::PathBuf,
+    _settings: [EnvSwitch; 2],
+}
+
+pub fn local_store() -> LocalStore {
+    let dir = std::env::temp_dir().join(format!("janusly-store-{}", Uuid::new_v4()));
+    LocalStore {
+        _settings: [
+            EnvSwitch::set("JANUSLY_OBJECT_STORE_PROVIDER", "local"),
+            EnvSwitch::set("JANUSLY_OBJECT_STORE_LOCAL_DIR", dir.to_str().unwrap()),
+        ],
+        dir,
+    }
+}
+
+impl Drop for LocalStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
