@@ -102,7 +102,7 @@ test-ci:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/agent-cycle
 
 test-integration:
-	cd rust && JANUSLY_DATABASE_URL='$(DB_URL)' cargo test --test dag_engine_e2e --test dag_engine_guards
+	cd rust && JANUSLY_DATABASE_URL='$(DB_URL)' cargo test --test dag_engine_e2e --test dag_engine_guards --test retention
 	cd rust && JANUSLY_DATABASE_URL='$(DB_URL)' cargo test -p janusly-server --lib -- --ignored
 
 test-e2e:
