@@ -38,6 +38,7 @@ const MODEL_OPERATOR_TASK_MAX_CHARS: usize = 32_000;
 const MODEL_OUTPUT_MAX_BYTES: usize = 128 * 1024;
 const MODEL_NODE_MAX_OUTPUT_UNITS: i32 = 4096;
 const AGENT_DEFAULT_MAX_STEPS: usize = 4;
+const AGENT_MAX_TIMEOUT_MS: u64 = 600_000;
 const AGENT_MAX_STEPS: usize = 12;
 const AGENT_PLAN_INPUT_MAX_BYTES: usize = 32 * 1024;
 const MULTI_AGENT_MAX_AGENTS: usize = 8;
@@ -906,6 +907,10 @@ pub async fn execute_agent_loop<'a>(
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, AGENT_MAX_STEPS))
         .unwrap_or(AGENT_DEFAULT_MAX_STEPS);
+    let tool_timeout = agent_config
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .map(|ms| Duration::from_millis(ms.clamp(1, AGENT_MAX_TIMEOUT_MS)));
     let reflection_enabled = agent_config
         .get("reflection")
         .and_then(Value::as_bool)
@@ -1183,7 +1188,17 @@ pub async fn execute_agent_loop<'a>(
         )
         .await;
 
-        let tool_res = match dispatch_tool(plan.tool.clone(), tool_input).await {
+        let call = dispatch_tool(plan.tool.clone(), tool_input);
+        let outcome = match tool_timeout {
+            Some(limit) => tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
+                Err(ExecError::plain(format!(
+                    "tool call exceeded timeoutMs ({} ms)",
+                    limit.as_millis()
+                )))
+            }),
+            None => call.await,
+        };
+        let tool_res = match outcome {
             Ok(v) => v,
             Err(err) => {
                 let mut res = json!({ "ok": false, "tool": plan.tool, "error": err.message });
@@ -1503,6 +1518,11 @@ fn resolve_crew_agent_config(
                 .cloned()
                 .unwrap_or_else(|| json!(2)),
         );
+    }
+    if !merged.contains_key("timeoutMs")
+        && let Some(timeout) = node_config.get("timeoutMs")
+    {
+        merged.insert("timeoutMs".to_owned(), timeout.clone());
     }
     let _ = merged
         .get("goal")

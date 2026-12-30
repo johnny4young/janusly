@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
 use janusly_server::background_loops::sweep_due_schedules_once;
@@ -785,4 +787,39 @@ async fn one_bad_schedule_does_not_hold_back_the_rest() {
     }
     assert_eq!(started, [false, true]);
     run_until_settled(&engine(&pool), 5).await;
+}
+
+#[tokio::test]
+async fn an_agent_tool_call_stops_at_the_configured_timeout() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("agent-timeout");
+    let base = silent_stub().await;
+    let _env = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &base),
+    ];
+    seed_credential(&pool, &org_id, "gh", "github_token", "gh-token-1").await;
+    let agent = json!({ "name": "a", "goal": "list", "tool": "github.list_issues",
+        "input": { "credential": "gh", "owner": "o", "repo": "r" } });
+    let mut single = agent.clone();
+    single["planner"] = json!("rules");
+    single["timeoutMs"] = json!(200);
+    let nodes = json!([
+        { "id": "one", "type": "agent", "config": single },
+        { "id": "crew", "type": "multi_agent", "config": { "planner": "rules", "timeoutMs": 200, "agents": [agent, agent] } }
+    ]);
+    let started = std::time::Instant::now();
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    for id in ["one", "crew"] {
+        let state = step(&pool, &run_id, id).await.1.to_string();
+        assert!(state.contains("exceeded timeoutMs"), "{id} {state}");
+    }
 }
