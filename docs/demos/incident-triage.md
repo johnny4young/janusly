@@ -27,7 +27,7 @@
 - **Run timeline** shows every node's start / end / duration / output. The AI summary is captured inline; the GitHub issue URL is captured inline; the Slack post's HTTP status code is captured inline.
 - **Audit log** records `workflow.saved`, `workflow.started`, `tool.executed` (twice — github + slack). Compliance buyers care about this row-per-action audit.
 - **Usage events** records `llm.completion` with token counts and the LLM cost in USD, plus `tool.github.create_issue` and `tool.slack.post` with latency.
-- **Budget & usage** (Settings → Usage) shows MTD spend for this workflow's AI usage alongside its sibling demos.
+- **Budget settings** (Settings → AI configuration) shows this month's AI spend against a monthly limit, once one is set.
 
 ## Human-in-the-loop story
 

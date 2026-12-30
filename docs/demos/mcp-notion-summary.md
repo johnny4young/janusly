@@ -10,7 +10,7 @@
 | Need | How |
 | --- | --- |
 | `slack_webhook` credential | Settings → Connections → Add connection, kind `slack_webhook`, name `team-slack`. |
-| MCP connection — alias `notion-demo` | **Critical setup step.** Settings → Tools → MCP connections → New connection: alias `notion-demo`, transport `stdio` (or `http` / `sse`), command/URL pointing at a Notion MCP server. Confirm the connection lands `active`. The descriptor for `pages.read` must be `enabled: true`. |
+| MCP connection — alias `notion-demo` | **Critical setup step.** Settings → Connections → External MCP servers: alias `notion-demo`, transport `stdio` (or `http` / `sse`), command/URL pointing at a Notion MCP server, then **Register + discover**. Confirm the connection lands `active`. The descriptor for `pages.read` must be `enabled: true`. |
 | Process env | `JANUSLY_MCP_ALLOWED_COMMANDS` must include the Notion MCP command if using stdio transport — fail-closed gate. |
 | Sample webhook payload | `{ "pageId": "abc123def456" }` — a real Notion page id from your workspace. |
 

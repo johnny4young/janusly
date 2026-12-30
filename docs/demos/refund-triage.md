@@ -19,7 +19,7 @@
 1. Workflows → Templates → click **Refund triage → approval → billing webhook**. The 5-node DAG renders: `trigger` → `analyze` (ai) → `human_review` (approval) → `process_refund` (webhook.send tool) → `confirm_email` (email.send tool).
 2. **Save** → **Run** with the sample payload.
 3. Watch the timeline: `webhook.received` → `ai.completed` (the AI's 2-sentence claim summary appears) → run goes `waiting` on `human_review`.
-4. Switch to Activity → Runs. The pending run shows an "Awaiting approval" badge with the approval prompt visible (it interpolates the customer name, amount, and AI analysis).
+4. Switch to Activity → Runs. The pending run shows a "Waiting" status with the approval prompt visible (it interpolates the customer name, amount, and AI analysis).
 5. Click **Approve**. The run resumes immediately.
 6. `process_refund` fires — the timeline shows the signed POST going out, including the `X-Janusly-Signature: t=<unix>,v1=<hmac-hex>` header that the receiving system uses to verify.
 7. `confirm_email` fires — the customer receives the refund confirmation (or audit row lands, if mailer is noop).

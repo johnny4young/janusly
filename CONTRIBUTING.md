@@ -31,9 +31,10 @@ Read [AGENTS.md](AGENTS.md) for repository invariants and [docs/development.md](
 1. Branch from `main`.
 2. Keep pull requests focused on one concern (bug fix, refactor, tests, docs, or CI).
 3. Follow [Conventional Commits](https://www.conventionalcommits.org/) in English for commit messages and PR titles (for example `fix(rust): ...`, `test(web): ...`, `docs(demos): ...`).
-4. If you change SQL queries (`rust/crates/janusly-db/src/`), OpenAPI routes (`contract/openapi.json` / `rust/crates/janusly-server/src/routes/`), pricing, or the database baseline (`db/migrations/00001_baseline.sql`):
-   - Regenerate `schema.sql` with `scripts/verify-isolated.sh schema` (never hand-edit `schema.sql`).
-   - Run `make generate` and commit any updated generated files so CI sees zero drift.
+4. Keep generated and mirrored files in step:
+   - Database baseline (`db/migrations/00001_baseline.sql`): regenerate `schema.sql` with `scripts/verify-isolated.sh schema` (never hand-edit it).
+   - API contract (`contract/openapi.json`): run `make generate` and commit the result.
+   - Model prices (`MODEL_PRICES` in `rust/crates/janusly-core/src/ai.rs`): update `web/src/lib/llm-pricing.generated.ts` to match.
 5. For frontend changes in `web/`, run commands from `web/` (use `pnpm --ignore-workspace` inside nested worktrees) and include Before/After screenshots in the PR description for visual or layout changes.
 6. Never copy code from GPL or AGPL third-party projects; verify dependency licenses before adding new Cargo crates or npm packages.
 
