@@ -199,6 +199,9 @@ includes failures before the call is sent, such as the local rate limit. An
 `agent` or `multi_agent` node observes tool failures as results and does not
 raise them.
 
+A `for_each` loop runs up to `concurrency` items at once (4 by default, 20 at
+most). `sheet.append` runs one item at a time, so the rows keep the item order.
+
 `for_each` loops that write persist a checkpoint per write in `run_loop_items`
 (never in validation/dry-run mode; reads store nothing and always run again)
 fenced by `run_nodes.loop_execution_id`. Each item's rendered input is redacted

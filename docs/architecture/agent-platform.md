@@ -593,7 +593,7 @@ org's approval policy lists its written tool, an `http` step counting as
 `http.request`), and `deciders`, how many people can decide its live tool
 approval. A spent attempt is a
 `node.write.attempted` event the dispatcher writes right before a write
-step's call, or the `*.write.attempted` event an agent writes when it takes
+step's call, once its own checks passed, or the `*.write.attempted` event an agent writes when it takes
 its lease.
 
 `GET /v1/runs/{runId}/activity` (`runs.read`, also unversioned) lists, newest

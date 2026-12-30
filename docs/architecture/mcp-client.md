@@ -21,7 +21,15 @@ pinning and no redirect following. Specifically:
   runtime with `envRefs`; pass credentials through `envRefs` headers instead.
 
 Stdio uses an operator command allowlist, bounded environment, lifetime, stderr,
-working directory, and platform resource limits.
+working directory, and platform resource limits. A server that passes the stderr
+cap is stopped; an answer it already gave still counts, and the run records an
+`mcp.sandbox.terminated` event.
+
+A step reads the first text as `output.text`, the structured content as
+`output.structuredContent` and the whole result as `output.raw`; the other fields
+of the result, such as `output.content`, keep their place. The input check knows
+required fields, property types and `additionalProperties: false`. A schema part
+it does not know, such as `patternProperties` or `$ref`, is left to the server.
 
 Discovery results are validated and bounded before storage. Tool input and
 output pass schema checks. A write-capable tool requires process consent,
