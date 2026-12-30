@@ -58,7 +58,7 @@ use crate::ai_executors::{
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
 use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
-use crate::exec_scope::ExecScope;
+use crate::exec_scope::{ApprovedCredentials, ExecScope};
 use crate::extended_tools::{
     execute_extended_tool, http_method_write_side, is_extended_tool, is_write_side_tool,
     load_org_config_string, tool_call_write_side,
@@ -1108,6 +1108,7 @@ impl DagEngine {
                         config,
                         dry_run,
                         redacted_values,
+                        scope,
                     )
                     .await?
                 {
@@ -1233,7 +1234,7 @@ impl DagEngine {
                 }
             }
             let secret = self
-                .resolve_http_credential(&claim.org_id, cred_name)
+                .resolve_http_credential(&claim.org_id, cred_name, scope)
                 .await
                 .map_err(ExecError::plain)?;
             let secret = secret.trim();
@@ -1599,11 +1600,19 @@ impl DagEngine {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let waiting = if explicit_require && !dry_run {
-            self.gate_tool_call(claim, tool_name, &input, redacted_values)
+            self.gate_tool_call(claim, tool_name, &input, redacted_values, scope)
                 .await?
         } else {
-            self.gate_listed_call(claim, policy, tool_name, &input, dry_run, redacted_values)
-                .await?
+            self.gate_listed_call(
+                claim,
+                policy,
+                tool_name,
+                &input,
+                dry_run,
+                redacted_values,
+                scope,
+            )
+            .await?
         };
         if let Some(waiting) = waiting {
             return Ok(NodeOutcome::Waiting(waiting));
@@ -1655,6 +1664,7 @@ impl DagEngine {
 
     /// Pauses a listed `tool` or `http` step. A request already raised for the
     /// step still decides it, so unlisting a tool cannot run a denied call.
+    #[allow(clippy::too_many_arguments)]
     async fn gate_listed_call(
         &self,
         claim: &ClaimedNodeRow,
@@ -1663,6 +1673,7 @@ impl DagEngine {
         input: &Map<String, Value>,
         dry_run: bool,
         redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<Option<WaitingSignal>, ExecError> {
         let listed =
             policy.contains(tool_name) && !(dry_run && tool_call_write_side(tool_name, input));
@@ -1673,7 +1684,7 @@ impl DagEngine {
         if !gated {
             return Ok(None);
         }
-        self.gate_tool_call(claim, tool_name, input, redacted_values)
+        self.gate_tool_call(claim, tool_name, input, redacted_values, scope)
             .await
     }
 
@@ -1706,6 +1717,7 @@ impl DagEngine {
         tool_name: &str,
         input: &Map<String, Value>,
         redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<Option<WaitingSignal>, ExecError> {
         let original = Value::Object(input.clone());
         let masked = redact_sensitive_keys(&redact_values(&original, redacted_values));
@@ -1760,6 +1772,7 @@ impl DagEngine {
         }
 
         let mut cred_revs = Map::new();
+        let mut pinned = ApprovedCredentials::new();
         for name in &credentials {
             match db_ex::get_credential_by_org_name_tx(&mut tx, &claim.org_id, name).await {
                 Ok(Some(row)) => {
@@ -1772,9 +1785,11 @@ impl DagEngine {
                             format_rfc3339_nano(row.updated_at)
                         ]),
                     );
+                    pinned.insert(name.clone(), Some((row.id, row.updated_at)));
                 }
                 Ok(None) => {
                     cred_revs.insert(name.clone(), Value::Null);
+                    pinned.insert(name.clone(), None);
                 }
                 Err(e) => return Err(ExecError::plain(format!("credential lookup: {e}"))),
             }
@@ -1903,6 +1918,7 @@ impl DagEngine {
             err.name = "ToolApprovalError".to_owned();
             return Err(err);
         }
+        scope.pin_credentials(pinned);
         Ok(None)
     }
 
@@ -3015,7 +3031,12 @@ impl DagEngine {
         Ok(out)
     }
 
-    async fn resolve_http_credential(&self, org_id: &str, name: &str) -> Result<String, String> {
+    async fn resolve_http_credential(
+        &self,
+        org_id: &str,
+        name: &str,
+        scope: &ExecScope,
+    ) -> Result<String, String> {
         let Some(state) = self.state.as_ref() else {
             return Err("credential decryption unavailable".to_owned());
         };
@@ -3023,8 +3044,10 @@ impl DagEngine {
             if let Ok(Some(row)) =
                 db_ti::get_webhook_credential_by_name_and_kind(&self.pool, org_id, kind, name).await
             {
-                if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
-                    return Err(format!("Credential expired: {name}"));
+                if let Some(problem) =
+                    scope.credential_problem(name, &row.id, row.updated_at, row.expires_at)
+                {
+                    return Err(problem);
                 }
                 return resolve_credential_secret_ref(
                     &self.pool,

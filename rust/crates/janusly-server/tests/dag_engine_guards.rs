@@ -1899,3 +1899,74 @@ async fn run_data_in_a_router_condition_stays_a_literal() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_approved_call_refuses_a_credential_that_changed_since() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("approved-pin");
+    let (url, seen) = http_stub(200, "{}").await;
+    seed_credential(&pool, &org_id, "hook", "webhook_secret", "hook-value-1").await;
+    seed_credential(&pool, &org_id, "api", "http_credential", "api-value-1").await;
+    let listed = json!("webhook.send,http.request");
+    set_org_config(&pool, &org_id, "tools.approvalRequired", listed).await;
+    // Rotates the credential between the spent approval and the secret lookup.
+    let suffix = Uuid::new_v4().simple().to_string();
+    for sql in [
+        format!(
+            "CREATE FUNCTION rotate_{suffix}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE credentials SET updated_at = now() + interval '1 second' WHERE org_id = NEW.org_id; RETURN NEW; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER rotate_{suffix} AFTER UPDATE OF consumed_at ON tool_approval_requests FOR EACH ROW WHEN (NEW.org_id = '{org_id}') EXECUTE FUNCTION rotate_{suffix}()"
+        ),
+    ] {
+        sqlx::raw_sql(&sql).execute(&pool).await.unwrap();
+    }
+    let calls = [
+        (
+            "hook",
+            json!({ "id": "call", "type": "tool", "config": {
+                "tool": "webhook.send",
+                "input": { "credential": "hook", "url": url, "payload": { "n": 1 } }
+            }}),
+        ),
+        (
+            "api",
+            json!({ "id": "call", "type": "http", "config": {
+                "url": url, "method": "POST", "auth": { "type": "bearer", "credential": "api" }
+            }}),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, node) in calls {
+        let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let waiting = step(&pool, &run_id, "call").await.1["waiting"].clone();
+        let decided = decide_tool_approval(
+            &pool,
+            &org_id,
+            waiting["approvalId"].as_str().expect("approval"),
+            "approver",
+            waiting["paramsDigest"].as_str().unwrap(),
+            TOOL_APPROVAL_APPROVED,
+        )
+        .await;
+        assert!(decided.is_ok());
+        run_until_settled(&engine, 5).await;
+        failures.push((name, step(&pool, &run_id, "call").await));
+    }
+    sqlx::raw_sql(&format!("DROP FUNCTION rotate_{suffix}() CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(seen.lock().await.is_empty());
+    for (name, (status, output, error)) in failures {
+        assert_eq!(status, "failed", "{output}");
+        let reason = format!("credential changed after approval: {name}");
+        assert!(error.to_string().contains(&reason), "{error}");
+    }
+}

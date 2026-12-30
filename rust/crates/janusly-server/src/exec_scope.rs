@@ -1,8 +1,10 @@
 //! What one node execution leaves behind, even when its future is dropped.
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use chrono::{DateTime, Utc};
 use janusly_core::dag_exec::{MIN_REDACTED_LENGTH, redact_values};
 use serde_json::{Map, Value};
 
@@ -11,11 +13,40 @@ pub struct ExecScope {
     /// An external write may have happened, so the node must not be retried.
     pub write_started: AtomicBool,
     secrets: Mutex<Vec<String>>,
+    approved: OnceLock<ApprovedCredentials>,
 }
+
+/// The id and `updated_at` of each credential an approved call named, `None`
+/// for one that did not exist.
+pub type ApprovedCredentials = HashMap<String, Option<(String, DateTime<Utc>)>>;
 
 impl ExecScope {
     fn lock(&self) -> MutexGuard<'_, Vec<String>> {
         self.secrets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Binds the rest of this execution to the revisions the approval covered.
+    pub fn pin_credentials(&self, approved: ApprovedCredentials) {
+        let _ = self.approved.set(approved);
+    }
+
+    /// Why this execution may not use a credential, if it may not.
+    pub fn credential_problem(
+        &self,
+        name: &str,
+        id: &str,
+        updated_at: DateTime<Utc>,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Option<String> {
+        if let Some(approved) = self.approved.get() {
+            let same = matches!(approved.get(name), Some(Some((pinned, at))) if pinned == id && *at == updated_at);
+            if !same {
+                return Some(format!("credential changed after approval: {name}"));
+            }
+        }
+        expires_at
+            .is_some_and(|at| at <= Utc::now())
+            .then(|| format!("credential expired: {name}"))
     }
 
     /// Every resolver calls this before it hands a secret out. A provider may
@@ -64,6 +95,35 @@ impl ExecScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approved_call_uses_only_the_credentials_it_was_approved_with() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let later = at + chrono::Duration::seconds(1);
+        let free = ExecScope::default();
+        assert_eq!(free.credential_problem("api", "c1", at, None), None);
+        assert_eq!(
+            free.credential_problem("api", "c1", at, Some(later)),
+            Some("credential expired: api".to_owned())
+        );
+        let approved = ExecScope::default();
+        approved.pin_credentials(HashMap::from([
+            ("api".to_owned(), Some(("c1".to_owned(), at))),
+            ("late".to_owned(), None),
+        ]));
+        assert_eq!(approved.credential_problem("api", "c1", at, None), None);
+        for (name, id, updated_at) in [
+            ("api", "c1", later),
+            ("api", "c2", at),
+            ("late", "c3", at),
+            ("other", "c4", at),
+        ] {
+            assert_eq!(
+                approved.credential_problem(name, id, updated_at, None),
+                Some(format!("credential changed after approval: {name}"))
+            );
+        }
+    }
 
     #[test]
     fn registered_secrets_are_scrubbed_with_their_parts() {

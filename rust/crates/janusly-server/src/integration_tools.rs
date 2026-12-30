@@ -190,8 +190,10 @@ async fn gate_integration_credential(
         Ok(Some(row)) => row,
         _ => return Err(format!("credential not found: {credential_name}")),
     };
-    if cred.expires_at.is_some_and(|exp| exp <= Utc::now()) {
-        return Err(format!("credential expired: {credential_name}"));
+    if let Some(problem) =
+        scope.credential_problem(credential_name, &cred.id, cred.updated_at, cred.expires_at)
+    {
+        return Err(problem);
     }
     let Some(secret) =
         resolve_credential_secret_ref(pool, state.master_keys.as_ref(), org_id, &cred.secret_ref)

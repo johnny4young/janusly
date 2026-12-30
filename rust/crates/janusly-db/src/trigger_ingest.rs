@@ -65,6 +65,7 @@ pub struct WebhookCredentialRow {
     pub id: String,
     pub secret_ref: String,
     pub expires_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 pub async fn get_webhook_credential_by_name_and_kind(
@@ -74,7 +75,7 @@ pub async fn get_webhook_credential_by_name_and_kind(
     name: &str,
 ) -> Result<Option<WebhookCredentialRow>, sqlx::Error> {
     sqlx::query_as::<_, WebhookCredentialRow>(
-        "SELECT id, secret_ref, expires_at FROM credentials WHERE org_id = $1 AND kind = $2 AND name = $3",
+        "SELECT id, secret_ref, expires_at, updated_at FROM credentials WHERE org_id = $1 AND kind = $2 AND name = $3",
     )
     .bind(org_id)
     .bind(kind)
@@ -90,7 +91,7 @@ pub async fn list_template_secret_credentials(
     upper_name: &str,
 ) -> Result<Vec<WebhookCredentialRow>, sqlx::Error> {
     sqlx::query_as::<_, WebhookCredentialRow>(
-        "SELECT id, secret_ref, expires_at FROM credentials \
+        "SELECT id, secret_ref, expires_at, updated_at FROM credentials \
          WHERE org_id = $1 AND kind = 'template_secret' AND upper(name) = $2 \
          ORDER BY id LIMIT 2",
     )
