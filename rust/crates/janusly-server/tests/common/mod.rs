@@ -59,10 +59,9 @@ pub fn engine(pool: &PgPool) -> DagEngine {
     )
 }
 
-/// An engine with server state, so it can resolve credentials.
-pub fn engine_with_state(pool: &PgPool) -> DagEngine {
+pub fn app_state(pool: &PgPool) -> AppState {
     let (_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let state = AppState {
+    AppState {
         headers_policy: BrowserHeadersPolicy::load(|_| None),
         readiness_probe: None,
         readiness_timeout: Duration::from_secs(1),
@@ -74,10 +73,14 @@ pub fn engine_with_state(pool: &PgPool) -> DagEngine {
         stream_hub: StreamHub::new(),
         shutdown_rx,
         web_dist: None,
-    };
+    }
+}
+
+/// An engine with server state, so it can resolve credentials.
+pub fn engine_with_state(pool: &PgPool) -> DagEngine {
     DagEngine::new(
         pool.clone(),
-        Some(state),
+        Some(app_state(pool)),
         SigningKeyRing::load(|_| None).expect("dev ring"),
     )
 }

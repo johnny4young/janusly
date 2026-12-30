@@ -1689,3 +1689,40 @@ async fn a_failing_probe_pauses_its_workflows_until_it_recovers() {
     ];
     assert_eq!(actions, expected);
 }
+
+#[tokio::test]
+async fn the_healing_sweep_scans_the_organizations_that_opted_in() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let _on = EnvSwitch::on("JANUSLY_AUTO_HEALING_ENABLED");
+    let engine = engine(&pool);
+    let (url, _) = http_stub(503, "down").await;
+    let (opted_in, other) = (org("healing"), org("no-healing"));
+    set_org_config(&pool, &opted_in, "autoHealing.enabled", json!(true)).await;
+    for org_id in [&opted_in, &opted_in, &other, &other] {
+        let node =
+            json!([{ "id": "read", "type": "http", "config": { "url": url, "method": "GET" } }]);
+        start(&pool, org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 3).await;
+    }
+    let state = app_state(&pool);
+    let swept = janusly_server::run_engine::sweep_auto_healing(&state, &pool).await;
+    swept.unwrap();
+    let proposals = async |org_id: &str| -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "SELECT status, validation_run_id IS NOT NULL FROM auto_healing_runs WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        proposals(&opted_in).await,
+        [("validating".to_owned(), true)]
+    );
+    assert_eq!(proposals(&other).await, []);
+}

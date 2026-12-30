@@ -1047,7 +1047,7 @@ async fn background_loops_calibration_and_memory_consent_purge() {
     let _ = janusly_server::background_loops::process_run_summary_memory_once(&pool)
         .await
         .expect("run summary memory");
-    let _ = janusly_server::background_loops::sweep_auto_healing_once(&pool)
+    let _ = janusly_server::run_engine::sweep_auto_healing(&common::app_state(&pool), &pool)
         .await
         .expect("auto healing");
     let _ = janusly_server::upstream_poller::sweep(&pool, &mut Default::default())
@@ -1197,10 +1197,10 @@ async fn dag_worker_sql_retire_semantic_outcome_and_auto_healing_evidence() {
     .await
     .unwrap();
 
-    let (promoted, _rejected) = janusly_server::background_loops::sweep_auto_healing_once(&pool)
+    let swept = janusly_server::run_engine::sweep_auto_healing(&common::app_state(&pool), &pool)
         .await
         .expect("sweep_auto_healing_once");
-    assert!(promoted >= 1);
+    assert!(swept.promoted >= 1);
 
     let (heal_status, evidence): (String, Option<String>) = sqlx::query_as(
         "SELECT status, validation_evidence_level FROM auto_healing_runs WHERE id = $1",

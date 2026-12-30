@@ -3472,61 +3472,104 @@ async fn llm_healing_patch(
     Some((projected, confidence))
 }
 
-async fn promote_validated_healing_runs(pool: &PgPool) {
-    let Ok(rows) = db_rl::list_validating_auto_healing_runs(pool).await else {
-        return;
-    };
-    for row in rows {
-        let outcome = if row.run_status == "succeeded" {
-            "validated"
-        } else {
-            "validation_failed"
-        };
-        let Ok(changed) = db_rl::set_auto_healing_validation_outcome(
+/// Settles the proposals whose validation run ended. Returns how many passed
+/// and how many failed.
+async fn promote_validated_healing_runs(pool: &PgPool) -> Result<(usize, usize), sqlx::Error> {
+    let (mut promoted, mut rejected) = (0, 0);
+    for row in db_rl::list_validating_auto_healing_runs(pool).await? {
+        let passed = row.run_status == "succeeded";
+        let changed = db_rl::set_auto_healing_validation_outcome(
             pool,
             &row.org_id,
             &row.id,
-            outcome,
+            if passed {
+                "validated"
+            } else {
+                "validation_failed"
+            },
             row.validation_evidence_level.as_deref(),
         )
-        .await
-        else {
+        .await;
+        if !matches!(changed, Ok(changed) if changed > 0) {
             continue;
-        };
-        if changed > 0 && outcome == "validation_failed" {
-            let audit_id = Uuid::new_v4().to_string();
-            let _ = insert_audit_log_row(
-                pool,
-                NewAuditLog {
-                    id: &audit_id,
-                    org_id: &row.org_id,
-                    user_id: Some("system:auto-healing"),
-                    action: "auto_healing.failed",
-                    target_type: Some("auto_healing_run"),
-                    target_id: Some(&row.id),
-                    metadata: &json!({
-                        "reason": "validation_failed",
-                        "runStatus": row.run_status,
-                    }),
-                },
-            )
-            .await;
+        }
+        if passed {
+            promoted += 1;
+            continue;
+        }
+        rejected += 1;
+        let audit_id = Uuid::new_v4().to_string();
+        let _ = insert_audit_log_row(
+            pool,
+            NewAuditLog {
+                id: &audit_id,
+                org_id: &row.org_id,
+                user_id: Some("system:auto-healing"),
+                action: "auto_healing.failed",
+                target_type: Some("auto_healing_run"),
+                target_id: Some(&row.id),
+                metadata: &json!({
+                    "reason": "validation_failed",
+                    "runStatus": row.run_status,
+                }),
+            },
+        )
+        .await;
+    }
+    Ok((promoted, rejected))
+}
+
+async fn auto_healing_enabled(pool: &PgPool, org_id: &str) -> bool {
+    std::env::var("JANUSLY_AUTO_HEALING_ENABLED").as_deref() == Ok("true")
+        && load_org_bool(pool, org_id, "autoHealing.enabled").await
+}
+
+#[derive(Debug, Default)]
+pub struct AutoHealingSweep {
+    pub proposed: usize,
+    pub promoted: usize,
+    pub rejected: usize,
+}
+
+/// Proposes repairs for every organization that opted in and settles the
+/// proposals already validating. Applying one stays an operator's decision.
+pub async fn sweep_auto_healing(
+    state: &AppState,
+    pool: &PgPool,
+) -> Result<AutoHealingSweep, String> {
+    let mut proposed = 0;
+    let since = Utc::now() - ChronoDuration::days(AUTO_HEALING_WINDOW_DAYS);
+    for org_id in db_rl::list_healing_candidate_orgs(pool, since)
+        .await
+        .map_err(|e| format!("list healing organizations: {e}"))?
+    {
+        if auto_healing_enabled(pool, &org_id).await {
+            proposed += propose_healing(state, pool, &org_id).await;
         }
     }
+    let (promoted, rejected) = promote_validated_healing_runs(pool)
+        .await
+        .map_err(|e| format!("list validating healing runs: {e}"))?;
+    Ok(AutoHealingSweep {
+        proposed,
+        promoted,
+        rejected,
+    })
 }
 
 pub async fn scan_org_for_healing(state: &AppState, pool: &PgPool, org_id: &str) -> usize {
-    let master_enabled = std::env::var("JANUSLY_AUTO_HEALING_ENABLED")
-        .map(|v| v == "true")
-        .unwrap_or(false);
-    if !master_enabled || !load_org_bool(pool, org_id, "autoHealing.enabled").await {
+    if !auto_healing_enabled(pool, org_id).await {
         return 0;
     }
+    let proposed = propose_healing(state, pool, org_id).await;
+    let _ = promote_validated_healing_runs(pool).await;
+    proposed
+}
 
+async fn propose_healing(state: &AppState, pool: &PgPool, org_id: &str) -> usize {
     let _ = db_rl::expire_stale_auto_healing_claims(pool).await;
     let since = Utc::now() - ChronoDuration::days(AUTO_HEALING_WINDOW_DAYS);
     let Ok(rows) = db_rl::list_open_dead_letters_for_healing(pool, org_id, since).await else {
-        promote_validated_healing_runs(pool).await;
         return 0;
     };
 
@@ -3650,8 +3693,6 @@ pub async fn scan_org_for_healing(state: &AppState, pool: &PgPool, org_id: &str)
         let _ = db_rl::set_auto_healing_validating(pool, org_id, &run_id, &val_run_id).await;
         proposed += 1;
     }
-
-    promote_validated_healing_runs(pool).await;
     proposed
 }
 

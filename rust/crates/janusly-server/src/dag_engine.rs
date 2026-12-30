@@ -120,6 +120,10 @@ impl DagEngine {
         self
     }
 
+    pub(crate) fn state(&self) -> Option<&AppState> {
+        self.state.as_ref()
+    }
+
     pub(crate) fn master_keys(&self) -> Option<&CredentialMasterKeyRing> {
         self.state.as_ref()?.master_keys.as_ref()
     }

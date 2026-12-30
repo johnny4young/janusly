@@ -31,6 +31,7 @@ use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
 use crate::run_engine::{
     RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
+    sweep_auto_healing,
 };
 use crate::upstream_poller::{self, BackfillCursor};
 
@@ -350,12 +351,20 @@ impl BackgroundSupervisor {
             {
                 let p = worker_pool.clone();
                 let sw = sweeps.clone();
+                let eng = engine.clone();
                 move || {
                     let p = p.clone();
                     let sw = sw.clone();
+                    let eng = eng.clone();
                     async move {
                         let started = Instant::now();
-                        let res = sweep_auto_healing_once(&p).await;
+                        let Some(state) = eng.state() else { return };
+                        let res = sweep_auto_healing(state, &p).await;
+                        if let Ok(swept) = &res
+                            && swept.proposed + swept.promoted + swept.rejected > 0
+                        {
+                            tracing::info!(?swept, "auto-healing sweep");
+                        }
                         sw.record_pass("auto-healing", started, res.err().as_deref());
                     }
                 }
@@ -1278,58 +1287,4 @@ pub async fn run_calibration_sweep_once(pool: &PgPool) -> Result<usize, String> 
         after = orgs.last().cloned();
     }
     Ok(written)
-}
-
-/* ------------------------ 10. Auto-Healing Watcher ------------------------ */
-
-pub async fn sweep_auto_healing_once(pool: &PgPool) -> Result<(usize, usize), String> {
-    let rows = db_rl::list_validating_auto_healing_runs(pool)
-        .await
-        .map_err(|e| format!("list validating healing runs: {e}"))?;
-    let mut promoted = 0usize;
-    let mut rejected = 0usize;
-    for row in rows {
-        let next_status = if row.run_status == "succeeded" {
-            "validated"
-        } else {
-            "validation_failed"
-        };
-        let Ok(changed) = db_rl::set_auto_healing_validation_outcome(
-            pool,
-            &row.org_id,
-            &row.id,
-            next_status,
-            row.validation_evidence_level.as_deref(),
-        )
-        .await
-        else {
-            continue;
-        };
-        if changed == 0 {
-            continue;
-        }
-        if next_status == "validated" {
-            promoted += 1;
-        } else {
-            rejected += 1;
-            let audit_id = Uuid::new_v4().to_string();
-            let _ = insert_audit_log_row(
-                pool,
-                NewAuditLog {
-                    id: &audit_id,
-                    org_id: &row.org_id,
-                    user_id: Some("system:auto-healing"),
-                    action: "auto_healing.failed",
-                    target_type: Some("auto_healing_run"),
-                    target_id: Some(&row.id),
-                    metadata: &json!({
-                        "reason": "validation_failed",
-                        "runStatus": row.run_status,
-                    }),
-                },
-            )
-            .await;
-        }
-    }
-    Ok((promoted, rejected))
 }
