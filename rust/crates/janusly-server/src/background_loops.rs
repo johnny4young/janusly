@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
+use crate::digest;
 use crate::metrics;
 use crate::panics::task_failure;
 use crate::retention;
@@ -273,7 +274,7 @@ impl BackgroundSupervisor {
             },
         );
 
-        // 4. Retention sweep
+        // 4. Retention sweep, then the weekly digests that are due
         sup.spawn_periodic(
             "retention",
             Duration::from_secs(3600),
@@ -281,11 +282,13 @@ impl BackgroundSupervisor {
             {
                 let p = worker_pool.clone();
                 let sw = sweeps.clone();
+                let eng = engine.clone();
                 let days = cfg.retention_days;
                 let stop = shutdown_rx.clone();
                 move || {
                     let p = p.clone();
                     let sw = sw.clone();
+                    let eng = eng.clone();
                     let stop = stop.clone();
                     async move {
                         let started = Instant::now();
@@ -294,6 +297,9 @@ impl BackgroundSupervisor {
                             tracing::error!(error = %problem, "retention sweep failed");
                         }
                         sw.record_pass("retention", started, res.err().as_deref());
+                        if let Some(state) = eng.state() {
+                            digest::send_due(state, &p, &stop).await;
+                        }
                     }
                 }
             },

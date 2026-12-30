@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::*;
@@ -2870,7 +2871,7 @@ async fn an_approval_says_how_many_members_can_decide_it() {
 }
 
 #[tokio::test]
-async fn the_weekly_digest_is_not_a_setting() {
+async fn the_weekly_digest_is_a_setting_that_starts_off() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
         return;
@@ -2884,7 +2885,6 @@ async fn the_weekly_digest_is_not_a_setting() {
     ));
     let app = janusly_server::build_router(state);
     let org_id = org("digest");
-    set_org_config(&pool, &org_id, "digest.weeklyEnabled", json!(true)).await;
     sqlx::query(
         "INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $1, 'ana', 'admin')",
     )
@@ -2911,26 +2911,353 @@ async fn the_weekly_digest_is_not_a_setting() {
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
     };
 
-    let digest = json!({ "key": "digest.weeklyEnabled", "value": true });
-    let (status, refused) = call("POST", digest).await;
-    assert_eq!(status, 400, "{refused}");
-    assert_eq!(refused["code"], json!("org_config_invalid"));
-    assert_eq!(
-        refused["error"],
-        json!("Unknown org config key: digest.weeklyEnabled")
-    );
-    let other = json!({ "key": "email.rateLimitPerMin", "value": 7 });
-    let (status, saved) = call("POST", other).await;
-    assert_eq!(status, 200, "{saved}");
-    let (status, read) = call("GET", json!({})).await;
-    assert_eq!(status, 200, "{read}");
-    let entries = read["config"].as_array().unwrap();
-    let value = |key: &str| {
-        let entry = entries.iter().find(|entry| entry["key"] == json!(key));
+    let offered = async || {
+        let (status, read) = call("GET", json!({})).await;
+        assert_eq!(status, 200, "{read}");
+        let entries = read["config"].as_array().unwrap();
+        let entry = entries
+            .iter()
+            .find(|entry| entry["key"] == json!("digest.weeklyEnabled"));
         entry.map(|entry| entry["value"].clone())
     };
-    assert_eq!(value("digest.weeklyEnabled"), None);
-    assert_eq!(value("email.rateLimitPerMin"), Some(json!(7)));
+    assert_eq!(offered().await, Some(json!(false)));
+    for value in [true, false] {
+        let digest = json!({ "key": "digest.weeklyEnabled", "value": value });
+        let (status, saved) = call("POST", digest).await;
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(offered().await, Some(json!(value)));
+        let opted_in = janusly_db::digest::list_opted_in_orgs(&pool).await.unwrap();
+        assert_eq!(opted_in.contains(&org_id), value);
+    }
+}
+
+/// A mail provider on loopback. `answer` maps a recipient to a status: 0 hangs up
+/// and 1 never answers.
+struct MailStub {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+    _env: [EnvSwitch; 3],
+}
+
+impl MailStub {
+    async fn start(answer: impl Fn(&str) -> u16 + Send + 'static) -> Self {
+        allow_loopback_http();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mail: Value = loop {
+                    if socket.read_buf(&mut raw).await.unwrap_or(0) == 0 {
+                        break Value::Null;
+                    }
+                    let text = String::from_utf8_lossy(&raw);
+                    let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+                    if let Ok(mail) = serde_json::from_str(body) {
+                        break mail;
+                    }
+                };
+                let field = |key: &str| mail[key].as_str().unwrap_or_default().to_owned();
+                let to = field("to");
+                let status = answer(&to);
+                log.lock().await.push((to, field("text")));
+                if status == 1 {
+                    return std::future::pending().await;
+                }
+                if status > 0 {
+                    let head = format!("HTTP/1.1 {status} Stub\r\nconnection: close\r\n");
+                    let reply = format!("{head}content-length: 2\r\n\r\n{{}}");
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+        let _env = [
+            EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+            EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+            EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &base),
+        ];
+        Self { seen, _env }
+    }
+
+    /// Recipients of `org_id` in the order of their messages, without the domain.
+    async fn sent_to(&self, org_id: &str) -> Vec<String> {
+        let domain = format!("@{org_id}.example");
+        let seen = self.seen.lock().await;
+        seen.iter()
+            .filter_map(|(to, _)| to.strip_suffix(&domain).map(str::to_owned))
+            .collect()
+    }
+}
+
+/// An opted-in organization with one member per `(name, role)`.
+async fn digest_org(pool: &PgPool, prefix: &str, members: &[(&str, &str)]) -> String {
+    let org_id = org(prefix);
+    set_org_config(pool, &org_id, "email.provider", json!("simulator")).await;
+    set_org_config(pool, &org_id, "digest.weeklyEnabled", json!(true)).await;
+    for (name, role) in members {
+        sqlx::query(
+            "INSERT INTO org_members (id, org_id, user_id, email, role) \
+             VALUES ($1 || $2, $1, $2, $2 || '@' || $1 || '.example', $3)",
+        )
+        .bind(&org_id)
+        .bind(name)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    org_id
+}
+
+async fn digest_pass(pool: &PgPool) {
+    let (_running, stopping) = tokio::sync::watch::channel(false);
+    janusly_server::digest::send_due(&app_state(pool), pool, &stopping).await;
+}
+
+/// Runs SQL on the digest state of one organization, `$1`.
+async fn digest_state_sql(pool: &PgPool, org_id: &str, sql: &str) {
+    let done = sqlx::query(sql).bind(org_id).execute(pool).await.unwrap();
+    assert_eq!(done.rows_affected(), 1, "{sql}");
+}
+
+/// Whether the batch is still open, and its `last_error`.
+async fn digest_state(pool: &PgPool, org_id: &str) -> (bool, Option<String>) {
+    sqlx::query_as(
+        "SELECT batch_started_at IS NOT NULL, last_error FROM org_digest_state WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+const RETRY_NOW: &str =
+    "UPDATE org_digest_state SET next_attempt_at = now() - interval '1 second' WHERE org_id = $1";
+const LEASE_OVER: &str =
+    "UPDATE org_digest_state SET lease_expires_at = now() - interval '1 second' WHERE org_id = $1";
+
+#[tokio::test]
+async fn the_weekly_digest_goes_once_a_week_to_the_admins_who_asked() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|_| 200).await;
+    let busy = digest_org(
+        &pool,
+        "digest-busy",
+        &[("ada", "admin"), ("linus", "operations"), ("eve", "viewer")],
+    )
+    .await;
+    let members = [("ada", "admin"), ("linus", "operations")];
+    let quiet = digest_org(&pool, "digest-quiet", &members).await;
+    let off = digest_org(&pool, "digest-off", &[("ada", "admin")]).await;
+    let unset = digest_org(&pool, "digest-unset", &[("ada", "admin")]).await;
+    sqlx::query("UPDATE org_configs SET value_json = 'false' WHERE org_id = $1 AND key = 'digest.weeklyEnabled'")
+        .bind(&off).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM org_configs WHERE org_id = $1 AND key = 'digest.weeklyEnabled'")
+        .bind(&unset)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The role only counts in the organization that defines it.
+    for (org_id, inherits) in [(&busy, "admin"), (&quiet, "viewer")] {
+        sqlx::query("INSERT INTO org_roles (id, org_id, name, inherits_from) VALUES ($1, $1, 'operations', $2)")
+            .bind(org_id).bind(inherits).execute(&pool).await.unwrap();
+    }
+    // The window is seven rolling days on the database clock, whatever the zone.
+    let day = 24;
+    for (n, (status, hours, replay)) in [
+        ("succeeded", 1, None),
+        ("succeeded", 2, None),
+        ("succeeded", 7 * day - 1, None),
+        ("failed", 3, None),
+        ("failed", 7 * day + 1, None),
+        ("failed", 1, Some("dry_run")),
+        ("running", 1, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO runs (id, org_id, workflow_version_id, status, replay_mode, created_at) \
+             VALUES ($1, $2, 'v', $3, $4, now() - make_interval(hours => $5))",
+        )
+        .bind(format!("{busy}-{n}"))
+        .bind(&busy)
+        .bind(status)
+        .bind(replay)
+        .bind(hours)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for status in ["open", "resolved"] {
+        sqlx::query(
+            "INSERT INTO dead_letters (id, org_id, run_id, node_id, attempt, node_json, error_json, workflow_json, status) \
+             VALUES ($1, $2, $3, 'n', 1, '{}', '{\"message\":\"private\"}', '{}', $4)",
+        )
+        .bind(format!("{busy}-{status}")).bind(&busy).bind(format!("{busy}-3")).bind(status)
+        .execute(&pool).await.unwrap();
+    }
+
+    digest_pass(&pool).await;
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&busy).await, ["ada", "linus"]);
+    assert_eq!(mail.sent_to(&quiet).await, ["ada"]);
+    assert!(mail.sent_to(&off).await.is_empty());
+    assert!(mail.sent_to(&unset).await.is_empty());
+    let text = |org_id: &str, runs: &str, open: u8| {
+        let head = format!("Janusly weekly digest\n\nLast 7 days:\n- Runs: {runs} success)\n");
+        let start = format!("{head}- Open failures awaiting recovery: {open}\n\nOpen the ");
+        (format!("ada@{org_id}.example"), start)
+    };
+    for (to, start) in [
+        text(&busy, "4 (3 succeeded, 1 failed, 75%", 1),
+        text(&quiet, "0 (0 succeeded, 0 failed, 100%", 0),
+    ] {
+        let seen = mail.seen.lock().await;
+        let (_, body) = seen.iter().find(|(seen, _)| *seen == to).unwrap();
+        assert!(body.starts_with(&start), "{body}");
+    }
+
+    for (hours, messages) in [("166 hours 59 minutes", 1), ("167 hours", 2)] {
+        let age = format!(
+            "UPDATE org_digest_state SET last_sent_at = now() - interval '{hours}' WHERE org_id = $1"
+        );
+        digest_state_sql(&pool, &quiet, &age).await;
+        digest_pass(&pool).await;
+        assert_eq!(mail.sent_to(&quiet).await.len(), messages, "{hours}");
+    }
+    assert_eq!(mail.sent_to(&busy).await.len(), 2);
+}
+
+#[tokio::test]
+async fn servers_at_the_same_time_send_one_weekly_digest() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|_| 200).await;
+    let admins = [("ada", "admin"), ("grace", "admin")];
+    let org_id = digest_org(&pool, "digest-race", &admins).await;
+    let other = test_pool().await.unwrap();
+    tokio::join!(
+        digest_pass(&pool),
+        digest_pass(&other),
+        digest_pass(&pool),
+        digest_pass(&other)
+    );
+    assert_eq!(mail.sent_to(&org_id).await, ["ada", "grace"]);
+    // A later week starts from the stored state instead of a new row.
+    let age =
+        "UPDATE org_digest_state SET last_sent_at = now() - interval '8 days' WHERE org_id = $1";
+    digest_state_sql(&pool, &org_id, age).await;
+    tokio::join!(digest_pass(&pool), digest_pass(&other));
+    assert_eq!(
+        mail.sent_to(&org_id).await,
+        ["ada", "grace", "ada", "grace"]
+    );
+}
+
+#[tokio::test]
+async fn a_restart_after_a_digest_left_does_not_send_it_again() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let admins = [("ada", "admin"), ("grace", "admin")];
+    let org_id = digest_org(&pool, "digest-restart", &admins).await;
+    {
+        // The provider has the message, and the process dies before the answer.
+        let mail = MailStub::start(|_| 1).await;
+        let taken = async {
+            while mail.sent_to(&org_id).await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            _ = digest_pass(&pool) => panic!("the provider never answers"),
+            _ = taken => {}
+        }
+    }
+    let mail = MailStub::start(|_| 200).await;
+    digest_pass(&pool).await;
+    assert!(mail.sent_to(&org_id).await.is_empty(), "the lease holds");
+    digest_state_sql(&pool, &org_id, LEASE_OVER).await;
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&org_id).await, ["grace"]);
+    assert_eq!(digest_state(&pool, &org_id).await, (false, None));
+}
+
+#[tokio::test]
+async fn a_failed_digest_is_repeated_only_when_it_was_certainly_not_sent() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let failing = Arc::new(AtomicBool::new(true));
+    let broken = failing.clone();
+    let mail = MailStub::start(move |to| match to.split('@').next() {
+        _ if !broken.load(Ordering::Acquire) => 200,
+        Some("hangup") => 0,
+        Some("outage") => 503,
+        Some("refused") => 422,
+        _ => 200,
+    })
+    .await;
+    let names = ["ada", "hangup", "outage", "refused"].map(|name| (name, "admin"));
+    let first = digest_org(&pool, "digest-a-failing", &names).await;
+    let unset = digest_org(&pool, "digest-b-unset", &[("ada", "admin")]).await;
+    sqlx::query("UPDATE org_configs SET value_json = '\"noop\"' WHERE org_id = $1 AND key = 'email.provider'")
+        .bind(&unset).execute(&pool).await.unwrap();
+    let next = digest_org(&pool, "digest-c-next", &[("ada", "admin")]).await;
+
+    digest_pass(&pool).await;
+    assert_eq!(
+        mail.sent_to(&first).await,
+        ["ada", "hangup", "outage", "refused"]
+    );
+    assert_eq!(mail.sent_to(&next).await, ["ada"], "one failure stops one");
+    let pending = Some("1 recipient(s) pending".to_owned());
+    assert_eq!(digest_state(&pool, &first).await, (true, pending.clone()));
+    assert_eq!(digest_state(&pool, &unset).await, (true, pending));
+
+    failing.store(false, Ordering::Release);
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&first).await.len(), 4, "it waits an hour");
+    digest_state_sql(&pool, &first, RETRY_NOW).await;
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&first).await[4..], ["refused"]);
+    assert_eq!(digest_state(&pool, &first).await, (false, None));
+}
+
+#[tokio::test]
+async fn a_digest_waits_for_the_approval_policy_and_stops_with_the_server() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|_| 200).await;
+    let held = digest_org(&pool, "digest-held", &[("ada", "admin")]).await;
+    set_org_config(&pool, &held, "tools.approvalRequired", json!("email.send")).await;
+    digest_pass(&pool).await;
+    assert!(mail.sent_to(&held).await.is_empty());
+    let (open, error) = digest_state(&pool, &held).await;
+    let error = error.unwrap();
+    assert!(open);
+    assert!(
+        error.starts_with("1 recipient(s) pending: TOOL_APPROVAL_REQUIRED: "),
+        "{error}"
+    );
+
+    let org_id = digest_org(&pool, "digest-stop", &[("ada", "admin")]).await;
+    let (_running, stopping) = tokio::sync::watch::channel(true);
+    janusly_server::digest::send_due(&app_state(&pool), &pool, &stopping).await;
+    assert!(mail.sent_to(&org_id).await.is_empty());
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&org_id).await, ["ada"]);
 }
 
 #[tokio::test]

@@ -281,7 +281,11 @@ fn envelope_pre_dispatch_error(message: &str, latency_ms: i64) -> Map<String, Va
 }
 
 /// Refuses a listed tool for callers that cannot pause for a person.
-async fn approval_refusal(pool: &PgPool, org_id: &str, name: &str) -> Option<Map<String, Value>> {
+pub(crate) async fn approval_refusal(
+    pool: &PgPool,
+    org_id: &str,
+    name: &str,
+) -> Option<Map<String, Value>> {
     let policy = match load_tool_approval_policy(pool, org_id).await {
         Ok(p) => p,
         Err(_) => {

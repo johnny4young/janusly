@@ -86,10 +86,14 @@ the detailed instance/build/concurrency rows for platform telemetry, while the
 tenant-admin `/system/workers` route returns only `healthy`, `degraded`, or
 `unhealthy`; global replica topology never crosses the tenant boundary.
 
-The opt-in weekly operations digest is also multi-replica safe. One leased
-`org_digest_state` batch records each successful admin recipient before the
-provider call moves on. Partial failures release the lease with backoff and a
-later sweep resumes only the remaining recipients; a completed batch is not
-eligible again for 167 hours. Custom roles inheriting `admin` are recipients,
-and large recipient sets are continued in bounded batches instead of silently
-truncated.
+The opt-in weekly operations digest is also multi-replica safe. An admin turns
+it on with `digest.weeklyEnabled` through `POST /org/config`; it is off by
+default. One leased `org_digest_state` batch records each admin recipient before
+its message leaves, so a crash or an unknown answer (a timeout, a dropped
+connection, a provider 5xx) skips that recipient for the week and never sends
+twice. A message that never left, or a provider 4xx, gives the recipient back:
+the pass releases the lease with a one-hour backoff and a later one retries only
+the remaining recipients. A completed batch is not eligible again for 167 hours.
+The totals cover the last seven days up to the moment of sending, on the
+database clock. Custom roles inheriting `admin` are recipients, and large
+recipient sets are continued in bounded batches instead of silently truncated.

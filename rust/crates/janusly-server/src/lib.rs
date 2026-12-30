@@ -6,6 +6,7 @@ pub mod background_loops;
 pub(crate) mod catalog_calls;
 pub mod dag_engine;
 pub mod db_tools;
+pub mod digest;
 pub mod exec_scope;
 pub mod extended_tools;
 pub mod integration_tools;
