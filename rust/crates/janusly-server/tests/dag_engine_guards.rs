@@ -6,9 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
+use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
+use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::background_loops::sweep_due_schedules_once;
 use janusly_server::dag_engine::DagEngine;
+use janusly_server::exec_scope::ExecScope;
+use janusly_server::extended_tools::execute_extended_tool;
 use janusly_server::run_engine::{
     TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, decide_tool_approval,
 };
@@ -2415,4 +2419,117 @@ async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
     assert_eq!(output["text"], json!("done"));
     assert_eq!(output["structuredContent"], json!({ "n": 1 }));
     assert_eq!(output["raw"]["content"][0]["text"], json!("done"));
+}
+
+#[tokio::test]
+async fn an_approval_says_how_many_members_can_decide_it() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let ring = || SigningKeyRing::load(|_| None).expect("dev ring");
+    let mut state = app_state(&pool);
+    let config = AuthConfig::load(|_| None);
+    state.auth = Some(AuthResolver::new(pool.clone(), config, ring()));
+    let engine = DagEngine::new(pool.clone(), Some(state), ring());
+    for (second_person, expected) in [(None, 2), (Some(true), 1)] {
+        let org_id = org("approvers");
+        set_org_config(
+            &pool,
+            &org_id,
+            "tools.approvalRequired",
+            json!("text.uppercase"),
+        )
+        .await;
+        if let Some(value) = second_person {
+            set_org_config(
+                &pool,
+                &org_id,
+                "approvals.requireSecondPerson",
+                json!(value),
+            )
+            .await;
+        }
+        let node = json!([{ "id": "call", "type": "tool", "config": { "tool": "text.uppercase", "input": { "value": "a" } } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        sqlx::query("UPDATE runs SET created_by = 'ana' WHERE id = $1")
+            .bind(&run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (user, role) in [("ana", "editor"), ("bob", "admin"), ("eve", "viewer")] {
+            sqlx::query(
+                "INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&org_id)
+            .bind(user)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        run_until_settled(&engine, 5).await;
+        let state = step(&pool, &run_id, "call").await.1;
+        assert_eq!(
+            state["waiting"]["eligibleApprovers"],
+            json!(expected),
+            "{state}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn writers_waiting_for_a_sheet_leave_the_pool_free() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let _store = local_store();
+    let org_id = org("sheet-lock");
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("sheet:orgs/{org_id}/sheets/ledger.csv"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let writers: Vec<_> = (0..4)
+        .map(|n| {
+            let (pool, org_id) = (small.clone(), org_id.clone());
+            tokio::spawn(async move {
+                let input = json!({ "name": "ledger", "rows": [{ "n": n }] });
+                let input = input.as_object().unwrap();
+                let scope = ExecScope::default();
+                execute_extended_tool(
+                    None,
+                    &pool,
+                    &org_id,
+                    "r",
+                    "n",
+                    "sheet.append",
+                    input,
+                    false,
+                    &scope,
+                )
+                .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let probe = sqlx::query("SELECT 1").execute(&small);
+    let free = tokio::time::timeout(Duration::from_secs(2), probe).await;
+    holder.rollback().await.unwrap();
+    for writer in writers {
+        let result = writer.await.unwrap();
+        assert_eq!(result["ok"], json!(true), "{result}");
+    }
+    assert!(free.is_ok(), "the waiting writers kept every connection");
+    let key = format!("orgs/{org_id}/sheets/ledger.csv");
+    let sheet = janusly_server::objectstore::get(&key, 1 << 20).await;
+    assert_eq!(String::from_utf8(sheet.body).unwrap().lines().count(), 5);
 }

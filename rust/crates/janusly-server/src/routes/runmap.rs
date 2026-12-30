@@ -63,7 +63,7 @@ async fn grant(auth: &AuthResolver, ctx: &AuthContext) -> (HashSet<String>, bool
     (permissions, decider)
 }
 
-async fn load_approvals_require_second_person(pool: &PgPool, org_id: &str) -> bool {
+pub(crate) async fn load_approvals_require_second_person(pool: &PgPool, org_id: &str) -> bool {
     match db_org::get_org_config_value(pool, org_id, APPROVALS_REQUIRE_SECOND_PERSON_KEY).await {
         Ok(None) => false,
         Ok(Some(raw)) => serde_json::from_str::<bool>(raw.0.get()).unwrap_or(true),
@@ -141,7 +141,8 @@ async fn load_creators_of(
     Ok(creators)
 }
 
-async fn tool_approval_deciders(
+/// Members who may decide a tool approval, and whether the organization has any.
+pub(crate) async fn tool_approval_deciders(
     auth: &AuthResolver,
     org_id: &str,
 ) -> Result<(Vec<OrgMemberListRow>, bool), sqlx::Error> {
@@ -174,7 +175,7 @@ async fn tool_approval_deciders(
     Ok((deciders, true))
 }
 
-fn exclude_requesters<'a>(
+pub(crate) fn exclude_requesters<'a>(
     deciders: &'a [OrgMemberListRow],
     requesters: &[String],
     require_second_person: bool,

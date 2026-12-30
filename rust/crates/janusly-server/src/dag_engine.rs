@@ -70,6 +70,9 @@ use crate::routes::credentials::{
     resolve_credential_secret_ref, resolve_credential_secret_ref_checked,
 };
 use crate::routes::org_catalog::{LookupError, lookup_coalesce};
+use crate::routes::runmap::{
+    exclude_requesters, load_approvals_require_second_person, tool_approval_deciders,
+};
 use crate::run_engine::{
     after_run_settled, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
 };
@@ -1754,6 +1757,15 @@ impl DagEngine {
             credentials.extend(Some(name.trim().to_owned()).filter(|n| !n.is_empty()));
         }
 
+        // Read before the run lock, which must not wait for a second connection.
+        let deciders = match self.state.as_ref().and_then(|state| state.auth.as_ref()) {
+            Some(auth) => tool_approval_deciders(auth, &claim.org_id)
+                .await
+                .map_err(|e| ExecError::plain(format!("list tool approvers: {e}")))?,
+            None => (Vec::new(), false),
+        };
+        let second_person = load_approvals_require_second_person(&self.pool, &claim.org_id).await;
+
         let mut tx = self
             .pool
             .begin()
@@ -1823,6 +1835,11 @@ impl DagEngine {
                     )
                     .await
                     .map_err(|e| ExecError::plain(format!("list requesters: {e}")))?;
+                    let (members, known) = &deciders;
+                    let eligible = known.then(|| {
+                        let left = exclude_requesters(members, &requesters, second_person);
+                        i32::try_from(left.len()).unwrap_or(i32::MAX)
+                    });
                     db_ex::insert_tool_approval_tx(
                         &mut tx,
                         &Uuid::new_v4().to_string(),
@@ -1833,7 +1850,7 @@ impl DagEngine {
                         &params_val,
                         &digest,
                         &requesters,
-                        None,
+                        eligible,
                     )
                     .await
                     .map_err(|e| ExecError::plain(format!("insert tool approval: {e}")))?
