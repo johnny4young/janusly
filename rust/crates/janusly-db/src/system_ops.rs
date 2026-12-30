@@ -73,13 +73,27 @@ pub async fn query_queue_health(pool: &PgPool) -> Result<QueueHealthRow, sqlx::E
 }
 
 /// Open run-node rows by state, zero included. Each literal status has its own
-/// partial index, which a grouped scan would not use.
+/// partial index, which a grouped scan would not use. A queued step that waits
+/// for its next attempt is `retry_backoff`: no worker may take it yet.
 pub async fn count_open_run_nodes(pool: &PgPool) -> Result<Vec<(String, i64)>, sqlx::Error> {
     sqlx::query_as(
         r#"
         SELECT 'pending', count(*) FROM run_nodes WHERE status = 'pending'
         UNION ALL
-        SELECT 'queued', count(*) FROM run_nodes WHERE status = 'queued'
+        SELECT s.state, coalesce(q.total, 0)
+        FROM (VALUES ('queued'), ('retry_backoff')) AS s(state)
+        LEFT JOIN (
+          SELECT CASE
+                   WHEN rn.enqueued_at <= now() AND (w.wake_at IS NULL OR w.wake_at <= now())
+                   THEN 'queued' ELSE 'retry_backoff'
+                 END AS state,
+                 count(*) AS total
+          FROM run_nodes rn
+          JOIN runs r ON r.id = rn.run_id
+          LEFT JOIN run_wakeups w ON w.run_node_id = rn.id
+          WHERE rn.status = 'queued' AND r.status = 'running'
+          GROUP BY 1
+        ) q USING (state)
         UNION ALL
         SELECT 'running', count(*) FROM run_nodes WHERE status = 'running'
         UNION ALL
