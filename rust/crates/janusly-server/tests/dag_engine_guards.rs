@@ -823,3 +823,50 @@ async fn an_agent_tool_call_stops_at_the_configured_timeout() {
         assert!(state.contains("exceeded timeoutMs"), "{id} {state}");
     }
 }
+
+#[tokio::test]
+async fn a_router_keeps_secrets_from_its_decision_and_the_model() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("router-redaction");
+    let secret = "s3cr3t-router-value";
+    let answer = r#"{"content":[{"type":"text","text":"{\"chosenNodeId\":\"left\",\"reason\":\"told s3cr3t-router-value\"}"}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let (url, seen) = http_stub(200, answer).await;
+    let _env = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_LLM_SIMULATED_PROVIDERS", "anthropic"),
+        EnvSwitch::set("JANUSLY_LLM_SIMULATOR_BASE_URL", &url),
+    ];
+    seed_credential(&pool, &org_id, "tpl", "template_secret", secret).await;
+    let nodes = json!([
+        { "id": "route", "type": "router_llm", "config": {
+            "strategy": "{{secret.tpl}}", "prompt": "key {{secret.tpl}}",
+            "candidates": [{ "nodeId": "left" }, { "nodeId": "right" }]
+        }},
+        { "id": "left", "type": "noop", "config": {} },
+        { "id": "right", "type": "noop", "config": {} }
+    ]);
+    let edges = json!([{ "from": "route", "to": "left" }, { "from": "route", "to": "right" }]);
+    let run_id = start(&pool, &org_id, nodes, edges, "").await;
+    run_until_settled(&engine, 5).await;
+    let (status, state, error) = step(&pool, &run_id, "route").await;
+    assert_eq!(status, "succeeded", "{error}");
+    assert!(state.to_string().contains("told [redacted]"), "{state}");
+    assert_eq!(step(&pool, &run_id, "left").await.0, "succeeded");
+    let events: String = sqlx::query_scalar(
+        "SELECT string_agg(payload::text, '') FROM run_events WHERE run_id = $1",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!events.contains(secret) && !state.to_string().contains(secret));
+    let seen = seen.lock().await;
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].contains(secret), "{}", seen[0]);
+}

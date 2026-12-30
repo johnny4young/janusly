@@ -264,8 +264,8 @@ impl DagEngine {
                 misses = 0;
                 // Claimed work finishes even if shutdown arrives mid-node.
                 let (run_id, node_id) = (claim.run_id.clone(), claim.node_id.clone());
-                if let Err(panic) = catch_panic(self.execute_claim(claim)).await {
-                    tracing::error!(%run_id, %node_id, %panic, "claim handling panicked; the reaper settles the node");
+                if catch_panic(self.execute_claim(claim)).await.is_err() {
+                    tracing::error!(%run_id, %node_id, "claim handling panicked; the reaper settles the node");
                 }
                 continue;
             }
@@ -538,7 +538,8 @@ impl DagEngine {
                 match res {
                     Ok(Ok(outcome)) => ExecRace::Finished(outcome),
                     Ok(Err(panic)) => {
-                        let mut err = ExecError::plain(format!("executor panic: {panic}"));
+                        tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, panic = %scope.redact_text(&panic), "executor panicked");
+                        let mut err = ExecError::plain("executor panicked");
                         err.write_side = scope.write_started.load(Ordering::Acquire);
                         ExecRace::Finished(Err(err))
                     }
@@ -736,6 +737,9 @@ impl DagEngine {
         let secret_map = self
             .preload_template_secrets(&claim.org_id, &Value::Object(raw_config.clone()))
             .await?;
+        for secret in secret_map.values() {
+            scope.register_secret(secret);
+        }
 
         let bindings = json!({
             "context": Value::Object(run_context.clone()),
@@ -834,7 +838,16 @@ impl DagEngine {
                 signal.metadata = metadata.as_object().cloned().unwrap_or_default();
                 Ok(NodeOutcome::Waiting(signal))
             }
-            Ok(other) => Ok(other),
+            Ok(NodeOutcome::Router(mut plan)) => {
+                // Not the node ids: a masked one would route nowhere.
+                for key in ["strategy", "reason"] {
+                    if let Some(text) = plan.decision.get_mut(key) {
+                        *text = redact_values(text, &redacted_values);
+                    }
+                }
+                Ok(NodeOutcome::Router(plan))
+            }
+            Ok(NodeOutcome::AlreadyCheckpointed) => Ok(NodeOutcome::AlreadyCheckpointed),
             Err(mut err) => {
                 if let Value::String(s) =
                     redact_values(&Value::String(err.message.clone()), &redacted_values)
@@ -873,7 +886,7 @@ impl DagEngine {
         };
         match node.node_type.as_str() {
             #[cfg(test)]
-            "test_panic" => panic!("boom"),
+            "test_panic" => panic!("boom {}", config["value"]),
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
             "transform" => {
                 let mapping = config.get("mapping").unwrap_or(&Value::Null);
@@ -1002,6 +1015,7 @@ impl DagEngine {
                         run_context,
                         &stats,
                         dry_run,
+                        redacted_values,
                     )
                     .await?
                 } else {
@@ -1095,7 +1109,7 @@ impl DagEngine {
             }
             "mcp_tool" => {
                 let out = self
-                    .execute_mcp_tool_node(claim, &wf.id, config, dry_run, redacted_values, scope)
+                    .execute_mcp_tool_node(claim, &wf.id, config, dry_run, scope)
                     .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
@@ -1393,7 +1407,6 @@ impl DagEngine {
         workflow_id: &str,
         config: &Map<String, Value>,
         dry_run: bool,
-        redacted_values: &[String],
         scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         let alias = config
@@ -1426,7 +1439,7 @@ impl DagEngine {
                 org_id: claim.org_id.clone(),
                 node_id: Some(claim.node_id.clone()),
                 event_type: "mcp_tool.started".to_owned(),
-                payload: json!({ "connectionAlias": alias, "toolName": tool_name }),
+                payload: scope.redact(&json!({ "connectionAlias": alias, "toolName": tool_name })),
                 created_at: event_now(),
                 actor: ENGINE_ACTOR_ID.to_owned(),
             },
@@ -1476,7 +1489,7 @@ impl DagEngine {
                 org_id: claim.org_id.clone(),
                 node_id: Some(claim.node_id.clone()),
                 event_type: "mcp_tool.completed".to_owned(),
-                payload: redact_values(&Value::Object(completed), redacted_values),
+                payload: scope.redact(&Value::Object(completed)),
                 created_at: event_now(),
                 actor: ENGINE_ACTOR_ID.to_owned(),
             },
@@ -1492,14 +1505,13 @@ impl DagEngine {
                     org_id: claim.org_id.clone(),
                     node_id: Some(claim.node_id.clone()),
                     event_type: "mcp.sandbox.terminated".to_owned(),
-                    payload: json!({
+                    payload: scope.redact(&json!({
                         "connectionAlias": alias,
                         "toolName": tool_name,
                         "reason": env.sandbox_failure_code,
-                        "stderrTail": (!env.stderr_tail.is_empty())
-                            .then(|| redact_values(&json!(env.stderr_tail), redacted_values)),
+                        "stderrTail": (!env.stderr_tail.is_empty()).then_some(&env.stderr_tail),
                         "writeSide": env.write_side,
-                    }),
+                    })),
                     created_at: event_now(),
                     actor: ENGINE_ACTOR_ID.to_owned(),
                 },
@@ -5265,11 +5277,15 @@ mod tests {
                     .await;
             })
         };
+        let marker = "resolved-template-value";
+        // SAFETY: no other test of this binary reads the environment meanwhile.
+        unsafe { std::env::set_var("GUARD_PANIC_VALUE", marker) };
+        let mut runs = Vec::new();
         for (node_type, expected) in [("test_panic", "failed"), ("noop", "succeeded")] {
             let wf = janusly_core::workflow::parse_workflow(
                 &serde_json::to_vec(&json!({
                     "dslVersion": "1.0", "id": Uuid::new_v4().to_string(), "name": "panic",
-                    "nodes": [{ "id": "a", "type": node_type, "config": {} }], "edges": []
+                    "nodes": [{ "id": "a", "type": node_type, "config": { "value": "{{env.GUARD_PANIC_VALUE}}" } }], "edges": []
                 }))
                 .expect("json"),
             )
@@ -5311,7 +5327,22 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             assert_eq!(status, expected, "{node_type}");
+            runs.push(run_id);
         }
+        let stored: String = sqlx::query_scalar(
+            "SELECT concat((SELECT string_agg(error_json::text, '') FROM run_nodes WHERE run_id = $1), \
+             (SELECT string_agg(payload::text, '') FROM run_events WHERE run_id = $1), \
+             (SELECT string_agg(error_json::text, '') FROM dead_letters WHERE run_id = $1))",
+        )
+        .bind(&runs[0])
+        .fetch_one(&pool)
+        .await
+        .expect("stored");
+        assert!(stored.matches("executor panicked").count() >= 3, "{stored}");
+        assert!(
+            !stored.contains(marker) && !stored.contains("boom"),
+            "{stored}"
+        );
         stop.send(true).expect("stop");
         workers.await.expect("workers drain");
     }

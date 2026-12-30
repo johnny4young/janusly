@@ -1609,6 +1609,7 @@ pub async fn execute_router_llm_node(
     run_context: &Value,
     stats: &HashMap<String, f64>,
     dry_run: bool,
+    redacted_values: &[String],
 ) -> Result<RouterPlan, ExecError> {
     let mut plan = execute_router_deterministic(wf, node, config, run_context, stats)?;
     if dry_run || plan.candidate_node_ids.len() <= 1 {
@@ -1633,7 +1634,7 @@ pub async fn execute_router_llm_node(
             pool,
             GenerateTextInput {
                 system: "Select the single best candidate nodeId from `candidates`. Return ONLY JSON: {\"chosenNodeId\":\"<id>\",\"reason\":\"...\"}.".to_owned(),
-                prompt: serde_json::to_string(&prompt_payload).unwrap_or_default(),
+                prompt: serde_json::to_string(&redact_values(&prompt_payload, redacted_values)).unwrap_or_default(),
                 response_format: "json".to_owned(),
                 model_hint: config
                     .get("model")
