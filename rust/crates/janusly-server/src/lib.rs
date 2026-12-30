@@ -27,6 +27,7 @@ pub mod seed;
 pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
+pub mod telemetry;
 pub mod upstream_poller;
 pub mod webdist;
 
@@ -51,6 +52,7 @@ use crate::ratelimit::RateLimiter;
 use crate::routes::status_page::StatusPageCache;
 use crate::routes::system_ops::QueueHealthCache;
 use crate::stream_hub::StreamHub;
+use crate::telemetry::RequestLog;
 use crate::webdist::WebDist;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -141,9 +143,13 @@ async fn browser_headers_middleware(
 
     req.extensions_mut().insert(RequestId(request_id.clone()));
     let pattern = route_pattern(&req);
+    let request = RequestLog::new(&req, pattern.clone(), request_id.clone());
+    let span = request.span();
     let started = std::time::Instant::now();
-    let mut res = next.run(req).await;
-    metrics::observe_http_request(&pattern, res.status().as_u16(), started.elapsed());
+    let mut res = span.scope(next.run(req)).await;
+    let elapsed = started.elapsed();
+    metrics::observe_http_request(&pattern, res.status().as_u16(), elapsed);
+    request.finish(&span, &res, elapsed);
     state
         .headers_policy
         .apply_to_response(res.headers_mut(), origin.as_deref(), &request_id);

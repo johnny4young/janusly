@@ -299,6 +299,11 @@ reachable from `{{secret.NAME}}` templates; see [Templates](templates.md).
 | Variable | Meaning |
 | --- | --- |
 | `JANUSLY_INSTANCE_ID` | Stable process instance label. |
+| `JANUSLY_ACCESS_LOG` | `all`, `errors` (default: 4xx/5xx and requests over one second), or `off`. |
+| `OTEL_EXPORTER` | Unset or `none` exports nothing (default); `console` prints every span to stdout (local use only); `otlp` exports over OTLP/HTTP. |
+| `JANUSLY_DB_TRACING` | `off` leaves out the span of each PostgreSQL statement; they need an exporter in any case. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | OTLP/HTTP trace destination. |
+| `OTEL_SERVICE_INSTANCE_ID` | Instance label of the spans; `JANUSLY_INSTANCE_ID` by default. |
 | `ALERTMANAGER_CONFIG` | Optional path mounted by the local observability Compose stack instead of its non-secret webhook receiver. Use an absolute path for a configuration kept outside the repository. |
 
 Prometheus metrics are served on the internal listener. Keep it on loopback

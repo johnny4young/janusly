@@ -53,6 +53,7 @@ use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_d
 use crate::metrics::commit_with_events;
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
+use crate::telemetry;
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 const DEAD_LETTER_ERROR_MAX_BYTES: usize = 16 * 1024;
@@ -437,6 +438,8 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
         roots.retain(|id| scope.contains(*id));
     }
 
+    let trace_id = Uuid::new_v4().to_string();
+    let _span = telemetry::run_start_span(&run_id, input.org_id, version_id, &trace_id);
     let mut tx = pool.begin().await.map_err(|_| RawStartError::Internal)?;
 
     if let Some(seed) = input.rerun {
@@ -486,7 +489,6 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
         let ev = (input.replay_mode == "validation").then_some("static");
         (ev, tk)
     };
-    let trace_id = Uuid::new_v4().to_string();
     let run_workflow_id = if !input.workflow.id.is_empty() {
         Some(input.workflow.id.as_str())
     } else if !version_id.is_empty() {

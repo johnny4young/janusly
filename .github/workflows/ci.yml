@@ -204,7 +204,7 @@ jobs:
       - name: PostgreSQL 18 DAG engine and background loop integration tests
         working-directory: rust
         run: |
-          cargo test --test dag_engine_e2e --test dag_engine_guards --test retention --test schema_gate --test trigger_submitter
+          cargo test --test dag_engine_e2e --test dag_engine_guards --test retention --test schema_gate --test telemetry --test trigger_submitter
           cargo test -p janusly-server --lib -- --ignored
 
   e2e-image:

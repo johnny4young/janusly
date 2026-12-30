@@ -49,9 +49,17 @@ limit of two seconds. When the database is slower than that, a scrape leaves
 them out and still returns the rest.
 
 The process writes structured JSON logs; `RUST_LOG` sets the filter (`info` by
-default). There is no per-request access log: use
-`janusly_http_requests_total{pattern,status}` to find failing routes. AI cost and
-token use are in the product's usage pages, not in Prometheus.
+default). AI cost and token use are in the product's usage pages, not in
+Prometheus.
+
+Failed and slow requests write one access-log line (`http request`) with the
+method, the route pattern, the status, the response size when it is known, the
+duration and the request id that `X-Request-Id` returned to the caller. The line
+has the route pattern (`GET /public/status/{token}`) and never the path or the
+query, which can hold a token; a request outside the route table shows `other`.
+The `/health`, `/healthz` and `/readyz` probes are left out. `JANUSLY_ACCESS_LOG`
+is `errors` by default (4xx, 5xx and requests of one second or more), `all` or
+`off`.
 
 A panic is logged with its location and thread, never with its message, which
 can carry a secret. If `RUST_LOG` hides that line, it goes to stderr as text.
@@ -65,10 +73,41 @@ Detailed operational state and Prometheus output stay on protected surfaces.
 
 ## Traces
 
-The executable does not export traces: it opens no OpenTelemetry spans and reads
-no `OTEL_*` variable. The Tempo service and the OTLP receivers in the collector
-files stay idle until something else sends to them. `JANUSLY_INSTANCE_ID` sets
-the instance label of `target_info`.
+Traces are off by default and cost nothing then. `OTEL_EXPORTER` accepts:
+
+- unset or `none`: no export;
+- `console`: one JSON document per span on stdout, for local use only;
+- `otlp`: OTLP/HTTP with the JSON encoding, which every OTLP/HTTP receiver
+  accepts. Send it to a collector on a trusted network.
+
+| Span | Kind | Attributes |
+| --- | --- | --- |
+| route pattern, or `other` | server | `http.request.method`, `http.route`, `http.response.status_code`, `janusly.request_id` |
+| `run.start` | internal | `janusly.run_id`, `janusly.org_id`, `janusly.workflow_version_id`, `janusly.trace_id` |
+| `node.execute` | internal | `janusly.run_id`, `janusly.node_id`, `janusly.node_type`, `janusly.attempt`, `janusly.trace_id` |
+| `db.SELECT` and the other verbs | client | `db.system` |
+
+A span never has a path, a query string, a header, SQL text or an error message;
+a failed step has its error code only. Statement spans exist only inside a request
+or a step, and `JANUSLY_DB_TRACING=off` leaves them out.
+
+The trace id on the run page is `runs.trace_id`. Janusly creates it for the root
+run and every subworkflow run keeps it. It is not the OpenTelemetry trace id: a
+request and each step are separate traces. To find a run, search for the copied
+value, for example `{ span.janusly.trace_id = "<id>" }` in Tempo. Janusly does not
+read an incoming `traceparent` header and does not send one.
+
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as given;
+`OTEL_EXPORTER_OTLP_ENDPOINT` gets `/v1/traces`. The matching `_HEADERS` and
+`_TIMEOUT` variables work, and so do `OTEL_RESOURCE_ATTRIBUTES`,
+`OTEL_TRACES_SAMPLER` and `OTEL_BSP_*`. `JANUSLY_INSTANCE_ID` sets the instance
+label of `target_info` and of the spans; `OTEL_SERVICE_INSTANCE_ID` overrides it
+for the spans.
+
+Export runs on its own thread behind a bounded queue. When the collector is down
+or slow, spans are dropped without a retry, requests and runs do not wait, the
+first failure is logged, and shutdown waits two seconds at most. A wrong setting
+logs `traces are off` with the name of the variable, and the server starts.
 
 ## Local stack
 

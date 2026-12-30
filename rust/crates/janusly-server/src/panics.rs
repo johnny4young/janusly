@@ -3,7 +3,9 @@
 use std::io::Write;
 
 use tokio::task::JoinError;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
 
 const MESSAGE: &str = "thread panicked; its message is withheld";
 
@@ -29,11 +31,14 @@ pub fn install_hook() {
 /// goes through `eprintln!`, which would panic inside the hook.
 pub fn init_logger() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let logs = tracing_subscriber::fmt::layer()
         .json()
         .with_target(false)
         .log_internal_errors(false)
+        .with_filter(filter);
+    tracing_subscriber::registry()
+        .with(logs)
+        .with(crate::telemetry::statement_spans())
         .init();
 }
 

@@ -21,6 +21,7 @@ use janusly_server::routes::status_page::StatusPageCache;
 use janusly_server::routes::system_ops::QueueHealthCache;
 use janusly_server::seed;
 use janusly_server::stream_hub::StreamHub;
+use janusly_server::telemetry::Traces;
 use janusly_server::webdist::WebDist;
 use janusly_server::{AppState, DEFAULT_READINESS_TIMEOUT, ReadinessProbe, build_router};
 use tokio::net::TcpListener;
@@ -200,6 +201,13 @@ async fn run_server() -> Result<(), String> {
         );
     }
 
+    let instance_id = std::env::var("JANUSLY_INSTANCE_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("janusly-{}", Uuid::new_v4()));
+
+    let traces = Traces::start(&instance_id);
+
     let api_pool = janusly_db::connect_api_pool(&cfg.database_url, cfg.api_pool_size)
         .await
         .map_err(|e| format!("connect api database pool: {e}"))?;
@@ -249,11 +257,6 @@ async fn run_server() -> Result<(), String> {
         shutdown_rx: shutdown_rx.clone(),
         web_dist,
     };
-
-    let instance_id = std::env::var("JANUSLY_INSTANCE_ID")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("janusly-{}", Uuid::new_v4()));
 
     let engine = DagEngine::new(worker_pool.clone(), Some(state.clone()), signing_keys);
     let worker_concurrency = env_usize("JANUSLY_WORKER_CONCURRENCY", 4, 1, 64);
@@ -345,6 +348,7 @@ async fn run_server() -> Result<(), String> {
     }
     worker_pool.close().await;
     api_pool.close().await;
+    traces.shutdown().await;
 
     Ok(())
 }
