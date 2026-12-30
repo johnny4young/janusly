@@ -817,6 +817,11 @@ pub async fn execute_mcp_tool(
         );
     }
 
+    if conn.status != "active" {
+        let reason = format!("mcp connection not active (status={})", conn.status);
+        return fail(&conn.transport, false, "", reason);
+    }
+
     let descriptors = db_mcp::list_mcp_tool_descriptors_by_connection(pool, &conn.id)
         .await
         .unwrap_or_default();
@@ -831,6 +836,10 @@ pub async fn execute_mcp_tool(
             ),
         );
     };
+    if !desc.enabled && desc.review_required {
+        let reason = "mcp tool definition changed since it was approved; an admin must review it";
+        return fail(&conn.transport, desc.write_side, "", reason.to_owned());
+    }
     if !desc.enabled {
         return fail(
             &conn.transport,
@@ -838,6 +847,13 @@ pub async fn execute_mcp_tool(
             "",
             format!("MCP tool '{}' is not enabled for execution", desc.name),
         );
+    }
+    let schema = desc
+        .input_schema
+        .as_ref()
+        .and_then(|schema| serde_json::from_str::<Value>(schema.0.get()).ok());
+    if let Some(problem) = tool_input_problem(schema.as_ref(), &call.input) {
+        return fail(&conn.transport, desc.write_side, "", problem);
     }
     if dry_run && desc.write_side {
         return McpToolEnvelope {
@@ -936,7 +952,7 @@ pub async fn execute_mcp_tool(
         Ok(output) => McpToolEnvelope {
             ok: true,
             error: String::new(),
-            output: scope.redact(&output),
+            output: scope.redact(&normalize_output(output)),
             latency_ms: started.elapsed().as_millis() as i64,
             connection_alias: conn.alias,
             tool_name: desc.name,
@@ -952,6 +968,79 @@ pub async fn execute_mcp_tool(
             truncate_error(&scope.redact_text(&err)),
         ),
     }
+}
+
+/// Checks the part of JSON Schema a discovered tool uses: required fields,
+/// property types and unknown fields.
+fn tool_input_problem(
+    schema: Option<&Value>,
+    input: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let schema = schema?.as_object()?;
+    if schema
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind != "object")
+    {
+        return Some("mcp tool input schema must be an object schema".to_owned());
+    }
+    let required = schema.get("required").and_then(Value::as_array);
+    for key in required.into_iter().flatten().filter_map(Value::as_str) {
+        if !key.is_empty() && !input.contains_key(key) {
+            return Some(format!("mcp tool input missing required field: {key}"));
+        }
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    for (key, property) in properties.into_iter().flatten() {
+        let Some(value) = input.get(key).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let expected = property.get("type").and_then(Value::as_str).unwrap_or("");
+        let matches = match expected {
+            "string" => value.is_string(),
+            "number" | "integer" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            _ => true,
+        };
+        if !matches {
+            return Some(format!("mcp tool input field {key} must be {expected}"));
+        }
+    }
+    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+        let unknown = input
+            .keys()
+            .find(|key| !properties.is_some_and(|known| known.contains_key(*key)));
+        return unknown.map(|key| format!("mcp tool input contains unknown field: {key}"));
+    }
+    None
+}
+
+fn text_of_content(result: &Value) -> Option<&str> {
+    let content = result.get("content")?.as_array()?;
+    let first = content.iter().find(|part| part["type"] == "text")?;
+    first["text"].as_str().filter(|text| !text.is_empty())
+}
+
+fn tool_error_text(result: &Value) -> String {
+    text_of_content(result)
+        .unwrap_or("mcp tool returned isError=true")
+        .to_owned()
+}
+
+/// The object a workflow reads: the first text, the structured content, and the
+/// whole result under `raw`.
+fn normalize_output(result: Value) -> Value {
+    let mut output = json!({ "isError": false });
+    if let Some(text) = text_of_content(&result) {
+        output["text"] = json!(text);
+    }
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        output["structuredContent"] = structured.clone();
+    }
+    output["raw"] = result;
+    output
 }
 
 async fn call_tool_http(
@@ -1001,7 +1090,7 @@ fn extract_call_result_from_rpc_body(body: &[u8]) -> Result<Value, String> {
         .get("result")
         .ok_or_else(|| "mcp response missing result".to_owned())?;
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        return Err(format!("mcp tool reported error: {result}"));
+        return Err(tool_error_text(result));
     }
     Ok(result.clone())
 }
@@ -1154,7 +1243,7 @@ fn call_tool_stdio_blocking(
             .cloned()
             .ok_or_else(|| "mcp response missing result".to_owned())?;
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(format!("mcp tool reported error: {result}"));
+            return Err(tool_error_text(&result));
         }
         Ok(result)
     })();

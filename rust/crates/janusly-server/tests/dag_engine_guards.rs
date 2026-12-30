@@ -561,7 +561,7 @@ async fn tool_and_mcp_credentials_never_reach_the_database() {
     }
     let (_, state, error) = step(&pool, &runs[0], "mcp").await;
     assert_eq!(
-        state["output"]["output"]["echo"],
+        state["output"]["output"]["raw"]["echo"],
         json!("[redacted]"),
         "{state} {error}"
     );
@@ -2265,4 +2265,71 @@ async fn a_crew_request_carries_earlier_results_but_not_its_destination() {
     assert!(sent.contains(r#"{"from":"first"}"#), "{sent}");
     assert!(sent.contains("x-note: first"), "{sent}");
     assert!(!sent.contains("authorization: first"), "{sent}");
+}
+
+#[tokio::test]
+async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("mcp-ladder");
+    let answer = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"done"}],"structuredContent":{"n":1}}}"#;
+    let (url, seen) = http_stub(200, answer).await;
+    let schema = json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": { "id": { "type": "string" }, "n": { "type": "integer" } },
+        "additionalProperties": false
+    });
+    for status in ["active", "failed"] {
+        let connection = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status) VALUES ($1, $2, $3, 'http', $4, $3)")
+            .bind(&connection)
+            .bind(&org_id)
+            .bind(status)
+            .bind(&url)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled, input_schema) VALUES ($1, $2, 'read', false, true, $3)")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&connection)
+            .bind(&schema)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let call = async |alias: &str, input: Value| {
+        let node = json!([{ "id": "mcp", "type": "mcp_tool", "config": {
+            "connectionAlias": alias, "toolName": "read", "input": input
+        }}]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        step(&pool, &run_id, "mcp").await
+    };
+    for (alias, input, reason) in [
+        ("failed", json!({ "id": "a" }), "not active (status=failed)"),
+        ("active", json!({}), "missing required field: id"),
+        ("active", json!({ "id": 1 }), "field id must be string"),
+        (
+            "active",
+            json!({ "id": "a", "n": "1" }),
+            "field n must be integer",
+        ),
+        ("active", json!({ "id": "a", "x": 1 }), "unknown field: x"),
+    ] {
+        let (status, _, error) = call(alias, input).await;
+        assert_eq!(status, "failed");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    assert!(seen.lock().await.is_empty());
+    let (status, state, error) = call("active", json!({ "id": "a", "n": 1 })).await;
+    assert_eq!(status, "succeeded", "{error}");
+    let output = &state["output"]["output"];
+    assert_eq!(output["text"], json!("done"));
+    assert_eq!(output["structuredContent"], json!({ "n": 1 }));
+    assert_eq!(output["raw"]["content"][0]["text"], json!("done"));
 }
