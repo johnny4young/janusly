@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
 use http::Method;
+use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::grammar::is_sensitive_key;
 use janusly_core::hookwire::{
     DiscoveredMcpTool, changed_mcp_definition_parts, lookup_env_ref, mcp_allowed_commands_set,
@@ -447,6 +448,103 @@ fn parse_tools_list_envelope(val: &Value) -> Result<Vec<DiscoveredMcpTool>, Stri
         .map_err(|_| "invalid mcp tools descriptor list".to_owned())
 }
 
+const STDERR_EXCEEDED: &str = "mcp_sandbox_stderr_exceeded";
+const DEFAULT_STDERR_CAP: usize = 65_536;
+const STDERR_TAIL_CHARS: usize = 1024;
+
+async fn load_stderr_cap(pool: &PgPool, org_id: &str) -> usize {
+    match load_mcp_org_number(pool, org_id, "mcp.stdioMaxStderrBytes").await {
+        0 => DEFAULT_STDERR_CAP,
+        cap => cap as usize,
+    }
+}
+
+fn stderr_problem(cap: usize) -> String {
+    format!("the server wrote more than {cap} bytes to stderr")
+}
+
+#[derive(Default, Clone)]
+struct CapturedStderr {
+    bytes: Vec<u8>,
+    exceeded: bool,
+}
+
+impl CapturedStderr {
+    /// The text a person may read. A cut could split a secret and hide it from
+    /// the redaction, so a full capture ends at its last whole line.
+    fn text(&self) -> String {
+        let text = String::from_utf8_lossy(&self.bytes);
+        match text.rfind('\n') {
+            Some(end) if self.exceeded => text[..end].to_owned(),
+            None if self.exceeded => String::new(),
+            _ => text.into_owned(),
+        }
+    }
+}
+
+/// Reads what a stdio server writes to stderr and kills it past the cap.
+struct StderrCapture {
+    captured: Arc<Mutex<CapturedStderr>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StderrCapture {
+    fn start(
+        stderr: Option<std::process::ChildStderr>,
+        cap: usize,
+        child: Arc<Mutex<Option<Child>>>,
+    ) -> Self {
+        let captured = Arc::new(Mutex::new(CapturedStderr::default()));
+        let shared = Arc::clone(&captured);
+        let reader = stderr.map(|mut stderr| {
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(read @ 1..) = stderr.read(&mut chunk) {
+                    let mut captured = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let room = cap.saturating_sub(captured.bytes.len()).min(read);
+                    captured.bytes.extend_from_slice(&chunk[..room]);
+                    captured.exceeded = room < read;
+                    if !captured.exceeded {
+                        continue;
+                    }
+                    drop(captured);
+                    if let Ok(mut child) = child.lock()
+                        && let Some(child) = child.as_mut()
+                    {
+                        let _ = child.kill();
+                    }
+                    return;
+                }
+            })
+        });
+        Self { captured, reader }
+    }
+
+    /// Call it once the server is gone. A process it left behind may keep the
+    /// pipe open, so this waits only a moment for the end.
+    fn finish(&self) -> CapturedStderr {
+        for _ in 0..20 {
+            if self
+                .reader
+                .as_ref()
+                .is_none_or(|reader| reader.is_finished())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let captured = self.captured.lock();
+        captured.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Redacts the whole text first, so the cut never leaves half a secret.
+fn stderr_tail_for(text: &str, scope: &ExecScope) -> String {
+    let text = scrub_guidance_secrets(&scrub_secret_shapes(&scope.redact_text(text)));
+    let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
+    text.chars().skip(skip).collect()
+}
+
 async fn discover_stdio(
     pool: &PgPool,
     conn: &McpConnectionRow,
@@ -472,10 +570,11 @@ async fn discover_stdio(
         0 => DEFAULT_STDIO_LIFETIME_MS,
         v => v,
     };
+    let stderr_cap = load_stderr_cap(pool, &conn.org_id).await;
     let env_clone = resolved_env.clone();
 
     tokio::task::spawn_blocking(move || {
-        discover_stdio_blocking(&command, &args, &env_clone, lifetime_ms)
+        discover_stdio_blocking(&command, &args, &env_clone, lifetime_ms, stderr_cap)
     })
     .await
     .map_err(|e| format!("stdio task failed: {e}"))?
@@ -486,6 +585,7 @@ fn discover_stdio_blocking(
     args: &[String],
     resolved_env: &HashMap<String, String>,
     lifetime_ms: u64,
+    stderr_cap: usize,
 ) -> Result<Vec<DiscoveredMcpTool>, String> {
     let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("tempdir failed: {e}"))?;
@@ -497,7 +597,7 @@ fn discover_stdio_blocking(
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     for (k, v) in resolved_env {
         cmd.env(k, v);
     }
@@ -512,7 +612,9 @@ fn discover_stdio_blocking(
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
+    let stderr = StderrCapture::start(stderr, stderr_cap, Arc::clone(&child_slot));
     let done = Arc::new(AtomicBool::new(false));
     let done_watchdog = Arc::clone(&done);
     let child_watchdog = Arc::clone(&child_slot);
@@ -586,6 +688,9 @@ fn discover_stdio_blocking(
     }
     let _ = watchdog.join();
     let _ = std::fs::remove_dir_all(&temp_dir);
+    if stderr.finish().exceeded {
+        return Err(format!("{STDERR_EXCEEDED}: {}", stderr_problem(stderr_cap)));
+    }
     result
 }
 
@@ -919,6 +1024,7 @@ pub async fn execute_mcp_tool(
     };
 
     let write_scope = desc.write_side.then_some(scope);
+    let mut stderr = String::new();
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
             call_tool_http(
@@ -942,13 +1048,14 @@ pub async fn execute_mcp_tool(
                 &call.input,
                 &resolved_env,
                 timeout_ms,
+                &mut stderr,
             )
             .await
         }
         other => Err((String::new(), format!("unsupported MCP transport: {other}"))),
     };
 
-    match call_res {
+    let mut envelope = match call_res {
         Ok(output) => McpToolEnvelope {
             ok: true,
             error: String::new(),
@@ -967,7 +1074,9 @@ pub async fn execute_mcp_tool(
             &sandbox_code,
             truncate_error(&scope.redact_text(&err)),
         ),
-    }
+    };
+    envelope.stderr_tail = stderr_tail_for(&stderr, scope);
+    envelope
 }
 
 /// Checks the part of JSON Schema a discovered tool uses: required fields,
@@ -1102,6 +1211,7 @@ async fn call_tool_stdio(
     input: &serde_json::Map<String, Value>,
     resolved_env: &HashMap<String, String>,
     timeout_ms: u64,
+    stderr_tail: &mut String,
 ) -> Result<Value, (String, String)> {
     let command = conn.command.as_deref().unwrap_or("").to_owned();
     if command.is_empty() {
@@ -1130,13 +1240,17 @@ async fn call_tool_stdio(
     };
     let tool = tool_name.to_owned();
     let input_val = Value::Object(input.clone());
+    let stderr_cap = load_stderr_cap(pool, &conn.org_id).await;
     let env_clone = resolved_env.clone();
 
-    tokio::task::spawn_blocking(move || {
-        call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, lifetime_ms)
+    let call = tokio::task::spawn_blocking(move || {
+        let limits = (lifetime_ms, stderr_cap);
+        call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, limits)
     })
-    .await
-    .map_err(|e| (String::new(), format!("stdio task failed: {e}")))?
+    .await;
+    let (result, stderr) = call.map_err(|e| (String::new(), format!("stdio task failed: {e}")))?;
+    *stderr_tail = stderr;
+    result
 }
 
 fn call_tool_stdio_blocking(
@@ -1145,11 +1259,13 @@ fn call_tool_stdio_blocking(
     resolved_env: &HashMap<String, String>,
     tool_name: &str,
     input: &Value,
-    lifetime_ms: u64,
-) -> Result<Value, (String, String)> {
+    (lifetime_ms, stderr_cap): (u64, usize),
+) -> (Result<Value, (String, String)>, String) {
+    let unstarted = |error: String| (Err((String::new(), error)), String::new());
     let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-call-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| (String::new(), format!("tempdir failed: {e}")))?;
+    if let Err(e) = std::fs::create_dir_all(&temp_dir) {
+        return unstarted(format!("tempdir failed: {e}"));
+    }
 
     let mut cmd = Command::new(command);
     cmd.args(args)
@@ -1158,7 +1274,7 @@ fn call_tool_stdio_blocking(
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     for (k, v) in resolved_env {
         cmd.env(k, v);
     }
@@ -1167,13 +1283,15 @@ fn call_tool_stdio_blocking(
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err((String::new(), format!("failed to spawn stdio server: {e}")));
+            return unstarted(format!("failed to spawn stdio server: {e}"));
         }
     };
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
+    let stderr = StderrCapture::start(stderr, stderr_cap, Arc::clone(&child_slot));
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let done_clone = done.clone();
@@ -1258,13 +1376,19 @@ fn call_tool_stdio_blocking(
     let _ = watchdog.join();
     let _ = std::fs::remove_dir_all(&temp_dir);
 
-    result.map_err(|e| {
-        if timed_out.load(Ordering::SeqCst) {
-            ("mcp_sandbox_lifetime_exceeded".to_owned(), e)
-        } else {
-            (String::new(), e)
-        }
-    })
+    let stderr = stderr.finish();
+    let result = if stderr.exceeded {
+        Err((STDERR_EXCEEDED.to_owned(), stderr_problem(stderr_cap)))
+    } else {
+        result.map_err(|e| {
+            if timed_out.load(Ordering::SeqCst) {
+                ("mcp_sandbox_lifetime_exceeded".to_owned(), e)
+            } else {
+                (String::new(), e)
+            }
+        })
+    };
+    (result, stderr.text())
 }
 
 #[cfg(test)]

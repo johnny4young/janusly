@@ -2627,3 +2627,73 @@ async fn a_streamed_response_is_kept_as_a_bounded_preview() {
     let (status, _, error) = run(json!({ "maxResponseBytes": 50_000 })).await;
     assert_eq!(status, "failed", "{error}");
 }
+
+#[tokio::test]
+async fn a_stdio_server_reports_its_stderr_and_stops_past_the_cap() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let answer = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read -r b;"#;
+    let done =
+        r#"echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"done"}]}}'"#;
+    let secret = "stdio-secret-value-77";
+    let quiet = format!(r#"{answer} echo "using $MCP_TOKEN" >&2; {done}"#);
+    let noisy =
+        format!(r#"{answer} echo "last words" >&2; while :; do echo "$MCP_TOKEN" >&2; done"#);
+    let _env = EnvSwitch::set("GUARD_STDIO_TOKEN", secret);
+    let engine = engine_with_state(&pool);
+    let org_id = org("stdio");
+    set_org_config(&pool, &org_id, "mcp.clientCommandAllowlist", json!("sh")).await;
+    set_org_config(&pool, &org_id, "mcp.stdioMaxStderrBytes", json!(2048)).await;
+    for (alias, script, code) in [
+        ("quiet", &quiet, None),
+        ("noisy", &noisy, Some("mcp_sandbox_stderr_exceeded")),
+    ] {
+        let connection = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, command, args, status, env_refs) VALUES ($1, $2, $3, 'stdio', 'sh', $4, 'active', $5)")
+            .bind(&connection)
+            .bind(&org_id)
+            .bind(alias)
+            .bind(sqlx::types::Json(json!(["-c", script])))
+            .bind(sqlx::types::Json(json!({ "MCP_TOKEN": { "kind": "env", "name": "GUARD_STDIO_TOKEN" } })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&connection)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let node = json!([{ "id": "call", "type": "mcp_tool", "config": { "connectionAlias": alias, "toolName": "read", "timeoutMs": 10_000 } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let (status, _, error) = step(&pool, &run_id, "call").await;
+        assert_eq!(
+            status,
+            if code.is_none() {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            "{error}"
+        );
+        let completed: Value = sqlx::query_scalar(
+            "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'mcp_tool.completed'",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            completed["sandboxFailureCode"].as_str(),
+            code,
+            "{completed}"
+        );
+        let tail = completed["stderrTail"].as_str().unwrap_or_default();
+        assert!(tail.contains("[redacted]"), "{completed}");
+        assert!(!tail.contains("stdio-secret"), "{completed}");
+        assert!(tail.len() <= 1024, "{}", tail.len());
+    }
+}
