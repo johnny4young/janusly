@@ -2594,11 +2594,15 @@ impl DagEngine {
                 let mut unknown_indices: Vec<usize> = Vec::new();
                 let mut failures: Vec<Value> = Vec::new();
 
-                let concurrency = config
-                    .get("concurrency")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(LOOP_DEFAULT_CONCURRENCY)
-                    .clamp(1, LOOP_MAX_CONCURRENCY) as usize;
+                // The rows of a sheet keep the order of the items. Calls to one
+                // sheet wait for each other anyway.
+                let concurrency = if tool_name == "sheet.append" {
+                    1
+                } else {
+                    let asked = config.get("concurrency").and_then(Value::as_u64);
+                    let asked = asked.unwrap_or(LOOP_DEFAULT_CONCURRENCY);
+                    asked.clamp(1, LOOP_MAX_CONCURRENCY) as usize
+                };
                 let stopped = AtomicBool::new(false);
                 let call = LoopCall {
                     tool_name,

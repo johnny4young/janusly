@@ -2693,6 +2693,30 @@ async fn a_loop_runs_as_many_items_at_once_as_it_asks_for() {
 }
 
 #[tokio::test]
+async fn a_loop_appends_rows_in_the_order_of_its_items() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let store = local_store();
+    let engine = engine(&pool);
+    let org_id = org("loop-sheet");
+    let items: Vec<u32> = (0..40).collect();
+    let node = json!([{ "id": "each", "type": "loop", "config": {
+        "items": items, "mode": "for_each", "tool": "sheet.append", "concurrency": 20,
+        "input": { "name": "rows", "rows": [{ "n": "{{item}}" }] }
+    }}]);
+    let run_id = start(&pool, &org_id, node, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    let (status, _, error) = step(&pool, &run_id, "each").await;
+    assert_eq!(status, "succeeded", "{error}");
+    let sheet = store.dir.join(format!("orgs/{org_id}/sheets/rows.csv"));
+    let sheet = std::fs::read_to_string(sheet).unwrap();
+    let rows: Vec<u32> = sheet.lines().skip(1).map(|r| r.parse().unwrap()).collect();
+    assert_eq!(rows, items);
+}
+
+#[tokio::test]
 async fn a_streamed_response_is_kept_as_a_bounded_preview() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
