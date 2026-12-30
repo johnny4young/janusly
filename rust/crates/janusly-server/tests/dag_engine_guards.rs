@@ -2069,3 +2069,45 @@ async fn a_refused_connection_is_retried_unless_a_redirect_led_to_it() {
         assert_eq!(made, attempts, "{url}");
     }
 }
+
+#[tokio::test]
+async fn an_ordinary_mcp_setting_does_not_damage_the_output() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("mcp-settings");
+    let answer = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"information for zx81-blue and hunter"}]}}"#;
+    let (url, _) = http_stub(200, answer).await;
+    let _env = [
+        EnvSwitch::set("GUARD_LEVEL", "info"),
+        EnvSwitch::set("GUARD_ODD", "zx81-blue"),
+        EnvSwitch::set("GUARD_DB_PASS", "hunter"),
+    ];
+    let connection = Uuid::new_v4().to_string();
+    let env = |name: &str| json!({ "kind": "env", "name": name });
+    let refs = json!({ "LOG_LEVEL": env("GUARD_LEVEL"), "ODD": env("GUARD_ODD"), "DB": env("GUARD_DB_PASS") });
+    sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status, env_refs) VALUES ($1, $2, 'crm', 'http', $3, 'active', $4)")
+        .bind(&connection)
+        .bind(&org_id)
+        .bind(&url)
+        .bind(refs)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let node = json!([{ "id": "mcp", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "read" } }]);
+    let run_id = start(&pool, &org_id, node, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    let (status, state, error) = step(&pool, &run_id, "mcp").await;
+    assert_eq!(status, "succeeded", "{error}");
+    let expected = "information for [redacted] and [redacted]";
+    assert!(state.to_string().contains(expected), "{state}");
+}

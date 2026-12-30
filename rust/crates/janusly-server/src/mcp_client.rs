@@ -105,6 +105,31 @@ pub async fn check_write_gate(pool: &PgPool, org_id: &str, gate: WriteGate) -> W
     gate.check(&lookup_env, &|_| consented)
 }
 
+/// Whether a connection value must be redacted. Only one short plain word, as in
+/// `LOG_LEVEL=info`, under names that suggest no credential is left readable:
+/// masking it would damage ordinary output.
+fn may_be_secret(names: &[&str], value: &str) -> bool {
+    const CREDENTIAL_PARTS: [&str; 11] = [
+        "secret", "token", "pass", "pwd", "key", "cred", "auth", "cookie", "session", "sign",
+        "private",
+    ];
+    let credential_name = names.iter().any(|name| {
+        let name = name.to_ascii_lowercase();
+        CREDENTIAL_PARTS.iter().any(|part| name.contains(part))
+    });
+    let one_case = |rest: &str| {
+        rest.bytes().all(|b| b.is_ascii_lowercase()) || rest.bytes().all(|b| b.is_ascii_uppercase())
+    };
+    let plain_word = value.len() < 12
+        && value.is_ascii()
+        && (one_case(value)
+            || value.get(1..).is_some_and(|rest| {
+                value.starts_with(|c: char| c.is_ascii_uppercase())
+                    && rest.bytes().all(|b| b.is_ascii_lowercase())
+            }));
+    credential_name || !plain_word
+}
+
 fn resolve_connection_env_refs(
     conn: &McpConnectionRow,
     scope: &ExecScope,
@@ -119,7 +144,9 @@ fn resolve_connection_env_refs(
     let mut resolved = HashMap::with_capacity(refs.len());
     for (key, env_ref) in refs {
         let value = lookup_env_ref(&env_ref.name).map_err(|err| format!("{err} for {key}"))?;
-        scope.register_secret(&value);
+        if may_be_secret(&[&key, &env_ref.name], &value) {
+            scope.register_secret(&value);
+        }
         resolved.insert(key, value);
     }
     Ok(resolved)
