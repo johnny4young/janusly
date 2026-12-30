@@ -2590,3 +2590,40 @@ async fn a_loop_runs_as_many_items_at_once_as_it_asks_for() {
         assert_eq!(json!(order), json!([0, 1, 2, 3, 4, 5]), "{state}");
     }
 }
+
+#[tokio::test]
+async fn a_streamed_response_is_kept_as_a_bounded_preview() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let (url, _) = http_stub(200, Box::leak("7".repeat(200_000).into_boxed_str())).await;
+    let org_id = org("stream");
+    set_org_config(&pool, &org_id, "http.streamPreviewBytes", json!(4096)).await;
+    let run = async |config: Value| {
+        let mut config = config;
+        config["url"] = json!(url);
+        config["bodyMode"] = json!("stream");
+        let node = json!([{ "id": "call", "type": "http", "config": config }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        step(&pool, &run_id, "call").await
+    };
+    for (config, kept) in [
+        (json!({}), 4096),
+        (json!({ "streamPreviewBytes": 2048 }), 2048),
+        (json!({ "streamPreviewBytes": 1_000_000 }), 200_000),
+    ] {
+        let (_, state, error) = run(config).await;
+        let output = &state["output"];
+        assert_eq!(output["body"].as_str().map(str::len), Some(kept), "{error}");
+        assert_eq!(output["streamed"], json!(true));
+        assert_eq!(output["streamedBytes"], json!(200_000));
+        assert_eq!(output["streamTruncated"], json!(kept < 200_000));
+        assert!(output.get("json").is_none(), "a preview is never parsed");
+    }
+    let (status, _, error) = run(json!({ "maxResponseBytes": 50_000 })).await;
+    assert_eq!(status, "failed", "{error}");
+}

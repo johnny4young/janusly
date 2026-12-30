@@ -30,6 +30,8 @@ pub struct FetchOptions {
     pub max_redirects: Option<usize>,
     pub disable_redirects: bool,
     pub discard_body: bool,
+    /// Reads the whole body but keeps only its first bytes.
+    pub preview_bytes: Option<usize>,
     pub extra_sensitive_headers: Vec<String>,
     /// Set once a request may have reached the peer.
     pub dispatched: Option<Arc<AtomicBool>>,
@@ -46,6 +48,7 @@ impl Default for FetchOptions {
             max_redirects: None,
             disable_redirects: false,
             discard_body: false,
+            preview_bytes: None,
             extra_sensitive_headers: Vec::new(),
             dispatched: None,
         }
@@ -57,6 +60,8 @@ pub struct FetchResult {
     pub status_code: u16,
     pub body: String,
     pub body_bytes: Vec<u8>,
+    /// Bytes received, which a preview may not keep.
+    pub total_bytes: usize,
     pub ok: bool,
     pub content_type: String,
     pub headers: HeaderMap,
@@ -273,6 +278,7 @@ pub async fn fetch_http_target_with_policy(
                 status_code,
                 body: String::new(),
                 body_bytes: Vec::new(),
+                total_bytes: drained,
                 ok,
                 content_type,
                 headers: response_headers,
@@ -281,20 +287,24 @@ pub async fn fetch_http_target_with_policy(
         }
 
         let mut buf = Vec::new();
+        let mut total = 0usize;
+        let keep = opts.preview_bytes.unwrap_or(max_bytes);
         loop {
             let rem = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or(OutboundHttpError::Timeout(timeout_ms))?;
             match tokio::time::timeout(rem, res.chunk()).await {
                 Ok(Ok(Some(chunk))) => {
-                    if buf.len() + chunk.len() > max_bytes {
-                        let actual = (buf.len() + chunk.len()).min(max_bytes + 1);
+                    total += chunk.len();
+                    if total > max_bytes {
+                        let actual = total.min(max_bytes + 1);
                         return Err(OutboundHttpError::ResponseTooLarge {
                             actual,
                             cap: max_bytes,
                         });
                     }
-                    buf.extend_from_slice(&chunk);
+                    let room = keep.saturating_sub(buf.len()).min(chunk.len());
+                    buf.extend_from_slice(&chunk[..room]);
                 }
                 Ok(Ok(None)) => break,
                 Ok(Err(err)) => {
@@ -312,6 +322,7 @@ pub async fn fetch_http_target_with_policy(
             status_code,
             body,
             body_bytes: buf,
+            total_bytes: total,
             ok,
             content_type,
             headers: response_headers,

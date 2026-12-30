@@ -1322,6 +1322,9 @@ impl DagEngine {
         let timeout_ms = bound("timeoutMs", 0).clamp(1, 600_000);
         let max_bytes = bound("maxResponseBytes", 1).clamp(1, 64 * 1_048_576) as usize;
         let max_redirects = bound("maxRedirects", 2).min(20) as usize;
+        let streamed = config.get("bodyMode").and_then(Value::as_str) == Some("stream");
+        let preview_bytes =
+            streamed.then(|| bound("streamPreviewBytes", 3).clamp(1_024, 1_048_576) as usize);
 
         // Once sent, a mutating request may have been applied whatever comes back.
         let dispatched = Arc::new(AtomicBool::new(false));
@@ -1339,6 +1342,7 @@ impl DagEngine {
                 max_redirects: Some(max_redirects),
                 disable_redirects: max_redirects == 0,
                 discard_body: false,
+                preview_bytes,
                 extra_sensitive_headers,
                 dispatched: Some(dispatched.clone()),
             },
@@ -1367,6 +1371,18 @@ impl DagEngine {
             );
             err.write_side = write_side;
             return Err(err);
+        }
+
+        // A preview may stop in the middle of a document, so it is never parsed.
+        if streamed {
+            return Ok(json!({
+                "statusCode": resp.status_code,
+                "ok": true,
+                "body": body_text,
+                "streamed": true,
+                "streamedBytes": resp.total_bytes,
+                "streamTruncated": resp.total_bytes > resp.body_bytes.len(),
+            }));
         }
 
         let media_type = resp
@@ -1403,8 +1419,9 @@ impl DagEngine {
         Ok(Value::Object(out))
     }
 
-    /// The organization's outbound bounds: timeout, response bytes, redirects.
-    async fn http_bounds(&self, org_id: &str) -> [u64; 3] {
+    /// The organization's outbound bounds: timeout, response bytes, redirects
+    /// and preview bytes.
+    async fn http_bounds(&self, org_id: &str) -> [u64; 4] {
         let tenant_rows: HashMap<String, Value> = db_meta::list_org_config_rows(&self.pool, org_id)
             .await
             .unwrap_or_default()
@@ -1424,6 +1441,7 @@ impl DagEngine {
             resolve("http.timeoutMs", 30_000),
             resolve("http.maxResponseBytes", 1_000_000),
             resolve("http.maxRedirects", 5),
+            resolve("http.streamPreviewBytes", 65_536),
         ]
     }
 

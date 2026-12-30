@@ -327,6 +327,7 @@ async fn alert_http_post(url: &str, payload: &Value) -> Option<String> {
             max_redirects: Some(0),
             disable_redirects: true,
             discard_body: true,
+            preview_bytes: None,
             extra_sensitive_headers: Vec::new(),
             dispatched: None,
         },
