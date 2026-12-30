@@ -1285,6 +1285,7 @@ pub async fn sweep_upstream_health_once(pool: &PgPool) -> Result<usize, String> 
                 disable_redirects: false,
                 discard_body: false,
                 extra_sensitive_headers: Vec::new(),
+                dispatched: None,
             },
         )
         .await

@@ -3,12 +3,19 @@
 #![allow(dead_code)]
 
 use std::sync::{Arc, LazyLock, Once};
+use std::time::Duration;
 
+use janusly_core::headers::BrowserHeadersPolicy;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::connect_api_pool;
+use janusly_server::AppState;
 use janusly_server::dag_engine::DagEngine;
+use janusly_server::ratelimit::RateLimiter;
+use janusly_server::routes::status_page::StatusPageCache;
+use janusly_server::routes::system_ops::QueueHealthCache;
 use janusly_server::run_engine::{RawStartInput, start_run};
+use janusly_server::stream_hub::StreamHub;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +57,47 @@ pub fn engine(pool: &PgPool) -> DagEngine {
         None,
         SigningKeyRing::load(|_| None).expect("dev ring"),
     )
+}
+
+/// An engine with server state, so it can resolve credentials.
+pub fn engine_with_state(pool: &PgPool) -> DagEngine {
+    let (_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = AppState {
+        headers_policy: BrowserHeadersPolicy::load(|_| None),
+        readiness_probe: None,
+        readiness_timeout: Duration::from_secs(1),
+        auth: None,
+        master_keys: None,
+        limiter: Some(RateLimiter::new(pool.clone())),
+        status_pages: StatusPageCache::new(),
+        queue_health: QueueHealthCache::new(),
+        stream_hub: StreamHub::new(),
+        shutdown_rx,
+        web_dist: None,
+    };
+    DagEngine::new(
+        pool.clone(),
+        Some(state),
+        SigningKeyRing::load(|_| None).expect("dev ring"),
+    )
+}
+
+/// Stores a credential whose secret is `value`. Call it while holding DB_QUEUE_LOCK.
+pub async fn seed_credential(pool: &PgPool, org_id: &str, name: &str, kind: &str, value: &str) {
+    let variable = format!("GUARD_{}", Uuid::new_v4().simple());
+    // SAFETY: the caller holds DB_QUEUE_LOCK, so no engine code reads the environment.
+    unsafe { std::env::set_var(&variable, value) };
+    sqlx::query(
+        "INSERT INTO credentials (id, org_id, name, kind, secret_ref) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(org_id)
+    .bind(name)
+    .bind(kind)
+    .bind(variable)
+    .execute(pool)
+    .await
+    .expect("credential");
 }
 
 /// Lets the engine reach loopback stubs. Call it while holding DB_QUEUE_LOCK.

@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use http::Method;
@@ -29,6 +31,8 @@ pub struct FetchOptions {
     pub disable_redirects: bool,
     pub discard_body: bool,
     pub extra_sensitive_headers: Vec<String>,
+    /// Set once a request may have reached the peer.
+    pub dispatched: Option<Arc<AtomicBool>>,
 }
 
 impl Default for FetchOptions {
@@ -43,6 +47,7 @@ impl Default for FetchOptions {
             disable_redirects: false,
             discard_body: false,
             extra_sensitive_headers: Vec::new(),
+            dispatched: None,
         }
     }
 }
@@ -54,6 +59,9 @@ pub struct FetchResult {
     pub body_bytes: Vec<u8>,
     pub ok: bool,
     pub content_type: String,
+    /// A redirect turned the request into a GET, so the status does not say
+    /// whether the original write was applied.
+    pub method_changed: bool,
 }
 
 pub struct OutboundPolicy {
@@ -167,6 +175,9 @@ pub async fn fetch_http_target_with_policy(
             req = req.body(payload.clone());
         }
 
+        if let Some(flag) = &opts.dispatched {
+            flag.store(true, Ordering::Release);
+        }
         let mut res = match tokio::time::timeout(remaining, req.send()).await {
             Ok(Ok(r)) => r,
             Ok(Err(err)) => {
@@ -255,6 +266,7 @@ pub async fn fetch_http_target_with_policy(
                 body_bytes: Vec::new(),
                 ok,
                 content_type,
+                method_changed: current_method != opts.method,
             });
         }
 
@@ -292,6 +304,7 @@ pub async fn fetch_http_target_with_policy(
             body_bytes: buf,
             ok,
             content_type,
+            method_changed: current_method != opts.method,
         });
     }
 }

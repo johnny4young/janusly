@@ -328,6 +328,7 @@ async fn alert_http_post(url: &str, payload: &Value) -> Option<String> {
             disable_redirects: true,
             discard_body: true,
             extra_sensitive_headers: Vec::new(),
+            dispatched: None,
         },
     )
     .await;

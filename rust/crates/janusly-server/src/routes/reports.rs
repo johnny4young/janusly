@@ -1461,6 +1461,7 @@ pub async fn deliver_run_explain(
         "",
         tool_name,
         &tool_input,
+        false,
     )
     .await;
     match outcome.get("code").and_then(Value::as_str) {

@@ -495,6 +495,7 @@ async fn execute_email_send(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await;
@@ -969,6 +970,7 @@ async fn execute_github_extended(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await;
@@ -1119,6 +1121,7 @@ async fn execute_pagerduty_api(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await;

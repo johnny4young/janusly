@@ -257,18 +257,8 @@ fn envelope_pre_dispatch_error(message: &str, latency_ms: i64) -> Map<String, Va
     m
 }
 
-/// Executes an API-level integration tool through the fail-closed approval
-/// policy check, credential/rate-limit gate, guarded outbound HTTP transport
-/// (no redirects), and best-effort usage recording.
-pub async fn execute_integration_tool(
-    state: &AppState,
-    pool: &PgPool,
-    org_id: &str,
-    run_id: &str,
-    node_id: &str,
-    name: &str,
-    input: &Map<String, Value>,
-) -> Map<String, Value> {
+/// Refuses a listed tool for callers that cannot pause for a person.
+async fn approval_refusal(pool: &PgPool, org_id: &str, name: &str) -> Option<Map<String, Value>> {
     let policy = match load_tool_approval_policy(pool, org_id).await {
         Ok(p) => p,
         Err(_) => {
@@ -280,7 +270,7 @@ pub async fn execute_integration_tool(
                 "error".to_owned(),
                 json!("The tool approval policy could not be read; try again"),
             );
-            return m;
+            return Some(m);
         }
     };
     if policy.contains(name) {
@@ -293,7 +283,28 @@ pub async fn execute_integration_tool(
                 "{name} needs a person's approval and cannot be sent from here"
             )),
         );
-        return m;
+        return Some(m);
+    }
+    None
+}
+
+/// Executes an API-level integration tool through the fail-closed approval
+/// policy check, credential/rate-limit gate, guarded outbound HTTP transport
+/// (no redirects), and best-effort usage recording. `gated_by_engine` says the
+/// workflow engine already applied the tool approval policy to this call.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_integration_tool(
+    state: &AppState,
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    name: &str,
+    input: &Map<String, Value>,
+    gated_by_engine: bool,
+) -> Map<String, Value> {
+    if !gated_by_engine && let Some(refusal) = approval_refusal(pool, org_id, name).await {
+        return refusal;
     }
 
     let start = Instant::now();

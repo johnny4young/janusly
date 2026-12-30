@@ -406,6 +406,7 @@ async fn s3_put(key: &str, body: &[u8], content_type: &str) -> PutResult {
             disable_redirects: true,
             discard_body: true,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await
@@ -473,6 +474,7 @@ async fn s3_get(key: &str, max_bytes: usize) -> GetResult {
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await

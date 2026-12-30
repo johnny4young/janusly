@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -712,6 +713,7 @@ pub async fn execute_mcp_tool(
     org_id: &str,
     call: McpToolCall,
     dry_run: bool,
+    write_started: &AtomicBool,
 ) -> McpToolEnvelope {
     let started = std::time::Instant::now();
     let fail = |transport: &str, write_side: bool, code: &str, err: String| McpToolEnvelope {
@@ -816,6 +818,9 @@ pub async fn execute_mcp_tool(
         DEFAULT_TIMEOUT_MS
     };
 
+    if desc.write_side {
+        write_started.store(true, Ordering::Release);
+    }
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
             call_tool_http(
@@ -915,6 +920,7 @@ async fn call_tool_http(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await
@@ -942,6 +948,7 @@ async fn call_tool_http(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
+            dispatched: None,
         },
     )
     .await

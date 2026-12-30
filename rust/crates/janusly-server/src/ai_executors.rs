@@ -191,6 +191,7 @@ pub type ToolDispatchFn<'a> =
 async fn emit_event_best_effort(
     pool: &PgPool,
     claim: &ClaimedNodeRow,
+    redacted_values: &[String],
     event_type: &str,
     payload: Value,
 ) -> String {
@@ -204,7 +205,7 @@ async fn emit_event_best_effort(
         org_id: claim.org_id.clone(),
         node_id: Some(claim.node_id.clone()),
         event_type: event_type.to_owned(),
-        payload,
+        payload: redact_values(&payload, redacted_values),
         created_at: Utc::now(),
         actor: ENGINE_ACTOR_ID.to_owned(),
     };
@@ -338,7 +339,7 @@ pub async fn execute_ai_node(
         if !inline_prompt.is_empty() {
             let _ = emit_event_best_effort(
                 pool,
-                claim,
+                claim, redacted_values,
                 "ai.prompt_config_ambiguous",
                 json!({ "message": "both prompt and promptRef are set; promptRef wins. Set only one." }),
             )
@@ -360,6 +361,7 @@ pub async fn execute_ai_node(
                 let _ = emit_event_best_effort(
                     pool,
                     claim,
+                    redacted_values,
                     "ai.prompt_resolved",
                     json!({ "name": ref_name, "version": ref_ver }),
                 )
@@ -370,6 +372,7 @@ pub async fn execute_ai_node(
                 let _ = emit_event_best_effort(
                     pool,
                     claim,
+                    redacted_values,
                     "ai.prompt_resolver_failed",
                     json!({ "code": "prompt_resolver_failure", "message": &safe_err }),
                 )
@@ -393,6 +396,7 @@ pub async fn execute_ai_node(
     let _ = emit_event_best_effort(
         pool,
         claim,
+        redacted_values,
         "ai.prompt",
         json!({ "prompt": preview_text(&safe_prompt), "contextKeys": context_keys(run_context) }),
     )
@@ -462,7 +466,14 @@ pub async fn execute_ai_node(
     let budget = gate_scoped_budget(pool, &claim.org_id, &wf.id, "", "ai_node").await;
     if !budget.allowed {
         let b_val = serde_json::to_value(&budget).unwrap_or_else(|_| json!({}));
-        let _ = emit_event_best_effort(pool, claim, "ai.budget_exceeded", b_val.clone()).await;
+        let _ = emit_event_best_effort(
+            pool,
+            claim,
+            redacted_values,
+            "ai.budget_exceeded",
+            b_val.clone(),
+        )
+        .await;
         return build_ai_fallback(
             &safe_prompt,
             run_context,
@@ -491,6 +502,7 @@ pub async fn execute_ai_node(
         let _ = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             "ai.rate_limited",
             json!({ "error": "rate_limited" }),
         )
@@ -548,6 +560,7 @@ pub async fn execute_ai_node(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 "ai.fallback",
                 json!({ "error": &safe_err, "modelHint": &model_hint }),
             )
@@ -596,6 +609,7 @@ pub async fn execute_ai_node(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 "ai.output_invalid",
                 json!({ "error": "output did not parse as JSON", "model": &result.model }),
             )
@@ -615,6 +629,7 @@ pub async fn execute_ai_node(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 "ai.output_invalid",
                 json!({ "error": "output did not satisfy outputSchema", "detail": &detail }),
             )
@@ -907,6 +922,7 @@ pub async fn execute_agent_loop<'a>(
     let _ = emit_event_best_effort(
         pool,
         claim,
+        redacted_values,
         &format!("{event_prefix}.started"),
         json!({
             "name": name,
@@ -959,6 +975,7 @@ pub async fn execute_agent_loop<'a>(
         let _ = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             &format!("{event_prefix}.step.started"),
             json!({ "agent": name, "iteration": i }),
         )
@@ -985,6 +1002,7 @@ pub async fn execute_agent_loop<'a>(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 "agent.memory.recalled",
                 json!({ "count": episode_count }),
             )
@@ -1003,6 +1021,7 @@ pub async fn execute_agent_loop<'a>(
         let planned_id = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             &format!("{event_prefix}.step.planned"),
             json!({ "agent": name, "iteration": i, "plan": &plan_json }),
         )
@@ -1010,6 +1029,7 @@ pub async fn execute_agent_loop<'a>(
         let _ = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             "agent.reasoning",
             json!({
                 "agent": name,
@@ -1029,6 +1049,7 @@ pub async fn execute_agent_loop<'a>(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 &format!("{event_prefix}.completed"),
                 json!({
                     "agent": name,
@@ -1088,6 +1109,7 @@ pub async fn execute_agent_loop<'a>(
                 let _ = emit_event_best_effort(
                     pool,
                     claim,
+                    redacted_values,
                     &format!("{event_prefix}.tool.completed"),
                     json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &res }),
                 )
@@ -1110,6 +1132,7 @@ pub async fn execute_agent_loop<'a>(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 &format!("{event_prefix}.tool.completed"),
                 json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &res }),
             )
@@ -1130,6 +1153,7 @@ pub async fn execute_agent_loop<'a>(
             let _ = emit_event_best_effort(
                 pool,
                 claim,
+                redacted_values,
                 &format!("{event_prefix}.tool.completed"),
                 json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &res }),
             )
@@ -1153,6 +1177,7 @@ pub async fn execute_agent_loop<'a>(
         let _ = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             &format!("{event_prefix}.tool.started"),
             json!({ "agent": name, "iteration": i, "tool": plan.tool }),
         )
@@ -1171,6 +1196,7 @@ pub async fn execute_agent_loop<'a>(
         let _ = emit_event_best_effort(
             pool,
             claim,
+            redacted_values,
             &format!("{event_prefix}.tool.completed"),
             json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &tool_res }),
         )
@@ -1191,6 +1217,7 @@ pub async fn execute_agent_loop<'a>(
     let _ = emit_event_best_effort(
         pool,
         claim,
+        redacted_values,
         &format!("{event_prefix}.completed"),
         json!({
             "agent": name,
@@ -1249,6 +1276,7 @@ pub async fn execute_multi_agent_node<'a>(
     let _ = emit_event_best_effort(
         pool,
         claim,
+        redacted_values,
         "multi_agent.started",
         json!({
             "mode": mode,
@@ -1276,7 +1304,7 @@ pub async fn execute_multi_agent_node<'a>(
             let name = cfg.get("name").and_then(Value::as_str).unwrap_or("agent");
             let _ = emit_event_best_effort(
                 pool,
-                claim,
+                claim, redacted_values,
                 "multi_agent.agent.started",
                 json!({ "index": idx, "name": name, "role": cfg.get("role"), "goal": cfg.get("goal"), "mode": mode }),
             )
@@ -1318,6 +1346,7 @@ pub async fn execute_multi_agent_node<'a>(
                     let _ = emit_event_best_effort(
                         pool,
                         claim,
+                        redacted_values,
                         "multi_agent.agent.completed",
                         entry.clone(),
                     )
@@ -1334,6 +1363,7 @@ pub async fn execute_multi_agent_node<'a>(
                     let _ = emit_event_best_effort(
                         pool,
                         claim,
+                        redacted_values,
                         "multi_agent.agent.failed",
                         entry.clone(),
                     )
@@ -1359,7 +1389,7 @@ pub async fn execute_multi_agent_node<'a>(
             let prefix = format!("multi_agent.agent.{idx}");
             let _ = emit_event_best_effort(
                 pool,
-                claim,
+                claim, redacted_values,
                 "multi_agent.agent.started",
                 json!({ "index": idx, "name": &name, "role": cfg.get("role"), "goal": cfg.get("goal"), "mode": mode }),
             )
@@ -1394,6 +1424,7 @@ pub async fn execute_multi_agent_node<'a>(
                     let _ = emit_event_best_effort(
                         pool,
                         claim,
+                        redacted_values,
                         "multi_agent.agent.completed",
                         entry.clone(),
                     )
@@ -1410,6 +1441,7 @@ pub async fn execute_multi_agent_node<'a>(
                     let _ = emit_event_best_effort(
                         pool,
                         claim,
+                        redacted_values,
                         "multi_agent.agent.failed",
                         entry.clone(),
                     )
@@ -1431,7 +1463,14 @@ pub async fn execute_multi_agent_node<'a>(
         "finalAnswer": final_answer,
         "agents": results,
     });
-    let _ = emit_event_best_effort(pool, claim, "multi_agent.completed", out.clone()).await;
+    let _ = emit_event_best_effort(
+        pool,
+        claim,
+        redacted_values,
+        "multi_agent.completed",
+        out.clone(),
+    )
+    .await;
     Ok(out)
 }
 

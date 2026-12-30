@@ -4,7 +4,9 @@ mod common;
 
 use common::*;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
-use janusly_server::run_engine::{TOOL_APPROVAL_DENIED, decide_tool_approval};
+use janusly_server::run_engine::{
+    TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, decide_tool_approval,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -287,4 +289,163 @@ async fn a_listed_tool_runs_only_as_an_approved_step() {
         ("failed", Some("TOOL_APPROVAL_DENIED"))
     );
     assert!(seen.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_approved_integration_call_is_sent() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("approved-send");
+    let (url, seen) = http_stub(200, "{}").await;
+    seed_credential(&pool, &org_id, "hook", "webhook_secret", "hook-secret-1").await;
+    set_org_config(
+        &pool,
+        &org_id,
+        "tools.approvalRequired",
+        json!("webhook.send"),
+    )
+    .await;
+    let nodes = json!([{ "id": "send", "type": "tool", "config": {
+        "tool": "webhook.send",
+        "input": { "credential": "hook", "url": url, "payload": { "n": 1 } }
+    }}]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    assert!(seen.lock().await.is_empty());
+    let waiting = step(&pool, &run_id, "send").await.1["waiting"].clone();
+    decide_tool_approval(
+        &pool,
+        &org_id,
+        waiting["approvalId"].as_str().expect("approval"),
+        "approver",
+        waiting["paramsDigest"].as_str().unwrap(),
+        TOOL_APPROVAL_APPROVED,
+    )
+    .await
+    .ok()
+    .expect("approve");
+    run_until_settled(&engine, 5).await;
+    let (status, _, error) = step(&pool, &run_id, "send").await;
+    assert_eq!(status, "succeeded", "{error}");
+    assert_eq!(seen.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_write_is_sent_once_and_a_failed_read_is_retried() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("write-once");
+    let (url, seen) = http_stub(500, "{}").await;
+    let retry = json!({ "maxAttempts": 3, "delayMs": 0 });
+    for (method, sent) in [("POST", 1), ("GET", 3)] {
+        let calls = [
+            json!({ "id": "call", "type": "http", "config": { "url": url, "method": method, "retry": retry } }),
+            json!({ "id": "call", "type": "loop", "config": {
+                "items": [1], "mode": "for_each", "tool": "http.request",
+                "input": { "url": url, "method": method }, "retry": retry
+            }}),
+        ];
+        for node in calls {
+            seen.lock().await.clear();
+            let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
+            for _ in 0..4 {
+                sqlx::query("UPDATE run_wakeups SET wake_at = now()")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                run_until_settled(&engine, 5).await;
+            }
+            let (status, _, _) = step(&pool, &run_id, "call").await;
+            assert_eq!(status, "failed");
+            assert_eq!(seen.lock().await.len(), sent, "{method} {node}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_loop_write_with_an_unknown_outcome_is_not_recorded_as_failed() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("loop-unknown");
+    for (code, expected) in [(500, "unknown"), (422, "failed")] {
+        let (url, _) = http_stub(code, "{}").await;
+        let nodes = json!([{ "id": "each", "type": "loop", "config": {
+            "items": [1], "mode": "for_each", "tool": "http.request",
+            "toleratedFailurePercentage": 100,
+            "input": { "url": url, "method": "POST" }
+        }}]);
+        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        assert_eq!(step(&pool, &run_id, "each").await.0, "succeeded");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM run_loop_items WHERE run_id = $1")
+                .bind(&run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, expected);
+    }
+}
+
+#[tokio::test]
+async fn resolved_secrets_never_reach_the_database() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("redaction");
+    let secret = "s3cr3t-echoed-value";
+    let (url, seen) = http_stub(200, r#"{"echo":"s3cr3t-echoed-value"}"#).await;
+    seed_credential(&pool, &org_id, "api", "http_credential", secret).await;
+    seed_credential(&pool, &org_id, "tpl", "template_secret", secret).await;
+    let nodes = json!([
+        { "id": "auth", "type": "http", "config": {
+            "url": url, "auth": { "type": "bearer", "credential": "api" }
+        }},
+        { "id": "each", "type": "loop", "config": {
+            "items": [1], "mode": "for_each", "tool": "text.uppercase", "input": { "value": "x" },
+            "note": "{{secret.tpl}}"
+        }},
+        { "id": "ask", "type": "approval", "config": { "message": "use {{secret.tpl}}" } },
+        { "id": "agent", "type": "agent", "config": {
+            "planner": "rules", "goal": "call api", "url": url, "headers": { "x-key": "{{secret.tpl}}" }
+        }},
+        { "id": "each_http", "type": "loop", "config": {
+            "items": [1], "mode": "for_each", "tool": "http.request",
+            "input": { "url": url, "headers": { "x-key": "{{secret.tpl}}" } }
+        }}
+    ]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 12).await;
+    assert_eq!(seen.lock().await.len(), 3);
+    assert_eq!(step(&pool, &run_id, "auth").await.0, "succeeded");
+    assert_eq!(step(&pool, &run_id, "ask").await.0, "waiting");
+
+    for sql in [
+        "SELECT coalesce(string_agg(coalesce(state_json::text, '') || coalesce(error_json::text, ''), ''), '') FROM run_nodes WHERE run_id = $1",
+        "SELECT coalesce(string_agg(type || payload::text, ''), '') FROM run_events WHERE run_id = $1",
+        "SELECT coalesce(string_agg(result_json::text, ''), '') FROM run_loop_items WHERE run_id = $1",
+    ] {
+        let stored: String = sqlx::query_scalar(sql)
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!stored.is_empty());
+        assert!(!stored.contains(secret), "{sql}\n{stored}");
+    }
 }

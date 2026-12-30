@@ -54,8 +54,8 @@ use crate::ai_executors::{
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
 use crate::extended_tools::{
-    execute_extended_tool, is_extended_tool, is_write_side_tool, load_org_config_string,
-    tool_call_write_side,
+    execute_extended_tool, http_method_write_side, is_extended_tool, is_write_side_tool,
+    load_org_config_string, tool_call_write_side,
 };
 use crate::integration_tools::execute_integration_tool;
 use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
@@ -80,6 +80,8 @@ const HTTP_JSON_PROJECTION_MAX: usize = 64 * 1024;
 const DEFAULT_NODE_DEADLINE: Duration = Duration::from_secs(120);
 const NODE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const SUBWORKFLOW_DEPTH_WALKER_MAX: usize = 100;
+/// Shorter secrets cannot be redacted without mangling the text around them.
+const MIN_REDACTED_LENGTH: usize = 4;
 const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
@@ -492,10 +494,11 @@ impl DagEngine {
             }
         });
 
+        let scope = ExecScope::default();
         let exec_outcome = tokio::select! {
             res = tokio::time::timeout(
                 DEFAULT_NODE_DEADLINE,
-                self.dispatch_node(&claim, &node, &wf, &run_input, replay_mode),
+                self.dispatch_node(&claim, &node, &wf, &run_input, replay_mode, &scope),
             ) => {
                 match res {
                     Ok(outcome) => ExecRace::Finished(outcome),
@@ -515,13 +518,14 @@ impl DagEngine {
                 self.cancel_claim(&claim).await;
             }
             ExecRace::Timeout => {
-                let err = ExecError::coded(
+                let mut err = ExecError::coded(
                     "NODE_TIMEOUT",
                     format!(
                         "Node execution exceeded deadline of {}ms",
                         DEFAULT_NODE_DEADLINE.as_millis()
                     ),
                 );
+                err.write_side = scope.write_started.load(Ordering::Acquire);
                 if let Err(retry_err) = self.retry_or_fail(&claim, &node, &wf, &err).await {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail on timeout failed");
                 }
@@ -572,6 +576,7 @@ impl DagEngine {
         wf: &Workflow,
         run_input: &Value,
         replay_mode: &str,
+        scope: &ExecScope,
     ) -> Result<NodeOutcome, ExecError> {
         let rows = db_dw::list_run_nodes_for_context(&self.pool, &claim.run_id)
             .await
@@ -628,13 +633,13 @@ impl DagEngine {
             .preload_template_secrets(&claim.org_id, &Value::Object(raw_config.clone()))
             .await?;
 
-        let scope = json!({
+        let bindings = json!({
             "context": Value::Object(run_context.clone()),
             "inputs": Value::Object(raw_config.clone()),
         });
         let render_out = render_template_with_redactions(
             &Value::Object(raw_config),
-            &scope,
+            &bindings,
             &deferred_roots,
             &mut |name| Ok(secret_map.get(name).cloned()),
             &|env_name| {
@@ -704,8 +709,11 @@ impl DagEngine {
                 dry_run,
                 replay_mode,
                 &redacted_values,
+                scope,
             )
             .await;
+        let mut redacted_values = redacted_values;
+        redacted_values.append(&mut lock_unpoisoned(&scope.secrets));
 
         // Scrub resolved secret/env values from every output or error before persistence.
         match result {
@@ -713,6 +721,11 @@ impl DagEngine {
                 &val,
                 &redacted_values,
             ))),
+            Ok(NodeOutcome::Waiting(mut signal)) => {
+                let metadata = redact_values(&Value::Object(signal.metadata), &redacted_values);
+                signal.metadata = metadata.as_object().cloned().unwrap_or_default();
+                Ok(NodeOutcome::Waiting(signal))
+            }
             Ok(other) => Ok(other),
             Err(mut err) => {
                 if let Value::String(s) =
@@ -740,6 +753,7 @@ impl DagEngine {
         dry_run: bool,
         replay_mode: &str,
         redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<NodeOutcome, ExecError> {
         let policy = if matches!(
             node.node_type.as_str(),
@@ -753,11 +767,11 @@ impl DagEngine {
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
             "transform" => {
                 let mapping = config.get("mapping").unwrap_or(&Value::Null);
-                let scope =
+                let bindings =
                     json!({ "context": run_context, "inputs": Value::Object(config.clone()) });
                 let rendered = render_template_with_redactions(
                     mapping,
-                    &scope,
+                    &bindings,
                     &[],
                     &mut |_| Ok(None),
                     &|_| None,
@@ -914,6 +928,7 @@ impl DagEngine {
                             &tool_name,
                             &tool_input,
                             dry_run,
+                            scope,
                         )
                         .await
                     }) as crate::ai_executors::ToolDispatchFuture<'_>
@@ -949,6 +964,7 @@ impl DagEngine {
                             &tool_name,
                             &tool_input,
                             dry_run,
+                            scope,
                         )
                         .await
                     }) as crate::ai_executors::ToolDispatchFuture<'_>
@@ -969,7 +985,7 @@ impl DagEngine {
             }
             "mcp_tool" => {
                 let out = self
-                    .execute_mcp_tool_node(claim, &wf.id, config, dry_run)
+                    .execute_mcp_tool_node(claim, &wf.id, config, dry_run, redacted_values, scope)
                     .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
@@ -987,16 +1003,33 @@ impl DagEngine {
                 {
                     return Ok(NodeOutcome::Waiting(waiting));
                 }
-                let out = self.execute_http_node(claim, config, dry_run).await?;
+                let out = self
+                    .execute_http_node(claim, config, dry_run, scope)
+                    .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
             "tool" => {
-                self.execute_tool_node_outcome(claim, config, &policy, dry_run, redacted_values)
-                    .await
+                self.execute_tool_node_outcome(
+                    claim,
+                    config,
+                    &policy,
+                    dry_run,
+                    redacted_values,
+                    scope,
+                )
+                .await
             }
             "loop" => {
                 let out = self
-                    .execute_loop_node(claim, config, run_context, &policy, dry_run)
+                    .execute_loop_node(
+                        claim,
+                        config,
+                        run_context,
+                        &policy,
+                        dry_run,
+                        redacted_values,
+                        scope,
+                    )
                     .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
@@ -1021,6 +1054,7 @@ impl DagEngine {
         claim: &ClaimedNodeRow,
         config: &Map<String, Value>,
         dry_run: bool,
+        scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         let url = config
             .get("url")
@@ -1034,7 +1068,8 @@ impl DagEngine {
             .unwrap_or("GET")
             .trim()
             .to_ascii_uppercase();
-        if dry_run && !matches!(method_str.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        let write_side = http_method_write_side(&method_str);
+        if dry_run && write_side {
             return Ok(json!({
                 "statusCode": 200,
                 "ok": true,
@@ -1093,6 +1128,13 @@ impl DagEngine {
                     cred_name
                 )));
             }
+            // A shorter value could not be redacted without mangling the output.
+            if secret.len() < MIN_REDACTED_LENGTH {
+                return Err(ExecError::plain(format!(
+                    "credential secret missing or too short for {cred_name}"
+                )));
+            }
+            lock_unpoisoned(&scope.secrets).push(secret.to_owned());
             let kind = auth_obj
                 .get("type")
                 .and_then(Value::as_str)
@@ -1123,22 +1165,22 @@ impl DagEngine {
                 Some(serde_json::to_vec(other).unwrap_or_default())
             }
         };
-        let timeout_ms = config
-            .get("timeoutMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(30_000)
-            .clamp(100, 600_000);
-        let max_bytes = config
-            .get("maxResponseBytes")
-            .and_then(Value::as_u64)
-            .unwrap_or(1_000_000)
-            .clamp(1024, 64 * 1_048_576) as usize;
-        let max_redirects = config
-            .get("maxRedirects")
-            .and_then(Value::as_u64)
-            .unwrap_or(5)
-            .min(20) as usize;
+        let bounds = self.http_bounds(&claim.org_id).await;
+        let bound = |key: &str, index: usize| {
+            config
+                .get(key)
+                .and_then(Value::as_u64)
+                .unwrap_or(bounds[index])
+        };
+        let timeout_ms = bound("timeoutMs", 0).clamp(1, 600_000);
+        let max_bytes = bound("maxResponseBytes", 1).clamp(1, 64 * 1_048_576) as usize;
+        let max_redirects = bound("maxRedirects", 2).min(20) as usize;
 
+        // Once sent, a mutating request may have been applied whatever comes back.
+        let dispatched = Arc::new(AtomicBool::new(false));
+        if write_side {
+            scope.write_started.store(true, Ordering::Release);
+        }
         let resp = fetch_http_target(
             url,
             FetchOptions {
@@ -1151,19 +1193,30 @@ impl DagEngine {
                 disable_redirects: max_redirects == 0,
                 discard_body: false,
                 extra_sensitive_headers,
+                dispatched: Some(dispatched.clone()),
             },
         )
         .await
-        .map_err(|e| ExecError::plain(e.to_string()))?;
+        .map_err(|e| {
+            let mut err = ExecError::plain(e.to_string());
+            err.write_side = write_side && dispatched.load(Ordering::Acquire);
+            err
+        })?;
 
         let body_text = resp.body;
         if !(200..300).contains(&resp.status_code) {
             let preview: String = body_text.chars().take(500).collect();
-            return Err(ExecError::http_status(
+            let mut details = json!({ "statusCode": resp.status_code, "body": preview });
+            if write_side && resp.method_changed {
+                details["effectOutcome"] = json!("unknown");
+            }
+            let mut err = ExecError::http_status(
                 resp.status_code,
                 format!("HTTP {} calling {url}", resp.status_code),
-                Some(json!({ "statusCode": resp.status_code, "body": preview })),
-            ));
+                Some(details),
+            );
+            err.write_side = write_side;
+            return Err(err);
         }
 
         let media_type = resp
@@ -1200,12 +1253,38 @@ impl DagEngine {
         Ok(Value::Object(out))
     }
 
+    /// The organization's outbound bounds: timeout, response bytes, redirects.
+    async fn http_bounds(&self, org_id: &str) -> [u64; 3] {
+        let tenant_rows: HashMap<String, Value> = db_meta::list_org_config_rows(&self.pool, org_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.key, row.value_json.0))
+            .collect();
+        let resolve = |key: &str, fallback: u64| {
+            get_definition(key)
+                .and_then(|def| {
+                    resolve_one(def, &tenant_rows, &|k: &str| std::env::var(k).ok())
+                        .0
+                        .as_f64()
+                })
+                .map_or(fallback, |value| value as u64)
+        };
+        [
+            resolve("http.timeoutMs", 30_000),
+            resolve("http.maxResponseBytes", 1_000_000),
+            resolve("http.maxRedirects", 5),
+        ]
+    }
+
     async fn execute_mcp_tool_node(
         &self,
         claim: &ClaimedNodeRow,
         workflow_id: &str,
         config: &Map<String, Value>,
         dry_run: bool,
+        redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         let alias = config
             .get("connectionAlias")
@@ -1257,6 +1336,7 @@ impl DagEngine {
                 workflow_id: workflow_id.to_owned(),
             },
             dry_run,
+            &scope.write_started,
         )
         .await;
 
@@ -1286,7 +1366,7 @@ impl DagEngine {
                 org_id: claim.org_id.clone(),
                 node_id: Some(claim.node_id.clone()),
                 event_type: "mcp_tool.completed".to_owned(),
-                payload: Value::Object(completed),
+                payload: redact_values(&Value::Object(completed), redacted_values),
                 created_at: event_now(),
                 actor: ENGINE_ACTOR_ID.to_owned(),
             },
@@ -1306,7 +1386,8 @@ impl DagEngine {
                         "connectionAlias": alias,
                         "toolName": tool_name,
                         "reason": env.sandbox_failure_code,
-                        "stderrTail": (!env.stderr_tail.is_empty()).then_some(&env.stderr_tail),
+                        "stderrTail": (!env.stderr_tail.is_empty())
+                            .then(|| redact_values(&json!(env.stderr_tail), redacted_values)),
                         "writeSide": env.write_side,
                     }),
                     created_at: event_now(),
@@ -1336,6 +1417,7 @@ impl DagEngine {
         policy: &HashSet<String>,
         dry_run: bool,
         redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<NodeOutcome, ExecError> {
         let tool_name = config
             .get("tool")
@@ -1369,7 +1451,7 @@ impl DagEngine {
         }
 
         let out = self
-            .execute_raw_tool(claim, tool_name, &input, result_policy, dry_run)
+            .execute_raw_tool(claim, tool_name, &input, result_policy, dry_run, scope)
             .await?;
         Ok(NodeOutcome::Succeeded(json!({
             "tool": tool_name,
@@ -1443,6 +1525,7 @@ impl DagEngine {
         tool_name: &str,
         input: &Map<String, Value>,
         dry_run: bool,
+        scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         if policy.contains(tool_name) && !(dry_run && tool_call_write_side(tool_name, input)) {
             return Err(ExecError::coded(
@@ -1452,7 +1535,7 @@ impl DagEngine {
                 ),
             ));
         }
-        self.execute_raw_tool(claim, tool_name, input, "require_ok", dry_run)
+        self.execute_raw_tool(claim, tool_name, input, "require_ok", dry_run, scope)
             .await
     }
 
@@ -1669,6 +1752,7 @@ impl DagEngine {
         input: &Map<String, Value>,
         result_policy: &str,
         dry_run: bool,
+        scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         if let Some(res) = execute_pure_builtin_tool(tool_name, input) {
             return res;
@@ -1719,7 +1803,7 @@ impl DagEngine {
                 },
             )
             .map_err(ExecError::plain)?;
-            return self.execute_http_node(claim, input, dry_run).await;
+            return self.execute_http_node(claim, input, dry_run, scope).await;
         }
 
         // Core integration tools (`slack.post`, `github.create_issue`, `webhook.send`)
@@ -1750,6 +1834,7 @@ impl DagEngine {
                     "Integration tool {tool_name} unavailable without server state"
                 )));
             };
+            scope.write_started.store(true, Ordering::Release);
             let envelope = execute_integration_tool(
                 state,
                 &self.pool,
@@ -1758,6 +1843,7 @@ impl DagEngine {
                 &claim.node_id,
                 tool_name,
                 input,
+                true,
             )
             .await;
             let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -1788,6 +1874,9 @@ impl DagEngine {
             {
                 return Err(ExecError::plain(err_msg));
             }
+            if !dry_run && is_write_side_tool(tool_name) {
+                scope.write_started.store(true, Ordering::Release);
+            }
             let envelope = execute_extended_tool(
                 self.state.as_ref(),
                 &self.pool,
@@ -1816,6 +1905,7 @@ impl DagEngine {
         Err(ExecError::plain(format!("Unknown tool: {tool_name}")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_loop_node(
         &self,
         claim: &ClaimedNodeRow,
@@ -1823,6 +1913,8 @@ impl DagEngine {
         run_context: &Value,
         policy: &HashSet<String>,
         dry_run: bool,
+        redacted_values: &[String],
+        scope: &ExecScope,
     ) -> Result<Value, ExecError> {
         let items: Vec<Value> = match config.get("items") {
             Some(Value::Array(arr)) => arr.clone(),
@@ -1957,10 +2049,10 @@ impl DagEngine {
                     .get("input")
                     .cloned()
                     .unwrap_or_else(|| Value::Object(Map::new()));
-                let tolerated_failures = config
-                    .get("toleratedFailureCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
+                let tolerated_count = config.get("toleratedFailureCount").and_then(Value::as_u64);
+                let tolerated_percentage = config
+                    .get("toleratedFailurePercentage")
+                    .and_then(Value::as_f64);
                 let total = items.len();
                 let config_digest = loop_config_digest(config);
                 let execution_id = new_uuid_v7();
@@ -1968,6 +2060,7 @@ impl DagEngine {
                 // Persist per-item loop checkpoints on live runs (dry_run writes 0 rows).
                 let mut existing_items: HashMap<i32, db_dw::RunLoopItemRow> = HashMap::new();
                 let mut confirm_changed_inputs = false;
+                let mut confirm_unknown_items = false;
                 if !dry_run {
                     let mut tx =
                         self.pool.begin().await.map_err(|e| {
@@ -1992,7 +2085,7 @@ impl DagEngine {
                         ));
                     };
                     confirm_changed_inputs = flags.confirm_changed_inputs;
-                    let confirm_unknown_items = flags.confirm_unknown_items;
+                    confirm_unknown_items = flags.confirm_unknown_items;
                     db_dw::promote_in_flight_loop_items_to_unknown_tx(
                         &mut tx,
                         &claim.org_id,
@@ -2016,14 +2109,6 @@ impl DagEngine {
                     .map_err(|e| ExecError::plain(format!("list loop items: {e}")))?;
                     for r in rows {
                         existing_items.insert(r.item_index, r);
-                    }
-                    if !confirm_unknown_items
-                        && existing_items.values().any(|r| r.status == "unknown")
-                    {
-                        return Err(ExecError::coded(
-                            "LOOP_UNKNOWN_ITEMS",
-                            "Loop redrive has items with unknown outcomes; confirm before re-executing",
-                        ));
                     }
                 }
 
@@ -2049,14 +2134,48 @@ impl DagEngine {
                         Ok(rendered) => {
                             let tool_input =
                                 rendered.rendered.as_object().cloned().unwrap_or_default();
-                            let input_hash = sha256_hex(
-                                &serde_json::to_vec(&Value::Object(tool_input.clone()))
-                                    .unwrap_or_default(),
-                            );
+                            let hashed =
+                                redact_values(&Value::Object(tool_input.clone()), redacted_values);
+                            let input_hash =
+                                sha256_hex(&serde_json::to_vec(&hashed).unwrap_or_default());
                             rendered_inputs.push(Ok((tool_input, input_hash)));
                         }
                         Err(e) => rendered_inputs.push(Err(ExecError::plain(e))),
                     }
+                }
+
+                let loop_write_side = !dry_run
+                    && if rendered_inputs.is_empty() {
+                        is_write_side_tool(tool_name)
+                    } else {
+                        rendered_inputs
+                            .iter()
+                            .flatten()
+                            .any(|(input, _)| tool_call_write_side(tool_name, input))
+                    };
+                let unknown: Vec<i32> = existing_items
+                    .values()
+                    .filter(|r| r.status == "unknown")
+                    .map(|r| r.item_index)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !dry_run && !confirm_unknown_items && !unknown.is_empty() {
+                    let mut err = ExecError::coded(
+                        "LOOP_AMBIGUOUS_ITEMS",
+                        format!(
+                            "Loop has {} item(s) with unknown write outcome; explicit replay confirmation is required before retrying them",
+                            unknown.len()
+                        ),
+                    );
+                    err.details = Some(json!({
+                        "tool": tool_name,
+                        "count": total,
+                        "unknownCount": unknown.len(),
+                        "unknownIndices": unknown,
+                    }));
+                    err.write_side = loop_write_side;
+                    return Err(err);
                 }
 
                 if !dry_run && !confirm_changed_inputs {
@@ -2088,7 +2207,8 @@ impl DagEngine {
                             "tool": tool_name,
                             "count": total,
                             "itemCount": total,
-                            "toleratedFailureCount": tolerated_failures,
+                            "toleratedFailureCount": tolerated_count,
+                            "toleratedFailurePercentage": tolerated_percentage,
                         }),
                         created_at: event_now(),
                         actor: ENGINE_ACTOR_ID.to_owned(),
@@ -2099,6 +2219,7 @@ impl DagEngine {
                 let mut results = Vec::with_capacity(total);
                 let mut succeeded_count = 0usize;
                 let mut failed_indices: Vec<usize> = Vec::new();
+                let mut unknown_indices: Vec<usize> = Vec::new();
                 let mut failures: Vec<Value> = Vec::new();
 
                 for (index, rendered) in rendered_inputs.into_iter().enumerate() {
@@ -2160,11 +2281,19 @@ impl DagEngine {
                     }
 
                     let item_res = self
-                        .execute_unapproved_tool(claim, policy, tool_name, &tool_input, dry_run)
+                        .execute_unapproved_tool(
+                            claim,
+                            policy,
+                            tool_name,
+                            &tool_input,
+                            dry_run,
+                            scope,
+                        )
                         .await;
 
                     match item_res {
                         Ok(out) => {
+                            let out = redact_values(&out, redacted_values);
                             if !dry_run {
                                 let raw_bytes = serde_json::to_vec(&out).unwrap_or_default();
                                 let truncated = raw_bytes.len() > 64 * 1024;
@@ -2186,12 +2315,21 @@ impl DagEngine {
                             results.push(out);
                         }
                         Err(err) => {
-                            if !dry_run {
-                                let err_val = json!({
+                            let err_val = redact_values(
+                                &json!({
                                     "message": err.message,
                                     "name": err.name,
                                     "code": err.code,
-                                });
+                                }),
+                                redacted_values,
+                            );
+                            let status = if dry_run || write_not_applied(&err) {
+                                "failed"
+                            } else {
+                                unknown_indices.push(index);
+                                "unknown"
+                            };
+                            if !dry_run {
                                 let _ = db_dw::save_run_loop_item_outcome(
                                     &self.pool,
                                     &claim.org_id,
@@ -2199,35 +2337,47 @@ impl DagEngine {
                                     &claim.node_id,
                                     index as i32,
                                     &execution_id,
-                                    "failed",
+                                    status,
                                     Some(&err_val),
                                     false,
                                 )
                                 .await;
                             }
                             failed_indices.push(index);
-                            failures.push(json!({
-                                "index": index,
-                                "error": {
-                                    "message": err.message,
-                                    "name": err.name,
-                                    "code": err.code,
-                                },
-                            }));
+                            let mut failure = json!({ "index": index, "error": err_val });
+                            if status == "unknown" {
+                                failure["effectOutcome"] = json!("unknown");
+                            }
+                            failures.push(failure);
                             results.push(Value::Null);
                         }
                     }
                 }
 
                 let failed_count = failed_indices.len();
-                if failed_count > tolerated_failures {
+                if !dry_run {
+                    let _ = db_dw::settle_run_loop_replay(
+                        &self.pool,
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                        &execution_id,
+                        &config_digest,
+                    )
+                    .await;
+                }
+                if loop_budget_exceeded(failed_count, total, tolerated_count, tolerated_percentage)
+                {
                     let details = json!({
                         "mode": "for_each",
                         "count": total,
                         "succeededCount": succeeded_count,
                         "failedCount": failed_count,
-                        "toleratedFailureCount": tolerated_failures,
+                        "unknownCount": unknown_indices.len(),
+                        "toleratedFailureCount": tolerated_count,
+                        "toleratedFailurePercentage": tolerated_percentage,
                         "failedIndices": failed_indices,
+                        "unknownIndices": unknown_indices,
                         "failures": failures,
                     });
                     let _ = insert_single_event_best_effort(
@@ -2247,24 +2397,14 @@ impl DagEngine {
                     let mut err = ExecError::coded(
                         "LOOP_FAILURE_BUDGET_EXCEEDED",
                         format!(
-                            "Loop failure budget exceeded ({failed_count} failed, max tolerated {tolerated_failures})"
+                            "Loop failure budget exceeded: {failed_count} of {total} items failed"
                         ),
                     );
                     err.details = Some(details);
+                    err.write_side = loop_write_side;
                     return Err(err);
                 }
 
-                if !dry_run {
-                    let _ = db_dw::settle_run_loop_replay(
-                        &self.pool,
-                        &claim.org_id,
-                        &claim.run_id,
-                        &claim.node_id,
-                        &execution_id,
-                        &config_digest,
-                    )
-                    .await;
-                }
                 let _ = insert_single_event_best_effort(
                     &self.pool,
                     &NewRunEventRow {
@@ -2292,7 +2432,9 @@ impl DagEngine {
                     "count": total,
                     "succeededCount": succeeded_count,
                     "failedCount": failed_count,
+                    "unknownCount": unknown_indices.len(),
                     "failedIndices": failed_indices,
+                    "unknownIndices": unknown_indices,
                 }))
             }
             other => Err(ExecError::plain(format!("Unsupported loop mode: {other}"))),
@@ -4472,6 +4614,54 @@ enum ExecRace {
     Timeout,
     Cancelled,
     ClaimLost,
+}
+
+/// What one execution leaves behind even when its future is dropped.
+#[derive(Default)]
+struct ExecScope {
+    /// An external write may have happened, so the node must not be retried.
+    write_started: AtomicBool,
+    /// Secrets resolved while executing, on top of the rendered ones.
+    secrets: Mutex<Vec<String>>,
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Only an unsent write or a provider 4xx proves there was no effect. A 4xx
+/// that answers the page a redirect led to proves nothing.
+fn write_not_applied(err: &ExecError) -> bool {
+    if !err.write_side {
+        return true;
+    }
+    let detail = |key: &str| err.details.as_ref().and_then(|d| d.get(key));
+    if detail("dispatched") == Some(&Value::Bool(false)) {
+        return true;
+    }
+    if detail("effectOutcome").and_then(Value::as_str) == Some("unknown") {
+        return false;
+    }
+    let status = match err.status_code {
+        0 => detail("statusCode").and_then(Value::as_i64).unwrap_or(0),
+        code => i64::from(code),
+    };
+    (400..500).contains(&status)
+}
+
+fn loop_budget_exceeded(
+    failed: usize,
+    total: usize,
+    tolerated_count: Option<u64>,
+    tolerated_percentage: Option<f64>,
+) -> bool {
+    if tolerated_count.is_none() && tolerated_percentage.is_none() {
+        return failed > 0;
+    }
+    tolerated_count.is_some_and(|max| failed as u64 > max)
+        || tolerated_percentage.is_some_and(|max| failed as f64 / total.max(1) as f64 * 100.0 > max)
 }
 
 enum NodeOutcome {
