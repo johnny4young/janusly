@@ -642,7 +642,7 @@ pub async fn insert_recovery_item_tx(
     sla_target_at: DateTime<Utc>,
     error_signature: &str,
     created_by: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<u64, sqlx::Error> {
     sqlx::query(
         "INSERT INTO recovery_items (id, org_id, dead_letter_id, workflow_id, severity, status, sla_target_at, error_signature, created_by) \
          VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, $8) \
@@ -658,7 +658,22 @@ pub async fn insert_recovery_item_tx(
     .bind(created_by)
     .execute(conn)
     .await
-    .map(|_| ())
+    .map(|r| r.rows_affected())
+}
+
+pub async fn get_workflow_severity_default_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    workflow_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT severity_default FROM workflow_metadata WHERE org_id = $1 AND workflow_id = $2",
+    )
+    .bind(org_id)
+    .bind(workflow_id)
+    .fetch_optional(conn)
+    .await
+    .map(Option::flatten)
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

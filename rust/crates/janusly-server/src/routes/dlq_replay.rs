@@ -409,6 +409,7 @@ async fn dlq_replay_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpR
 
     match redrive_dead_letter_with_options(
         pool,
+        state.master_keys.as_ref(),
         &ctx.org_id,
         &parsed.dead_letter_id,
         RedriveOptions {
@@ -557,6 +558,7 @@ pub async fn dlq_redrive_v1(
 
     match redrive_dead_letter_with_options(
         pool,
+        state.master_keys.as_ref(),
         &ctx.org_id,
         &parsed.dead_letter_id,
         RedriveOptions {
@@ -668,6 +670,7 @@ async fn runs_redrive_core(state: &AppState, ctx: &AuthContext, body: Body) -> O
 
     match redrive_dead_letter_with_options(
         pool,
+        state.master_keys.as_ref(),
         &ctx.org_id,
         &dlq_id,
         RedriveOptions {
@@ -1067,6 +1070,7 @@ pub async fn post_bulk_replay(
         }
         if let Err(err) = redrive_dead_letter_with_options(
             pool,
+            state.master_keys.as_ref(),
             &ctx.org_id,
             id,
             RedriveOptions {
@@ -1284,7 +1288,15 @@ pub async fn post_cluster_apply(
                 opts.validation_run_id = parsed.recovery_validation_run_id.clone();
             }
         }
-        if let Err(err) = redrive_dead_letter_with_options(pool, &ctx.org_id, id, opts).await {
+        if let Err(err) = redrive_dead_letter_with_options(
+            pool,
+            state.master_keys.as_ref(),
+            &ctx.org_id,
+            id,
+            opts,
+        )
+        .await
+        {
             errors_out.push(bulk_redrive_error_entry(id, err));
             continue;
         }
@@ -1929,8 +1941,14 @@ pub async fn post_auto_healing_decide(
     }
 
     let apply_error = if fixed.is_some() {
-        match redrive_dead_letter_with_options(pool, &ctx.org_id, &row.dead_letter_id, redrive_opts)
-            .await
+        match redrive_dead_letter_with_options(
+            pool,
+            state.master_keys.as_ref(),
+            &ctx.org_id,
+            &row.dead_letter_id,
+            redrive_opts,
+        )
+        .await
         {
             Ok(()) => String::new(),
             Err(RedriveError::LoopConfirmation(c)) => c.message().to_owned(),

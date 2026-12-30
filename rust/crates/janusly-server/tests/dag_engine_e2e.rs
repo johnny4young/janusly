@@ -1343,3 +1343,43 @@ async fn dag_worker_sql_retire_semantic_outcome_and_auto_healing_evidence() {
     assert_eq!(loop_items.len(), 2);
     assert!(loop_items.iter().all(|r| r.status == "succeeded"));
 }
+
+#[tokio::test]
+async fn replaying_a_dead_letter_sends_the_incident_alert() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = common::engine(&pool);
+    let org_id = format!("replay-alert-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO alert_policies (id, org_id, name, trigger, channels) VALUES ($1, $1, 'a', 'recovery_item.created', '[]')")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let node = json!([{ "id": "n", "type": "condition", "config": {} }]);
+    common::start(&pool, &org_id, node, json!([]), "").await;
+    run_until_settled(&engine, 3).await;
+    let dead_letter: String = sqlx::query_scalar("SELECT id FROM dead_letters WHERE org_id = $1")
+        .bind(&org_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    janusly_server::run_engine::redrive_dead_letter_with_options(
+        &pool,
+        None,
+        &org_id,
+        &dead_letter,
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let alerts: Vec<(String, String)> = sqlx::query_as(
+        "SELECT dedupe_key, trigger_payload ->> 'severity' FROM alert_dispatches WHERE org_id = $1",
+    )
+    .bind(&org_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(alerts, [(format!("item:{dead_letter}"), "p3".to_owned())]);
+}

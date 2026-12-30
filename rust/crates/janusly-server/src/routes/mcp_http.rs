@@ -2270,6 +2270,7 @@ impl<'a> McpCallContext<'a> {
         }
         match redrive_dead_letter_with_options(
             self.pool,
+            self.state.master_keys.as_ref(),
             self.org_id(),
             dlq_id,
             RedriveOptions {

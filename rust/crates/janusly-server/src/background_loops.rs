@@ -13,6 +13,7 @@ use janusly_core::config::ReaperConfig;
 use janusly_core::cron;
 use janusly_core::dag_exec::ExecError;
 use janusly_core::orgconfig::{get_definition, resolve_one};
+use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::upstream_feed::{is_degraded_status, parse_feed};
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
@@ -241,14 +242,16 @@ impl BackgroundSupervisor {
             {
                 let p = worker_pool.clone();
                 let sw = sweeps.clone();
+                let eng = engine.clone();
                 move || {
+                    let eng = eng.clone();
                     let p = p.clone();
                     let sw = sw.clone();
                     async move {
                         let started = Instant::now();
                         let mut err_msg = None;
                         for _ in 0..32 {
-                            match process_due_replay_campaign_step(&p).await {
+                            match process_due_replay_campaign_step(&p, eng.master_keys()).await {
                                 Ok(true) => continue,
                                 Ok(false) => break,
                                 Err(e) => {
@@ -852,7 +855,10 @@ pub async fn reconcile_subworkflow_terminals_once(pool: &PgPool) -> Result<usize
 
 /* ---------------------- 4. Replay Campaign Pump --------------------------- */
 
-pub async fn process_due_replay_campaign_step(pool: &PgPool) -> Result<bool, String> {
+pub async fn process_due_replay_campaign_step(
+    pool: &PgPool,
+    master_keys: Option<&CredentialMasterKeyRing>,
+) -> Result<bool, String> {
     let Some(campaign) = db_bg::claim_due_replay_campaign(pool)
         .await
         .map_err(|e| format!("claim replay campaign: {e}"))?
@@ -884,6 +890,7 @@ pub async fn process_due_replay_campaign_step(pool: &PgPool) -> Result<bool, Str
 
     let (status, err_text) = match redrive_dead_letter_with_options(
         pool,
+        master_keys,
         &campaign.org_id,
         &item.dead_letter_id,
         RedriveOptions {

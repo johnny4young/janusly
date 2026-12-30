@@ -1525,3 +1525,89 @@ async fn a_failing_canary_is_counted_and_rolled_back() {
     run("canary", "v2", broken).await;
     assert_eq!(rollout().await, ("rolled_back".to_owned(), 1, 1, 1));
 }
+
+#[tokio::test]
+async fn a_failure_opens_the_incident_the_organization_configured() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("incident");
+    let workflow = format!("wf-{org_id}");
+    sqlx::query("INSERT INTO workflow_metadata (id, org_id, workflow_id, severity_default) VALUES ($2, $1, $2, 'p1')")
+        .bind(&org_id)
+        .bind(&workflow)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alert_policies (id, org_id, name, trigger, channels) VALUES ($1, $1, 'a', 'recovery_item.created', '[]')")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_org_config(&pool, &org_id, "recovery.slaPolicies", json!("{\"p1\":30}")).await;
+    let fail = async || {
+        let node = json!([{ "id": "n", "type": "condition", "config": {} }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        sqlx::query("UPDATE runs SET input_json = jsonb_set(input_json, '{workflow,id}', to_jsonb($2::text)) WHERE id = $1")
+            .bind(&run_id)
+            .bind(&workflow)
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_until_settled(&engine, 3).await;
+        assert_eq!(step(&pool, &run_id, "n").await.0, "failed");
+    };
+    let items = async || -> Vec<(String, f64, i32)> {
+        sqlx::query_as("SELECT severity, round(extract(epoch FROM sla_target_at - created_at) / 60)::float8, occurrence_count FROM recovery_items WHERE org_id = $1 ORDER BY created_at")
+            .bind(&org_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let p1 = |count: i32| ("p1".to_owned(), 30.0, count);
+
+    fail().await;
+    fail().await;
+    assert_eq!(items().await, [p1(2)]);
+    // The default window is five minutes.
+    sqlx::query("UPDATE recovery_items SET last_occurred_at = now() - interval '6 minutes' WHERE org_id = $1")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fail().await;
+    assert_eq!(items().await, [p1(2), p1(1)]);
+    set_org_config(&pool, &org_id, "recovery.debounceWindowSeconds", json!(0)).await;
+    fail().await;
+    assert_eq!(items().await, [p1(2), p1(1), p1(1)]);
+    set_org_config(&pool, &org_id, "recovery.autoCreateItems", json!(false)).await;
+    fail().await;
+    assert_eq!(items().await.len(), 3);
+
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_logs WHERE org_id = $1 AND metadata ->> 'actor' = 'system' ORDER BY created_at",
+    )
+    .bind(&org_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let created = "recovery.item.created";
+    assert_eq!(
+        actions,
+        [
+            created,
+            "recovery.item.occurrence_attached",
+            created,
+            created
+        ]
+    );
+    // That alert belongs to the replay of a dead letter.
+    let alerts: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_dispatches WHERE org_id = $1")
+        .bind(&org_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(alerts, 0);
+}

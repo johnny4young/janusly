@@ -24,6 +24,7 @@ use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
 };
 use janusly_core::runstart::loop_config_digest;
+use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::semantic_recovery::{evaluate_semantic_outcome, stable_semantic_id};
 use janusly_core::signature::normalize as normalize_error_value;
 use janusly_core::ssrf::host_allowed;
@@ -66,6 +67,7 @@ use crate::extended_tools::{
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
 use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
+use crate::recovery_item_hook::{NewIncident, auto_create_recovery_item};
 use crate::routes::credentials::{
     resolve_credential_secret_ref, resolve_credential_secret_ref_checked,
 };
@@ -116,6 +118,10 @@ impl DagEngine {
     pub fn with_reaper_threshold(mut self, threshold: Duration) -> Self {
         self.reaper_threshold = threshold;
         self
+    }
+
+    pub(crate) fn master_keys(&self) -> Option<&CredentialMasterKeyRing> {
+        self.state.as_ref()?.master_keys.as_ref()
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -3537,7 +3543,7 @@ impl DagEngine {
             .unwrap_or_else(|| json!({}));
 
         let mut events = Vec::new();
-        let mut post_commit_alert: Option<(String, String, String, String, Option<String>)> = None;
+        let mut post_commit_alert: Option<(String, String, String, String)> = None;
         if let Some(wf) = wf_ref
             && run.status == "running"
             && node_failure_handled(wf, &claim.node_id)
@@ -3616,101 +3622,22 @@ impl DagEngine {
                     },
                 )
                 .signature;
-                let mut created_rec_id: Option<String> = None;
-                // Isolate recovery item creation/debounce in a savepoint so a hook failure never aborts node failure.
-                if sqlx::query("SAVEPOINT recovery_item_hook")
-                    .execute(&mut *tx)
-                    .await
-                    .is_ok()
-                {
-                    let debounced = if let Some(wf_id) = wf_id_opt
-                        && !sig.is_empty()
-                    {
-                        let not_before = failed_at - ChronoDuration::minutes(15);
-                        match db_dw::find_open_recovery_item_for_debounce_tx(
-                            &mut tx,
-                            &run.org_id,
-                            wf_id,
-                            &sig,
-                            not_before,
-                        )
-                        .await
-                        {
-                            Ok(Some(parent)) if parent.dead_letter_id != dl_id => {
-                                match db_dw::insert_recovery_item_child_tx(
-                                    &mut tx,
-                                    &Uuid::new_v4().to_string(),
-                                    &run.org_id,
-                                    &parent.id,
-                                    &dl_id,
-                                )
-                                .await
-                                {
-                                    Ok(inserted) if inserted > 0 => {
-                                        let _ = db_dw::bump_recovery_item_occurrence_tx(
-                                            &mut tx,
-                                            &run.org_id,
-                                            &parent.id,
-                                        )
-                                        .await;
-                                        Ok(true)
-                                    }
-                                    Ok(_) => Ok(true),
-                                    Err(e) => Err(e),
-                                }
-                            }
-                            Ok(Some(_)) => Ok(true),
-                            Ok(None) => Ok(false),
-                            Err(e) => Err(e),
-                        }
-                    } else {
-                        Ok(false)
-                    };
-
-                    let hook_res = match debounced {
-                        Ok(true) => Ok(()),
-                        Ok(false) => {
-                            let sla_target = failed_at + ChronoDuration::hours(24);
-                            let rec_id = Uuid::new_v4().to_string();
-                            db_dw::insert_recovery_item_tx(
-                                &mut tx,
-                                &rec_id,
-                                &run.org_id,
-                                &dl_id,
-                                wf_id_opt,
-                                "p3",
-                                sla_target,
-                                &sig,
-                                "system",
-                            )
-                            .await
-                            .map(|()| {
-                                created_rec_id = Some(rec_id);
-                            })
-                        }
-                        Err(e) => Err(e),
-                    };
-
-                    match hook_res {
-                        Ok(()) => {
-                            let _ = sqlx::query("RELEASE SAVEPOINT recovery_item_hook")
-                                .execute(&mut *tx)
-                                .await;
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, run_id = %claim.run_id, "auto-create recovery item failed");
-                            let _ = sqlx::query("ROLLBACK TO SAVEPOINT recovery_item_hook")
-                                .execute(&mut *tx)
-                                .await;
-                        }
-                    }
-                }
+                auto_create_recovery_item(
+                    &mut tx,
+                    &NewIncident {
+                        org_id: &run.org_id,
+                        dead_letter_id: &dl_id,
+                        workflow_id: wf_id_opt.unwrap_or(""),
+                        error_signature: &sig,
+                    },
+                )
+                .await
+                .map_err(|e| PersistError::sql("open recovery item", &e))?;
                 post_commit_alert = Some((
                     run.org_id.clone(),
                     wf_id_opt.unwrap_or("").to_owned(),
                     dl_id,
                     sig,
-                    created_rec_id,
                 ));
             }
 
@@ -3755,7 +3682,7 @@ impl DagEngine {
             .await
             .map_err(|e| PersistError::sql("commit fail tx", &e))?;
 
-        if let Some((org_id, wf_id, dl_id, sig, rec_id)) = post_commit_alert {
+        if let Some((org_id, wf_id, dl_id, sig)) = post_commit_alert {
             let master_keys = self.state.as_ref().and_then(|s| s.master_keys.as_ref());
             let mut dlq_payload = Map::new();
             dlq_payload.insert("deadLetterId".to_owned(), json!(dl_id));
@@ -3776,23 +3703,6 @@ impl DagEngine {
             )
             .await;
 
-            if let Some(item_id) = rec_id {
-                let mut rec_payload = Map::new();
-                rec_payload.insert("recoveryItemId".to_owned(), json!(item_id));
-                rec_payload.insert("deadLetterId".to_owned(), json!(dl_id));
-                rec_payload.insert("workflowId".to_owned(), json!(wf_id));
-                rec_payload.insert("severity".to_owned(), json!("p3"));
-                rec_payload.insert("errorSignature".to_owned(), json!(sig));
-                rec_payload.insert("dedupeKey".to_owned(), json!(format!("recovery:{item_id}")));
-                dispatch_alert(
-                    &self.pool,
-                    master_keys,
-                    &org_id,
-                    "recovery_item.created",
-                    rec_payload,
-                )
-                .await;
-            }
             if !wf_id.is_empty() {
                 maybe_trip_circuit_breaker(&self.pool, master_keys, &org_id, &wf_id, &claim.run_id)
                     .await;

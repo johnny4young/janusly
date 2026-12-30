@@ -25,6 +25,7 @@ use janusly_core::runstart::{
     project_healing_patch, run_event_actor_id, sandbox_seed_plan, start_actor, start_request_hash,
     validate_input_value, workflow_documents_equal, workflow_rollout_bucket, workflows_exact_equal,
 };
+use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::tokenhmac::{ResumeTokenBinding, SigningKeyRing, TokenHmacError};
 use janusly_core::workflow::{DomainIssue, InputSchema, Node, Workflow, parse_workflow};
@@ -43,6 +44,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::ai_runtime::{gate_budget, resolve_ai_config};
+use crate::alerts::dispatch_alert;
 use crate::auth::AuthContext;
 use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
 use crate::ratelimit::RateLimitOptions;
@@ -2522,6 +2524,7 @@ async fn check_loop_replay_confirmation_tx(
 
 pub async fn redrive_dead_letter_with_options(
     pool: &PgPool,
+    master_keys: Option<&CredentialMasterKeyRing>,
     org_id: &str,
     dead_letter_id: &str,
     opts: RedriveOptions,
@@ -2698,6 +2701,19 @@ pub async fn redrive_dead_letter_with_options(
         .await
         .map_err(|_| RedriveError::Internal)?;
     tx.commit().await.map_err(|_| RedriveError::Internal)?;
+    if !sandbox {
+        let payload = Map::from_iter([
+            ("deadLetterId".to_owned(), json!(dead_letter_id)),
+            ("workflowId".to_owned(), json!(workflow_id)),
+            ("severity".to_owned(), json!("p3")),
+            ("errorSignature".to_owned(), json!(signature)),
+            (
+                "dedupeKey".to_owned(),
+                json!(format!("item:{dead_letter_id}")),
+            ),
+        ]);
+        dispatch_alert(pool, master_keys, org_id, "recovery_item.created", payload).await;
+    }
     Ok(())
 }
 
