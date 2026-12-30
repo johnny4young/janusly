@@ -97,7 +97,7 @@ as `unconfirmed` before the message leaves, so no message is sent twice:
 |---|---|---|
 | Accepted | recorded | goes on, at most 50 per pass |
 | Unknown: 5xx, no answer, or a timeout, also while connecting | stays `unconfirmed`, skipped this week | stops; next try after 2, 4, 8, then every 16 hours while unknowns follow each other |
-| Refused: 403 or any other 4xx | given back | goes on, but stops after three in a row; next hourly pass starts one recipient further on |
+| Refused: 403 or any other 4xx | given back | goes on, but stops after three in a row; next hourly pass starts three recipients further on |
 | Held: no mailer, a connection that was refused, 408, 429, a limit, tool approval | given back | stops; next hourly pass |
 | Account refused: 401 or 402 | given back | stops; next try after 6 hours |
 | Turned off | the rest is not sent | stops; goes on if turned on again |

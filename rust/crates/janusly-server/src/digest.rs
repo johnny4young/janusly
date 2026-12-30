@@ -115,9 +115,7 @@ async fn send_org(
         .rev()
         .take_while(|to| to.starts_with(db::UNCONFIRMED))
         .count();
-    // Each retry starts one further on, or refused addresses could use up every pass.
-    let first = batch.attempts.max(1) as usize - 1;
-    pending.rotate_left(first % left.max(1));
+    pending.rotate_left(first_recipient(batch.attempts, left));
     let mut refused_in_a_row = 0;
     let mut cause = None;
     let mut wait = RETRY_AFTER;
@@ -196,6 +194,19 @@ async fn send_org(
         Ok(None) => Err("the lease was lost".to_owned()),
         Err(err) => Err(format!("complete: {err}")),
     }
+}
+
+/// Consecutive passes try consecutive groups of `REFUSALS_IN_A_ROW`. Where the
+/// groups divide `pending` evenly, each round moves by one, because a pass that is
+/// cut short tries only the start of its group.
+fn first_recipient(attempts: i32, pending: usize) -> usize {
+    let skipped = (attempts.max(1) as usize - 1) * REFUSALS_IN_A_ROW;
+    let pending = pending.max(1);
+    let rounds = match pending % REFUSALS_IN_A_ROW {
+        0 => skipped / pending,
+        _ => 0,
+    };
+    (skipped + rounds) % pending
 }
 
 /// Digests may use half of the organization's email limit per minute, so its
@@ -310,6 +321,36 @@ fn body(stats: &db::DigestStats) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every mix of good and refused admins, with 1 to 3 messages a pass or no limit.
+    #[test]
+    fn no_admin_is_skipped_for_good_while_the_list_shrinks() {
+        for len in 1..=9_usize {
+            for good in 0..1_u32 << len {
+                for (limit, first_pass) in [(1, 1), (2, 1), (3, 1), (usize::MAX, 1), (1, 8)] {
+                    let mut pending: Vec<usize> = (0..len).collect();
+                    for attempts in (first_pass..).take(len * len + len) {
+                        let first = first_recipient(attempts, pending.len());
+                        pending.rotate_left(first);
+                        let mut refused = 0;
+                        let mut tried = 0;
+                        pending.retain(|admin| {
+                            if tried == limit || refused == REFUSALS_IN_A_ROW {
+                                return true;
+                            }
+                            tried += 1;
+                            let accepted = good >> admin & 1 == 1;
+                            refused = if accepted { 0 } else { refused + 1 };
+                            !accepted
+                        });
+                        pending.sort();
+                    }
+                    let missed = pending.iter().any(|admin| good >> admin & 1 == 1);
+                    assert!(!missed, "{len} admins, good {good:b}, limit {limit}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn an_answer_says_whether_to_repeat_go_on_or_stop() {

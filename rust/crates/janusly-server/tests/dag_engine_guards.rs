@@ -3445,20 +3445,20 @@ async fn refusals_hold_back_only_the_refused_and_stop_after_three_in_a_row() {
         (
             "ada bob bye cyd dan fay",
             "ada bob bye cyd dan fay",
-            "bob cyd dan",
+            "dan ada bob",
             "4 recipient(s) pending: 3 refusals in a row",
         ),
         (
             "ada bob cyd dan eve",
             "ada bob cyd",
-            "bob cyd dan",
+            "dan eve ada",
             "5 recipient(s) pending: 3 refusals in a row",
         ),
         (
             "ada bob cyd owner",
             "ada bob cyd",
-            "bob cyd owner ada",
-            "3 recipient(s) pending",
+            "owner ada bob cyd",
+            "3 recipient(s) pending: 3 refusals in a row",
         ),
     ] {
         let admins: Vec<_> = admins.split(' ').map(|name| (name, "admin")).collect();
@@ -3470,6 +3470,30 @@ async fn refusals_hold_back_only_the_refused_and_stop_after_three_in_a_row() {
         assert_eq!(sent, format!("{first} {second}"));
         let state = (true, Some(left.to_owned()));
         assert_eq!(digest_state(&pool, &org_id).await, state);
+    }
+}
+
+#[tokio::test]
+async fn an_admin_behind_many_refused_ones_is_reached_in_steps_of_three() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| if to.starts_with("dead") { 403 } else { 200 }).await;
+    for (dead, passes) in [(30, 11), (29, 10)] {
+        let names: Vec<_> = (0..dead).map(|n| format!("dead{n:02}")).collect();
+        let mut admins: Vec<_> = names.iter().map(|name| (name.as_str(), "admin")).collect();
+        admins.push(("owner", "admin"));
+        let org_id = digest_org(&pool, "digest-dead", &admins).await;
+        set_org_config(&pool, &org_id, "email.rateLimitPerMin", json!(200)).await;
+        digest_pass(&pool).await;
+        for _ in 2..passes {
+            digest_pass_after(&pool, &org_id, 60).await;
+        }
+        let sent = mail.sent_to(&org_id).await;
+        assert_eq!(sent, names[..3 * (passes - 1)], "nobody is asked twice");
+        digest_pass_after(&pool, &org_id, 60).await;
+        assert!(mail.sent_to(&org_id).await.contains(&"owner".to_owned()));
     }
 }
 
