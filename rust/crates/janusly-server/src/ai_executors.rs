@@ -18,6 +18,7 @@ use janusly_core::dag_exec::{
 };
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::dag_worker::ClaimedNodeRow;
 use janusly_db::run_lifecycle::{NewRunEventRow, insert_run_events_tx, notify_run_events_tx};
 use serde_json::{Map, Value, json};
@@ -29,7 +30,7 @@ use crate::ai_runtime::{
     MemoryCommitInput, MemoryRecallInput, gate_scoped_budget, memory_commit, memory_enabled,
     memory_recall, resolve_ai_config, resolve_prompt_template,
 };
-use crate::extended_tools::is_write_side_tool;
+use crate::extended_tools::tool_call_write_side;
 use crate::ratelimit::RateLimitOptions;
 
 const ENGINE_ACTOR_ID: &str = "engine";
@@ -52,6 +53,130 @@ impl AgentWriteBudget {
         self.used
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+}
+
+/// Authored `http.request` calls by their literal URL.
+pub type AgentHttpRequests = HashMap<String, Map<String, Value>>;
+
+/// What the workflow, the operator and the organization let an agent step do.
+#[derive(Debug, Default)]
+pub struct AgentAuthority {
+    /// The key that refuses writes, or `None` when they are authorized.
+    pub write_refused_by: Option<Value>,
+    /// One entry per agent: a single one for `agent`, crew order for `multi_agent`.
+    pub http_requests: Vec<AgentHttpRequests>,
+}
+
+/// Binds agent egress to requests whose target the author wrote literally. A
+/// templated URL is left out: its value may come from input, output or memory.
+pub fn literal_agent_http_requests(
+    raw: &Map<String, Value>,
+    rendered: &Map<String, Value>,
+) -> AgentHttpRequests {
+    let mut allowed = HashMap::new();
+    let mut add = |raw: &Map<String, Value>,
+                   rendered: &Map<String, Value>,
+                   mut request: Map<String, Value>| {
+        let (Some(raw_url), Some(url)) = (
+            raw.get("url").and_then(Value::as_str),
+            rendered.get("url").and_then(Value::as_str),
+        ) else {
+            return false;
+        };
+        let target = url.trim();
+        if raw_url.contains("{{") || target.is_empty() {
+            return false;
+        }
+        request.insert("url".to_owned(), json!(target));
+        allowed.insert(target.to_owned(), request);
+        true
+    };
+    let inputs = raw
+        .get("input")
+        .and_then(Value::as_object)
+        .zip(rendered.get("input").and_then(Value::as_object));
+    if raw.get("tool").and_then(Value::as_str) != Some("http.request") {
+        let request: Map<String, Value> = [
+            "url",
+            "method",
+            "headers",
+            "body",
+            "timeoutMs",
+            "maxResponseBytes",
+            "maxRedirects",
+            "bodyMode",
+            "streamPreviewBytes",
+        ]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), rendered.get(key)?.clone())))
+        .collect();
+        if add(raw, rendered, request) {
+            return allowed;
+        }
+    }
+    if let Some((raw_input, rendered_input)) = inputs {
+        add(raw_input, rendered_input, rendered_input.clone());
+    }
+    allowed
+}
+
+pub fn literal_multi_agent_http_requests(
+    raw: &Map<String, Value>,
+    rendered: &Map<String, Value>,
+) -> Vec<AgentHttpRequests> {
+    let agents = |config: &Map<String, Value>| {
+        config
+            .get("agents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let raw_agents = agents(raw);
+    agents(rendered)
+        .iter()
+        .enumerate()
+        .map(|(index, rendered)| {
+            raw_agents
+                .get(index)
+                .and_then(Value::as_object)
+                .zip(rendered.as_object())
+                .map(|(raw, rendered)| literal_agent_http_requests(raw, rendered))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+async fn audit_refused_agent_write(
+    pool: &PgPool,
+    claim: &ClaimedNodeRow,
+    workflow_id: &str,
+    tool: &str,
+    refused_by: &Value,
+) {
+    let metadata = json!({
+        "runId": claim.run_id,
+        "workflowId": workflow_id,
+        "nodeId": claim.node_id,
+        "write": true,
+        "allowed": false,
+        "refusedBy": refused_by,
+    });
+    if let Err(err) = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &Uuid::new_v4().to_string(),
+            org_id: &claim.org_id,
+            user_id: Some(ENGINE_ACTOR_ID),
+            action: "agent.write.refused",
+            target_type: Some("tool"),
+            target_id: Some(tool),
+            metadata: &metadata,
+        },
+    )
+    .await
+    {
+        tracing::warn!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "refused agent write not audited");
     }
 }
 
@@ -752,6 +877,8 @@ pub async fn execute_agent_loop<'a>(
     event_prefix: &str,
     dry_run: bool,
     redacted_values: &[String],
+    write_refused_by: Option<&Value>,
+    http_requests: &AgentHttpRequests,
     write_budget: Arc<AgentWriteBudget>,
     dispatch_tool: &ToolDispatchFn<'a>,
 ) -> Result<Value, ExecError> {
@@ -948,17 +1075,30 @@ pub async fn execute_agent_loop<'a>(
             break;
         }
 
-        let write_side = is_write_side_tool(&plan.tool)
-            || (plan.tool == "http.request"
-                && !matches!(
-                    plan.input
-                        .get("method")
-                        .and_then(Value::as_str)
-                        .unwrap_or("GET")
-                        .to_ascii_uppercase()
-                        .as_str(),
-                    "GET" | "HEAD" | "OPTIONS"
-                ));
+        // A planner picks whether to call; the workflow owns what is sent.
+        let mut tool_input = plan.input.clone();
+        if plan.tool == "http.request" {
+            let target = plan.input.get("url").and_then(Value::as_str).unwrap_or("");
+            let Some(request) = http_requests.get(target.trim()) else {
+                let res = json!({
+                    "ok": false,
+                    "tool": plan.tool,
+                    "error": "agent_http_url_not_authorized",
+                });
+                let _ = emit_event_best_effort(
+                    pool,
+                    claim,
+                    &format!("{event_prefix}.tool.completed"),
+                    json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &res }),
+                )
+                .await;
+                steps.push(json!({ "iteration": i, "plan": plan_json, "result": &res }));
+                last_result = res;
+                break;
+            };
+            tool_input = request.clone();
+        }
+        let write_side = tool_call_write_side(&plan.tool, &tool_input);
 
         if dry_run && write_side {
             let res = json!({
@@ -977,6 +1117,26 @@ pub async fn execute_agent_loop<'a>(
             steps.push(json!({ "iteration": i, "plan": plan_json, "result": &res }));
             last_result = res;
             continue;
+        }
+
+        if write_side && let Some(refused_by) = write_refused_by {
+            audit_refused_agent_write(pool, claim, &wf.id, &plan.tool, refused_by).await;
+            let res = json!({
+                "ok": false,
+                "tool": plan.tool,
+                "error": "agent_write_not_authorized",
+                "reason": "Agent write tools require workflow opt-in, process enablement, tenant consent, and a human approval on every incoming path.",
+            });
+            let _ = emit_event_best_effort(
+                pool,
+                claim,
+                &format!("{event_prefix}.tool.completed"),
+                json!({ "agent": name, "iteration": i, "tool": plan.tool, "result": &res }),
+            )
+            .await;
+            steps.push(json!({ "iteration": i, "plan": plan_json, "result": &res }));
+            last_result = res;
+            break;
         }
 
         if write_side && !write_budget.try_consume() {
@@ -998,9 +1158,15 @@ pub async fn execute_agent_loop<'a>(
         )
         .await;
 
-        let tool_res = match dispatch_tool(plan.tool.clone(), plan.input.clone()).await {
+        let tool_res = match dispatch_tool(plan.tool.clone(), tool_input).await {
             Ok(v) => v,
-            Err(err) => json!({ "ok": false, "tool": plan.tool, "error": err.message }),
+            Err(err) => {
+                let mut res = json!({ "ok": false, "tool": plan.tool, "error": err.message });
+                if !err.code.is_empty() {
+                    res["code"] = json!(err.code);
+                }
+                res
+            }
         };
         let _ = emit_event_best_effort(
             pool,
@@ -1053,8 +1219,11 @@ pub async fn execute_multi_agent_node<'a>(
     run_context: &Value,
     dry_run: bool,
     redacted_values: &[String],
+    authority: &AgentAuthority,
     dispatch_tool: &ToolDispatchFn<'a>,
 ) -> Result<Value, ExecError> {
+    let no_requests = AgentHttpRequests::new();
+    let requests_of = |index: usize| authority.http_requests.get(index).unwrap_or(&no_requests);
     let agents_raw = config
         .get("agents")
         .and_then(Value::as_array)
@@ -1121,6 +1290,8 @@ pub async fn execute_multi_agent_node<'a>(
                 &prefix,
                 dry_run,
                 redacted_values,
+                authority.write_refused_by.as_ref(),
+                requests_of(*idx),
                 write_budget.clone(),
                 dispatch_tool,
             )
@@ -1203,6 +1374,8 @@ pub async fn execute_multi_agent_node<'a>(
                 &prefix,
                 dry_run,
                 redacted_values,
+                authority.write_refused_by.as_ref(),
+                requests_of(idx),
                 write_budget.clone(),
                 dispatch_tool,
             )

@@ -11,7 +11,8 @@ use janusly_core::hookwire::{
     mcp_tool_definition_sha256, parse_mcp_env_refs, validate_mcp_transport_url,
 };
 use janusly_core::orgconfig::{get_definition, resolve_one, scrub_secret_shapes};
-use janusly_db::credentials::{NewAuditLog, insert_audit_log_row_tx};
+use janusly_core::workflow::{CLIENT_WRITE_GATE, WriteGate, WriteGateResult};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::mcp::{self as db_mcp, McpConnectionRow, UpsertMcpToolDescriptorParams};
 use janusly_db::workflow_meta as db_meta;
 use serde_json::{Value, json};
@@ -79,6 +80,24 @@ pub async fn load_mcp_org_number(pool: &PgPool, org_id: &str, key: &str) -> u64 
         .filter(|n| *n > 0.0)
         .map(|n| n as u64)
         .unwrap_or(0)
+}
+
+/// Decides a write from its process switch and tenant consent. Consent that
+/// cannot be read is not consent.
+pub async fn check_write_gate(pool: &PgPool, org_id: &str, gate: WriteGate) -> WriteGateResult {
+    let lookup_env = |k: &str| std::env::var(k).ok();
+    let mut consented = false;
+    if lookup_env(gate.setting).as_deref() == Some("true")
+        && let Some(def) = get_definition(gate.consent)
+        && let Ok(rows) = db_meta::list_org_config_rows(pool, org_id).await
+    {
+        let tenant_rows: HashMap<String, Value> = rows
+            .into_iter()
+            .map(|row| (row.key, row.value_json.0))
+            .collect();
+        consented = resolve_one(def, &tenant_rows, &lookup_env).0 == Value::Bool(true);
+    }
+    gate.check(&lookup_env, &|_| consented)
 }
 
 fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String, String>, String> {
@@ -635,6 +654,9 @@ pub struct McpToolCall {
     pub tool_name: String,
     pub input: serde_json::Map<String, Value>,
     pub timeout_ms: u64,
+    pub run_id: String,
+    pub node_id: String,
+    pub workflow_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -649,6 +671,39 @@ pub struct McpToolEnvelope {
     pub write_side: bool,
     pub sandbox_failure_code: String,
     pub stderr_tail: String,
+}
+
+async fn audit_refused_mcp_write(
+    pool: &PgPool,
+    org_id: &str,
+    call: &McpToolCall,
+    refused_by: Value,
+) {
+    let metadata = json!({
+        "connectionAlias": call.connection_alias,
+        "runId": call.run_id,
+        "workflowId": call.workflow_id,
+        "nodeId": call.node_id,
+        "write": true,
+        "allowed": false,
+        "refusedBy": refused_by,
+    });
+    if let Err(err) = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &Uuid::new_v4().to_string(),
+            org_id,
+            user_id: Some("engine"),
+            action: "mcp.client.write_refused",
+            target_type: Some("mcp_tool"),
+            target_id: Some(&call.tool_name),
+            metadata: &metadata,
+        },
+    )
+    .await
+    {
+        tracing::warn!(run_id = %call.run_id, node_id = %call.node_id, error = %err, "refused MCP write not audited");
+    }
 }
 
 /// Executes one discovered & enabled MCP tool over stdio sandbox or HTTP/SSE transport.
@@ -735,6 +790,19 @@ pub async fn execute_mcp_tool(
             sandbox_failure_code: String::new(),
             stderr_tail: String::new(),
         };
+    }
+
+    if desc.write_side {
+        let gate = check_write_gate(pool, org_id, CLIENT_WRITE_GATE).await;
+        if let Some(refused_by) = CLIENT_WRITE_GATE.refused_by(gate, "") {
+            audit_refused_mcp_write(pool, org_id, &call, refused_by).await;
+            let reason = if gate == WriteGateResult::BlockedByServer {
+                "mcp_client_writes_disabled (process)"
+            } else {
+                "mcp_client_writes_disabled (tenant)"
+            };
+            return fail(&conn.transport, true, "", reason.to_owned());
+        }
     }
 
     let resolved_env = match resolve_connection_env_refs(&conn) {

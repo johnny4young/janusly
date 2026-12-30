@@ -55,6 +55,22 @@ pub fn is_write_side_tool(tool_name: &str) -> bool {
     )
 }
 
+/// A safe-method allowlist: extension and unknown methods can change external state.
+pub fn http_method_write_side(method: &str) -> bool {
+    !matches!(
+        method.trim().to_ascii_uppercase().as_str(),
+        "" | "GET" | "HEAD" | "OPTIONS"
+    )
+}
+
+/// Classifies one call: `http.request` by its method, any other tool by name.
+pub fn tool_call_write_side(tool_name: &str, input: &Map<String, Value>) -> bool {
+    if tool_name == "http.request" {
+        return http_method_write_side(input.get("method").and_then(Value::as_str).unwrap_or(""));
+    }
+    is_write_side_tool(tool_name)
+}
+
 pub fn is_extended_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
@@ -136,7 +152,7 @@ pub async fn execute_extended_tool(
 
 /* ------------------------------- Helpers ---------------------------------- */
 
-async fn load_org_config_string(pool: &PgPool, org_id: &str, key: &str) -> String {
+pub(crate) async fn load_org_config_string(pool: &PgPool, org_id: &str, key: &str) -> String {
     let rows = db_meta::list_org_config_rows(pool, org_id)
         .await
         .unwrap_or_default();

@@ -2965,8 +2965,36 @@ impl WriteGate {
         }
         WriteGateResult::Allowed
     }
+
+    /// Names the key behind a closed result for the refused write's audit row.
+    /// `ceiling` is the actor's own key.
+    pub fn refused_by(self, result: WriteGateResult, ceiling: &str) -> Option<Value> {
+        let key = match result {
+            WriteGateResult::Allowed => return None,
+            WriteGateResult::BlockedByServer => self.setting,
+            WriteGateResult::BlockedByConsent => self.consent,
+            WriteGateResult::BlockedByCeiling => ceiling,
+        };
+        Some(json!({ "result": result.as_str(), "key": key }))
+    }
 }
 
+pub const CEILING_STEP_OPT_IN: &str = "allowWriteTools";
+pub const CEILING_APPROVAL: &str = "approvalOnEveryPath";
+
+/// The agent step's own key that keeps it from writing, or `None` when it may
+/// write once both gate keys are on.
+pub fn agent_step_ceiling(wf: &Workflow, node: &Node) -> Option<&'static str> {
+    if !agent_step_opted_in(node) {
+        Some(CEILING_STEP_OPT_IN)
+    } else if !agent_step_writes(wf, node) {
+        Some(CEILING_APPROVAL)
+    } else {
+        None
+    }
+}
+
+/// Reads the authored config: a rendered template must never mint the opt-in.
 pub fn agent_step_opted_in(node: &Node) -> bool {
     node.config
         .get("allowWriteTools")

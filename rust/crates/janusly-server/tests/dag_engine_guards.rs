@@ -1,0 +1,290 @@
+//! Write gates, tool approvals and at-most-once effects, against PostgreSQL.
+
+mod common;
+
+use common::*;
+use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
+use janusly_server::run_engine::{TOOL_APPROVAL_DENIED, decide_tool_approval};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn org(prefix: &str) -> String {
+    format!("{prefix}-{}", Uuid::new_v4())
+}
+
+/// Turns one process switch on for as long as the caller holds DB_QUEUE_LOCK.
+struct EnvSwitch(&'static str);
+
+impl EnvSwitch {
+    fn on(name: &'static str) -> Self {
+        // SAFETY: the caller holds DB_QUEUE_LOCK, so no engine code reads the environment.
+        unsafe { std::env::set_var(name, "true") };
+        Self(name)
+    }
+}
+
+impl Drop for EnvSwitch {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(self.0) };
+    }
+}
+
+async fn refused_by(pool: &PgPool, org_id: &str, action: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT metadata #>> '{refusedBy,key}' FROM audit_logs \
+         WHERE org_id = $1 AND action = $2 ORDER BY created_at",
+    )
+    .bind(org_id)
+    .bind(action)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn sheet_agent(config: Value) -> Value {
+    let mut agent = json!({
+        "name": "writer", "planner": "rules", "goal": "log it",
+        "tool": "sheet.append", "input": { "name": format!("ledger-{}", Uuid::new_v4()), "rows": [{ "n": 1 }] }
+    });
+    for (key, value) in config.as_object().unwrap() {
+        agent[key] = value.clone();
+    }
+    agent
+}
+
+#[tokio::test]
+async fn agent_write_needs_every_key() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("agent-gate");
+
+    let attempt = async |config: Value, approved: bool| {
+        let nodes = json!([
+            { "id": "ok", "type": "approval", "config": {} },
+            { "id": "writer", "type": "agent", "config": sheet_agent(config) }
+        ]);
+        let edges = if approved {
+            json!([{ "from": "ok", "to": "writer" }])
+        } else {
+            json!([])
+        };
+        let run_id = start(&pool, &org_id, nodes, edges, "").await;
+        if approved {
+            // The approval itself is covered elsewhere: only its position matters here.
+            sqlx::query("UPDATE run_nodes SET status = CASE node_id WHEN 'ok' THEN 'succeeded' ELSE 'queued' END, enqueued_at = now() WHERE run_id = $1")
+                .bind(&run_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        run_until_settled(&engine, 10).await;
+        step(&pool, &run_id, "writer").await.1["output"]["finalResult"].clone()
+    };
+
+    let opted_in = json!({ "allowWriteTools": true });
+    let refused = attempt(opted_in.clone(), true).await;
+    assert_eq!(refused["error"], json!("agent_write_not_authorized"));
+    {
+        let _server = EnvSwitch::on(AGENT_WRITE_GATE.setting);
+        let mut errors = vec![attempt(opted_in.clone(), true).await];
+        set_org_config(&pool, &org_id, AGENT_WRITE_GATE.consent, json!(true)).await;
+        errors.push(attempt(json!({}), true).await);
+        errors.push(attempt(opted_in.clone(), false).await);
+        for refused in errors {
+            assert_eq!(refused["error"], json!("agent_write_not_authorized"));
+        }
+        assert_eq!(
+            refused_by(&pool, &org_id, "agent.write.refused").await,
+            [
+                AGENT_WRITE_GATE.setting,
+                AGENT_WRITE_GATE.consent,
+                "allowWriteTools",
+                "approvalOnEveryPath"
+            ]
+        );
+        let allowed = attempt(opted_in, true).await;
+        assert_eq!(allowed["appendedRows"], json!(1), "{allowed}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_write_needs_the_server_and_the_organization() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("mcp-gate");
+    let (url, seen) = http_stub(500, "{}").await;
+    let connection = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status) VALUES ($1, $2, 'crm', 'http', $3, 'active')")
+        .bind(&connection)
+        .bind(&org_id)
+        .bind(&url)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'update', true, true)")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let attempt = async || {
+        let nodes = json!([{ "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } }]);
+        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        step(&pool, &run_id, "call").await.2["message"].to_string()
+    };
+
+    assert!(
+        attempt()
+            .await
+            .contains("mcp_client_writes_disabled (process)")
+    );
+    let _server = EnvSwitch::on(CLIENT_WRITE_GATE.setting);
+    assert!(
+        attempt()
+            .await
+            .contains("mcp_client_writes_disabled (tenant)")
+    );
+    assert!(seen.lock().await.is_empty());
+    assert_eq!(
+        refused_by(&pool, &org_id, "mcp.client.write_refused").await,
+        [CLIENT_WRITE_GATE.setting, CLIENT_WRITE_GATE.consent]
+    );
+    set_org_config(&pool, &org_id, CLIENT_WRITE_GATE.consent, json!(true)).await;
+    attempt().await;
+    assert!(!seen.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn agent_http_is_limited_to_the_authored_request() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("agent-http");
+    let (url, seen) = http_stub(200, "{}").await;
+    let nodes = json!([
+        { "id": "where", "type": "transform", "config": { "mapping": { "url": url } } },
+        { "id": "authored", "type": "agent", "config": {
+            "planner": "rules", "goal": "call api", "url": format!("{url}/authored"),
+            "headers": { "x-kind": "authored" }
+        }},
+        { "id": "templated", "type": "agent", "config": {
+            "planner": "rules", "goal": "call api", "url": "{{context.where.output.url}}/templated"
+        }},
+        { "id": "with_auth", "type": "agent", "config": {
+            "planner": "rules", "goal": "x", "tool": "http.request",
+            "input": { "url": format!("{url}/auth"), "auth": { "type": "bearer", "credential": "crm" } }
+        }}
+    ]);
+    let edges = json!([
+        { "from": "where", "to": "authored" },
+        { "from": "where", "to": "templated" },
+        { "from": "where", "to": "with_auth" }
+    ]);
+    let run_id = start(&pool, &org_id, nodes, edges, "").await;
+    run_until_settled(&engine, 15).await;
+
+    let result = async |id: &str| step(&pool, &run_id, id).await.1["output"]["finalResult"].clone();
+    assert_eq!(result("authored").await["statusCode"], json!(200));
+    assert_eq!(
+        result("templated").await["error"],
+        json!("agent_http_url_not_authorized")
+    );
+    assert!(
+        result("with_auth").await["error"]
+            .as_str()
+            .unwrap()
+            .contains("auth: Unsupported field")
+    );
+    let seen = seen.lock().await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /authored") && seen[0].contains("x-kind: authored"));
+}
+
+#[tokio::test]
+async fn a_listed_tool_runs_only_as_an_approved_step() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("listed-tool");
+    let (url, seen) = http_stub(200, "{}").await;
+    let listed = json!("http.request");
+    set_org_config(&pool, &org_id, "tools.approvalRequired", listed).await;
+    let nodes = json!([
+        { "id": "direct", "type": "http", "config": { "url": url, "headers": { "Authorization": "Basic abcdef" } } },
+        { "id": "solo", "type": "agent", "config": { "planner": "rules", "goal": "call api", "url": url } },
+        { "id": "crew", "type": "multi_agent", "config": {
+            "agents": [{ "name": "a", "planner": "rules", "goal": "call api", "url": url }]
+        }}
+    ]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 10).await;
+
+    let (status, state, _) = step(&pool, &run_id, "direct").await;
+    assert_eq!(status, "waiting");
+    let waiting = &state["waiting"];
+    assert_eq!(waiting["tool"], json!("http.request"));
+    assert_eq!(waiting["maskedPaths"], json!(["headers.Authorization"]));
+    assert!(!waiting.to_string().contains("abcdef"));
+    let loop_only = json!([{
+        "id": "each", "type": "loop",
+        "config": { "items": [1], "mode": "for_each", "tool": "http.request", "input": { "url": url } }
+    }]);
+    let loop_run = start(&pool, &org_id, loop_only, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    let (_, _, error) = step(&pool, &loop_run, "each").await;
+
+    assert!(
+        error.to_string().contains("TOOL_APPROVAL_REQUIRED"),
+        "{error}"
+    );
+    for id in ["solo", "crew"] {
+        let (_, state, _) = step(&pool, &run_id, id).await;
+        assert!(
+            state.to_string().contains("TOOL_APPROVAL_REQUIRED"),
+            "{state}"
+        );
+    }
+
+    assert!(seen.lock().await.is_empty(), "a listed call was sent");
+
+    // Unlisting the tool must not turn a denial into a call.
+    sqlx::query("DELETE FROM org_configs WHERE org_id = $1")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    decide_tool_approval(
+        &pool,
+        &org_id,
+        waiting["approvalId"].as_str().unwrap(),
+        "approver",
+        waiting["paramsDigest"].as_str().unwrap(),
+        TOOL_APPROVAL_DENIED,
+    )
+    .await
+    .ok()
+    .expect("deny");
+    run_until_settled(&engine, 10).await;
+    let (status, _, error) = step(&pool, &run_id, "direct").await;
+    assert_eq!(
+        (status.as_str(), error["code"].as_str()),
+        ("failed", Some("TOOL_APPROVAL_DENIED"))
+    );
+    assert!(seen.lock().await.is_empty());
+}

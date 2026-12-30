@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::Method;
-use janusly_core::ai::safe_persist_payload;
+use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::dag_exec::{
     ExecError, RouterPlan, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
     execute_human_form_config, execute_pure_builtin_tool, execute_router_deterministic,
@@ -29,7 +29,9 @@ use janusly_core::tokenhmac::{
 };
 use janusly_core::tool_validation::{InputValidationOptions, validate_tool_input};
 use janusly_core::wire::format_rfc3339_nano;
-use janusly_core::workflow::{Node, Workflow, parse_workflow};
+use janusly_core::workflow::{
+    AGENT_WRITE_GATE, Node, Workflow, agent_step_ceiling, parse_workflow,
+};
 use janusly_db::dag_worker::{self as db_dw, ClaimedNodeRow, RunNodeContextRow};
 use janusly_db::engine_extras as db_ex;
 use janusly_db::mcp_server as db_mcp;
@@ -46,13 +48,17 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::ai_executors::{
-    AgentWriteBudget, execute_agent_loop, execute_ai_node, execute_multi_agent_node,
-    execute_router_llm_node,
+    AgentAuthority, AgentWriteBudget, execute_agent_loop, execute_ai_node,
+    execute_multi_agent_node, execute_router_llm_node, literal_agent_http_requests,
+    literal_multi_agent_http_requests,
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
-use crate::extended_tools::{execute_extended_tool, is_extended_tool, is_write_side_tool};
+use crate::extended_tools::{
+    execute_extended_tool, is_extended_tool, is_write_side_tool, load_org_config_string,
+    tool_call_write_side,
+};
 use crate::integration_tools::execute_integration_tool;
-use crate::mcp_client::{McpToolCall, execute_mcp_tool};
+use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
 use crate::routes::org_catalog::{LookupError, lookup_coalesce};
@@ -735,6 +741,14 @@ impl DagEngine {
         replay_mode: &str,
         redacted_values: &[String],
     ) -> Result<NodeOutcome, ExecError> {
+        let policy = if matches!(
+            node.node_type.as_str(),
+            "tool" | "http" | "loop" | "agent" | "multi_agent"
+        ) {
+            self.tool_approval_policy(&claim.org_id).await?
+        } else {
+            HashSet::new()
+        };
         match node.node_type.as_str() {
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
             "transform" => {
@@ -887,10 +901,21 @@ impl DagEngine {
             }
             "agent" => {
                 let wb = Arc::new(AgentWriteBudget::default());
+                let authority = AgentAuthority {
+                    write_refused_by: self.agent_write_refusal(claim, wf, node).await,
+                    http_requests: vec![literal_agent_http_requests(&node.config, config)],
+                };
+                let policy = &policy;
                 let dispatch = |tool_name: String, tool_input: Map<String, Value>| {
                     Box::pin(async move {
-                        self.execute_raw_tool(claim, &tool_name, &tool_input, "require_ok", dry_run)
-                            .await
+                        self.execute_unapproved_tool(
+                            claim,
+                            policy,
+                            &tool_name,
+                            &tool_input,
+                            dry_run,
+                        )
+                        .await
                     }) as crate::ai_executors::ToolDispatchFuture<'_>
                 };
                 let out = execute_agent_loop(
@@ -902,6 +927,8 @@ impl DagEngine {
                     "agent",
                     dry_run,
                     redacted_values,
+                    authority.write_refused_by.as_ref(),
+                    &authority.http_requests[0],
                     wb,
                     &dispatch,
                 )
@@ -909,10 +936,21 @@ impl DagEngine {
                 Ok(NodeOutcome::Succeeded(out))
             }
             "multi_agent" => {
+                let authority = AgentAuthority {
+                    write_refused_by: self.agent_write_refusal(claim, wf, node).await,
+                    http_requests: literal_multi_agent_http_requests(&node.config, config),
+                };
+                let policy = &policy;
                 let dispatch = |tool_name: String, tool_input: Map<String, Value>| {
                     Box::pin(async move {
-                        self.execute_raw_tool(claim, &tool_name, &tool_input, "require_ok", dry_run)
-                            .await
+                        self.execute_unapproved_tool(
+                            claim,
+                            policy,
+                            &tool_name,
+                            &tool_input,
+                            dry_run,
+                        )
+                        .await
                     }) as crate::ai_executors::ToolDispatchFuture<'_>
                 };
                 let out = execute_multi_agent_node(
@@ -923,26 +961,42 @@ impl DagEngine {
                     run_context,
                     dry_run,
                     redacted_values,
+                    &authority,
                     &dispatch,
                 )
                 .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
             "mcp_tool" => {
-                let out = self.execute_mcp_tool_node(claim, config, dry_run).await?;
+                let out = self
+                    .execute_mcp_tool_node(claim, &wf.id, config, dry_run)
+                    .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
             "http" => {
+                if let Some(waiting) = self
+                    .gate_listed_call(
+                        claim,
+                        &policy,
+                        "http.request",
+                        config,
+                        dry_run,
+                        redacted_values,
+                    )
+                    .await?
+                {
+                    return Ok(NodeOutcome::Waiting(waiting));
+                }
                 let out = self.execute_http_node(claim, config, dry_run).await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
             "tool" => {
-                self.execute_tool_node_outcome(claim, config, dry_run, redacted_values)
+                self.execute_tool_node_outcome(claim, config, &policy, dry_run, redacted_values)
                     .await
             }
             "loop" => {
                 let out = self
-                    .execute_loop_node(claim, config, run_context, dry_run)
+                    .execute_loop_node(claim, config, run_context, &policy, dry_run)
                     .await?;
                 Ok(NodeOutcome::Succeeded(out))
             }
@@ -1149,6 +1203,7 @@ impl DagEngine {
     async fn execute_mcp_tool_node(
         &self,
         claim: &ClaimedNodeRow,
+        workflow_id: &str,
         config: &Map<String, Value>,
         dry_run: bool,
     ) -> Result<Value, ExecError> {
@@ -1197,6 +1252,9 @@ impl DagEngine {
                 tool_name: tool_name.to_owned(),
                 input,
                 timeout_ms,
+                run_id: claim.run_id.clone(),
+                node_id: claim.node_id.clone(),
+                workflow_id: workflow_id.to_owned(),
             },
             dry_run,
         )
@@ -1275,6 +1333,7 @@ impl DagEngine {
         &self,
         claim: &ClaimedNodeRow,
         config: &Map<String, Value>,
+        policy: &HashSet<String>,
         dry_run: bool,
         redacted_values: &[String],
     ) -> Result<NodeOutcome, ExecError> {
@@ -1294,47 +1353,18 @@ impl DagEngine {
             .and_then(Value::as_str)
             .unwrap_or("require_ok");
 
-        // Tool-level human approval gate: node config requireApproval or org policy.
-        // Fail closed when the org policy cannot be read or parsed so write-capable
-        // tools never bypass approval on transient DB or config errors.
         let explicit_require = config
             .get("requireApproval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let org_requires =
-            match db_org::get_org_config_value(&self.pool, &claim.org_id, TOOL_APPROVAL_POLICY_KEY)
-                .await
-            {
-                Ok(None) => false,
-                Ok(Some(raw)) => {
-                    let text = serde_json::from_str::<String>(raw.0.get()).map_err(|_| {
-                        ExecError::coded(
-                            "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                            "tool approval policy is malformed and cannot be evaluated",
-                        )
-                    })?;
-                    let policy = parse_tool_approval_policy(&text).map_err(|_| {
-                        ExecError::coded(
-                            "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                            "tool approval policy is invalid and cannot be evaluated",
-                        )
-                    })?;
-                    policy.contains(tool_name)
-                }
-                Err(_) => {
-                    return Err(ExecError::coded(
-                        "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                        "tool approval policy is temporarily unavailable",
-                    ));
-                }
-            };
-
-        if !dry_run
-            && (explicit_require || org_requires)
-            && let Some(waiting) = self
-                .gate_tool_call(claim, tool_name, &input, redacted_values)
+        let waiting = if explicit_require && !dry_run {
+            self.gate_tool_call(claim, tool_name, &input, redacted_values)
                 .await?
-        {
+        } else {
+            self.gate_listed_call(claim, policy, tool_name, &input, dry_run, redacted_values)
+                .await?
+        };
+        if let Some(waiting) = waiting {
             return Ok(NodeOutcome::Waiting(waiting));
         }
 
@@ -1347,6 +1377,85 @@ impl DagEngine {
         })))
     }
 
+    /// Reads the tools whose every call waits for a person. An unreadable or
+    /// malformed policy is an error, so no listed call slips through.
+    async fn tool_approval_policy(&self, org_id: &str) -> Result<HashSet<String>, ExecError> {
+        let unavailable =
+            |message: &str| ExecError::coded("TOOL_APPROVAL_POLICY_UNAVAILABLE", message);
+        let raw = db_org::get_org_config_value(&self.pool, org_id, TOOL_APPROVAL_POLICY_KEY)
+            .await
+            .map_err(|_| unavailable("tool approval policy is temporarily unavailable"))?;
+        let Some(raw) = raw else {
+            return Ok(HashSet::new());
+        };
+        let text = serde_json::from_str::<String>(raw.0.get()).map_err(|_| {
+            unavailable("tool approval policy is malformed and cannot be evaluated")
+        })?;
+        parse_tool_approval_policy(&text)
+            .map(|tools| tools.into_iter().collect())
+            .map_err(|_| unavailable("tool approval policy is invalid and cannot be evaluated"))
+    }
+
+    /// The first key that keeps this agent step from writing, or `None`.
+    async fn agent_write_refusal(
+        &self,
+        claim: &ClaimedNodeRow,
+        wf: &Workflow,
+        node: &Node,
+    ) -> Option<Value> {
+        let ceiling = agent_step_ceiling(wf, node);
+        let result = check_write_gate(&self.pool, &claim.org_id, AGENT_WRITE_GATE)
+            .await
+            .with_ceiling(ceiling.is_none());
+        AGENT_WRITE_GATE.refused_by(result, ceiling.unwrap_or(""))
+    }
+
+    /// Pauses a listed `tool` or `http` step. A request already raised for the
+    /// step still decides it, so unlisting a tool cannot run a denied call.
+    async fn gate_listed_call(
+        &self,
+        claim: &ClaimedNodeRow,
+        policy: &HashSet<String>,
+        tool_name: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+        redacted_values: &[String],
+    ) -> Result<Option<WaitingSignal>, ExecError> {
+        let listed =
+            policy.contains(tool_name) && !(dry_run && tool_call_write_side(tool_name, input));
+        let gated = listed
+            || db_ex::has_live_tool_approval(&self.pool, &claim.run_id, &claim.node_id)
+                .await
+                .map_err(|e| ExecError::plain(format!("read tool approval: {e}")))?;
+        if !gated {
+            return Ok(None);
+        }
+        self.gate_tool_call(claim, tool_name, input, redacted_values)
+            .await
+    }
+
+    /// Runs a tool a loop or an agent picked. Neither can hold an approval, so
+    /// a listed tool is refused; a validation run still skips the write.
+    async fn execute_unapproved_tool(
+        &self,
+        claim: &ClaimedNodeRow,
+        policy: &HashSet<String>,
+        tool_name: &str,
+        input: &Map<String, Value>,
+        dry_run: bool,
+    ) -> Result<Value, ExecError> {
+        if policy.contains(tool_name) && !(dry_run && tool_call_write_side(tool_name, input)) {
+            return Err(ExecError::coded(
+                "TOOL_APPROVAL_REQUIRED",
+                format!(
+                    "Tool {tool_name} needs a person's approval and runs only as an approved tool or http step"
+                ),
+            ));
+        }
+        self.execute_raw_tool(claim, tool_name, input, "require_ok", dry_run)
+            .await
+    }
+
     async fn gate_tool_call(
         &self,
         claim: &ClaimedNodeRow,
@@ -1354,8 +1463,11 @@ impl DagEngine {
         input: &Map<String, Value>,
         redacted_values: &[String],
     ) -> Result<Option<WaitingSignal>, ExecError> {
-        let masked = redact_values(&Value::Object(input.clone()), redacted_values);
-        let params_val = json!({ "values": masked, "masked": [] });
+        let original = Value::Object(input.clone());
+        let masked = redact_sensitive_keys(&redact_values(&original, redacted_values));
+        let mut masked_at = Vec::new();
+        collect_masked_paths(&original, &masked, "", &mut masked_at);
+        let params_val = json!({ "values": masked, "masked": masked_at });
         let params_bytes = serde_json::to_vec(&params_val).unwrap_or_default();
         if params_bytes.len() > 64_000 {
             let mut err = ExecError::coded(
@@ -1366,6 +1478,22 @@ impl DagEngine {
             return Err(err);
         }
 
+        let named = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let mut credentials: BTreeSet<String> = BTreeSet::new();
+        credentials.extend(named(input.get("auth").and_then(|a| a.get("credential"))));
+        if let Some(name) = named(input.get("credential")) {
+            credentials.insert(name);
+        } else if tool_name == "email.send" {
+            // The org default the tool falls back to is part of the call.
+            let name = load_org_config_string(&self.pool, &claim.org_id, "email.credential").await;
+            credentials.extend(Some(name.trim().to_owned()).filter(|n| !n.is_empty()));
+        }
+
         let mut tx = self
             .pool
             .begin()
@@ -1374,17 +1502,25 @@ impl DagEngine {
         db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
             .await
             .map_err(|e| ExecError::plain(format!("tool approval lock: {e}")))?;
+        let held = db_dw::get_run_node_claim_tx(&mut tx, &claim.run_id, &claim.node_id)
+            .await
+            .map_err(|e| ExecError::plain(format!("tool approval claim: {e}")))?;
+        if !held.is_some_and(|row| {
+            row.status == "running"
+                && row.queue_publication_generation == claim.queue_publication_generation
+        }) {
+            return Err(ExecError::coded(
+                janusly_core::dag_exec::LOOP_SUPERSEDED_CODE,
+                "tool approval superseded by newer claim",
+            ));
+        }
 
         let mut cred_revs = Map::new();
-        if let Some(name) = input
-            .get("credential")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
+        for name in &credentials {
             match db_ex::get_credential_by_org_name_tx(&mut tx, &claim.org_id, name).await {
                 Ok(Some(row)) => {
                     cred_revs.insert(
-                        name.to_owned(),
+                        name.clone(),
                         json!([
                             row.id,
                             row.kind,
@@ -1394,7 +1530,7 @@ impl DagEngine {
                     );
                 }
                 Ok(None) => {
-                    cred_revs.insert(name.to_owned(), Value::Null);
+                    cred_revs.insert(name.clone(), Value::Null);
                 }
                 Err(e) => return Err(ExecError::plain(format!("credential lookup: {e}"))),
             }
@@ -1570,6 +1706,19 @@ impl DagEngine {
             };
         }
         if tool_name == "http.request" {
+            // Validation refuses `auth`: only an http step may name a credential.
+            let mut checked = input.clone();
+            checked.remove("bodyMode");
+            checked.remove("streamPreviewBytes");
+            validate_tool_input(
+                tool_name,
+                &checked,
+                InputValidationOptions {
+                    require_all: true,
+                    allow_whole_templates: false,
+                },
+            )
+            .map_err(ExecError::plain)?;
             return self.execute_http_node(claim, input, dry_run).await;
         }
 
@@ -1672,6 +1821,7 @@ impl DagEngine {
         claim: &ClaimedNodeRow,
         config: &Map<String, Value>,
         run_context: &Value,
+        policy: &HashSet<String>,
         dry_run: bool,
     ) -> Result<Value, ExecError> {
         let items: Vec<Value> = match config.get("items") {
@@ -2010,7 +2160,7 @@ impl DagEngine {
                     }
 
                     let item_res = self
-                        .execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
+                        .execute_unapproved_tool(claim, policy, tool_name, &tool_input, dry_run)
                         .await;
 
                     match item_res {
@@ -4573,6 +4723,35 @@ fn append_status_checked(
         created_at: cause_at + ChronoDuration::milliseconds(2),
         actor: ENGINE_ACTOR_ID.to_owned(),
     });
+}
+
+/// Lists where masking changed a value, so approvers know a hidden value is
+/// part of the call.
+fn collect_masked_paths(original: &Value, masked: &Value, path: &str, out: &mut Vec<String>) {
+    if out.len() >= 50 {
+        return;
+    }
+    match masked {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let child = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let before = original.get(key).unwrap_or(&Value::Null);
+                collect_masked_paths(before, value, &child, out);
+            }
+        }
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                let before = original.get(index).unwrap_or(&Value::Null);
+                collect_masked_paths(before, value, &format!("{path}[{index}]"), out);
+            }
+        }
+        _ if original != masked => out.push(path.to_owned()),
+        _ => {}
+    }
 }
 
 fn is_inbound_trigger_type(t: &str) -> bool {

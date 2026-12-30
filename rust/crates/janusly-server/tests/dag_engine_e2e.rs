@@ -1,36 +1,15 @@
-use std::sync::LazyLock;
+mod common;
+
 use std::time::Duration;
 
+use common::{DB_QUEUE_LOCK, run_until_settled, test_pool};
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::parse_workflow;
-use janusly_db::connect_api_pool;
 use janusly_server::dag_engine::DagEngine;
 use janusly_server::run_engine::{RawStartInput, start_run};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
-
-// Serialize tests sharing the global Postgres run_nodes queue so a background worker pool
-// in one test does not race deterministic step_once() calls in another.
-static DB_QUEUE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-async fn test_pool() -> Option<sqlx::PgPool> {
-    let url = std::env::var("JANUSLY_DATABASE_URL").ok()?;
-    if url.trim().is_empty() {
-        return None;
-    }
-    Some(connect_api_pool(&url, 5).await.expect("connect pg"))
-}
-
-async fn run_until_settled(engine: &DagEngine, max_steps: usize) {
-    for _ in 0..max_steps {
-        let did = engine.step_once().await.expect("step_once");
-        let swept = engine.sweep_wakeups_once().await;
-        if !did && swept == 0 {
-            break;
-        }
-    }
-}
 
 #[tokio::test]
 async fn dag_engine_executes_linear_conditional_fork_join_loop_and_outputs() {

@@ -161,6 +161,21 @@ pub struct ToolApprovalRequestRow {
     pub eligible_approvers: Option<i32>,
 }
 
+pub async fn has_live_tool_approval(
+    pool: &PgPool,
+    run_id: &str,
+    node_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tool_approval_requests \
+         WHERE run_id = $1 AND node_id = $2 AND consumed_at IS NULL)",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn get_live_tool_approval_tx(
     conn: &mut PgConnection,
     run_id: &str,
