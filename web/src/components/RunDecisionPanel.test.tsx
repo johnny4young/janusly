@@ -202,15 +202,19 @@ describe('<RunDecisionPanel />', () => {
     expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Waiting for a person who can decide')
   })
 
-  it('counts deciders from the run map, not the request-time snapshot', async () => {
-    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(1), { status: 'waiting', needsYou: true })] }
+  it.each([
+    [0, 'Nobody can decide this'],
+    [1, 'Waiting for the one person who can decide'],
+    [2, 'Waiting for one of 2 people who can decide'],
+  ])('counts %i deciders from the run map, not the request-time snapshot', async (count, text) => {
+    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(count), { status: 'waiting', needsYou: true })] }
     vi.mocked(api).mockImplementation(async (path: string) => {
       if (path.endsWith('/activity')) return activity
       if (path.endsWith('/map')) return liveMap
       return decision({ approvers: null })
     })
-    renderPanel({ runId: 'run-live-count' })
-    expect(await screen.findByText('Waiting for the one person who can decide')).toBeInTheDocument()
+    renderPanel({ runId: `run-live-count-${count}` })
+    expect(await screen.findByText(text)).toBeInTheDocument()
   })
 
   it('drops a stale decision read when the next read fails', async () => {

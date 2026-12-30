@@ -3550,6 +3550,7 @@
   "runDecision.trail.waitingFor": "Waiting for {{names}}",
   "runDecision.trail.waitingForCount_one": "Waiting for the one person who can decide",
   "runDecision.trail.waitingForCount_other": "Waiting for one of {{count}} people who can decide",
+  "runDecision.trail.waitingForNobody": "Nobody can decide this",
   "runDecision.trail.waitingForSomeone": "Waiting for a person who can decide",
   "runDecision.trail.excludedOne": "not {{name}}: {{reason}}",
   "runDecision.trail.then": "Then the call runs once, unchanged",

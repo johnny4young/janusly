@@ -339,7 +339,9 @@ function Trail({ request, detail, userId }: { request: ToolApprovalRequest; deta
     ? t('runDecision.trail.waitingFor', { names: formatList(approvers, 'disjunction') })
     : request.eligibleApprovers === null
       ? t('runDecision.trail.waitingForSomeone')
-      : t('runDecision.trail.waitingForCount', { count: request.eligibleApprovers })
+      : request.eligibleApprovers === 0
+        ? t('runDecision.trail.waitingForNobody')
+        : t('runDecision.trail.waitingForCount', { count: request.eligibleApprovers })
   // The viewer's own exclusion, or a missing submitter, is the note under the actions.
   const excluded = detail.excluded
     .filter(entry => entry.reason !== 'submitter_unknown')
