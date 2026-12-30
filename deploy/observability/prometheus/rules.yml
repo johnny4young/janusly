@@ -31,7 +31,7 @@ groups:
           runbook_url: https://github.com/johnny4young/janusly/blob/main/docs/runbooks/alerts.md#failures-and-rate-limits
 
       - alert: JanuslyWorkflowQueueWaiting
-        expr: max(workflow_queue_waiting_jobs{job="janusly"}) > 0
+        expr: max(janusly_queue_depth{job="janusly",state="waiting"}) > 0
         for: 5m
         labels:
           severity: warning

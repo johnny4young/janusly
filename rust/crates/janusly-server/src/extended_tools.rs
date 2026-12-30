@@ -157,7 +157,7 @@ async fn resolve_named_credential(
     let master_keys = state.and_then(|s| s.master_keys.as_ref());
     for kind in kinds {
         if let Ok(Some(row)) =
-            db_ti::get_webhook_credential_by_name_and_kind(pool, org_id, name, kind).await
+            db_ti::get_webhook_credential_by_name_and_kind(pool, org_id, kind, name).await
         {
             if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
                 return Err(format!("Credential '{name}' has expired"));
@@ -168,6 +168,17 @@ async fn resolve_named_credential(
         }
     }
     Err(format!("Credential '{name}' not found"))
+}
+
+fn is_safe_url_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 300
+        && segment != "."
+        && segment != ".."
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn local_simulator_base() -> Option<String> {
@@ -778,6 +789,12 @@ async fn execute_github_extended(
             "error": format!("{tool_name} requires credential, owner, and repo")
         });
     }
+    if !is_safe_url_path_segment(owner) || !is_safe_url_path_segment(repo) {
+        return json!({
+            "ok": false,
+            "error": format!("{tool_name}: owner and repo must be safe path segments")
+        });
+    }
     let token = match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"]).await
     {
         Ok(t) => t,
@@ -790,6 +807,9 @@ async fn execute_github_extended(
     let (method, url, body_opt) = match tool_name {
         "github.list_pull_requests" => {
             let state_q = input.get("state").and_then(Value::as_str).unwrap_or("open");
+            if !matches!(state_q, "open" | "closed" | "all") {
+                return json!({ "ok": false, "error": "github.list_pull_requests state must be open, closed, or all" });
+            }
             let per_page = input.get("perPage").and_then(Value::as_u64).unwrap_or(30).min(100);
             let page = input.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
             (
@@ -806,6 +826,9 @@ async fn execute_github_extended(
         }
         "github.list_issues" => {
             let state_q = input.get("state").and_then(Value::as_str).unwrap_or("open");
+            if !matches!(state_q, "open" | "closed" | "all") {
+                return json!({ "ok": false, "error": "github.list_issues state must be open, closed, or all" });
+            }
             let per_page = input.get("perPage").and_then(Value::as_u64).unwrap_or(30).min(100);
             let page = input.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
             (
@@ -936,6 +959,12 @@ async fn execute_pagerduty_api(
         return json!({
             "ok": false,
             "error": format!("{tool_name} requires credential, requesterEmail, and incidentId")
+        });
+    }
+    if !is_safe_url_path_segment(incident_id) {
+        return json!({
+            "ok": false,
+            "error": format!("{tool_name}: incidentId must be a safe path segment")
         });
     }
     let token =

@@ -164,7 +164,7 @@ jq -e '.["9464/tcp"] == null' "$evidence_dir/published-ports.json" >/dev/null ||
 
 docker run --rm --network "$network" "$probe_image" \
   wget -qO- http://janusly:9464/metrics >"$evidence_dir/private-metrics.prom"
-for metric in go_goroutines target_info workflow_queue_waiting_jobs; do
+for metric in target_info janusly_queue_depth janusly_db_pool_connections; do
   grep -F "$metric" "$evidence_dir/private-metrics.prom" >/dev/null ||
     die "private scrape is missing $metric"
 done
@@ -175,7 +175,7 @@ jq -e --arg commit "$commit" --arg tree "$tree" \
   "$evidence_dir/private-build.json" >/dev/null || die 'private build identity does not match the image'
 
 curl --silent --show-error "$origin/metrics" >"$evidence_dir/public-metrics-path.txt"
-if grep -F 'go_goroutines' "$evidence_dir/public-metrics-path.txt" >/dev/null; then
+if grep -F 'janusly_queue_depth' "$evidence_dir/public-metrics-path.txt" >/dev/null; then
   die 'public application listener exposed internal metrics'
 fi
 

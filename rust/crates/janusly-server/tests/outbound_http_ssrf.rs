@@ -234,3 +234,59 @@ async fn response_byte_cap_and_discard_body_work() {
     assert!(discarded.ok);
     assert!(discarded.body.is_empty());
 }
+
+#[tokio::test]
+async fn trailing_dot_hostname_uses_pinned_dns_and_binary_body_is_lossless() {
+    // 1. Trailing-dot host must use the pinned override rather than falling back to system DNS.
+    // An unresolvable `.invalid.` host pinned to a public IP must fail on connect/timeout, not DNS.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let policy = OutboundPolicy {
+        allow_private: false,
+        resolver: Box::new(move |_host, _port| {
+            calls_c.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]) })
+        }),
+    };
+    let err = fetch_http_target_with_policy(
+        "http://nonexistent-trailing-dot.invalid.:1/",
+        FetchOptions {
+            timeout_ms: Some(250),
+            ..FetchOptions::default()
+        },
+        &policy,
+    )
+    .await
+    .expect_err("connection to port 1 must fail");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !matches!(err, OutboundHttpError::DnsFailure(_)),
+        "trailing-dot hostname bypassed pinned DNS override and fell back to system DNS: {err:?}"
+    );
+
+    // 2. Binary payloads survive fetch_http_target_with_policy without UTF-8 loss.
+    let raw_bytes: Vec<u8> = vec![0x25, 0x50, 0x44, 0x46, 0xff, 0x00, 0xfe, 0x80];
+    let payload = raw_bytes.clone();
+    let app = Router::new().route(
+        "/bin",
+        get(move || {
+            let p = payload.clone();
+            async move {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(p))
+                    .unwrap()
+            }
+        }),
+    );
+    let base = spawn_test_server(app).await;
+    let res = fetch_http_target_with_policy(
+        &format!("{base}/bin"),
+        FetchOptions::default(),
+        &allow_private_policy(),
+    )
+    .await
+    .expect("binary fetch succeeds");
+    assert_eq!(res.body_bytes, raw_bytes);
+}

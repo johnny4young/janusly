@@ -467,7 +467,7 @@ impl BackgroundSupervisor {
     fn spawn_supervised<F, Fut>(
         &mut self,
         name: &str,
-        shutdown_rx: watch::Receiver<bool>,
+        mut shutdown_rx: watch::Receiver<bool>,
         factory: F,
     ) where
         F: Fn(watch::Receiver<bool>) -> Fut + Send + Sync + 'static,
@@ -482,7 +482,14 @@ impl BackgroundSupervisor {
                     Ok(()) => return,
                     Err(join_err) => {
                         tracing::error!(loop_name = %label, error = %join_err, "supervised loop panicked; restarting");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            res = shutdown_rx.changed() => {
+                                if res.is_err() || *shutdown_rx.borrow() {
+                                    return;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -523,6 +530,11 @@ impl BackgroundSupervisor {
             }
         });
         self.handles.push((name.to_owned(), handle));
+    }
+
+    /// Signals every supervised loop to stop immediately without waiting for join.
+    pub fn signal_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
     }
 
     /// Signals every supervised loop to stop and awaits full drain before pools close.
@@ -1286,22 +1298,53 @@ pub async fn sweep_upstream_health_once(pool: &PgPool) -> Result<usize, String> 
 /* ------------------------ 10. Auto-Healing Watcher ------------------------ */
 
 pub async fn sweep_auto_healing_once(pool: &PgPool) -> Result<(usize, usize), String> {
-    let rows = db_bg::list_terminal_validating_healing_runs(pool, 100)
+    let rows = db_rl::list_validating_auto_healing_runs(pool)
         .await
         .map_err(|e| format!("list validating healing runs: {e}"))?;
     let mut promoted = 0usize;
     let mut rejected = 0usize;
     for row in rows {
         let next_status = if row.run_status == "succeeded" {
-            promoted += 1;
             "validated"
         } else {
-            rejected += 1;
             "validation_failed"
         };
-        let _ =
-            db_bg::set_auto_healing_validation_outcome(pool, &row.org_id, &row.id, next_status)
-                .await;
+        let Ok(changed) = db_rl::set_auto_healing_validation_outcome(
+            pool,
+            &row.org_id,
+            &row.id,
+            next_status,
+            row.validation_evidence_level.as_deref(),
+        )
+        .await
+        else {
+            continue;
+        };
+        if changed == 0 {
+            continue;
+        }
+        if next_status == "validated" {
+            promoted += 1;
+        } else {
+            rejected += 1;
+            let audit_id = Uuid::new_v4().to_string();
+            let _ = insert_audit_log_row(
+                pool,
+                NewAuditLog {
+                    id: &audit_id,
+                    org_id: &row.org_id,
+                    user_id: Some("system:auto-healing"),
+                    action: "auto_healing.failed",
+                    target_type: Some("auto_healing_run"),
+                    target_id: Some(&row.id),
+                    metadata: &json!({
+                        "reason": "validation_failed",
+                        "runStatus": row.run_status,
+                    }),
+                },
+            )
+            .await;
+        }
     }
     Ok((promoted, rejected))
 }

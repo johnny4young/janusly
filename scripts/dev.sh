@@ -58,7 +58,7 @@ trap cleanup EXIT INT TERM
 # on loopback unless the caller opens it explicitly.
 export JANUSLY_HTTP_HOST="${JANUSLY_HTTP_HOST:-127.0.0.1}"
 
-(cd "$root" && cargo run --manifest-path rust/Cargo.toml --bin janusly) &
+(cd "$root/rust" && cargo run --bin janusly) &
 api_pid=$!
 (cd "$root/web" && $pnpm_command dev --host 127.0.0.1) &
 web_pid=$!

@@ -1072,3 +1072,162 @@ async fn background_loops_calibration_and_memory_consent_purge() {
         .await
         .expect("upstream health");
 }
+
+#[tokio::test]
+async fn dag_worker_sql_retire_semantic_outcome_and_auto_healing_evidence() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("org-sql-fix-{}", Uuid::new_v4());
+    let wf_id = Uuid::new_v4().to_string();
+    let ver_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+
+    sqlx::query(
+        "INSERT INTO workflows (id, org_id, name, status) VALUES ($1, $2, 'sql-fix-wf', 'published')",
+    )
+    .bind(&wf_id)
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) \
+         VALUES ($1, $2, $3, 1, '{\"id\":\"wf\",\"nodes\":[],\"edges\":[]}'::jsonb)",
+    )
+    .bind(&ver_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO runs (id, org_id, workflow_id, workflow_version_id, status, trigger_kind, input_json, validation_evidence_level) \
+         VALUES ($1, $2, $3, $4, 'running', 'manual', '{}'::jsonb, 'live_verified')",
+    )
+    .bind(&run_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .bind(&ver_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. retire_tool_approvals_tx updates tool_approval_requests without violating CHECK constraints.
+    let approval_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO tool_approval_requests (id, org_id, run_id, node_id, tool, params_json, params_digest, requester_ids, status, expires_at) \
+         VALUES ($1, $2, $3, 'n1', 'slack.post', '{}'::jsonb, 'digest-1', ARRAY['user-1']::text[], 'pending', now() + interval '1 hour')",
+    )
+    .bind(&approval_id)
+    .bind(&org_id)
+    .bind(&run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    janusly_db::dag_worker::retire_tool_approvals_tx(&mut tx, &run_id, "n1")
+        .await
+        .expect("retire_tool_approvals_tx must succeed against tool_approval_requests");
+
+    // 2. Semantic recovery case uses 'semantic_violation' and set_run_semantic_outcome_tx succeeds.
+    let case_id = Uuid::new_v4().to_string();
+    janusly_db::dag_worker::insert_semantic_recovery_case_tx(
+        &mut tx,
+        &case_id,
+        &org_id,
+        &run_id,
+        Some(&wf_id),
+        &ver_id,
+        "det-1",
+        "n1",
+        "schema",
+        "quarantine",
+        "bad output",
+        &serde_json::json!({}),
+        "contained",
+    )
+    .await
+    .expect("insert_semantic_recovery_case_tx");
+    let counts = janusly_db::dag_worker::count_run_semantic_cases_tx(&mut tx, &org_id, &run_id)
+        .await
+        .expect("count_run_semantic_cases_tx");
+    assert_eq!(counts.total, 1);
+    assert_eq!(counts.open_quarantines, 1);
+
+    janusly_db::dag_worker::set_run_semantic_outcome_tx(&mut tx, &run_id, true, "quarantined", 1)
+        .await
+        .expect("set_run_semantic_outcome_tx must not reference nonexistent runs.updated_at");
+    tx.commit().await.unwrap();
+
+    let (approval_status, consumed): (String, bool) = sqlx::query_as(
+        "SELECT status, consumed_at IS NOT NULL FROM tool_approval_requests WHERE id = $1",
+    )
+    .bind(&approval_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(approval_status, "expired");
+    assert!(consumed);
+
+    let case_source: String =
+        sqlx::query_scalar("SELECT source FROM recovery_cases WHERE id = $1")
+            .bind(&case_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(case_source, "semantic_violation");
+
+    // 3. sweep_auto_healing_once copies validation_evidence_level when promoting.
+    let val_run_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO runs (id, org_id, workflow_id, workflow_version_id, status, trigger_kind, input_json, validation_evidence_level) \
+         VALUES ($1, $2, $3, $4, 'succeeded', 'manual', '{}'::jsonb, 'live_verified')",
+    )
+    .bind(&val_run_id)
+    .bind(&org_id)
+    .bind(&wf_id)
+    .bind(&ver_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dl_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO dead_letters (id, org_id, run_id, node_id, attempt, workflow_json, node_json, error_json) \
+         VALUES ($1, $2, $3, 'n1', 1, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb)",
+    )
+    .bind(&dl_id)
+    .bind(&org_id)
+    .bind(&run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let heal_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO auto_healing_runs (id, org_id, dead_letter_id, signature, status, validation_run_id, loop_attempt_count) \
+         VALUES ($1, $2, $3, 'sig-1', 'validating', $4, 1)",
+    )
+    .bind(&heal_id)
+    .bind(&org_id)
+    .bind(&dl_id)
+    .bind(&val_run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (promoted, _rejected) = janusly_server::background_loops::sweep_auto_healing_once(&pool)
+        .await
+        .expect("sweep_auto_healing_once");
+    assert!(promoted >= 1);
+
+    let (heal_status, evidence): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, validation_evidence_level FROM auto_healing_runs WHERE id = $1",
+    )
+    .bind(&heal_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(heal_status, "validated");
+    assert_eq!(evidence.as_deref(), Some("live_verified"));
+}

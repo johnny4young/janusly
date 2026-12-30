@@ -145,7 +145,7 @@ jobs:
             cargo-unit-${{ runner.os }}-
       - name: Workspace unit and HTTP contract tests
         working-directory: rust
-        run: cargo test --workspace -- --skip dag_engine_e2e
+        run: cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf
 
   integration:
     name: PostgreSQL 18 integration

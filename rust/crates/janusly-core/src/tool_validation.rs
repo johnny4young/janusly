@@ -424,7 +424,7 @@ fn accepted_field_types<'a>(tool_name: &str, field: &'a ToolField) -> &'a [&'a s
     match (tool_name, field.name.as_str()) {
         ("github.list_issues", "labels") => &["array", "string"],
         ("github.add_labels", "labels") => &["array"],
-        ("slack.post_message", "blocks") => &["array"],
+        ("slack.post", "blocks") => &["array"],
         ("github.create_issue", "labels") | ("github.create_issue", "assignees") => &["array"],
         ("time.window", "at") => &["string", "number"],
         _ => &[],
@@ -567,9 +567,9 @@ fn validate_tool_semantics(
         "vector.search" => validate_vector_text(input, "query", options),
         "vector.upsert" => validate_vector_upsert(input, options),
         "catalog.lookup" => validate_catalog_lookup(input, options),
-        "slack.post_message" => validate_slack_input(input, options),
+        "slack.post" => validate_slack_input(input, options),
         "github.create_issue" => validate_github_issue(input, options),
-        "webhook.post" => validate_webhook_input(input, options),
+        "webhook.send" => validate_webhook_input(input, options),
         "github.list_pull_requests" => validate_github_list_prs(input, options),
         "github.get_pull_request" => validate_github_get_pr(input, options),
         "github.list_issues" => validate_github_list_issues(input, options),
@@ -2349,16 +2349,33 @@ fn validate_pagerduty_api(
     input: &Map<String, Value>,
     options: InputValidationOptions,
 ) -> Result<(), String> {
-    for field in ["credential", "incidentId"] {
-        if let Some(raw) = input.get(field)
-            && !is_deferred_whole_template(Some(raw), options)
-        {
-            let v = raw.as_str().unwrap_or("");
-            if v.trim().is_empty() || v.len() > 300 || v.trim() != v {
-                return Err(format!(
-                    "{field} must be a canonical non-empty identifier of at most 300 bytes"
-                ));
-            }
+    if let Some(raw) = input.get("credential")
+        && !is_deferred_whole_template(Some(raw), options)
+    {
+        let v = raw.as_str().unwrap_or("");
+        if v.trim().is_empty() || v.len() > 300 || v.trim() != v {
+            return Err(
+                "credential must be a canonical non-empty identifier of at most 300 bytes"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(raw) = input.get("incidentId")
+        && !is_deferred_whole_template(Some(raw), options)
+    {
+        let v = raw.as_str().unwrap_or("");
+        let safe_segment = !v.is_empty()
+            && v.len() <= 300
+            && v != "."
+            && v != ".."
+            && !v.contains("..")
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !safe_segment {
+            return Err(
+                "incidentId must be a safe path segment (ASCII letters, digits, '-', '_', '.')"
+                    .to_owned(),
+            );
         }
     }
     if let Some(raw) = input.get("requesterEmail")
@@ -3034,5 +3051,78 @@ mod tests {
         .unwrap()
         .clone();
         assert!(resolve_http_node_config(&ok, true).is_ok());
+    }
+
+    #[test]
+    fn enforces_slack_post_webhook_send_and_pagerduty_incident_id_validation() {
+        let bad_webhook_url = json!({
+            "credential": "partner-webhook",
+            "url": "ftp://example.com/hook",
+            "payload": { "event": "x" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("webhook.send", &bad_webhook_url).is_err());
+
+        let bad_webhook_sig = json!({
+            "credential": "partner-webhook",
+            "url": "https://example.com/hook",
+            "payload": { "event": "x" },
+            "signatureHeader": "Authorization"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("webhook.send", &bad_webhook_sig).is_err());
+
+        let ok_webhook = json!({
+            "credential": "partner-webhook",
+            "url": "https://example.com/hook",
+            "payload": { "event": "x" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("webhook.send", &ok_webhook).is_ok());
+
+        let ok_slack_blocks = json!({
+            "credential": "incidents-slack",
+            "text": "hello",
+            "blocks": [{ "type": "section", "text": { "type": "plain_text", "text": "hi" } }]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("slack.post", &ok_slack_blocks).is_ok());
+
+        let bad_slack = json!({
+            "credential": "incidents-slack",
+            "text": "   "
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("slack.post", &bad_slack).is_err());
+
+        let bad_pd = json!({
+            "credential": "pd_token",
+            "requesterEmail": "oncall@example.com",
+            "incidentId": "../users/me"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("pagerduty.incident.get", &bad_pd).is_err());
+
+        let ok_pd = json!({
+            "credential": "pd_token",
+            "requesterEmail": "oncall@example.com",
+            "incidentId": "Q1234ABC"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(validate_tool_input_strict("pagerduty.incident.get", &ok_pd).is_ok());
     }
 }

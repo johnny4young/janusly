@@ -2,6 +2,7 @@
 //! `GET /build` (build provenance) and `GET /metrics` (Prometheus text exposition).
 
 use std::fmt::Write as _;
+use std::io::Read as _;
 
 use axum::body::Body;
 use axum::extract::State;
@@ -10,6 +11,7 @@ use axum::http::{Response, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::background_loops::SweepHealthRegistry;
@@ -26,24 +28,39 @@ pub struct BuildIdentity {
 }
 
 impl BuildIdentity {
+    /// Reads immutable build identity from compile-time values and hashes the
+    /// running executable for `artifact_sha256` (never trusting runtime env vars).
     pub fn from_env() -> Self {
         let commit = option_env!("JANUSLY_BUILD_COMMIT")
-            .map(str::to_owned)
-            .or_else(|| std::env::var("JANUSLY_BUILD_COMMIT").ok())
-            .unwrap_or_else(|| "dev".to_owned());
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dev")
+            .to_owned();
         let tree = option_env!("JANUSLY_BUILD_TREE")
-            .map(str::to_owned)
-            .or_else(|| std::env::var("JANUSLY_BUILD_TREE").ok())
-            .unwrap_or_default();
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
         let artifact_sha256 = option_env!("JANUSLY_BUILD_ARTIFACT_SHA256")
+            .map(str::trim)
+            .filter(|s| is_hex_len(s, 64))
             .map(str::to_owned)
-            .or_else(|| std::env::var("JANUSLY_BUILD_ARTIFACT_SHA256").ok())
-            .unwrap_or_default();
+            .unwrap_or_else(hash_current_executable);
         let built_at = option_env!("JANUSLY_BUILD_TIME")
-            .map(str::to_owned)
-            .or_else(|| std::env::var("JANUSLY_BUILD_TIME").ok())
-            .unwrap_or_default();
-        let verified = !commit.is_empty() && commit != "dev" && !tree.is_empty();
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        Self::from_parts(commit, tree, artifact_sha256, built_at)
+    }
+
+    pub fn from_parts(
+        commit: String,
+        tree: String,
+        artifact_sha256: String,
+        built_at: String,
+    ) -> Self {
+        let verified = is_real_git_oid(&commit)
+            && is_real_git_oid(&tree)
+            && is_hex_len(&artifact_sha256, 64);
         Self {
             verified,
             commit,
@@ -52,6 +69,36 @@ impl BuildIdentity {
             built_at,
         }
     }
+}
+
+fn is_hex_len(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_real_git_oid(value: &str) -> bool {
+    is_hex_len(value, 40) && value.bytes().any(|b| b != b'0')
+}
+
+fn hash_current_executable() -> String {
+    let Ok(path) = std::env::current_exe() else {
+        return String::new();
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return String::new(),
+        }
+    }
+    hex::encode(hasher.finalize())
 }
 
 #[derive(Clone)]
@@ -205,4 +252,35 @@ fn prom_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_identity_rejects_dev_and_zero_placeholders_and_hashes_executable() {
+        let id = BuildIdentity::from_env();
+        assert_eq!(id.artifact_sha256.len(), 64);
+        assert!(is_hex_len(&id.artifact_sha256, 64));
+
+        let zeros = "0".repeat(40);
+        let zero_id = BuildIdentity::from_parts(
+            zeros.clone(),
+            zeros,
+            id.artifact_sha256.clone(),
+            String::new(),
+        );
+        assert!(!zero_id.verified);
+
+        let real_commit = "a".repeat(40);
+        let real_tree = "b".repeat(40);
+        let valid = BuildIdentity::from_parts(
+            real_commit,
+            real_tree,
+            id.artifact_sha256.clone(),
+            String::new(),
+        );
+        assert!(valid.verified);
+    }
 }

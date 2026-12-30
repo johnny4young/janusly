@@ -491,7 +491,7 @@ async fn s3_get(key: &str, max_bytes: usize) -> GetResult {
         Ok(res) if (200..300).contains(&res.status_code) => GetResult {
             ok: true,
             found: true,
-            body: res.body.into_bytes(),
+            body: res.body_bytes,
             error: String::new(),
         },
         Ok(res) => GetResult {

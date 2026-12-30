@@ -60,6 +60,12 @@ impl AuthConfig {
                     .to_owned(),
             );
         }
+        if self.production && !self.supabase_url.is_empty() && self.supabase_key.is_empty() {
+            return Err(
+                "Production Supabase auth requires SUPABASE_SERVICE_ROLE_KEY when SUPABASE_URL is set."
+                    .to_owned(),
+            );
+        }
         if self.production && self.allow_dev_headers && !self.supabase_url.is_empty() {
             return Err(
                 "ALLOW_DEV_AUTH_HEADERS=true must not be combined with Supabase auth when JANUSLY_ENV=production."
@@ -821,4 +827,29 @@ fn domain_allowed(email: &str, allowed: &[String]) -> bool {
         return false;
     };
     !domain.is_empty() && allowed.iter().any(|d| d == domain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_supabase_auth_requires_service_role_key() {
+        let cfg = AuthConfig {
+            production: true,
+            allow_dev_headers: false,
+            allow_dev_sso_bypass: false,
+            supabase_url: "https://example.supabase.co".to_owned(),
+            supabase_key: String::new(),
+            service_token: String::new(),
+        };
+        let err = cfg.boot_error().unwrap_err();
+        assert!(err.contains("SUPABASE_SERVICE_ROLE_KEY"), "unexpected: {err}");
+
+        let ok_cfg = AuthConfig {
+            supabase_key: "srv-key".to_owned(),
+            ..cfg
+        };
+        assert!(ok_cfg.boot_error().is_ok());
+    }
 }

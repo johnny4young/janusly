@@ -51,6 +51,7 @@ impl Default for FetchOptions {
 pub struct FetchResult {
     pub status_code: u16,
     pub body: String,
+    pub body_bytes: Vec<u8>,
     pub ok: bool,
     pub content_type: String,
 }
@@ -148,8 +149,11 @@ pub async fn fetch_http_target_with_policy(
             .timeout(remaining)
             .no_proxy();
 
-        if let Some((host, addrs)) = pinned_addrs {
-            builder = builder.resolve_to_addrs(&host, &addrs);
+        if let Some((raw_host, normalized, addrs)) = pinned_addrs {
+            builder = builder.resolve_to_addrs(&raw_host, &addrs);
+            if normalized != raw_host {
+                builder = builder.resolve_to_addrs(&normalized, &addrs);
+            }
         }
 
         let client = builder
@@ -248,6 +252,7 @@ pub async fn fetch_http_target_with_policy(
             return Ok(FetchResult {
                 status_code,
                 body: String::new(),
+                body_bytes: Vec::new(),
                 ok,
                 content_type,
             });
@@ -280,9 +285,11 @@ pub async fn fetch_http_target_with_policy(
             }
         }
 
+        let body = String::from_utf8_lossy(&buf).into_owned();
         return Ok(FetchResult {
             status_code,
-            body: String::from_utf8_lossy(&buf).into_owned(),
+            body,
+            body_bytes: buf,
             ok,
             content_type,
         });
@@ -294,13 +301,14 @@ async fn resolve_and_pin(
     policy: &OutboundPolicy,
     remaining: Duration,
     timeout_ms: u64,
-) -> Result<Option<(String, Vec<SocketAddr>)>, OutboundHttpError> {
+) -> Result<Option<(String, String, Vec<SocketAddr>)>, OutboundHttpError> {
     if policy.allow_private {
         return Ok(None);
     }
     let raw_host = target.host_str().ok_or_else(|| {
         OutboundHttpError::TargetBlocked("HTTP target url requires a host".to_owned())
     })?;
+    let raw_lower = raw_host.to_ascii_lowercase();
     let normalized = normalize_hostname(raw_host);
     if is_private_hostname(&normalized) {
         return Err(OutboundHttpError::TargetBlocked(format!(
@@ -314,7 +322,7 @@ async fn resolve_and_pin(
                 "HTTP target is private and blocked: {raw_host}"
             )));
         }
-        return Ok(Some((normalized, vec![SocketAddr::new(ip, port)])));
+        return Ok(Some((raw_lower, normalized, vec![SocketAddr::new(ip, port)])));
     }
 
     let ips = match tokio::time::timeout(remaining, (policy.resolver)(normalized.clone(), port))
@@ -345,7 +353,7 @@ async fn resolve_and_pin(
         .take(MAX_PINNED_IPS)
         .map(|ip| SocketAddr::new(ip, port))
         .collect();
-    Ok(Some((normalized, pinned)))
+    Ok(Some((raw_lower, normalized, pinned)))
 }
 
 fn build_header_map(headers: &[(String, String)]) -> Result<HeaderMap, OutboundHttpError> {

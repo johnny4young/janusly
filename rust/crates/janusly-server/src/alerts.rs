@@ -307,8 +307,8 @@ async fn resolve_slack_alert_webhook(
     let row = db_ti::get_webhook_credential_by_name_and_kind(
         pool,
         org_id,
-        cred_name,
         "slack_webhook",
+        cred_name,
     )
     .await
     .map_err(|_| "credential_unavailable")?;

@@ -155,6 +155,32 @@ pub fn same_origin(a: &Url, b: &Url) -> bool {
     a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// Returns true when `host` matches at least one pattern in `allowed_hosts`
+/// (or when `allowed_hosts` is empty). `*.suffix` matches subdomains only.
+pub fn host_allowed(host: &str, allowed_hosts: &[String]) -> bool {
+    if allowed_hosts.is_empty() {
+        return true;
+    }
+    let norm_host = normalize_hostname(host);
+    if norm_host.is_empty() {
+        return false;
+    }
+    allowed_hosts.iter().any(|raw| {
+        let pattern = normalize_hostname(raw.trim());
+        if pattern.is_empty() {
+            return false;
+        }
+        if let Some(suffix) = pattern.strip_prefix("*.") {
+            !suffix.is_empty()
+                && norm_host.len() > suffix.len() + 1
+                && norm_host.ends_with(suffix)
+                && norm_host.as_bytes()[norm_host.len() - suffix.len() - 1] == b'.'
+        } else {
+            norm_host == pattern
+        }
+    })
+}
+
 pub fn validate_target_url(raw_url: &str) -> Result<Url, OutboundHttpError> {
     if raw_url.trim().is_empty() {
         return Err(OutboundHttpError::TargetBlocked(
@@ -262,5 +288,12 @@ mod tests {
         assert!(same_origin(&a, &b));
         assert!(!same_origin(&a, &c));
         assert!(!same_origin(&a, &d));
+
+        let allow = vec!["api.example.com".to_owned(), "*.svc.example.com".to_owned()];
+        assert!(host_allowed("API.EXAMPLE.COM.", &allow));
+        assert!(host_allowed("v1.svc.example.com", &allow));
+        assert!(!host_allowed("svc.example.com", &allow));
+        assert!(!host_allowed("evil-example.com", &allow));
+        assert!(host_allowed("anything.test", &[]));
     }
 }

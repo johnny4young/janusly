@@ -328,6 +328,9 @@ async fn run_server() -> Result<(), String> {
     .await
     .map_err(|e| format!("serve: {e}"))?;
 
+    // Signal background loops immediately so workers stop claiming new work
+    // while internal listeners and in-flight work drain.
+    supervisor.signal_shutdown();
     let _ = tokio::time::timeout(Duration::from_secs(5), internal_handle).await;
     let _ = tokio::time::timeout(Duration::from_secs(15), supervisor.shutdown()).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), listener_handle).await;

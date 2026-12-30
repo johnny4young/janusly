@@ -24,6 +24,7 @@ use janusly_core::orgconfig::{
 };
 use janusly_core::semantic_recovery::{evaluate_semantic_outcome, stable_semantic_id};
 use janusly_core::signature::normalize as normalize_error_value;
+use janusly_core::ssrf::host_allowed;
 use janusly_core::tokenhmac::{
     ResumeTokenBinding, SigningKeyRing, RESUME_TOKEN_DEFAULT_TTL_SECONDS,
     RESUME_TOKEN_MIN_TTL_SECONDS,
@@ -406,7 +407,14 @@ impl DagEngine {
             Ok(Some(r)) => r,
             Ok(None) => return,
             Err(err) => {
-                tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "load run for claim failed");
+                tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "load run for claim failed; releasing claim back to queue");
+                let _ = db_dw::release_claimed_node_to_queued(
+                    &self.pool,
+                    &claim.run_id,
+                    &claim.node_id,
+                    claim.attempt,
+                )
+                .await;
                 return;
             }
         };
@@ -507,14 +515,18 @@ impl DagEngine {
                         DEFAULT_NODE_DEADLINE.as_millis()
                     ),
                 );
-                let _ = self.retry_or_fail(&claim, &node, &wf, &err).await;
+                if let Err(retry_err) = self.retry_or_fail(&claim, &node, &wf, &err).await {
+                    tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail on timeout failed");
+                }
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Err(err)) => {
                 if err.code == janusly_core::dag_exec::LOOP_SUPERSEDED_CODE {
                     return;
                 }
-                let _ = self.retry_or_fail(&claim, &node, &wf, &err).await;
+                if let Err(retry_err) = self.retry_or_fail(&claim, &node, &wf, &err).await {
+                    tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail failed");
+                }
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Ok(NodeOutcome::AlreadyCheckpointed)) => {}
@@ -984,26 +996,55 @@ impl DagEngine {
             }
         }
         // First-class HTTP credential auth block.
+        let mut extra_sensitive_headers: Vec<String> = Vec::new();
         if let Some(auth_obj) = config.get("auth").and_then(Value::as_object)
             && let Some(cred_name) = auth_obj.get("credential").and_then(Value::as_str)
             && !cred_name.is_empty()
         {
+            if let Some(allowed) = auth_obj.get("allowedHosts").and_then(Value::as_array) {
+                let patterns: Vec<String> = allowed
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let target_host = url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                if !host_allowed(&target_host, &patterns) {
+                    return Err(ExecError::coded(
+                        "HTTP_AUTH_HOST_BLOCKED",
+                        format!(
+                            "HTTP auth credential {:?} is not allowed for host {:?}",
+                            cred_name, target_host
+                        ),
+                    ));
+                }
+            }
             let secret = self
                 .resolve_http_credential(&claim.org_id, cred_name)
                 .await
                 .map_err(ExecError::plain)?;
+            let secret = secret.trim();
+            if secret.is_empty() || secret.contains(['\r', '\n']) {
+                return Err(ExecError::plain(format!(
+                    "HTTP auth credential {:?} has an invalid secret value",
+                    cred_name
+                )));
+            }
             let kind = auth_obj
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or("bearer");
             match kind {
                 "bearer" => headers.push(("Authorization".to_owned(), format!("Bearer {secret}"))),
-                "header" => {
+                "api_key_header" | "header" => {
                     let hname = auth_obj
                         .get("headerName")
                         .and_then(Value::as_str)
                         .unwrap_or("X-API-Key");
-                    headers.push((hname.to_owned(), secret));
+                    extra_sensitive_headers.push(hname.to_ascii_lowercase());
+                    headers.push((hname.to_owned(), secret.to_owned()));
                 }
                 _ => headers.push(("Authorization".to_owned(), format!("Bearer {secret}"))),
             }
@@ -1048,7 +1089,7 @@ impl DagEngine {
                 max_redirects: Some(max_redirects),
                 disable_redirects: max_redirects == 0,
                 discard_body: false,
-                extra_sensitive_headers: Vec::new(),
+                extra_sensitive_headers,
             },
         )
         .await
@@ -1247,18 +1288,41 @@ impl DagEngine {
             .unwrap_or("require_ok");
 
         // Tool-level human approval gate: node config requireApproval or org policy.
+        // Fail closed when the org policy cannot be read or parsed so write-capable
+        // tools never bypass approval on transient DB or config errors.
         let explicit_require = config
             .get("requireApproval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let org_requires = if let Ok(Some(raw)) =
-            db_org::get_org_config_value(&self.pool, &claim.org_id, TOOL_APPROVAL_POLICY_KEY).await
-            && let Ok(text) = serde_json::from_str::<String>(raw.0.get())
-            && let Ok(policy) = parse_tool_approval_policy(&text)
+        let org_requires = match db_org::get_org_config_value(
+            &self.pool,
+            &claim.org_id,
+            TOOL_APPROVAL_POLICY_KEY,
+        )
+        .await
         {
-            policy.contains(tool_name)
-        } else {
-            false
+            Ok(None) => false,
+            Ok(Some(raw)) => {
+                let text = serde_json::from_str::<String>(raw.0.get()).map_err(|_| {
+                    ExecError::coded(
+                        "TOOL_APPROVAL_POLICY_UNAVAILABLE",
+                        "tool approval policy is malformed and cannot be evaluated",
+                    )
+                })?;
+                let policy = parse_tool_approval_policy(&text).map_err(|_| {
+                    ExecError::coded(
+                        "TOOL_APPROVAL_POLICY_UNAVAILABLE",
+                        "tool approval policy is invalid and cannot be evaluated",
+                    )
+                })?;
+                policy.contains(tool_name)
+            }
+            Err(_) => {
+                return Err(ExecError::coded(
+                    "TOOL_APPROVAL_POLICY_UNAVAILABLE",
+                    "tool approval policy is temporarily unavailable",
+                ));
+            }
         };
 
         if !dry_run
@@ -1550,6 +1614,18 @@ impl DagEngine {
 
         // Extended integration/document/sheet/pagerduty/github/db/vector tools.
         if is_extended_tool(tool_name) {
+            if !dry_run
+                && let Err(err_msg) = validate_tool_input(
+                    tool_name,
+                    input,
+                    InputValidationOptions {
+                        require_all: true,
+                        allow_whole_templates: false,
+                    },
+                )
+            {
+                return Err(ExecError::plain(err_msg));
+            }
             let envelope = execute_extended_tool(
                 self.state.as_ref(),
                 &self.pool,
@@ -2197,8 +2273,8 @@ impl DagEngine {
             let row = db_ti::get_webhook_credential_by_name_and_kind(
                 &self.pool,
                 org_id,
-                &name,
                 "template_secret",
+                &name,
             )
             .await
             .map_err(|_| ExecError::plain(format!("Failed to load secret: {name}")))?;
@@ -2231,7 +2307,7 @@ impl DagEngine {
         };
         for kind in ["http_credential", "http_bearer", "template_secret"] {
             if let Ok(Some(row)) =
-                db_ti::get_webhook_credential_by_name_and_kind(&self.pool, org_id, name, kind).await
+                db_ti::get_webhook_credential_by_name_and_kind(&self.pool, org_id, kind, name).await
             {
                 if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
                     return Err(format!("Credential expired: {name}"));
@@ -3520,16 +3596,260 @@ impl DagEngine {
                         deliver_parent_notifications(&self.pool, &row.run_id).await;
                     }
                 }
+                "approval_nudge" => {
+                    if self
+                        .process_approval_nudge(&row.run_id, &row.node_id, &row.run_node_id)
+                        .await
+                    {
+                        processed += 1;
+                    }
+                }
                 "approval_timeout" => {
                     if self.process_approval_timeout(&row.run_id, &row.node_id, &row.run_node_id).await {
                         processed += 1;
                         deliver_parent_notifications(&self.pool, &row.run_id).await;
                     }
                 }
+                "tool_approval_timeout" => {
+                    if self
+                        .expire_tool_approval(&row.run_id, &row.node_id, &row.run_node_id)
+                        .await
+                    {
+                        processed += 1;
+                    }
+                }
                 _ => {}
             }
         }
         processed
+    }
+
+    async fn process_approval_nudge(
+        &self,
+        run_id: &str,
+        node_id: &str,
+        run_node_id: &str,
+    ) -> bool {
+        let Ok(mut tx) = self.pool.begin().await else {
+            return false;
+        };
+        if db_rl::acquire_run_completion_lock_tx(&mut tx, run_id)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(Some(run)) = db_dw::get_run_execution_tx(&mut tx, run_id).await else {
+            return false;
+        };
+        if run.status != "running" {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        }
+        let Ok(Some(waiting_node)) = db_rl::get_run_node_tx(&mut tx, run_id, node_id).await else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        };
+        if waiting_node.status != "waiting" {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        }
+        let mut state_val: Value =
+            serde_json::from_str(waiting_node.state_json.0.get()).unwrap_or_else(|_| json!({}));
+        let Some(waiting_obj) = state_val
+            .get_mut("waiting")
+            .and_then(Value::as_object_mut)
+        else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        };
+        let deadline = waiting_obj
+            .get("deadlineAt")
+            .and_then(Value::as_str)
+            .and_then(janusly_core::runmap::parse_absolute_instant);
+        let nudged_at = event_now();
+        let nudge_count = waiting_obj
+            .get("nudgeCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            + 1;
+        let max_nudges = waiting_obj
+            .get("maxNudges")
+            .and_then(Value::as_i64)
+            .filter(|v| *v > 0)
+            .unwrap_or(3);
+        let nudge_every_ms = waiting_obj
+            .get("nudgeEveryMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+
+        waiting_obj.insert("nudgeCount".to_owned(), json!(nudge_count));
+        waiting_obj.insert(
+            "lastNudgedAt".to_owned(),
+            json!(format_millis_z(nudged_at)),
+        );
+        waiting_obj.remove("nextNudgeAt");
+
+        let mut next_wake: Option<(DateTime<Utc>, &str)> = None;
+        if nudge_count < max_nudges && nudge_every_ms > 0 {
+            let candidate = nudged_at + ChronoDuration::milliseconds(nudge_every_ms.max(60_000));
+            if deadline.is_none_or(|d| candidate < d) {
+                waiting_obj.insert("nextNudgeAt".to_owned(), json!(format_millis_z(candidate)));
+                next_wake = Some((candidate, "approval_nudge"));
+            }
+        }
+        if next_wake.is_none()
+            && let Some(d) = deadline
+        {
+            next_wake = Some((d, "approval_timeout"));
+        }
+
+        let assignee = waiting_obj
+            .get("assignee")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let next_nudge_str = waiting_obj
+            .get("nextNudgeAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let title = waiting_obj
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let deadline_str = waiting_obj
+            .get("deadlineAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        let updated =
+            db_dw::update_waiting_node_state_tx(&mut tx, run_id, node_id, &state_val)
+                .await
+                .unwrap_or(0);
+        if updated == 0 {
+            return false;
+        }
+        if let Some((wake_at, reason)) = next_wake {
+            let _ = db_dw::upsert_wakeup_tx(&mut tx, run_node_id, wake_at, reason).await;
+        } else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+        }
+
+        let mut payload = json!({
+            "nudgeCount": nudge_count,
+            "maxNudges": max_nudges,
+            "nudgedAt": format_millis_z(nudged_at),
+        });
+        if let Some(next_s) = next_nudge_str
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("nextNudgeAt".to_owned(), json!(next_s));
+        }
+        if !assignee.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("assignee".to_owned(), json!(assignee));
+        }
+        let events = vec![NewRunEventRow {
+            id: new_uuid_v7(),
+            run_id: run_id.to_owned(),
+            org_id: run.org_id.clone(),
+            node_id: Some(node_id.to_owned()),
+            event_type: "approval.nudged".to_owned(),
+            payload,
+            created_at: nudged_at,
+            actor: ENGINE_ACTOR_ID.to_owned(),
+        }];
+        let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
+        let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
+        if tx.commit().await.is_err() {
+            return false;
+        }
+        if let Some(state) = self.state.as_ref() {
+            let mut alert_payload = Map::new();
+            alert_payload.insert(
+                "dedupeKey".to_owned(),
+                json!(format!("approval_nudge:{run_id}:{node_id}:{nudge_count}")),
+            );
+            alert_payload.insert("runId".to_owned(), json!(run_id));
+            alert_payload.insert("nodeId".to_owned(), json!(node_id));
+            alert_payload.insert("nudgeCount".to_owned(), json!(nudge_count));
+            alert_payload.insert("maxNudges".to_owned(), json!(max_nudges));
+            alert_payload.insert("title".to_owned(), json!(title));
+            alert_payload.insert("assignee".to_owned(), json!(assignee));
+            alert_payload.insert("deadlineAt".to_owned(), json!(deadline_str));
+            crate::alerts::dispatch_alert(
+                &self.pool,
+                state.master_keys.as_ref(),
+                &run.org_id,
+                "approval.stalled",
+                alert_payload,
+            )
+            .await;
+        }
+        true
+    }
+
+    async fn expire_tool_approval(
+        &self,
+        run_id: &str,
+        node_id: &str,
+        run_node_id: &str,
+    ) -> bool {
+        let Ok(mut tx) = self.pool.begin().await else {
+            return false;
+        };
+        if db_rl::acquire_run_completion_lock_tx(&mut tx, run_id)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(Some(live)) = db_dw::get_live_tool_approval_tx(&mut tx, run_id, node_id).await
+        else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        };
+        let expired = db_dw::expire_tool_approval_tx(&mut tx, &live.id)
+            .await
+            .unwrap_or(0);
+        if expired == 0 {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        }
+        let Ok(Some(requeued_id)) =
+            db_rl::requeue_tool_approval_node_tx(&mut tx, run_id, node_id, &live.id).await
+        else {
+            let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
+            let _ = tx.commit().await;
+            return false;
+        };
+        let _ = db_dw::delete_wakeup_tx(&mut tx, &requeued_id).await;
+        let events = vec![NewRunEventRow {
+            id: new_uuid_v7(),
+            run_id: run_id.to_owned(),
+            org_id: live.org_id.clone(),
+            node_id: Some(node_id.to_owned()),
+            event_type: "tool_approval.expired".to_owned(),
+            payload: json!({
+                "approvalId": live.id,
+                "tool": live.tool,
+            }),
+            created_at: event_now(),
+            actor: ENGINE_ACTOR_ID.to_owned(),
+        }];
+        let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
+        let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
+        let _ = db_rl::notify_wake_tx(&mut tx, run_id, 1).await;
+        tx.commit().await.is_ok()
     }
 
     async fn complete_wait_until_timer(
@@ -3914,7 +4234,11 @@ fn draft_test_stand_in(
         return None;
     }
     let env: Value = serde_json::from_str(raw_input_json).ok()?;
-    let pin = env.get("__draftTest")?.get("pins")?.get(node_id)?;
+    let pin = env
+        .get("draftTest")
+        .or_else(|| env.get("__draftTest"))?
+        .get("pins")?
+        .get(node_id)?;
     Some(pin.get("output").cloned().unwrap_or(Value::Null))
 }
 
@@ -4078,5 +4402,28 @@ fn collect_secret_names(value: &Value, names: &mut HashSet<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_test_stand_in_reads_draft_test_key() {
+        let input = serde_json::json!({
+            "workflow": {},
+            "input": {},
+            "draftTest": {
+                "pins": {
+                    "step1": { "kind": "mocked", "output": { "ok": true, "value": 42 } }
+                }
+            }
+        })
+        .to_string();
+        let out = draft_test_stand_in("validation", &input, "step1", "http")
+            .expect("draftTest pin must match");
+        assert_eq!(out, serde_json::json!({ "ok": true, "value": 42 }));
+        assert!(draft_test_stand_in("live", &input, "step1", "http").is_none());
     }
 }

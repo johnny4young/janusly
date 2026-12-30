@@ -31,10 +31,10 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 
 | Lane | Command | Needs |
 |---|---|---|
-| Rust unit & contract | `cd rust && cargo test --workspace -- --skip dag_engine_e2e` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
+| Rust unit & contract | `cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
 | Host test ladder | `make test` | Rust (`rust/rust-toolchain.toml`), git, jq, python3, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
 | CI classification/gate | `make test-ci` | git, bash, jq, python3; fixture repositories only; the same harness regressions as the CI `Changed paths` job |
-| Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture` |
+| Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `cd rust && cargo test --test dag_engine_e2e -- --nocapture` |
 | Web unit (jsdom) | `cd web && pnpm test` | nothing; CSS is not parsed |
 | Web browser (Chromium) | `cd web && pnpm test:browser` | Playwright browsers |
 | Web auth callback | `cd web && pnpm test:auth-e2e` | Playwright browsers; builds its own Supabase-configured bundle and fakes the auth server |

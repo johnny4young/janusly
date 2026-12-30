@@ -7,13 +7,11 @@ address is `127.0.0.1:9464`; it is not part of the public API.
 
 Important series include:
 
-- `janusly_queue_depth`
+- `janusly_queue_depth` (labeled by `state`, including `queued`, `waiting`, and `active`)
 - `janusly_queue_wait_seconds` (histogram from durable eligibility to claim;
   retry backoff is excluded)
 - `janusly_runs_terminal_total`
 - `janusly_rate_limit_degraded_buckets`
-- `workflow_queue_waiting_jobs`
-- `workflow_queue_active_jobs`
 - workflow task duration, retry, and failure metrics
 - `janusly_sweep_pass_seconds`,
   `janusly_sweep_last_success_timestamp_seconds`, and

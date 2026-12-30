@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{Extension, Path, State};
+use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::{header, HeaderMap, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::agentclient::{
@@ -33,6 +34,7 @@ use uuid::Uuid;
 use crate::auth::AuthResolver;
 use crate::ratelimit::RateLimitOptions;
 use crate::response::{write_unversioned, OpResult};
+use crate::routes::status_page::client_address;
 use crate::routes::{agent_creator_excluded, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -114,21 +116,6 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
         return None;
     }
     Some(token)
-}
-
-fn client_address(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(first) = xff.split(',').next().map(str::trim)
-        && !first.is_empty()
-    {
-        return first.to_owned();
-    }
-    if let Some(real) = headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-        && !real.trim().is_empty()
-    {
-        return real.trim().to_owned();
-    }
-    "unknown".to_owned()
 }
 
 struct AgentPrincipal {
@@ -240,6 +227,7 @@ async fn resolve_agent_principal(
 async fn authenticate_agent(
     state: &AppState,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
 ) -> Result<AgentPrincipal, Response<Body>> {
     let Some(resolver) = state.auth.as_ref() else {
         return Err(plain_text_error(
@@ -259,7 +247,7 @@ async fn authenticate_agent(
     match resolve_agent_principal(resolver, token).await {
         Ok(principal) => Ok(principal),
         Err(Ok(rej)) => {
-            let addr = client_address(headers);
+            let addr = client_address(headers, peer);
             if let Some(ref limiter) = state.limiter
                 && let Err(e) = limiter
                     .enforce(
@@ -496,6 +484,7 @@ async fn ingest_event_once(
 pub async fn post_agent_session_events(
     State(state): State<AppState>,
     Extension(RequestId(_req_id)): Extension<RequestId>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     uri: Uri,
     headers: HeaderMap,
     body: Body,
@@ -503,7 +492,7 @@ pub async fn post_agent_session_events(
     if let Some(resp) = guard_agent_http(&headers, &uri) {
         return resp;
     }
-    let principal = match authenticate_agent(&state, &headers).await {
+    let principal = match authenticate_agent(&state, &headers, peer.map(|Extension(c)| c.0)).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -707,13 +696,14 @@ async fn admit_agent_request(
     state: &AppState,
     uri: &Uri,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
     body: Body,
     max_body_bytes: usize,
 ) -> Result<(AgentPrincipal, Vec<u8>, DateTime<Utc>), Response<Body>> {
     if let Some(rejected) = guard_agent_http(headers, uri) {
         return Err(rejected);
     }
-    let principal = authenticate_agent(state, headers).await?;
+    let principal = authenticate_agent(state, headers, peer).await?;
     if !principal.has(Capability::Report) {
         return Err(write_unversioned(OpResult::error(
             StatusCode::FORBIDDEN,
@@ -1175,12 +1165,21 @@ fn gate_error_response(err: GateError) -> Response<Body> {
 pub async fn post_agent_session_gates(
     State(state): State<AppState>,
     Extension(_req_id): Extension<RequestId>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     uri: Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let (principal, raw, now) =
-        match admit_agent_request(&state, &uri, &headers, body, MAX_GATE_BODY_BYTES).await {
+    let (principal, raw, now) = match admit_agent_request(
+        &state,
+        &uri,
+        &headers,
+        peer.map(|Extension(c)| c.0),
+        body,
+        MAX_GATE_BODY_BYTES,
+    )
+    .await
+    {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -1207,12 +1206,21 @@ pub async fn post_agent_session_gates(
 pub async fn get_agent_session_gate_decision(
     State(state): State<AppState>,
     Extension(_req_id): Extension<RequestId>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Path(gate_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let (principal, _, _) =
-        match admit_agent_request(&state, &uri, &headers, Body::empty(), 0).await {
+    let (principal, _, _) = match admit_agent_request(
+        &state,
+        &uri,
+        &headers,
+        peer.map(|Extension(c)| c.0),
+        Body::empty(),
+        0,
+    )
+    .await
+    {
             Ok(v) => v,
             Err(resp) => return resp,
         };

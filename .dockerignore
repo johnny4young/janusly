@@ -23,12 +23,6 @@ coverage
 **/coverage
 artifacts
 output
-/admin
-/api
-/artifact
-/loadgen
-/mcp
-/seed
 web/playwright-report
 web/test-results
 web/**/__screenshots__

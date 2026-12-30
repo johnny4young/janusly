@@ -59,7 +59,7 @@
       },
       "targets": [
         {
-          "expr": "max(workflow_queue_waiting_jobs)",
+          "expr": "max(janusly_queue_depth{state=\"waiting\"})",
           "legendFormat": "waiting",
           "refId": "A"
         }
@@ -267,7 +267,7 @@
       },
       "targets": [
         {
-          "expr": "max(workflow_queue_active_jobs)",
+          "expr": "max(janusly_queue_depth{state=\"active\"})",
           "legendFormat": "workflow active",
           "refId": "A"
         }

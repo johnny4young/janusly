@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{header, HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::agentclient::{
@@ -178,22 +179,7 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     Some(token)
 }
 
-fn client_address(headers: &HeaderMap) -> String {
-    if std::env::var("JANUSLY_TRUSTED_PROXY").as_deref() == Ok("true") {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-            && let Some(first) = xff.split(',').next().map(str::trim)
-            && !first.is_empty()
-        {
-            return first.to_owned();
-        }
-        if let Some(real) = headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-            && !real.trim().is_empty()
-        {
-            return real.trim().to_owned();
-        }
-    }
-    "127.0.0.1".to_owned()
-}
+use crate::routes::status_page::client_address;
 
 struct McpPrincipal {
     client_id: String,
@@ -307,6 +293,7 @@ async fn resolve_mcp_principal(
 async fn authenticate_mcp(
     state: &AppState,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
 ) -> Result<McpPrincipal, Response<Body>> {
     let meta_url = resource_metadata_url_from_env();
     let Some(token) = bearer_token(headers) else {
@@ -332,7 +319,7 @@ async fn authenticate_mcp(
             None,
         )),
         Err(Ok(rej)) => {
-            let addr = client_address(headers);
+            let addr = client_address(headers, peer);
             let limit_key = format!("ip:{addr}");
             if let Some(limiter) = state.limiter.as_ref()
                 && let Err(limit_err) = limiter
@@ -397,6 +384,7 @@ async fn authenticate_mcp(
 
 pub async fn handle_mcp(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -405,7 +393,7 @@ pub async fn handle_mcp(
     if let Some(err_resp) = guard_http(&headers, &uri) {
         return err_resp;
     }
-    let principal = match authenticate_mcp(&state, &headers).await {
+    let principal = match authenticate_mcp(&state, &headers, peer.map(|Extension(c)| c.0)).await {
         Ok(p) => p,
         Err(err_resp) => return err_resp,
     };

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -27,6 +27,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const ERROR_TEXT_MAX_RUNES: usize = 200;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_HTTP_DISCOVERY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
 const DEFAULT_STDIO_LIFETIME_MS: u64 = 120_000;
 
 #[derive(Debug, Clone)]
@@ -211,9 +212,34 @@ async fn discover_tools_over_transport(
 ) -> Result<Vec<DiscoveredMcpTool>, String> {
     match conn.transport.as_str() {
         "stdio" => discover_stdio(pool, conn, resolved_env).await,
-        "http" | "sse" => discover_http(conn, resolved_env).await,
+        "http" | "streamable_http" | "sse" => discover_http(conn, resolved_env).await,
         other => Err(format!("unsupported mcp transport: {other}")),
     }
+}
+
+fn build_mcp_http_headers(resolved_env: &HashMap<String, String>) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = vec![
+        ("Content-Type".to_owned(), "application/json".to_owned()),
+        (
+            "Accept".to_owned(),
+            "application/json, text/event-stream".to_owned(),
+        ),
+    ];
+    if let Some(token) = resolved_env
+        .get("AUTHORIZATION")
+        .or_else(|| resolved_env.get("MCP_TOKEN"))
+    {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() && !trimmed.contains(['\r', '\n']) {
+            let val = if trimmed.to_ascii_lowercase().starts_with("bearer ") {
+                trimmed.to_owned()
+            } else {
+                format!("Bearer {trimmed}")
+            };
+            headers.push(("Authorization".to_owned(), val));
+        }
+    }
+    headers
 }
 
 async fn discover_http(
@@ -222,21 +248,10 @@ async fn discover_http(
 ) -> Result<Vec<DiscoveredMcpTool>, String> {
     let raw_url = conn.url.as_deref().unwrap_or("");
     let allow_private = allow_private_mcp_urls();
-    if !resolved_env.is_empty() {
-        validate_mcp_transport_url(raw_url, allow_private).map_err(str::to_owned)?;
-    }
+    validate_mcp_transport_url(raw_url, allow_private).map_err(str::to_owned)?;
     let _parsed = Url::parse(raw_url).map_err(|e| format!("invalid mcp url: {e}"))?;
 
-    let mut headers: Vec<(String, String)> = vec![
-        ("Content-Type".to_owned(), "application/json".to_owned()),
-        (
-            "Accept".to_owned(),
-            "application/json, text/event-stream".to_owned(),
-        ),
-    ];
-    for (k, v) in resolved_env {
-        headers.push((k.clone(), v.clone()));
-    }
+    let headers = build_mcp_http_headers(resolved_env);
 
     let init_body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
@@ -418,27 +433,31 @@ fn discover_stdio_blocking(
         }
     };
 
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done_watchdog = Arc::clone(&done);
-    let pid = child.id();
+    let child_watchdog = Arc::clone(&child_slot);
     let watchdog = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(lifetime_ms));
-        if !done_watchdog.load(std::sync::atomic::Ordering::SeqCst) {
-            let _ = Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .status();
+        let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
+        while std::time::Instant::now() < deadline {
+            if done_watchdog.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !done_watchdog.load(std::sync::atomic::Ordering::SeqCst)
+            && let Ok(mut guard) = child_watchdog.lock()
+            && let Some(ref mut proc) = *guard
+        {
+            let _ = proc.kill();
         }
     });
 
     let result = (|| -> Result<Vec<DiscoveredMcpTool>, String> {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "stdio stdin unavailable".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "stdio stdout unavailable".to_owned())?;
+        let mut stdin = stdin.ok_or_else(|| "stdio stdin unavailable".to_owned())?;
+        let stdout = stdout.ok_or_else(|| "stdio stdout unavailable".to_owned())?;
         let mut reader = BufReader::new(stdout);
 
         let init_line = serde_json::to_string(&json!({
@@ -478,9 +497,13 @@ fn discover_stdio_blocking(
     })();
 
     done.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = watchdog;
+    if let Ok(mut guard) = child_slot.lock()
+        && let Some(mut proc) = guard.take()
+    {
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+    let _ = watchdog.join();
     let _ = std::fs::remove_dir_all(&temp_dir);
     result
 }
@@ -492,10 +515,14 @@ fn read_jsonrpc_response_sync<R: BufRead>(
     for _ in 0..64 {
         let mut line = String::new();
         let n = reader
+            .take((MAX_STDIO_LINE_BYTES + 1) as u64)
             .read_line(&mut line)
             .map_err(|e| format!("stdio read failed: {e}"))?;
         if n == 0 {
             return Err("mcp stdio server closed before responding".to_owned());
+        }
+        if n > MAX_STDIO_LINE_BYTES {
+            return Err("mcp stdio server response line exceeded size limit".to_owned());
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -726,7 +753,7 @@ pub async fn execute_mcp_tool(
     };
 
     let call_res = match conn.transport.as_str() {
-        "streamable_http" | "sse" => {
+        "http" | "streamable_http" | "sse" => {
             call_tool_http(&conn, &call.tool_name, &call.input, &resolved_env, timeout_ms).await
         }
         "stdio" => {
@@ -957,11 +984,14 @@ fn call_tool_stdio_blocking(
         }
     };
 
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done_clone = done.clone();
     let timed_out_clone = timed_out.clone();
-    let child_id = child.id();
+    let child_watchdog = Arc::clone(&child_slot);
     let watchdog = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
         while std::time::Instant::now() < deadline {
@@ -972,21 +1002,17 @@ fn call_tool_stdio_blocking(
         }
         if !done_clone.load(std::sync::atomic::Ordering::SeqCst) {
             timed_out_clone.store(true, std::sync::atomic::Ordering::SeqCst);
-            let _ = Command::new("kill")
-                .args(["-9", &child_id.to_string()])
-                .status();
+            if let Ok(mut guard) = child_watchdog.lock()
+                && let Some(ref mut proc) = *guard
+            {
+                let _ = proc.kill();
+            }
         }
     });
 
     let result = (|| -> Result<Value, String> {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "stdio stdin unavailable".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "stdio stdout unavailable".to_owned())?;
+        let mut stdin = stdin.ok_or_else(|| "stdio stdin unavailable".to_owned())?;
+        let stdout = stdout.ok_or_else(|| "stdio stdout unavailable".to_owned())?;
         let mut reader = BufReader::new(stdout);
 
         let init_line = serde_json::to_string(&json!({
@@ -1032,9 +1058,13 @@ fn call_tool_stdio_blocking(
     })();
 
     done.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = watchdog;
+    if let Ok(mut guard) = child_slot.lock()
+        && let Some(mut proc) = guard.take()
+    {
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+    let _ = watchdog.join();
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     result.map_err(|e| {
@@ -1044,4 +1074,31 @@ fn call_tool_stdio_blocking(
             (String::new(), e)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn mcp_http_headers_allowlist_only_auth_env_keys() {
+        let mut env = HashMap::new();
+        env.insert("MCP_TOKEN".to_owned(), "secret-tok".to_owned());
+        env.insert("DATABASE_URL".to_owned(), "postgres://should-not-leak".to_owned());
+        env.insert("X-Custom-Leak".to_owned(), "nope".to_owned());
+        let headers = build_mcp_http_headers(&env);
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer secret-tok"));
+        assert!(!headers.iter().any(|(k, _)| k == "DATABASE_URL" || k == "X-Custom-Leak"));
+    }
+
+    #[test]
+    fn stdio_reader_rejects_oversized_line() {
+        let big = format!("{}\n", "a".repeat(MAX_STDIO_LINE_BYTES + 16));
+        let mut cursor = Cursor::new(big.into_bytes());
+        let err = read_jsonrpc_response_sync(&mut cursor, 1).unwrap_err();
+        assert!(err.contains("size limit"), "unexpected error: {err}");
+    }
 }

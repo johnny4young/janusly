@@ -474,6 +474,7 @@ pub async fn list_due_waiting_wakeups(
            WHERE w.wake_at <= now() \
              AND rn.status = 'waiting' \
              AND r.status = 'running' \
+             AND w.reason IN ('wait_until', 'approval_timeout', 'tool_approval_timeout', 'approval_nudge') \
          ) ranked \
          WHERE run_rank = 1 \
          ORDER BY wake_at, run_node_id \
@@ -746,7 +747,7 @@ pub async fn insert_semantic_recovery_case_tx(
            id, org_id, run_id, workflow_id, workflow_version_id, source, \
            detector_id, source_node_id, detector_kind, action, message, details_json, state \
          ) \
-         VALUES ($1, $2, $3, $4, $5, 'semantic_outcome', $6, $7, $8, $9, $10, $11, $12) \
+         VALUES ($1, $2, $3, $4, $5, 'semantic_violation', $6, $7, $8, $9, $10, $11, $12) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(id)
@@ -798,9 +799,15 @@ pub async fn count_run_semantic_cases_tx(
 ) -> Result<SemanticCaseCountRow, sqlx::Error> {
     sqlx::query_as::<_, SemanticCaseCountRow>(
         "SELECT count(*)::bigint AS total, \
-                count(*) FILTER (WHERE action = 'quarantine' AND state NOT IN ('resolved', 'failed', 'cancelled'))::bigint AS open_quarantines \
+                count(*) FILTER ( \
+                  WHERE action = 'quarantine' \
+                    AND state NOT IN ( \
+                      'publishing', 'monitoring', \
+                      'verified_recovered', 'recurred', 'accepted_loss', 'abandoned' \
+                    ) \
+                )::bigint AS open_quarantines \
          FROM recovery_cases \
-         WHERE org_id = $1 AND run_id = $2 AND source = 'semantic_outcome'",
+         WHERE org_id = $1 AND run_id = $2 AND source = 'semantic_violation'",
     )
     .bind(org_id)
     .bind(run_id)
@@ -819,8 +826,7 @@ pub async fn set_run_semantic_outcome_tx(
         "UPDATE runs \
          SET status = CASE WHEN $2 AND status = 'running' THEN 'waiting' ELSE status END, \
              outcome_status = $3, \
-             semantic_violation_count = $4, \
-             updated_at = now() \
+             semantic_violation_count = $4 \
          WHERE id = $1",
     )
     .bind(run_id)
@@ -838,14 +844,81 @@ pub async fn retire_tool_approvals_tx(
     node_id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE tool_approvals SET status = 'expired', decided_at = now() \
-         WHERE run_id = $1 AND node_id = $2 AND status = 'pending'",
+        "UPDATE tool_approval_requests \
+         SET consumed_at = now(), \
+             status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END \
+         WHERE run_id = $1 AND node_id = $2 AND consumed_at IS NULL",
     )
     .bind(run_id)
     .bind(node_id)
     .execute(conn)
     .await
     .map(|_| ())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct LiveToolApprovalRow {
+    pub id: String,
+    pub org_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub tool: String,
+}
+
+pub async fn get_live_tool_approval_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Option<LiveToolApprovalRow>, sqlx::Error> {
+    sqlx::query_as::<_, LiveToolApprovalRow>(
+        "SELECT id, org_id, run_id, node_id, tool \
+         FROM tool_approval_requests \
+         WHERE run_id = $1 AND node_id = $2 AND consumed_at IS NULL \
+         ORDER BY created_at DESC \
+         LIMIT 1",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn expire_tool_approval_tx(
+    conn: &mut PgConnection,
+    approval_id: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE tool_approval_requests \
+         SET status = 'expired' \
+         WHERE id = $1 AND status = 'pending' AND consumed_at IS NULL",
+    )
+    .bind(approval_id)
+    .execute(conn)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+pub async fn release_claimed_node_to_queued(
+    pool: &PgPool,
+    run_id: &str,
+    node_id: &str,
+    attempt: i32,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE run_nodes \
+         SET status = 'queued', \
+             started_at = NULL, \
+             enqueued_at = clock_timestamp(), \
+             queue_publication_repair_after = clock_timestamp(), \
+             queue_publication_generation = queue_publication_generation + 1 \
+         WHERE run_id = $1 AND node_id = $2 AND status = 'running' AND attempt = $3",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .bind(attempt)
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected())
 }
 
 pub async fn get_run_parent_link(

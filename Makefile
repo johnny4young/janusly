@@ -31,11 +31,12 @@ build:
 
 artifact: frontend-build
 	mkdir -p '$(ARTIFACT_DIR)'
-	JANUSLY_EMBED_WEB_DIST_DIR="$$PWD/web/dist" \
+	(cd rust && \
+	JANUSLY_EMBED_WEB_DIST_DIR="$$PWD/../web/dist" \
 	JANUSLY_BUILD_COMMIT='$(GIT_COMMIT)' \
 	JANUSLY_BUILD_TREE='$(GIT_TREE)' \
 	JANUSLY_BUILD_ID='$(GIT_ID)' \
-		cargo build --manifest-path rust/Cargo.toml --release --locked --bin janusly
+		cargo build --release --locked --bin janusly)
 	cp rust/target/release/janusly '$(ARTIFACT_DIR)/janusly'
 
 supply-chain:
@@ -56,10 +57,10 @@ db-reset:
 	$(COMPOSE) down --volumes --remove-orphans
 
 migrate:
-	JANUSLY_DATABASE_URL='$(DB_URL)' cargo run --manifest-path rust/Cargo.toml --bin janusly -- migrate
+	cd rust && JANUSLY_DATABASE_URL='$(DB_URL)' cargo run --bin janusly -- migrate
 
 seed:
-	cargo run --manifest-path rust/Cargo.toml --bin janusly -- seed
+	cd rust && cargo run --bin janusly -- seed
 
 generate:
 	cd web && node scripts/generate-api-types.mjs
@@ -89,7 +90,7 @@ lint:
 test:
 	$(MAKE) test-ci
 	bash scripts/local-db-port.test.sh
-	cd rust && cargo test --workspace -- --skip dag_engine_e2e
+	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf
 	cd web && $(PNPM) test && $(PNPM) test:scripts && $(PNPM) test:browser && $(PNPM) test:auth-e2e
 
 # The same harness regressions the CI changes job runs.
@@ -100,7 +101,7 @@ test-ci:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/agent-cycle
 
 test-integration:
-	JANUSLY_DATABASE_URL='$(DB_URL)' cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture
+	cd rust && JANUSLY_DATABASE_URL='$(DB_URL)' cargo test --test dag_engine_e2e -- --nocapture
 
 test-e2e:
 	PNPM='$(PNPM)' bash scripts/test-e2e.sh
@@ -143,7 +144,7 @@ verify:
 verify-fast:
 	$(MAKE) test-ci
 	$(MAKE) lint
-	cd rust && cargo test --workspace -- --skip dag_engine_e2e
+	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf
 	cd web && $(PNPM) test && $(PNPM) test:scripts
 
 # Internal seam used by scripts/verify-isolated.sh after it has created and
