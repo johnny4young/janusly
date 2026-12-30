@@ -37,6 +37,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::auth::AuthContext;
+use crate::metrics::commit_with_events;
 use crate::ratelimit::RateLimitOptions;
 use crate::run_engine::{
     after_run_settled, load_approvals_require_second_person_tx, run_context_from_rows,
@@ -1586,7 +1587,7 @@ pub async fn resolve_semantic_outcome_case(
         .await
         .map_err(|_| SemanticRecoveryError::Internal)?;
 
-    tx.commit()
+    commit_with_events(tx, &events)
         .await
         .map_err(|_| SemanticRecoveryError::Internal)?;
 

@@ -927,7 +927,8 @@ async fn cancel_run_single(
         created_at: cancelled_at,
         actor: run_event_actor_id(actor).to_owned(),
     };
-    db_rl::insert_run_events_tx(&mut tx, &[event])
+    let events = [event];
+    db_rl::insert_run_events_tx(&mut tx, &events)
         .await
         .map_err(|_| CancelRunError::Internal)?;
     crate::semantic_recovery_engine::finalize_semantic_recovery_monitoring_tx(
@@ -945,7 +946,9 @@ async fn cancel_run_single(
     db_rl::notify_run_events_tx(&mut tx, run_id)
         .await
         .map_err(|_| CancelRunError::Internal)?;
-    tx.commit().await.map_err(|_| CancelRunError::Internal)?;
+    commit_with_events(tx, &events)
+        .await
+        .map_err(|_| CancelRunError::Internal)?;
     Ok(owner.org_id)
 }
 
@@ -1069,7 +1072,8 @@ pub async fn cancel_waiting_approval(
         created_at: cancelled_at,
         actor: run_event_actor_id(actor).to_owned(),
     };
-    db_rl::insert_run_events_tx(&mut tx, &[event])
+    let events = [event];
+    db_rl::insert_run_events_tx(&mut tx, &events)
         .await
         .map_err(|_| CancelWaitingApprovalError::Internal)?;
     crate::semantic_recovery_engine::finalize_semantic_recovery_monitoring_tx(
@@ -1087,7 +1091,7 @@ pub async fn cancel_waiting_approval(
     db_rl::notify_run_events_tx(&mut tx, run_id)
         .await
         .map_err(|_| CancelWaitingApprovalError::Internal)?;
-    tx.commit()
+    commit_with_events(tx, &events)
         .await
         .map_err(|_| CancelWaitingApprovalError::Internal)?;
 

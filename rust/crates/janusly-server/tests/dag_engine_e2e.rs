@@ -11,7 +11,9 @@ use janusly_server::background_loops::SweepHealthRegistry;
 use janusly_server::build_router;
 use janusly_server::dag_engine::DagEngine;
 use janusly_server::internal_server::{BuildIdentity, InternalServerState, build_internal_router};
-use janusly_server::run_engine::{RawStartInput, start_run};
+use janusly_server::run_engine::{
+    RawStartInput, cancel_run_with_result, cancel_waiting_approval, start_run,
+};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
@@ -1401,6 +1403,106 @@ async fn replaying_a_dead_letter_sends_the_incident_alert() {
     .await
     .unwrap();
     assert_eq!(alerts, [(format!("item:{dead_letter}"), "p3".to_owned())]);
+}
+
+async fn scrape(pool: &sqlx::PgPool) -> String {
+    let internal = build_internal_router(InternalServerState {
+        identity: BuildIdentity::from_parts(
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+        instance_id: "test".to_owned(),
+        api_pool: Some(pool.clone()),
+        worker_pool: Some(pool.clone()),
+        limiter: None,
+        sweeps: SweepHealthRegistry::default(),
+    });
+    let request = Request::builder().uri("/metrics").body(Body::empty());
+    let response = internal.oneshot(request.unwrap()).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+    String::from_utf8(body.unwrap().to_vec()).unwrap()
+}
+
+fn sample(text: &str, series: &str) -> i64 {
+    let value = text.lines().find_map(|line| line.strip_prefix(series));
+    let value = value.unwrap_or_else(|| panic!("{series} is missing\n{text}"));
+    value.trim().parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_cancelled_run_is_counted_whichever_way_it_was_cancelled() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine_with_state(&pool);
+    let org_id = format!("cancelled-{}", Uuid::new_v4());
+    let ask = json!([{ "id": "ask", "type": "approval", "config": {} }]);
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        runs.push(start(&pool, &org_id, ask.clone(), json!([]), "").await);
+    }
+    run_until_settled(&engine, 5).await;
+    let series = "janusly_runs_terminal_total{status=\"cancelled\"}";
+    let before = sample(&scrape(&pool).await, series);
+    let by_run = cancel_run_with_result(&pool, &runs[0], "tester", None).await;
+    assert!(by_run.is_ok());
+    let by_approval = cancel_waiting_approval(&pool, &runs[1], "ask", "tester", None).await;
+    assert!(by_approval.is_ok());
+    assert_eq!(sample(&scrape(&pool).await, series), before + 2);
+}
+
+#[tokio::test]
+async fn a_step_that_waits_for_its_next_attempt_is_not_queued_work() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = format!("backoff-{}", Uuid::new_v4());
+    let nodes = json!([
+        { "id": "a", "type": "noop", "config": {} },
+        { "id": "b", "type": "noop", "config": {} }
+    ]);
+    let depth = async || {
+        let text = scrape(&pool).await;
+        ["queued", "retry_backoff"]
+            .map(|state| sample(&text, &format!("janusly_queue_depth{{state=\"{state}\"}}")))
+    };
+    let [queued, parked] = depth().await;
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    assert_eq!(depth().await, [queued + 2, parked]);
+    sqlx::query("INSERT INTO run_wakeups (run_node_id, wake_at, reason) SELECT id, now() + interval '1 hour', 'retry' FROM run_nodes WHERE run_id = $1 AND node_id = 'a'")
+        .bind(&run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(depth().await, [queued + 1, parked + 1]);
+    let cancelled = cancel_run_with_result(&pool, &run_id, "tester", None).await;
+    assert!(cancelled.is_ok());
+    assert_eq!(depth().await, [queued, parked]);
+}
+
+#[tokio::test]
+async fn a_blocked_database_costs_a_scrape_only_the_queue_series() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE run_nodes, dead_letters IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let text = scrape(&pool).await;
+    let elapsed = started.elapsed();
+    lock.rollback().await.unwrap();
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+    assert!(!text.contains("janusly_queue_depth"));
+    assert!(text.contains("janusly_runs_terminal_total"), "{text}");
+    assert!(scrape(&pool).await.contains("janusly_queue_depth"));
 }
 
 #[tokio::test]
