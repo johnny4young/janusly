@@ -1,8 +1,5 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -26,6 +23,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::exec_scope::ExecScope;
+use crate::mcp_stdio::{CapturedStderr, StdioLimits, StdioServer};
 use crate::outbound_http::{FetchOptions, FetchResult, fetch_http_target};
 use crate::ratelimit::RateLimitOptions;
 
@@ -463,79 +461,36 @@ fn stderr_problem(cap: usize) -> String {
     format!("the server wrote more than {cap} bytes to stderr")
 }
 
-#[derive(Default, Clone)]
-struct CapturedStderr {
-    bytes: Vec<u8>,
-    exceeded: bool,
+/// The last characters of a capture, for a person. It is redacted whole, so
+/// neither end shows part of a secret.
+fn stderr_tail(captured: &CapturedStderr, scope: &ExecScope) -> String {
+    let text = String::from_utf8_lossy(&captured.bytes);
+    let scrub = |text: &str| scrub_guidance_secrets(&scrub_secret_shapes(text));
+    let whole = TextLimit::Bytes(usize::MAX);
+    let (text, _) = scope.redact_then_cut(&text, captured.cut_off, scrub, whole);
+    let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
+    text.chars().skip(skip).collect()
 }
 
-impl CapturedStderr {
-    /// Its last characters, for a person. The capture is redacted whole, so
-    /// neither end shows part of a secret.
-    fn tail(&self, scope: &ExecScope) -> String {
-        let text = String::from_utf8_lossy(&self.bytes);
-        let scrub = |text: &str| scrub_guidance_secrets(&scrub_secret_shapes(text));
-        let whole = TextLimit::Bytes(usize::MAX);
-        let (text, _) = scope.redact_then_cut(&text, self.exceeded, scrub, whole);
-        let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
-        text.chars().skip(skip).collect()
-    }
+fn send_line(server: &mut StdioServer, message: &Value) -> Result<(), String> {
+    writeln!(server.stdin, "{message}").map_err(|e| format!("stdio write failed: {e}"))?;
+    let flushed = server.stdin.flush();
+    flushed.map_err(|e| format!("stdio flush failed: {e}"))
 }
 
-/// Reads what a stdio server writes to stderr and kills it past the cap.
-struct StderrCapture {
-    captured: Arc<Mutex<CapturedStderr>>,
-    reader: Option<std::thread::JoinHandle<()>>,
-}
-
-impl StderrCapture {
-    fn start(
-        stderr: Option<std::process::ChildStderr>,
-        cap: usize,
-        child: Arc<Mutex<Option<Child>>>,
-    ) -> Self {
-        let captured = Arc::new(Mutex::new(CapturedStderr::default()));
-        let shared = Arc::clone(&captured);
-        let reader = stderr.map(|mut stderr| {
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(read @ 1..) = stderr.read(&mut chunk) {
-                    let mut captured = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    let room = cap.saturating_sub(captured.bytes.len()).min(read);
-                    captured.bytes.extend_from_slice(&chunk[..room]);
-                    captured.exceeded = room < read;
-                    if !captured.exceeded {
-                        continue;
-                    }
-                    drop(captured);
-                    if let Ok(mut child) = child.lock()
-                        && let Some(child) = child.as_mut()
-                    {
-                        let _ = child.kill();
-                    }
-                    return;
-                }
-            })
-        });
-        Self { captured, reader }
-    }
-
-    /// Call it once the server is gone. A process it left behind may keep the
-    /// pipe open, so this waits only a moment for the end.
-    fn finish(&self) -> CapturedStderr {
-        for _ in 0..20 {
-            if self
-                .reader
-                .as_ref()
-                .is_none_or(|reader| reader.is_finished())
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let captured = self.captured.lock();
-        captured.unwrap_or_else(PoisonError::into_inner).clone()
-    }
+fn initialize(server: &mut StdioServer) -> Result<(), String> {
+    let hello = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "janusly", "version": "0.1.0" },
+        },
+    });
+    send_line(server, &hello)?;
+    read_jsonrpc_response_sync(&mut server.stdout, 1).map(|_| ())
 }
 
 async fn discover_stdio(
@@ -563,11 +518,14 @@ async fn discover_stdio(
         0 => DEFAULT_STDIO_LIFETIME_MS,
         v => v,
     };
-    let stderr_cap = load_stderr_cap(pool, &conn.org_id).await;
+    let limits = StdioLimits {
+        lifetime: Duration::from_millis(lifetime_ms),
+        stderr_cap: load_stderr_cap(pool, &conn.org_id).await,
+    };
     let env_clone = resolved_env.clone();
 
     tokio::task::spawn_blocking(move || {
-        discover_stdio_blocking(&command, &args, &env_clone, lifetime_ms, stderr_cap)
+        discover_stdio_blocking(&command, &args, &env_clone, &limits)
     })
     .await
     .map_err(|e| format!("stdio task failed: {e}"))?
@@ -577,112 +535,21 @@ fn discover_stdio_blocking(
     command: &str,
     args: &[String],
     resolved_env: &HashMap<String, String>,
-    lifetime_ms: u64,
-    stderr_cap: usize,
+    limits: &StdioLimits,
 ) -> Result<Vec<DiscoveredMcpTool>, String> {
-    let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("tempdir failed: {e}"))?;
-
-    let mut cmd = Command::new(command);
-    cmd.args(args)
-        .current_dir(&temp_dir)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in resolved_env {
-        cmd.env(k, v);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("failed to spawn stdio server: {e}"));
-        }
+    let mut server = StdioServer::spawn(command, args, resolved_env, limits)?;
+    let talk = |server: &mut StdioServer| {
+        initialize(server)?;
+        let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        send_line(server, &ready)?;
+        let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+        send_line(server, &list)?;
+        parse_tools_list_envelope(&read_jsonrpc_response_sync(&mut server.stdout, 2)?)
     };
-
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
-    let stderr = StderrCapture::start(stderr, stderr_cap, Arc::clone(&child_slot));
-    let done = Arc::new(AtomicBool::new(false));
-    let done_watchdog = Arc::clone(&done);
-    let child_watchdog = Arc::clone(&child_slot);
-    let watchdog = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
-        while std::time::Instant::now() < deadline {
-            if done_watchdog.load(Ordering::SeqCst) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        if !done_watchdog.load(Ordering::SeqCst)
-            && let Ok(mut guard) = child_watchdog.lock()
-            && let Some(ref mut proc) = *guard
-        {
-            let _ = proc.kill();
-        }
-    });
-
-    let result = (|| -> Result<Vec<DiscoveredMcpTool>, String> {
-        let mut stdin = stdin.ok_or_else(|| "stdio stdin unavailable".to_owned())?;
-        let stdout = stdout.ok_or_else(|| "stdio stdout unavailable".to_owned())?;
-        let mut reader = BufReader::new(stdout);
-
-        let init_line = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "janusly", "version": "0.1.0" },
-            },
-        }))
-        .unwrap_or_default();
-        writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("stdio flush failed: {e}"))?;
-
-        let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
-
-        let notif_line = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-        }))
-        .unwrap_or_default();
-        writeln!(stdin, "{notif_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        let list_line = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/list",
-            "params": {},
-        }))
-        .unwrap_or_default();
-        writeln!(stdin, "{list_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("stdio flush failed: {e}"))?;
-
-        let list_resp = read_jsonrpc_response_sync(&mut reader, 2)?;
-        parse_tools_list_envelope(&list_resp)
-    })();
-
-    done.store(true, Ordering::SeqCst);
-    if let Ok(mut guard) = child_slot.lock()
-        && let Some(mut proc) = guard.take()
-    {
-        let _ = proc.kill();
-        let _ = proc.wait();
-    }
-    let _ = watchdog.join();
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    if stderr.finish().exceeded {
-        return Err(format!("{STDERR_EXCEEDED}: {}", stderr_problem(stderr_cap)));
+    let result = talk(&mut server);
+    if server.finish().stderr.exceeded {
+        let problem = stderr_problem(limits.stderr_cap);
+        return Err(format!("{STDERR_EXCEEDED}: {problem}"));
     }
     result
 }
@@ -1075,7 +942,7 @@ pub async fn execute_mcp_tool(
             short_error(&err, scope),
         ),
     };
-    envelope.stderr_tail = stderr.tail(scope);
+    envelope.stderr_tail = stderr_tail(&stderr, scope);
     envelope
 }
 
@@ -1240,12 +1107,14 @@ async fn call_tool_stdio(
     };
     let tool = tool_name.to_owned();
     let input_val = Value::Object(input.clone());
-    let stderr_cap = load_stderr_cap(pool, &conn.org_id).await;
+    let limits = StdioLimits {
+        lifetime: Duration::from_millis(lifetime_ms),
+        stderr_cap: load_stderr_cap(pool, &conn.org_id).await,
+    };
     let env_clone = resolved_env.clone();
 
     let call = tokio::task::spawn_blocking(move || {
-        let limits = (lifetime_ms, stderr_cap);
-        call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, limits)
+        call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, &limits)
     })
     .await;
     let (result, stderr) = call.map_err(|e| (String::new(), format!("stdio task failed: {e}")))?;
@@ -1259,96 +1128,22 @@ fn call_tool_stdio_blocking(
     resolved_env: &HashMap<String, String>,
     tool_name: &str,
     input: &Value,
-    (lifetime_ms, stderr_cap): (u64, usize),
+    limits: &StdioLimits,
 ) -> (Result<Value, (String, String)>, CapturedStderr) {
-    let unstarted = |error: String| (Err((String::new(), error)), CapturedStderr::default());
-    let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-call-{}", Uuid::new_v4()));
-    if let Err(e) = std::fs::create_dir_all(&temp_dir) {
-        return unstarted(format!("tempdir failed: {e}"));
-    }
-
-    let mut cmd = Command::new(command);
-    cmd.args(args)
-        .current_dir(&temp_dir)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in resolved_env {
-        cmd.env(k, v);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return unstarted(format!("failed to spawn stdio server: {e}"));
-        }
+    let mut server = match StdioServer::spawn(command, args, resolved_env, limits) {
+        Ok(server) => server,
+        Err(error) => return (Err((String::new(), error)), CapturedStderr::default()),
     };
-
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
-    let stderr = StderrCapture::start(stderr, stderr_cap, Arc::clone(&child_slot));
-    let done = Arc::new(AtomicBool::new(false));
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let done_clone = done.clone();
-    let timed_out_clone = timed_out.clone();
-    let child_watchdog = Arc::clone(&child_slot);
-    let watchdog = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
-        while std::time::Instant::now() < deadline {
-            if done_clone.load(Ordering::SeqCst) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        if !done_clone.load(Ordering::SeqCst) {
-            timed_out_clone.store(true, Ordering::SeqCst);
-            if let Ok(mut guard) = child_watchdog.lock()
-                && let Some(ref mut proc) = *guard
-            {
-                let _ = proc.kill();
-            }
-        }
-    });
-
-    let result = (|| -> Result<Value, String> {
-        let mut stdin = stdin.ok_or_else(|| "stdio stdin unavailable".to_owned())?;
-        let stdout = stdout.ok_or_else(|| "stdio stdout unavailable".to_owned())?;
-        let mut reader = BufReader::new(stdout);
-
-        let init_line = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "janusly", "version": "1.0" },
-            }
-        }))
-        .unwrap_or_default();
-        writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("stdio flush failed: {e}"))?;
-        let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
-
-        let call_line = serde_json::to_string(&json!({
+    let talk = |server: &mut StdioServer| {
+        initialize(server)?;
+        let call = json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
             "params": { "name": tool_name, "arguments": input },
-        }))
-        .unwrap_or_default();
-        writeln!(stdin, "{call_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("stdio flush failed: {e}"))?;
-        let resp = read_jsonrpc_response_sync(&mut reader, 2)?;
+        });
+        send_line(server, &call)?;
+        let resp = read_jsonrpc_response_sync(&mut server.stdout, 2)?;
         if let Some(err_obj) = resp.get("error") {
             return Err(err_obj
                 .get("message")
@@ -1364,31 +1159,25 @@ fn call_tool_stdio_blocking(
             return Err(tool_error_text(&result));
         }
         Ok(result)
-    })();
-
-    done.store(true, Ordering::SeqCst);
-    if let Ok(mut guard) = child_slot.lock()
-        && let Some(mut proc) = guard.take()
-    {
-        let _ = proc.kill();
-        let _ = proc.wait();
-    }
-    let _ = watchdog.join();
-    let _ = std::fs::remove_dir_all(&temp_dir);
-
-    let stderr = stderr.finish();
-    let result = if stderr.exceeded {
-        Err((STDERR_EXCEEDED.to_owned(), stderr_problem(stderr_cap)))
+    };
+    let result = talk(&mut server);
+    let end = server.finish();
+    let result = if end.stderr.exceeded {
+        Err((
+            STDERR_EXCEEDED.to_owned(),
+            stderr_problem(limits.stderr_cap),
+        ))
     } else {
         result.map_err(|e| {
-            if timed_out.load(Ordering::SeqCst) {
-                ("mcp_sandbox_lifetime_exceeded".to_owned(), e)
+            let code = if end.timed_out {
+                "mcp_sandbox_lifetime_exceeded"
             } else {
-                (String::new(), e)
-            }
+                ""
+            };
+            (code.to_owned(), e)
         })
     };
-    (result, stderr)
+    (result, end.stderr)
 }
 
 #[cfg(test)]
@@ -1424,5 +1213,30 @@ mod tests {
         let mut cursor = Cursor::new(big.into_bytes());
         let err = read_jsonrpc_response_sync(&mut cursor, 1).unwrap_err();
         assert!(err.contains("size limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn a_cut_capture_never_shows_part_of_a_multi_line_secret() {
+        let secret = "first-line-key\nsecond-line-key\nthird-line-key";
+        let scope = ExecScope::default();
+        scope.register_secret(secret);
+        let limits = StdioLimits {
+            lifetime: Duration::from_secs(60),
+            stderr_cap: 1024,
+        };
+        let env = HashMap::from([("KEY".to_owned(), secret.to_owned())]);
+        for (before, killed) in [(985, false), (1000, false), (1018, false), (10, true)] {
+            let shown = if killed { "%.25s" } else { "%s" };
+            let script =
+                format!(r#"printf '%0{before}d\n{shown}' 7 "$KEY" >&2; echo ok; read -r wait"#);
+            let args = ["-c".to_owned(), script];
+            let mut server = StdioServer::spawn("sh", &args, &env, &limits).unwrap();
+            let mut line = String::new();
+            let _ = server.stdout.read_line(&mut line);
+            let end = server.finish().stderr;
+            assert_eq!(end.exceeded, !killed);
+            let tail = stderr_tail(&end, &scope);
+            assert!(tail.ends_with("7\n[redacted]"), "{before}: {tail}");
+        }
     }
 }

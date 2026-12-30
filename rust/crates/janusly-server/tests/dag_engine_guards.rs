@@ -2767,3 +2767,76 @@ async fn a_secret_across_the_end_of_a_preview_is_not_shown() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn a_stdio_server_leaves_no_process_and_no_part_of_a_secret() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let answer = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read -r b;"#;
+    let done =
+        r#"echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"done"}]}}'"#;
+    let _env = EnvSwitch::set("GUARD_STDIO_TOKEN", "first-half-second-half");
+    let engine = engine_with_state(&pool);
+    let org_id = org("stdio-end");
+    set_org_config(&pool, &org_id, "mcp.clientCommandAllowlist", json!("sh")).await;
+    set_org_config(&pool, &org_id, "mcp.stdioMaxStderrBytes", json!(1024)).await;
+    let scripts = [
+        // A child that keeps stderr open after the answer.
+        format!(r#"{answer} sleep 61 & echo "pid:$!" >&2; {done}; read -r wait"#),
+        // The cap falls inside the value.
+        format!(r#"{answer} printf '%01010d%s' 7 "$MCP_TOKEN" >&2; {done}; read -r wait"#),
+        // The server is killed after it wrote the start of the value.
+        format!(r#"{answer} printf 'cut first-half-sec' >&2; {done}; read -r wait"#),
+    ];
+    let mut tails = Vec::new();
+    for (index, script) in scripts.iter().enumerate() {
+        let (connection, alias) = (Uuid::new_v4().to_string(), format!("s{index}"));
+        sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, command, args, status, env_refs) VALUES ($1, $2, $3, 'stdio', 'sh', $4, 'active', $5)")
+            .bind(&connection)
+            .bind(&org_id)
+            .bind(&alias)
+            .bind(sqlx::types::Json(json!(["-c", script])))
+            .bind(sqlx::types::Json(json!({ "MCP_TOKEN": { "kind": "env", "name": "GUARD_STDIO_TOKEN" } })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&connection)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let node = json!([{ "id": "call", "type": "mcp_tool", "config": { "connectionAlias": alias, "toolName": "read", "timeoutMs": 10_000 } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let completed: Value = sqlx::query_scalar(
+            "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'mcp_tool.completed'",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let tail = completed["stderrTail"].as_str();
+        tails.push(tail.unwrap_or_else(|| panic!("{completed}")).to_owned());
+    }
+    let pid = tails[0].trim().trim_start_matches("pid:").to_owned();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let left = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid])
+        .output()
+        .unwrap();
+    let left = String::from_utf8_lossy(&left.stdout).trim().to_owned();
+    let killed = left.is_empty() || left.starts_with('Z');
+    if !killed {
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+    }
+    assert!(killed, "the child {pid} outlived its server: {left}");
+    for tail in &tails[1..] {
+        assert!(
+            tail.ends_with("[redacted]") && !tail.contains("half"),
+            "{tail}"
+        );
+    }
+}

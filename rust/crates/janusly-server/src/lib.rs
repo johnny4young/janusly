@@ -11,6 +11,7 @@ pub mod extended_tools;
 pub mod integration_tools;
 pub mod internal_server;
 pub mod mcp_client;
+mod mcp_stdio;
 pub mod metrics;
 pub mod migrate;
 pub mod objectstore;

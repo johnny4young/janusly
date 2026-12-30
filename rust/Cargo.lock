@@ -986,6 +986,7 @@ dependencies = [
  "hyper-util",
  "janusly-core",
  "janusly-db",
+ "libc",
  "rand 0.8.8",
  "regex",
  "reqwest",
