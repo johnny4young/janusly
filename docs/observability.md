@@ -22,7 +22,7 @@ Important series include:
 - workflow task duration, retry, and failure metrics
 - `janusly_sweep_pass_seconds`,
   `janusly_sweep_last_success_timestamp_seconds`, and
-  `janusly_sweep_failures_total`, labeled from a closed catalog of the ten
+  `janusly_sweep_failures_total`, labeled from a closed catalog of the eleven
   supervised maintenance loops (including the immediate-then-daily confidence
   calibration fit)
 - `janusly_retention_failures_total{table}` and

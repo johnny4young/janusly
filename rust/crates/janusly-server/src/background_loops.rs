@@ -274,7 +274,7 @@ impl BackgroundSupervisor {
             },
         );
 
-        // 4. Retention sweep, then the weekly digests that are due
+        // 4. Retention sweep
         sup.spawn_periodic(
             "retention",
             Duration::from_secs(3600),
@@ -282,13 +282,11 @@ impl BackgroundSupervisor {
             {
                 let p = worker_pool.clone();
                 let sw = sweeps.clone();
-                let eng = engine.clone();
                 let days = cfg.retention_days;
                 let stop = shutdown_rx.clone();
                 move || {
                     let p = p.clone();
                     let sw = sw.clone();
-                    let eng = eng.clone();
                     let stop = stop.clone();
                     async move {
                         let started = Instant::now();
@@ -297,9 +295,6 @@ impl BackgroundSupervisor {
                             tracing::error!(error = %problem, "retention sweep failed");
                         }
                         sw.record_pass("retention", started, res.err().as_deref());
-                        if let Some(state) = eng.state() {
-                            digest::send_due(state, &p, &stop).await;
-                        }
                     }
                 }
             },
@@ -464,6 +459,34 @@ impl BackgroundSupervisor {
                         let started = Instant::now();
                         let res = reap_stalled_nodes_once(&eng, threshold, 50).await;
                         sw.record_pass("stalled-node-reaper", started, res.err().as_deref());
+                    }
+                }
+            },
+        );
+
+        // 13. Weekly digests that are due
+        sup.spawn_periodic(
+            "weekly-digest",
+            Duration::from_secs(3600),
+            shutdown_rx.clone(),
+            {
+                let p = worker_pool.clone();
+                let sw = sweeps.clone();
+                let eng = engine.clone();
+                let stop = shutdown_rx.clone();
+                move || {
+                    let p = p.clone();
+                    let sw = sw.clone();
+                    let eng = eng.clone();
+                    let stop = stop.clone();
+                    async move {
+                        let started = Instant::now();
+                        let Some(state) = eng.state() else { return };
+                        let res = digest::send_due(state, &p, &stop, digest::PASS_LIMIT).await;
+                        if let Err(problem) = &res {
+                            tracing::error!(error = %problem, "weekly digest pass failed");
+                        }
+                        sw.record_pass("weekly-digest", started, res.err().as_deref());
                     }
                 }
             },
@@ -1268,4 +1291,30 @@ pub async fn run_calibration_sweep_once(pool: &PgPool) -> Result<usize, String> 
         after = orgs.last().cloned();
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use janusly_core::tokenhmac::SigningKeyRing;
+
+    #[tokio::test]
+    async fn every_reported_sweep_has_a_loop_of_its_own() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let ring = SigningKeyRing::load(|_| None).expect("dev ring");
+        let engine = DagEngine::new(pool.clone(), None, ring);
+        let sup = BackgroundSupervisor::start_all(
+            pool.clone(),
+            pool,
+            engine,
+            SupervisorConfig::default(),
+        );
+        let loops: Vec<_> = sup.handles.iter().map(|(name, _)| name.as_str()).collect();
+        let missing: Vec<_> = metrics::SWEEP_NAMES
+            .iter()
+            .filter(|name| !loops.contains(name))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?} not in {loops:?}");
+        sup.shutdown_with_timeout(Duration::ZERO).await;
+    }
 }

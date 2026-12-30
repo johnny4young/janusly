@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use chrono::Utc;
 use common::*;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
@@ -2931,8 +2932,8 @@ async fn the_weekly_digest_is_a_setting_that_starts_off() {
     }
 }
 
-/// A mail provider on loopback. `answer` maps a recipient to a status: 0 hangs up
-/// and 1 never answers.
+/// A mail provider on loopback. `answer` maps a recipient to a status: 0 hangs up,
+/// 1 never answers and 2 accepts after 1.2 seconds.
 struct MailStub {
     seen: Arc<Mutex<Vec<(String, String)>>>,
     _env: [EnvSwitch; 3],
@@ -2960,10 +2961,14 @@ impl MailStub {
                 };
                 let field = |key: &str| mail[key].as_str().unwrap_or_default().to_owned();
                 let to = field("to");
-                let status = answer(&to);
+                let mut status = answer(&to);
                 log.lock().await.push((to, field("text")));
                 if status == 1 {
                     return std::future::pending().await;
+                }
+                if status == 2 {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    status = 200;
                 }
                 if status > 0 {
                     let head = format!("HTTP/1.1 {status} Stub\r\nconnection: close\r\n");
@@ -3011,8 +3016,20 @@ async fn digest_org(pool: &PgPool, prefix: &str, members: &[(&str, &str)]) -> St
 }
 
 async fn digest_pass(pool: &PgPool) {
-    let (_running, stopping) = tokio::sync::watch::channel(false);
-    janusly_server::digest::send_due(&app_state(pool), pool, &stopping).await;
+    digest_pass_within(pool, false, janusly_server::digest::PASS_LIMIT).await;
+}
+
+async fn digest_pass_within(pool: &PgPool, stopping: bool, limit: Duration) {
+    let state = app_state(pool);
+    let (_running, stopping) = tokio::sync::watch::channel(stopping);
+    janusly_server::digest::send_due(&state, pool, &stopping, limit)
+        .await
+        .unwrap();
+}
+
+async fn turn_digest(pool: &PgPool, org_id: &str, on: bool) {
+    sqlx::query("UPDATE org_configs SET value_json = to_jsonb($2) WHERE org_id = $1 AND key = 'digest.weeklyEnabled'")
+        .bind(org_id).bind(on).execute(pool).await.unwrap();
 }
 
 /// Runs SQL on the digest state of one organization, `$1`.
@@ -3054,8 +3071,7 @@ async fn the_weekly_digest_goes_once_a_week_to_the_admins_who_asked() {
     let quiet = digest_org(&pool, "digest-quiet", &members).await;
     let off = digest_org(&pool, "digest-off", &[("ada", "admin")]).await;
     let unset = digest_org(&pool, "digest-unset", &[("ada", "admin")]).await;
-    sqlx::query("UPDATE org_configs SET value_json = 'false' WHERE org_id = $1 AND key = 'digest.weeklyEnabled'")
-        .bind(&off).execute(&pool).await.unwrap();
+    turn_digest(&pool, &off, false).await;
     sqlx::query("DELETE FROM org_configs WHERE org_id = $1 AND key = 'digest.weeklyEnabled'")
         .bind(&unset)
         .execute(&pool)
@@ -3279,6 +3295,175 @@ async fn an_address_that_is_always_refused_does_not_hold_back_the_next_digest() 
 }
 
 #[tokio::test]
+async fn a_batch_from_an_earlier_week_starts_over_once() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|_| 200).await;
+    let admins = [("ada", "admin"), ("grace", "admin")];
+    let mut orgs = Vec::new();
+    // A process died mid-batch and nothing ran for `days`.
+    for (days, reached) in [(6, "ada"), (20, "ada"), (20, "")] {
+        let org_id = digest_org(&pool, "digest-pause", &admins).await;
+        let state = format!(
+            "INSERT INTO org_digest_state (org_id, batch_started_at, last_sent_at, delivered_recipients, lease_token, lease_expires_at) \
+             SELECT $1, at, CASE WHEN '{reached}' <> '' THEN at END, \
+                    CASE WHEN '{reached}' <> '' THEN ARRAY['{reached}@' || $1 || '.example'] ELSE '{{}}' END, 'dead', at \
+             FROM (SELECT now() - interval '{days} days' AS at) AS pause"
+        );
+        digest_state_sql(&pool, &org_id, &state).await;
+        orgs.push(org_id);
+    }
+    let other = test_pool().await.unwrap();
+    tokio::join!(
+        digest_pass(&pool),
+        digest_pass(&other),
+        digest_pass(&pool),
+        digest_pass(&other)
+    );
+    assert_eq!(mail.sent_to(&orgs[0]).await, ["grace"], "the same week");
+    assert_eq!(mail.sent_to(&orgs[1]).await, ["ada", "grace"]);
+    assert_eq!(mail.sent_to(&orgs[2]).await, ["ada", "grace"]);
+}
+
+#[tokio::test]
+async fn turning_the_digest_off_stops_the_messages_that_are_left() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|_| 2).await;
+    let admins = [("ada", "admin"), ("grace", "admin")];
+    let org_id = digest_org(&pool, "digest-optout", &admins).await;
+    let opt_out = async {
+        while mail.sent_to(&org_id).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        turn_digest(&pool, &org_id, false).await;
+    };
+    tokio::join!(digest_pass(&pool), opt_out);
+    assert_eq!(mail.sent_to(&org_id).await, ["ada"]);
+    // The claim checks it too: the list of organizations may be minutes old.
+    digest_state_sql(&pool, &org_id, LEASE_OVER).await;
+    let claim = async || {
+        let claimed = janusly_db::digest::claim_batch(&pool, &org_id, "late").await;
+        claimed.unwrap().is_some()
+    };
+    assert!(!claim().await);
+    turn_digest(&pool, &org_id, true).await;
+    assert!(claim().await);
+}
+
+#[tokio::test]
+async fn a_digest_pass_out_of_time_goes_on_with_the_others_first() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    sqlx::query("DELETE FROM org_configs WHERE key = 'digest.weeklyEnabled'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mail = MailStub::start(|_| 2).await;
+    let admins = [("ada", "admin"), ("grace", "admin")];
+    let first = digest_org(&pool, "digest-a-first", &admins).await;
+    let second = digest_org(&pool, "digest-b-second", &admins).await;
+    for (to_first, to_second) in [(1, 0), (1, 1), (2, 1), (2, 2)] {
+        digest_pass_within(&pool, false, Duration::from_secs(1)).await;
+        let sent = (
+            mail.sent_to(&first).await.len(),
+            mail.sent_to(&second).await.len(),
+        );
+        assert_eq!(sent, (to_first, to_second));
+        sqlx::query("UPDATE org_digest_state SET lease_expires_at = now() WHERE org_id = ANY($1)")
+            .bind([&first, &second].map(String::as_str))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_digest_leaves_half_of_the_email_limit_to_workflows() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| if to.starts_with("bad@") { 422 } else { 200 }).await;
+    let new_minute = async || {
+        while Utc::now().timestamp() % 60 > 45 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        sqlx::query("DELETE FROM rate_limit_windows WHERE name LIKE 'email.%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let used = async |org_id: &str| -> Option<i32> {
+        let sql = "SELECT count FROM rate_limit_windows WHERE name = 'email.send' AND key = $1";
+        let row = sqlx::query_scalar(sql).bind(org_id);
+        row.fetch_optional(&pool).await.unwrap()
+    };
+    let admins = ["ada", "bob", "cyd", "dan", "eve"].map(|name| (name, "admin"));
+    let org_id = digest_org(&pool, "digest-share", &admins).await;
+    set_org_config(&pool, &org_id, "email.rateLimitPerMin", json!(4)).await;
+    new_minute().await;
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&org_id).await, ["ada", "bob"]);
+    let input = json!({ "to": "customer@example.com", "subject": "s", "text": "t" });
+    let state = app_state(&pool);
+    for allowed in [true, true, false] {
+        let sent = execute_extended_tool(
+            Some(&state),
+            &pool,
+            &org_id,
+            "",
+            "",
+            "email.send",
+            input.as_object().unwrap(),
+            false,
+            &ExecScope::default(),
+        )
+        .await;
+        assert_eq!(sent["ok"], json!(allowed), "{sent}");
+    }
+    new_minute().await;
+    digest_state_sql(&pool, &org_id, RETRY_NOW).await;
+    digest_pass(&pool).await;
+    let mut reached = mail.sent_to(&org_id).await;
+    reached.sort();
+    reached.dedup();
+    assert_eq!(reached.len(), 4, "it goes on with the ones left");
+
+    // Workflows used the whole limit: the pass stops at the first refusal.
+    let full = digest_org(&pool, "digest-full", &admins).await;
+    set_org_config(&pool, &full, "email.rateLimitPerMin", json!(4)).await;
+    new_minute().await;
+    sqlx::query(
+        "INSERT INTO rate_limit_windows (name, key, window_start, count, expires_at) \
+         VALUES ('email.send', $1, date_trunc('minute', now()), 4, now() + interval '1 minute')",
+    )
+    .bind(&full)
+    .execute(&pool)
+    .await
+    .unwrap();
+    digest_pass(&pool).await;
+    assert!(mail.sent_to(&full).await.is_empty());
+    assert_eq!(used(&full).await, Some(5));
+
+    // With one message per pass, a refused address must not take every turn.
+    let small = digest_org(&pool, "digest-small", &[("bad", "admin"), ("eve", "admin")]).await;
+    set_org_config(&pool, &small, "email.rateLimitPerMin", json!(2)).await;
+    for sent in [&["bad"][..], &["bad", "eve"]] {
+        new_minute().await;
+        digest_pass(&pool).await;
+        assert_eq!(mail.sent_to(&small).await, sent);
+        digest_state_sql(&pool, &small, RETRY_NOW).await;
+    }
+}
+
+#[tokio::test]
 async fn a_digest_waits_for_the_approval_policy_and_stops_with_the_server() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
@@ -3298,8 +3483,7 @@ async fn a_digest_waits_for_the_approval_policy_and_stops_with_the_server() {
     );
 
     let org_id = digest_org(&pool, "digest-stop", &[("ada", "admin")]).await;
-    let (_running, stopping) = tokio::sync::watch::channel(true);
-    janusly_server::digest::send_due(&app_state(&pool), &pool, &stopping).await;
+    digest_pass_within(&pool, true, janusly_server::digest::PASS_LIMIT).await;
     assert!(mail.sent_to(&org_id).await.is_empty());
     digest_pass(&pool).await;
     assert_eq!(mail.sent_to(&org_id).await, ["ada"]);

@@ -10,7 +10,7 @@ use janusly_db::run_lifecycle::NewRunEventRow;
 use sqlx::{Postgres, Transaction};
 
 /// Sweep labels, a closed set that the alert rules name one by one.
-pub const SWEEP_NAMES: [&str; 10] = [
+pub const SWEEP_NAMES: [&str; 11] = [
     "retention",
     "schedule-sweep",
     "stalled-node-reaper",
@@ -21,6 +21,7 @@ pub const SWEEP_NAMES: [&str; 10] = [
     "run-summary-memory",
     "upstream-health",
     "replay-campaign-pump",
+    "weekly-digest",
 ];
 
 struct Family {

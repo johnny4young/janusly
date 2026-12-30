@@ -88,7 +88,7 @@ groups:
 
       - alert: JanuslyHourlySweepStalled
         expr: |
-          time() - janusly_sweep_last_success_timestamp_seconds{job="janusly",sweep=~"retention|memory-consent-purge"} > 10800
+          time() - janusly_sweep_last_success_timestamp_seconds{job="janusly",sweep=~"retention|memory-consent-purge|weekly-digest"} > 10800
         for: 10m
         labels:
           severity: warning
@@ -110,19 +110,19 @@ groups:
 
       # Hourly loops may not report liveness just after a deploy. The daily
       # calibration loop makes its first pass at startup; after the hourly
-      # cadence plus margin, all ten closed-catalog labels must be present.
+      # cadence plus margin, all eleven closed-catalog labels must be present.
       # Keep instance in the vector match so replicas do not false-page.
       - alert: JanuslySweepNeverRan
         expr: |
           (time() - process_start_time_seconds{job="janusly"} > 5400)
           unless on(job, instance)
-          count by (job, instance) (janusly_sweep_last_success_timestamp_seconds{job="janusly"}) == 10
+          count by (job, instance) (janusly_sweep_last_success_timestamp_seconds{job="janusly"}) == 11
         for: 15m
         labels:
           severity: critical
         annotations:
           summary: A Janusly background loop never reported a successful pass
-          description: The process has been up long enough for every loop to tick, but fewer than ten supervised loops publish liveness.
+          description: The process has been up long enough for every loop to tick, but fewer than eleven supervised loops publish liveness.
           runbook_url: https://github.com/johnny4young/janusly/blob/main/docs/runbooks/alerts.md#background-loops
 
       - alert: JanuslySweepFailing
