@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use http::Method;
+use janusly_core::ai::persisted_len;
 use janusly_core::dag_exec::TextLimit;
 use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::grammar::is_sensitive_key;
@@ -16,7 +17,7 @@ use janusly_core::workflow::{CLIENT_WRITE_GATE, WriteGate, WriteGateResult};
 use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::mcp::{self as db_mcp, McpConnectionRow, UpsertMcpToolDescriptorParams};
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
@@ -1041,26 +1042,80 @@ fn normalize_output(result: Value) -> Value {
     output
 }
 
-/// First cut of an output too large to store: the top-level fields that `raw`
-/// holds too.
-pub(crate) fn drop_result_copies(output: &mut Value) {
+/// Set on a stored state whose output lost what `raw` repeats.
+const COPIES_LEFT_OUT: &str = "copiesLeftOut";
+
+/// What to store for an MCP step. An output over `max_bytes` leaves out its
+/// copies, first the fields that `raw` holds too, then what `raw` repeats.
+pub(crate) fn state_without_copies(step: &Value, max_bytes: usize) -> Value {
+    let mut state = json!({ "output": step });
+    for drop_copies in [drop_result_copies, drop_raw_copies] {
+        if persisted_len(&state) <= max_bytes {
+            break;
+        }
+        let Some(output) = state.pointer_mut("/output/output") else {
+            break;
+        };
+        drop_copies(output);
+        state[COPIES_LEFT_OUT] = json!(true);
+    }
+    state
+}
+
+/// Gives a stored state back the copies that `state_without_copies` left out, so
+/// every expression reads the output that the server sent.
+pub(crate) fn restore_copies(state: &mut Value) {
+    let marked = state.as_object_mut();
+    if marked.and_then(|s| s.remove(COPIES_LEFT_OUT)).is_none() {
+        return;
+    }
+    let Some(output) = state.pointer_mut("/output/output") else {
+        return;
+    };
+    let text = output.get("text").cloned();
+    let structured = output.get("structuredContent").cloned();
+    let Some(raw) = output.get_mut("raw").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(structured) = structured {
+        raw.entry("structuredContent").or_insert(structured);
+    }
+    if let (Some(first), Some(text)) = (first_text_part(raw), text) {
+        first.entry("text").or_insert(text);
+    }
+    let fields = raw.clone();
+    if let Some(output) = output.as_object_mut() {
+        for (key, value) in fields {
+            output.entry(key).or_insert(value);
+        }
+    }
+}
+
+fn drop_result_copies(output: &mut Value) {
     if let Some(output) = output.as_object_mut() {
         let own = ["isError", "text", "structuredContent", "raw"];
         output.retain(|key, _| own.contains(&key.as_str()));
     }
 }
 
-/// Second cut: what `raw` repeats from `text` and `structuredContent`.
-pub(crate) fn drop_raw_copies(output: &mut Value) {
+fn drop_raw_copies(output: &mut Value) {
+    let text = output.get("text").cloned();
+    let structured = output.get("structuredContent").is_some();
     let Some(raw) = output.get_mut("raw").and_then(Value::as_object_mut) else {
         return;
     };
-    raw.remove("structuredContent");
-    let parts = raw.get_mut("content").and_then(Value::as_array_mut);
-    let first = parts.and_then(|parts| parts.iter_mut().find(|part| part["type"] == "text"));
-    if let Some(first) = first.and_then(Value::as_object_mut) {
+    if structured {
+        raw.remove("structuredContent");
+    }
+    if let Some(first) = first_text_part(raw).filter(|part| part.get("text") == text.as_ref()) {
         first.remove("text");
     }
+}
+
+fn first_text_part(result: &mut Map<String, Value>) -> Option<&mut Map<String, Value>> {
+    let parts = result.get_mut("content")?.as_array_mut()?;
+    let first = parts.iter_mut().find(|part| part["type"] == "text")?;
+    first.as_object_mut()
 }
 
 async fn call_tool_http(
@@ -1232,6 +1287,36 @@ fn call_tool_stdio_blocking(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn a_stored_answer_gives_back_the_copies_it_left_out() {
+        let text = "a".repeat(100);
+        let part = json!({ "type": "text", "text": text });
+        let empty = json!({ "type": "text", "text": "" });
+        for result in [
+            json!({ "content": [part, { "type": "text", "text": "b" }], "structuredContent": { "n": 1 }, "_meta": { "v": 2 } }),
+            json!({ "content": [{ "type": "image" }, part], "structuredContent": null }),
+            json!({ "content": [empty, part], "text": "own", "isError": false }),
+            json!({ "raw": { "content": [part] }, "tools": [text] }),
+            json!([text]),
+            json!(text),
+        ] {
+            let step = json!({ "status": "completed", "output": normalize_output(result) });
+            let whole = json!({ "output": step });
+            for max in [1, persisted_len(&whole) - 1, persisted_len(&whole)] {
+                let mut state = state_without_copies(&step, max);
+                assert_eq!(state != whole, max < persisted_len(&whole), "{whole}");
+                restore_copies(&mut state);
+                assert_eq!(state, whole);
+            }
+        }
+        // A draft test can give the step any output.
+        for step in [json!("text"), json!({ "output": null }), Value::Null] {
+            let mut state = state_without_copies(&step, 1);
+            restore_copies(&mut state);
+            assert_eq!(state, json!({ "output": step }));
+        }
+    }
 
     #[test]
     fn mcp_http_headers_allowlist_only_auth_env_keys() {

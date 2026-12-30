@@ -1726,10 +1726,11 @@ pub async fn resume_run_as(
 pub(crate) fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
     let mut ctx = Map::with_capacity(rows.len());
     for row in rows {
-        let state = serde_json::from_str::<Value>(row.state_json.0.get())
+        let mut state = serde_json::from_str::<Value>(row.state_json.0.get())
             .ok()
             .filter(|v| v.is_object())
             .unwrap_or_else(|| json!({}));
+        crate::mcp_client::restore_copies(&mut state);
         let output = state
             .get("output")
             .filter(|v| !v.is_null())

@@ -2655,6 +2655,127 @@ async fn a_large_mcp_answer_loses_its_copies_before_its_text() {
 }
 
 #[tokio::test]
+async fn a_large_mcp_answer_is_checked_and_read_whole() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    // At 100 KB the fields that `raw` repeats are not stored; at 200 KB `raw`
+    // loses its text too.
+    for size in [100 * 1024, 200 * 1024] {
+        let org_id = org("mcp-contract");
+        let text = "a".repeat(size);
+        let content =
+            json!([{ "type": "text", "text": text }, { "type": "text", "text": "second" }]);
+        let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": content } });
+        let (url, _) = http_stub(200, answer.to_string().leak()).await;
+        seed_mcp_write_tool(&pool, &org_id, &url).await;
+        sqlx::query("UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
+            .bind(&org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nodes = json!([
+            { "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } },
+            { "id": "next", "type": "transform", "config": { "mapping": {
+                "text": "{{context.call.output.output.text}}",
+                "second": "{{context.call.output.output.content.1.text}}"
+            }}}
+        ]);
+        let whole = "context.call.output.output.content[1].text == 'second' && context.call.output.output.raw.content[0].text == context.call.output.output.text";
+        let edges = json!([{ "from": "call", "to": "next", "condition": whole }]);
+        let run_id = start(&pool, &org_id, nodes, edges, "").await;
+        let detector = |id: &str, source: &str| {
+            json!({
+                "id": id, "sourceNodeId": source, "kind": "expression", "passWhen": whole,
+                "action": "quarantine", "message": "The answer has no content"
+            })
+        };
+        let schema = json!({
+            "id": "shape", "sourceNodeId": "call", "kind": "schema", "action": "quarantine",
+            "message": "The answer has no content",
+            "schema": { "type": "object", "required": ["output"], "properties": {
+                "output": { "type": "object", "required": ["content"] }
+            }}
+        });
+        let part = json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "second" }]);
+        let sample =
+            json!({ "output": { "content": part, "raw": { "content": part }, "text": "a" } });
+        let fixture = |id: &str, source: &str, expected: &str, output: &Value| json!({ "id": id, "sourceNodeId": source, "output": output, "expected": expected });
+        let recovery = json!({ "contract": {
+            "version": "2", "autonomyLevel": 0, "effects": [],
+            "failure": {
+                "technical": { "terminalNodeFailure": true, "stalledNode": true },
+                "semantic": {
+                    "mode": "deterministic",
+                    "detectors": [detector("own", "call"), schema, detector("later", "next")],
+                    "evaluationFixtures": [
+                        fixture("good", "call", "pass", &sample),
+                        fixture("bad", "call", "violation", &json!({})),
+                        fixture("later-bad", "next", "violation", &json!({}))
+                    ]
+                }
+            },
+            "evidence": { "required": ["failure_snapshot", "audit_trail", "terminal_outcome"] },
+            "repairs": { "allowed": ["config_patch"] },
+            "validation": { "minimumEvidenceLevel": "static" },
+            "approval": { "productionMutation": "required", "permission": "recovery.write" },
+            "verification": { "kind": "generation_bound_terminal_success" },
+            "recurrence": { "windowDays": 7 }
+        }});
+        sqlx::query("UPDATE runs SET input_json = jsonb_set(jsonb_set(input_json, '{workflow,recovery}', $2), '{workflow,outputs}', $3) WHERE id = $1")
+            .bind(&run_id)
+            .bind(&recovery)
+            .bind(json!({ "second": "{{context.call.output.output.content.1.text}}" }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_until_settled(&engine, 5).await;
+
+        let cases: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT detector_id, details_json FROM recovery_cases WHERE run_id = $1",
+        )
+        .bind(&run_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(cases.is_empty(), "{size}: {cases:?}");
+        let (status, outputs): (String, Value) =
+            sqlx::query_as("SELECT status, output_json FROM runs WHERE id = $1")
+                .bind(&run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "succeeded", "{size}");
+        assert_eq!(outputs, json!({ "second": "second" }), "{size}");
+        let next = step(&pool, &run_id, "next").await.1;
+        let expected = json!({ "text": text, "second": "second" });
+        assert!(
+            next["output"] == expected,
+            "{size}: a later step lost a value"
+        );
+        let stored: i32 = sqlx::query_scalar(
+            "SELECT max(octet_length(state_json::text)) FROM run_nodes WHERE run_id = $1",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(stored <= 257 * 1024, "{size}: stored {stored} bytes");
+        let events: i32 = sqlx::query_scalar(
+            "SELECT max(octet_length(payload::text)) FROM run_events WHERE run_id = $1",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(events <= 17 * 1024, "{size}: an event has {events} bytes");
+    }
+}
+
+#[tokio::test]
 async fn an_approval_says_how_many_members_can_decide_it() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {

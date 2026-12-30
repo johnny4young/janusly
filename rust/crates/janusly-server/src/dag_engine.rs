@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use http::Method;
-use janusly_core::ai::{persisted_len, redact_sensitive_keys, safe_persist_payload};
+use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH,
@@ -65,7 +65,7 @@ use crate::extended_tools::{
 };
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
 use crate::mcp_client::{
-    McpToolCall, check_write_gate, drop_raw_copies, drop_result_copies, execute_mcp_tool,
+    McpToolCall, check_write_gate, execute_mcp_tool, restore_copies, state_without_copies,
 };
 use crate::metrics::{self, commit_with_events};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
@@ -1580,14 +1580,7 @@ impl DagEngine {
             err.write_side = env.write_side && scope.may_have_written();
             return Err(err);
         }
-        let mut step = json!({ "status": "completed", "output": env.output });
-        for drop_copies in [drop_result_copies, drop_raw_copies] {
-            if persisted_len(&json!({ "output": &step })) <= STATE_JSON_MAX_BYTES {
-                break;
-            }
-            drop_copies(&mut step["output"]);
-        }
-        Ok(step)
+        Ok(json!({ "status": "completed", "output": env.output }))
     }
 
     /// Has the first write of this step leave a mark once its checks passed.
@@ -3187,7 +3180,13 @@ impl DagEngine {
     ) -> Result<(), PersistError> {
         let output = if output.is_null() { json!({}) } else { output };
         let output_bytes = serde_json::to_vec(&output).unwrap_or_default();
-        let state_json = safe_persist_value(&json!({ "output": &output }), STATE_JSON_MAX_BYTES);
+        let mut nodes = wf.nodes.iter();
+        let stored = if nodes.any(|n| n.id == claim.node_id && n.node_type == "mcp_tool") {
+            state_without_copies(&output, STATE_JSON_MAX_BYTES)
+        } else {
+            json!({ "output": &output })
+        };
+        let state_json = safe_persist_value(&stored, STATE_JSON_MAX_BYTES);
 
         // Evaluate semantic outcome detectors before completion transaction.
         let violations = self
@@ -5153,11 +5152,12 @@ fn draft_test_stand_in(
 fn run_context_from_rows(rows: &[RunNodeContextRow]) -> Map<String, Value> {
     let mut ctx = Map::new();
     for row in rows {
-        let state: Value = row
+        let mut state: Value = row
             .state_json
             .as_ref()
             .and_then(|j| serde_json::from_str(j.0.get()).ok())
             .unwrap_or_else(|| json!({}));
+        restore_copies(&mut state);
         let output = state
             .as_object()
             .and_then(|o| o.get("output"))
