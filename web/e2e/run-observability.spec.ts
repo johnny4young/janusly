@@ -240,6 +240,11 @@ test('a real running node pulses, honors reduced motion, and cannot mutate the a
     await expect(authorCanvas.locator(`.react-flow__node[data-id="${selectedAuthorNodeId}"]`)).toHaveClass(/selected/)
 
     await page.emulateMedia({ reducedMotion: 'no-preference' })
+    // The autosave waits a second after the last edit; a reload before it drops the draft.
+    await expect.poll(() => page.evaluate(
+      org => window.localStorage.getItem(`janusly:draft:latest:${org}`),
+      orgId,
+    )).not.toBeNull()
     await page.evaluate(() => window.localStorage.setItem('janusly:locale', 'es'))
     await page.reload()
     await hideUnrelatedOverlays(page)
