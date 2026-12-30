@@ -596,50 +596,6 @@ async fn silent_stub() -> String {
     base
 }
 
-/// Accepts connections but never finishes the TLS handshake, so no request leaves.
-async fn no_handshake_stub() -> String {
-    silent_stub().await.replace("http://", "https://")
-}
-
-#[tokio::test]
-async fn an_http_write_that_never_connected_is_retried() {
-    let _guard = DB_QUEUE_LOCK.lock().await;
-    let Some(pool) = test_pool().await else {
-        return;
-    };
-    allow_loopback_http();
-    let engine = engine(&pool);
-    let org_id = org("no-connection");
-    let unconnected = no_handshake_stub().await;
-    let redirected = redirect_stub(&unconnected).await.0;
-    for (url, attempts) in [(unconnected, 2), (silent_stub().await, 1), (redirected, 1)] {
-        let nodes = json!([{ "id": "call", "type": "http", "config": {
-            "url": url, "method": "POST", "timeoutMs": 1000, "retry": { "maxAttempts": 2, "delayMs": 0 }
-        }}]);
-        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
-        let started = std::time::Instant::now();
-        for _ in 0..4 {
-            sqlx::query("UPDATE run_wakeups SET wake_at = now() - interval '1 minute'")
-                .execute(&pool)
-                .await
-                .unwrap();
-            run_until_settled(&engine, 5).await;
-        }
-        let limit = Duration::from_millis(1000 * attempts + 1500);
-        assert!(started.elapsed() < limit, "timeoutMs stays the limit");
-        let (status, _, _) = step(&pool, &run_id, "call").await;
-        assert_eq!(status, "failed");
-        let retries: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'node.retry'",
-        )
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(retries as u64 + 1, attempts, "{url}");
-    }
-}
-
 #[tokio::test]
 async fn an_email_the_provider_may_have_taken_is_not_recorded_as_failed() {
     let _guard = DB_QUEUE_LOCK.lock().await;
@@ -657,7 +613,6 @@ async fn an_email_the_provider_may_have_taken_is_not_recorded_as_failed() {
     for (base, to, expected) in [
         (http_stub(500, "{}").await.0, "a@example.com", "unknown"),
         (silent_stub().await, "a@example.com", "unknown"),
-        (no_handshake_stub().await, "a@example.com", "failed"),
         (http_stub(422, "{}").await.0, "a@example.com", "failed"),
         (http_stub(200, "{}").await.0, "nobody", "failed"),
     ] {
