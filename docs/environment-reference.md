@@ -59,7 +59,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_FEEDBACK_MEMORY_WORKERS` | Process | integer; `4`; 1–32 | `docker-compose.yml`, `rust/crates/janusly-server/src/background_loops.rs` |
 | `JANUSLY_FEEDBACK_MEMORY_QUEUE_CAPACITY` | Process | integer; `256`; 1–4096 | `docker-compose.yml`, `rust/crates/janusly-server/src/background_loops.rs` |
 | `JANUSLY_FEEDBACK_MEMORY_TIMEOUT_MS` | Process | integer milliseconds; `15000`; 1000–300000 | `docker-compose.yml`, `rust/crates/janusly-server/src/background_loops.rs` |
-| `JANUSLY_LOG_LEVEL` / `RUST_LOG` | Process | enum/filter; `info`; debug/info/warn/error (`tracing-subscriber` reads `RUST_LOG`) | `rust/crates/janusly-server/src/main.rs` |
+| `RUST_LOG` | Process | `tracing-subscriber` filter; `info`; debug/info/warn/error, or per module | `rust/crates/janusly-server/src/main.rs` |
 | `JANUSLY_START_RATE_LIMIT_PER_MIN` | Process | positive integer; `30000`; invalid/nonpositive → default | `rust/crates/janusly-server/src/routes/run_lifecycle.rs` |
 | `JANUSLY_QUEUE_LAG_WARN_SECONDS` | Process | integer seconds; `60`; 1–86400; invalid → default | `rust/crates/janusly-core/src/system_ops.rs` |
 | `JANUSLY_MAINTENANCE_QUEUE_LAG_WARN_SECONDS` | Process | integer seconds; `300`; 1–86400; invalid → default | `rust/crates/janusly-core/src/system_ops.rs` |
@@ -101,8 +101,6 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL` | Process | URL string; empty; only consulted behind both local gates | `rust/crates/janusly-server/src/extended_tools.rs`, `integration_tools.rs` |
 | `JANUSLY_LLM_SIMULATED_PROVIDERS` | Process | comma-separated provider names; empty; only anthropic recognized, after both local gates | `rust/crates/janusly-core/src/orgconfig.rs`, `rust/crates/janusly-server/src/ai_runtime.rs` |
 | `JANUSLY_LLM_SIMULATOR_BASE_URL` | Process | HTTP(S) URL; empty; requested simulator with invalid URL disables provider rather than leaking a live key | `rust/crates/janusly-core/src/orgconfig.rs`, `rust/crates/janusly-server/src/ai_runtime.rs` |
-| `JANUSLY_ACCESS_LOG` | Process | enum; `errors`; all/errors/off; none aliases off; unknown → errors; includes slow requests >1s | `rust/crates/janusly-server/src/lib.rs` |
-| `JANUSLY_DB_TRACING` | Process | on/true or off/false; other/unset follows nonempty non-none `OTEL_EXPORTER` | `rust/crates/janusly-server/src/main.rs` |
 | `JANUSLY_SHEET_RATE_LIMIT_PER_MIN` | Process | positive integer; `60`; invalid → default; no catalog tenant override | `rust/crates/janusly-server/src/extended_tools.rs` |
 | `JANUSLY_PAGERDUTY_RATE_LIMIT_PER_MIN` | Process | positive integer; `120`; invalid → default; no catalog tenant override | `rust/crates/janusly-server/src/extended_tools.rs` |
 | `JANUSLY_DATABASE_URL` | Secret | PostgreSQL 18 DSN; local janusly DB on `127.0.0.1:15473`; boot connects/probes; may contain a password | `rust/crates/janusly-core/src/config.rs`, `rust/crates/janusly-server/src/main.rs` |
@@ -126,8 +124,7 @@ key to the host `.env` does not automatically forward it into a container.
 | `AWS_SECRET_ACCESS_KEY` | Secret | S3 signing key; empty fails S3 credential check | `rust/crates/janusly-core/src/orgconfig.rs`, `rust/crates/janusly-server/src/objectstore.rs` |
 | `SUPABASE_URL` | Platform | URL string; empty; server identity-provider endpoint; required in production unless `ALLOW_DEV_AUTH_HEADERS=true` | `rust/crates/janusly-core/src/config.rs`, `rust/crates/janusly-server/src/auth.rs` |
 | `WORKOS_CLIENT_ID` | Platform | string; empty; companion to `WORKOS_API_KEY` | `rust/crates/janusly-server/src/routes/sso.rs` |
-| `OTEL_EXPORTER` | Platform | enum; empty/none → no export; `console` or `otlp` | `docker-compose.yml`, deployment tooling |
-| `JANUSLY_INSTANCE_ID` / `OTEL_SERVICE_INSTANCE_ID` | Platform | string; empty → generated `janusly-<uuid>` identity; stable instance label | `rust/crates/janusly-server/src/main.rs` |
+| `JANUSLY_INSTANCE_ID` | Platform | string; empty → generated `janusly-<uuid>` identity; stable instance label | `rust/crates/janusly-server/src/main.rs` |
 | `HOSTNAME` | Platform | platform hostname; external deployment/instance metadata | deployment tooling |
 | `PATH` | Platform | platform executable search path; the only inherited default environment entry of MCP children | `rust/crates/janusly-server/src/mcp_client.rs` |
 | `JANUSLY_SEED_API` | CLI | URL; `http://127.0.0.1:3001`; target API for `janusly seed` (`make seed`) | `rust/crates/janusly-server/src/seed.rs` |

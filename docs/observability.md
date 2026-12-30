@@ -7,11 +7,15 @@ address is `127.0.0.1:9464`; it is not part of the public API.
 
 Important series include:
 
-- `janusly_queue_depth{state}`: `pending`, `queued`, `running` and `waiting`
-  rows; `waiting` is a step parked on a person, a timer or a child run
+- `janusly_queue_depth{state}`: `pending`, `queued`, `retry_backoff`, `running`
+  and `waiting` rows. `queued` counts only steps that a worker may take now; a
+  step that waits for its next attempt is `retry_backoff`, and `waiting` is one
+  parked on a person, a timer or a child run
 - `janusly_queue_wait_seconds` (histogram from durable eligibility to claim;
   retry backoff is excluded)
-- `janusly_runs_terminal_total`
+- `janusly_runs_terminal_total{status}` and
+  `janusly_node_completions_total{outcome}`: every label value starts at zero, so
+  `increase()` sees the first failure
 - `janusly_rate_limit_degraded_buckets`
 - `workflow_queue_waiting_jobs` (eligible rows that no worker took yet)
 - `workflow_queue_active_jobs`
@@ -35,19 +39,19 @@ Important series include:
   timed)
 - `janusly_db_pool_connections{pool,state}`: `acquired`, `idle` and `max` for
   the `api` and `worker` pools. SQLx does not count acquires, so
-  `janusly_db_pool_acquires_total` is not exported and its alert stays silent
+  `janusly_db_pool_acquires_total` is not exported and the
+  `JanuslyDBPoolStarved` alert never fires; watch `acquired` against `max`
 - `janusly_dead_letters{status}`: the production recovery queue by status
-- `janusly_ai_cost_usd_total{provider,model}` and
-  `janusly_ai_tokens_total{provider,model,kind}` from every recorded AI call
-  (counter vectors: the families appear with the first recorded call, which
-  is why the shipped dashboard does not reference them)
 - `target_info` with service and instance identity
 
-Failed and slow requests (every request with `JANUSLY_ACCESS_LOG=all`)
-write one structured access-log line (`http request`) carrying method,
-path, pattern, status, bytes, duration and the request id that
-`X-Request-Id` returned to the caller; `/health` and `/readyz` probes are
-left out. `JANUSLY_LOG_LEVEL` sets the log floor.
+The queue and dead-letter series come from three database queries that share a
+limit of two seconds. When the database is slower than that, a scrape leaves
+them out and still returns the rest.
+
+The process writes structured JSON logs; `RUST_LOG` sets the filter (`info` by
+default). There is no per-request access log: use
+`janusly_http_requests_total{pattern,status}` to find failing routes. AI cost and
+token use are in the product's usage pages, not in Prometheus.
 
 The public `/health` response exposes only bounded safe status: `ok` is a
 constant liveness marker, and the rate-limiter and queue fields are the
@@ -56,36 +60,10 @@ Detailed operational state and Prometheus output stay on protected surfaces.
 
 ## Traces
 
-Every public request runs under one server span named by its route pattern
-(`other` outside the gated table) carrying method, path, status and the
-request id, and every pooled statement runs under one client span named
-after its SQLx query (`janusly-db`); node executions keep their
-`node.execute` span. Without a configured exporter the global tracer is a
-no-op and the spans cost nothing.
-
-`OTEL_EXPORTER` accepts:
-
-- unset or `none`: no export (the default — the spans are opened but the
-  global tracer is a no-op);
-- `console` for local structured trace output on stdout — ask for it by
-  name and only locally: it writes one JSON document per span, one per
-  request and per SQL statement, which under a container log driver becomes
-  a serialized write on the hot path;
-- `otlp` for OTLP/HTTP export.
-
-`JANUSLY_DB_TRACING` (`on` | `off`) overrides whether the per-statement
-PostgreSQL spans are attached; by default they follow `OTEL_EXPORTER`.
-`JANUSLY_ACCESS_LOG` (`all` | `errors` | `off`, default `errors`) decides
-which requests reach the access log: by default failures (4xx, 5xx) and slow
-requests (over one second), each with its request id.
-
-Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for an explicit trace endpoint and
-`OTEL_SERVICE_INSTANCE_ID` for stable instance labeling.
-
-Outbound Anthropic calls go through Janusly's own HTTP client in
-`rust/crates/janusly-server/src/ai_runtime.rs` (ignoring
-`ANTHROPIC_OPEN_TELEMETRY*` environment variables) so LLM telemetry stays
-under Janusly's own span scope and redaction boundaries.
+The executable does not export traces: it opens no OpenTelemetry spans and reads
+no `OTEL_*` variable. The Tempo service and the OTLP receivers in the collector
+files stay idle until something else sends to them. `JANUSLY_INSTANCE_ID` sets
+the instance label of `target_info`.
 
 ## Local stack
 

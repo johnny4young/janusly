@@ -19,7 +19,7 @@ names. It distinguishes strict boot validation from feature-specific fallbacks.
 | `ALLOW_DEV_AUTH_HEADERS_ON_NETWORK` | `false` | Exact `true` lets a process that accepts development auth headers listen on `0.0.0.0` or `::`. Only for a container whose port is published on host loopback. |
 | `JANUSLY_INTERNAL_HOST` | `127.0.0.1` | Internal metrics listener; only loopback (`127.0.0.1`, `::1`) or wildcard (`0.0.0.0`, `::`) is accepted. |
 | `JANUSLY_INTERNAL_PORT` | `9464` | Internal metrics and diagnostics port. |
-| `JANUSLY_LOG_LEVEL` | `info` | Floor for the structured JSON log (`debug`, `info`, `warn`, `error`); `tracing-subscriber` also reads `RUST_LOG` (default `info`). |
+| `RUST_LOG` | `info` | Filter for the structured JSON log (`debug`, `info`, `warn`, `error`, or per module). |
 | `JANUSLY_START_RATE_LIMIT_PER_MIN` | `30000` | Per-organization cap on `POST /v1/start` per minute; a runaway-client guard, not a quota. |
 | `JANUSLY_TRUSTED_PROXY` | `false` | When `true`, per-IP rate limits key on the last `X-Forwarded-For` hop, the one the proxy in front of Janusly wrote, instead of the socket peer. Earlier hops come from the client and are ignored; a hop that is not an IP falls back to the socket peer. Set it only when exactly one proxy sits in front of the process. |
 | `JANUSLY_BROWSER_CONNECT_ORIGINS` | empty | Comma-separated explicit loopback HTTP origins added to browser CSP for local identity labs; non-loopback and non-HTTP values are ignored. |
@@ -298,11 +298,7 @@ reachable from `{{secret.NAME}}` templates; see [Templates](templates.md).
 
 | Variable | Meaning |
 | --- | --- |
-| `OTEL_EXPORTER` | Unset or `none` exports nothing (default); `console` prints every span to stdout (local use only); `otlp` exports over OTLP/HTTP. |
-| `JANUSLY_DB_TRACING` | `on` or `off`; by default the per-statement PostgreSQL spans follow `OTEL_EXPORTER`. |
-| `JANUSLY_ACCESS_LOG` | `all`, `errors` (default: 4xx/5xx and requests over one second), or `off`. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | OTLP/HTTP trace destination. |
-| `OTEL_SERVICE_INSTANCE_ID` | Stable process instance label. |
+| `JANUSLY_INSTANCE_ID` | Stable process instance label. |
 | `ALERTMANAGER_CONFIG` | Optional path mounted by the local observability Compose stack instead of its non-secret webhook receiver. Use an absolute path for a configuration kept outside the repository. |
 
 Prometheus metrics are served on the internal listener. Keep it on loopback
