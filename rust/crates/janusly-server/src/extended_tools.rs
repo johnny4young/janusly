@@ -750,6 +750,8 @@ async fn execute_pdf_generate(
 
 /* ------------------------------ sheet.append ------------------------------ */
 
+const SHEET_LOCK_RETRY: Duration = Duration::from_millis(40);
+
 fn csv_escape_cell(value: &Value) -> String {
     let raw = match value {
         Value::Null => String::new(),
@@ -762,6 +764,23 @@ fn csv_escape_cell(value: &Value) -> String {
         format!("\"{}\"", raw.replace('"', "\"\""))
     } else {
         raw
+    }
+}
+
+/// Waits for the lock without holding a connection: enough waiting writers
+/// would leave none for the rest of the engine. The transaction is the lock.
+async fn lock_sheet(
+    pool: &PgPool,
+    key: &str,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    loop {
+        let mut tx = pool.begin().await?;
+        if db_ex::try_sheet_lock_tx(&mut tx, key).await? {
+            return Ok(tx);
+        }
+        tx.rollback().await?;
+        let jitter = rand::random::<f64>();
+        tokio::time::sleep(SHEET_LOCK_RETRY.mul_f64(0.5 + jitter)).await;
     }
 }
 
@@ -799,15 +818,9 @@ async fn execute_sheet_append(
     if let Err(err) = enforce_family_limit(state, pool, org_id, "sheet.append", "sheet", 60).await {
         return limited(err);
     }
-    let Ok(mut tx) = pool.begin().await else {
+    let Ok(tx) = lock_sheet(pool, &format!("sheet:{key}")).await else {
         return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
     };
-    if db_ex::acquire_sheet_lock_tx(&mut tx, &format!("sheet:{key}"))
-        .await
-        .is_err()
-    {
-        return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
-    }
 
     let existing = objectstore::get(&key, SHEET_MAX_BYTES).await;
     if !existing.ok {

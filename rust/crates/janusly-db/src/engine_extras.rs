@@ -382,13 +382,13 @@ pub async fn trip_workflow_circuit_breaker_tx(
 
 /* ------------------------- Sheet Append Lock ------------------------------ */
 
-pub async fn acquire_sheet_lock_tx(
+/// Tries once: a caller that waits in the database pins a pooled connection.
+pub async fn try_sheet_lock_tx(
     conn: &mut PgConnection,
     lock_key: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0))")
         .bind(lock_key)
-        .execute(conn)
+        .fetch_one(conn)
         .await
-        .map(|_| ())
 }
