@@ -3049,6 +3049,21 @@ async fn digest_state(pool: &PgPool, org_id: &str) -> (bool, Option<String>) {
     .unwrap()
 }
 
+fn unknown(count: u8) -> String {
+    format!("{count} recipient(s) with an unknown delivery")
+}
+
+/// One pass when the state of the organization is `minutes` older.
+async fn digest_pass_after(pool: &PgPool, org_id: &str, minutes: i32) {
+    let age = format!(
+        "UPDATE org_digest_state SET batch_started_at = batch_started_at - interval '{minutes} minutes', \
+           last_sent_at = last_sent_at - interval '{minutes} minutes', \
+           next_attempt_at = next_attempt_at - interval '{minutes} minutes' WHERE org_id = $1"
+    );
+    digest_state_sql(pool, org_id, &age).await;
+    digest_pass(pool).await;
+}
+
 const RETRY_NOW: &str =
     "UPDATE org_digest_state SET next_attempt_at = now() - interval '1 second' WHERE org_id = $1";
 const LEASE_OVER: &str =
@@ -3091,6 +3106,8 @@ async fn the_weekly_digest_goes_once_a_week_to_the_admins_who_asked() {
         ("failed", 3, None),
         ("failed", 7 * day + 1, None),
         ("failed", 1, Some("dry_run")),
+        ("cancelled", 1, None),
+        ("cancelled", 1, Some("validation")),
         ("running", 1, None),
     ]
     .into_iter()
@@ -3125,18 +3142,29 @@ async fn the_weekly_digest_goes_once_a_week_to_the_admins_who_asked() {
     assert!(mail.sent_to(&off).await.is_empty());
     assert!(mail.sent_to(&unset).await.is_empty());
     let text = |org_id: &str, runs: &str, open: u8| {
-        let head = format!("Janusly weekly digest\n\nLast 7 days:\n- Runs: {runs} success)\n");
+        let head = format!("Janusly weekly digest\n\nLast 7 days:\n- Runs: {runs}\n");
         let start = format!("{head}- Open failures awaiting recovery: {open}\n\nOpen the ");
         (format!("ada@{org_id}.example"), start)
     };
     for (to, start) in [
-        text(&busy, "4 (3 succeeded, 1 failed, 75%", 1),
-        text(&quiet, "0 (0 succeeded, 0 failed, 100%", 0),
+        text(
+            &busy,
+            "5 (3 succeeded, 1 failed, 1 cancelled, 60.0% success)",
+            1,
+        ),
+        text(&quiet, "none finished", 0),
     ] {
         let seen = mail.seen.lock().await;
         let (_, body) = seen.iter().find(|(seen, _)| *seen == to).unwrap();
         assert!(body.starts_with(&start), "{body}");
     }
+
+    // The dashboard counts the same runs.
+    let week_ago = Utc::now() - chrono::Duration::days(7);
+    let shown = janusly_db::recovery::query_recovery_dashboard_signals(&pool, &busy, week_ago)
+        .await
+        .unwrap();
+    assert_eq!((shown.succeeded, shown.failed, shown.cancelled), (3, 1, 1));
 
     for (hours, messages) in [("166 hours 59 minutes", 1), ("167 hours", 2)] {
         let age = format!(
@@ -3206,26 +3234,26 @@ async fn a_restart_after_a_digest_left_does_not_send_it_again() {
     digest_state_sql(&pool, &org_id, LEASE_OVER).await;
     digest_pass(&pool).await;
     assert_eq!(mail.sent_to(&org_id).await, ["grace"]);
-    assert_eq!(digest_state(&pool, &org_id).await, (false, None));
+    assert_eq!(
+        digest_state(&pool, &org_id).await,
+        (false, Some(unknown(1)))
+    );
 }
 
 #[tokio::test]
-async fn a_failed_digest_is_repeated_only_when_it_was_certainly_not_sent() {
+async fn a_digest_that_was_certainly_not_sent_is_repeated_by_the_next_pass() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
         return;
     };
     let failing = Arc::new(AtomicBool::new(true));
     let broken = failing.clone();
-    let mail = MailStub::start(move |to| match to.split('@').next() {
-        _ if !broken.load(Ordering::Acquire) => 200,
-        Some("hangup") => 0,
-        Some("outage") => 503,
-        Some("refused") => 422,
+    let mail = MailStub::start(move |to| match to.starts_with("refused@") {
+        true if broken.load(Ordering::Acquire) => 422,
         _ => 200,
     })
     .await;
-    let names = ["ada", "hangup", "outage", "refused"].map(|name| (name, "admin"));
+    let names = ["ada", "refused"].map(|name| (name, "admin"));
     let first = digest_org(&pool, "digest-a-failing", &names).await;
     let unset = digest_org(&pool, "digest-b-unset", &[("ada", "admin")]).await;
     sqlx::query("UPDATE org_configs SET value_json = '\"noop\"' WHERE org_id = $1 AND key = 'email.provider'")
@@ -3233,10 +3261,7 @@ async fn a_failed_digest_is_repeated_only_when_it_was_certainly_not_sent() {
     let next = digest_org(&pool, "digest-c-next", &[("ada", "admin")]).await;
 
     digest_pass(&pool).await;
-    assert_eq!(
-        mail.sent_to(&first).await,
-        ["ada", "hangup", "outage", "refused"]
-    );
+    assert_eq!(mail.sent_to(&first).await, ["ada", "refused"]);
     assert_eq!(mail.sent_to(&next).await, ["ada"], "one failure stops one");
     let pending = Some("1 recipient(s) pending".to_owned());
     assert_eq!(digest_state(&pool, &first).await, (true, pending.clone()));
@@ -3244,11 +3269,53 @@ async fn a_failed_digest_is_repeated_only_when_it_was_certainly_not_sent() {
 
     failing.store(false, Ordering::Release);
     digest_pass(&pool).await;
-    assert_eq!(mail.sent_to(&first).await.len(), 4, "it waits an hour");
-    digest_state_sql(&pool, &first, RETRY_NOW).await;
-    digest_pass(&pool).await;
-    assert_eq!(mail.sent_to(&first).await[4..], ["refused"]);
+    assert_eq!(mail.sent_to(&first).await.len(), 2, "it waits a while");
+    // The loop comes back within the hour, a little early or late.
+    let next_pass = janusly_server::digest::PASS_EVERY.as_secs() as i32 / 60 - 5;
+    digest_pass_after(&pool, &first, next_pass).await;
+    assert_eq!(mail.sent_to(&first).await[2..], ["refused"]);
     assert_eq!(digest_state(&pool, &first).await, (false, None));
+}
+
+#[tokio::test]
+async fn an_outage_loses_one_recipient_at_a_time_and_is_not_a_success() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let down = Arc::new(AtomicBool::new(true));
+    let outage = down.clone();
+    let mail = MailStub::start(move |to| match to.split('@').next() {
+        Some("ada") => 200,
+        _ if !outage.load(Ordering::Acquire) => 200,
+        Some("bob") => 0,
+        _ => 503,
+    })
+    .await;
+    let admins = ["ada", "bob", "cyd", "dan", "eve"].map(|name| (name, "admin"));
+    let org_id = digest_org(&pool, "digest-outage", &admins).await;
+    digest_pass(&pool).await;
+    assert_eq!(mail.sent_to(&org_id).await, ["ada", "bob"]);
+    let pending = |count: u8| {
+        let reason = format!("{count} recipient(s) pending: a delivery is unknown");
+        (true, Some(reason))
+    };
+    assert_eq!(digest_state(&pool, &org_id).await, pending(3));
+    // The pause doubles while the provider stays down.
+    for (hours, messages) in [(1, 2), (1, 3), (2, 3), (2, 4)] {
+        digest_pass_after(&pool, &org_id, 60 * hours).await;
+        assert_eq!(mail.sent_to(&org_id).await.len(), messages);
+    }
+    assert_eq!(digest_state(&pool, &org_id).await, pending(1));
+    down.store(false, Ordering::Release);
+    digest_pass_after(&pool, &org_id, 60 * 8).await;
+    let mut sent = mail.sent_to(&org_id).await;
+    sent.sort();
+    assert_eq!(sent, ["ada", "bob", "cyd", "dan", "eve"]);
+    assert_eq!(
+        digest_state(&pool, &org_id).await,
+        (false, Some(unknown(3)))
+    );
 }
 
 #[tokio::test]
@@ -3262,13 +3329,7 @@ async fn an_address_that_is_always_refused_does_not_hold_back_the_next_digest() 
     let org_id = digest_org(&pool, "digest-refused", &admins).await;
     // One more pass after `hours`; returns every accepted and refused message so far.
     let pass_after = async |hours: i32| {
-        let age = format!(
-            "UPDATE org_digest_state SET batch_started_at = batch_started_at - interval '{hours} hours', \
-               last_sent_at = last_sent_at - interval '{hours} hours', \
-               next_attempt_at = next_attempt_at - interval '{hours} hours' WHERE org_id = $1"
-        );
-        digest_state_sql(&pool, &org_id, &age).await;
-        digest_pass(&pool).await;
+        digest_pass_after(&pool, &org_id, 60 * hours).await;
         let sent = mail.sent_to(&org_id).await;
         let (refused, accepted): (Vec<_>, Vec<_>) = sent.into_iter().partition(|to| to == "bad");
         (accepted, refused.len())

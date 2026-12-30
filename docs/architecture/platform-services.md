@@ -92,15 +92,19 @@ default. The claim and every message check the setting again, so turning it off
 stops the messages that are left. One leased `org_digest_state` batch records
 each admin recipient before its message leaves, so a crash or an unknown answer
 (a timeout, a dropped connection, a provider 5xx) skips that recipient for the
-week and never sends twice. A message that never left, or a provider 4xx, gives
-the recipient back: the pass releases the lease with a one-hour backoff and a
-later one retries only the remaining recipients. The next batch is due 167 hours
+week and never sends twice. An unknown answer also ends the pass for that
+organization, which waits 2, 4, 8 and then 16 hours, so an outage costs at most
+one recipient per attempt. A batch that ends with unknown deliveries keeps their
+count in `last_error`. A message that never left, or a provider 4xx, gives the
+recipient back, and the next hourly pass retries only the remaining ones. The
+next batch is due 167 hours
 after the last message. It replaces one that is still open, so an address that
 is always refused never stops the other admins and nobody is skipped after a
 long pause; a warning logs how many were not reached.
 
 The totals cover the last seven days up to the moment of sending, on the
-database clock. Custom roles inheriting `admin` are recipients, and large
+database clock. They count finished runs and compute the success rate like the
+recovery dashboard: cancelled runs count, replays and tests do not. Custom roles inheriting `admin` are recipients, and large
 recipient sets are continued in bounded batches instead of silently truncated.
 Digests may use half of `email.rateLimitPerMin`, at least one message, and count
 against the whole limit like any other mail, so workflows keep the rest. An

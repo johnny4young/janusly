@@ -15,10 +15,15 @@ use crate::exec_scope::ExecScope;
 use crate::extended_tools::{EMAIL_RATE_LIMIT, execute_extended_tool};
 use crate::integration_tools::{approval_refusal, resolve_family_rate_limit};
 use crate::ratelimit::{LimitError, RateLimitOptions};
+use crate::routes::recovery::success_rate;
 
 const SUBJECT: &str = "Janusly weekly digest";
 /// More admins than this are reached by the next hourly passes.
 const RECIPIENTS_PER_PASS: usize = 50;
+/// How often the loop makes a pass.
+pub const PASS_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Shorter than `PASS_EVERY`, so the next pass always retries.
+const RETRY_AFTER: Duration = Duration::from_secs(PASS_EVERY.as_secs() / 2);
 /// What one pass may take; the next one goes on from there.
 pub const PASS_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -76,13 +81,21 @@ async fn send_org(
     let (admins, stats) = match data {
         Ok(data) => data,
         Err(err) => {
-            retry_later(pool, org_id, &lease, "the digest data could not be read").await?;
+            let reason = "the digest data could not be read";
+            retry_later(pool, org_id, &lease, reason, RETRY_AFTER).await?;
             return Err(format!("read data: {err}"));
         }
     };
     let text = body(&stats);
     let missing = |taken: &[String]| -> Vec<&String> {
-        admins.iter().filter(|to| !taken.contains(to)).collect()
+        let taken: Vec<_> = taken
+            .iter()
+            .map(|to| to.strip_prefix(db::UNCONFIRMED).unwrap_or(to))
+            .collect();
+        admins
+            .iter()
+            .filter(|to| !taken.contains(&to.as_str()))
+            .collect()
     };
     if let Some(taken) = &batch.replaced {
         let undelivered = missing(taken).len();
@@ -94,6 +107,7 @@ async fn send_org(
     let first = batch.attempts.max(1) as usize - 1;
     pending.rotate_left(first % left.max(1));
     let mut cause = None;
+    let mut wait = RETRY_AFTER;
     for to in pending.into_iter().take(RECIPIENTS_PER_PASS) {
         // The lease runs out and a later pass goes on from here.
         if deadline.reached() {
@@ -114,20 +128,28 @@ async fn send_org(
             .map_err(|err| format!("take recipient: {err}"))?
             .ok_or("the lease was lost or the digest was turned off")?;
         let sent = send(state, pool, org_id, to, &text).await;
-        let outcome = outcome(&sent);
-        if matches!(outcome, Outcome::Refused | Outcome::Held) {
-            db::return_recipient(pool, org_id, &lease, to, last_sent_at)
-                .await
-                .map_err(|err| format!("return recipient: {err}"))?;
-        }
-        match outcome {
-            Outcome::Sent => left -= 1,
+        match outcome(&sent) {
+            Outcome::Sent => {
+                left -= 1;
+                db::confirm_recipient(pool, org_id, &lease, to)
+                    .await
+                    .map_err(|err| format!("confirm recipient: {err}"))?;
+            }
+            // The next message would probably be lost too.
             Outcome::Unknown => {
                 left -= 1;
-                tracing::warn!(org_id, "weekly digest delivery unknown; not repeated");
+                cause = Some("a delivery is unknown".to_owned());
+                wait = wait_after_unknown(batch.attempts);
+                break;
             }
-            Outcome::Refused => {}
-            Outcome::Held => break,
+            unsent => {
+                db::return_recipient(pool, org_id, &lease, to, last_sent_at)
+                    .await
+                    .map_err(|err| format!("return recipient: {err}"))?;
+                if matches!(unsent, Outcome::Held) {
+                    break;
+                }
+            }
         }
     }
     if left > 0 {
@@ -135,12 +157,12 @@ async fn send_org(
         if let Some(cause) = cause {
             reason = format!("{reason}: {cause}");
         }
-        retry_later(pool, org_id, &lease, &reason).await?;
+        retry_later(pool, org_id, &lease, &reason, wait).await?;
         return Err(reason);
     }
     match db::complete_batch(pool, org_id, &lease).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("the lease was lost".to_owned()),
+        Ok(Some(unknown)) => unknown.map_or(Ok(()), Err),
+        Ok(None) => Err("the lease was lost".to_owned()),
         Err(err) => Err(format!("complete: {err}")),
     }
 }
@@ -164,8 +186,20 @@ async fn spend_digest_share(
     limiter.enforce(org_id, options).await
 }
 
-async fn retry_later(pool: &PgPool, org_id: &str, lease: &str, reason: &str) -> Result<(), String> {
-    db::retry_batch_later(pool, org_id, lease, reason)
+/// Retries after 2, 4, 8 and then every 16 passes, because each one may lose a
+/// recipient while the provider is down.
+fn wait_after_unknown(attempts: i32) -> Duration {
+    PASS_EVERY * 2_u32.pow(attempts.clamp(1, 4) as u32) - RETRY_AFTER
+}
+
+async fn retry_later(
+    pool: &PgPool,
+    org_id: &str,
+    lease: &str,
+    reason: &str,
+    wait: Duration,
+) -> Result<(), String> {
+    db::retry_batch_later(pool, org_id, lease, reason, wait)
         .await
         .map(|_| ())
         .map_err(|err| format!("schedule a retry: {err}"))
@@ -218,14 +252,20 @@ fn body(stats: &db::DigestStats) -> String {
     let db::DigestStats {
         succeeded,
         failed,
+        cancelled,
         open_dead_letters,
-    } = stats;
-    let total = succeeded + failed;
-    let rate = (succeeded * 100).checked_div(total).unwrap_or(100);
+    } = *stats;
+    let runs = match success_rate(succeeded, failed, cancelled) {
+        Some(rate) => format!(
+            "{} ({succeeded} succeeded, {failed} failed, {cancelled} cancelled, {rate:.1}% success)",
+            succeeded + failed + cancelled
+        ),
+        None => "none finished".to_owned(),
+    };
     format!(
         "Janusly weekly digest\n\n\
          Last 7 days:\n\
-         - Runs: {total} ({succeeded} succeeded, {failed} failed, {rate}% success)\n\
+         - Runs: {runs}\n\
          - Open failures awaiting recovery: {open_dead_letters}\n\n\
          Open the Operations page for details. You receive this because your organization enabled \
          the weekly digest (setting digest.weeklyEnabled).\n"

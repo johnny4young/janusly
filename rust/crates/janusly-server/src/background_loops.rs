@@ -465,32 +465,27 @@ impl BackgroundSupervisor {
         );
 
         // 13. Weekly digests that are due
-        sup.spawn_periodic(
-            "weekly-digest",
-            Duration::from_secs(3600),
-            shutdown_rx.clone(),
-            {
-                let p = worker_pool.clone();
-                let sw = sweeps.clone();
-                let eng = engine.clone();
-                let stop = shutdown_rx.clone();
-                move || {
-                    let p = p.clone();
-                    let sw = sw.clone();
-                    let eng = eng.clone();
-                    let stop = stop.clone();
-                    async move {
-                        let started = Instant::now();
-                        let Some(state) = eng.state() else { return };
-                        let res = digest::send_due(state, &p, &stop, digest::PASS_LIMIT).await;
-                        if let Err(problem) = &res {
-                            tracing::error!(error = %problem, "weekly digest pass failed");
-                        }
-                        sw.record_pass("weekly-digest", started, res.err().as_deref());
+        sup.spawn_periodic("weekly-digest", digest::PASS_EVERY, shutdown_rx.clone(), {
+            let p = worker_pool.clone();
+            let sw = sweeps.clone();
+            let eng = engine.clone();
+            let stop = shutdown_rx.clone();
+            move || {
+                let p = p.clone();
+                let sw = sw.clone();
+                let eng = eng.clone();
+                let stop = stop.clone();
+                async move {
+                    let started = Instant::now();
+                    let Some(state) = eng.state() else { return };
+                    let res = digest::send_due(state, &p, &stop, digest::PASS_LIMIT).await;
+                    if let Err(problem) = &res {
+                        tracing::error!(error = %problem, "weekly digest pass failed");
                     }
+                    sw.record_pass("weekly-digest", started, res.err().as_deref());
                 }
-            },
-        );
+            }
+        });
 
         // Optional: Agent GateHub LISTEN
         if cfg.enable_gate_hub {
