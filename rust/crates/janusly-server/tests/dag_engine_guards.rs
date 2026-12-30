@@ -548,6 +548,60 @@ async fn tool_and_mcp_credentials_never_reach_the_database() {
 }
 
 #[tokio::test]
+async fn a_secret_is_scrubbed_before_an_error_body_is_cut() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("cut-redaction");
+    let secret = "tpl-s3cr3t-0123456789";
+    seed_credential(&pool, &org_id, "tpl", "template_secret", secret).await;
+    seed_credential(&pool, &org_id, "hook", "webhook_secret", "hook-secret-1").await;
+    // A webhook error keeps 200 characters of the body and an http error 500.
+    for (tool, kept) in [("webhook.send", 200), ("http", 500), ("each", 200)] {
+        for before in [0, kept - 10] {
+            let body: &'static str = format!("{}{secret}", "x".repeat(before)).leak();
+            let (url, _) = http_stub(500, body).await;
+            let send =
+                json!({ "credential": "hook", "url": url, "payload": { "key": "{{secret.tpl}}" } });
+            let node = match tool {
+                "http" => json!({ "id": "a", "type": "http", "config": {
+                    "url": url, "method": "POST", "body": { "key": "{{secret.tpl}}" }
+                }}),
+                "each" => json!({ "id": "a", "type": "loop", "config": {
+                    "items": [1], "mode": "for_each", "tool": "webhook.send",
+                    "toleratedFailurePercentage": 100, "input": send
+                }}),
+                _ => {
+                    json!({ "id": "a", "type": "tool", "config": { "tool": tool, "input": send } })
+                }
+            };
+            let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
+            run_until_settled(&engine, 5).await;
+            for sql in [
+                "SELECT string_agg(coalesce(state_json::text, '') || coalesce(error_json::text, ''), '') FROM run_nodes WHERE run_id = $1",
+                "SELECT string_agg(payload::text, '') FROM run_events WHERE run_id = $1",
+                "SELECT string_agg(result_json::text, '') FROM run_loop_items WHERE run_id = $1",
+                "SELECT string_agg(metadata::text, '') FROM usage_events WHERE run_id = $1",
+            ] {
+                let stored: Option<String> = sqlx::query_scalar(sql)
+                    .bind(&run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let stored = stored.unwrap_or_default();
+                assert!(
+                    !stored.contains("tpl-s3cr"),
+                    "{tool} {before} {sql}\n{stored}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn resolved_secrets_never_reach_the_database() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {

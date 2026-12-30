@@ -695,6 +695,10 @@ impl DagEngine {
 
         let dry_run = replay_mode == "validation";
         let redacted_values = render_out.redacted_values;
+        // Later renders resolve no secrets, so this covers loop items and agents.
+        for secret in &redacted_values {
+            scope.register_secret(secret);
+        }
         let run_ctx_val = Value::Object(run_context);
 
         let result = self
@@ -1204,7 +1208,7 @@ impl DagEngine {
 
         let body_text = resp.body;
         if !(200..300).contains(&resp.status_code) {
-            let preview: String = body_text.chars().take(500).collect();
+            let preview: String = scope.redact_text(&body_text).chars().take(500).collect();
             let mut details = json!({ "statusCode": resp.status_code, "body": preview });
             if write_side && resp.method_changed {
                 details["effectOutcome"] = json!("unknown");
