@@ -381,6 +381,83 @@ async fn a_dispatched_write_leaves_a_mark_and_a_read_does_not() {
 }
 
 #[tokio::test]
+async fn a_write_is_marked_after_its_checks_and_before_it_leaves() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("write-mark-order");
+    let _server = EnvSwitch::on(CLIENT_WRITE_GATE.setting);
+    set_org_config(&pool, &org_id, CLIENT_WRITE_GATE.consent, json!(true)).await;
+    seed_credential(&pool, &org_id, "hook", "webhook_secret", "hook-value-1").await;
+    // Each request brings back how many marks its run had when it arrived.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let (log, db, org) = (arrivals.clone(), pool.clone(), org_id.clone());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 16 * 1024];
+            let read = socket.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let marks: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM run_events WHERE org_id = $1 AND type = 'node.write.attempted'",
+            )
+            .bind(&org)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            if !request.contains("initialize") {
+                log.lock().await.push(marks);
+            }
+            let body = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[]}}"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    seed_mcp_write_tool(&pool, &org_id, &url).await;
+    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) SELECT $1, id, 'read', false, true FROM mcp_connections WHERE org_id = $2")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let http = |credential: &str| json!({ "id": "n", "type": "http", "config": { "url": url, "method": "POST", "auth": { "type": "bearer", "credential": credential } } });
+    let hook = |credential: &str| json!({ "id": "n", "type": "tool", "config": { "tool": "webhook.send", "input": { "credential": credential, "url": url, "payload": {} } } });
+    let comment = json!({ "id": "n", "type": "tool", "config": { "tool": "github.create_comment", "input": { "credential": "gone", "owner": "o", "repo": "r", "issueNumber": 1, "body": "b" } } });
+    let mcp = |tool: &str| json!({ "id": "n", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": tool } });
+    let mut sent = 0;
+    for (node, marked) in [
+        (http("gone"), false),
+        (hook("gone"), false),
+        (comment, false),
+        (mcp("unknown"), false),
+        (mcp("read"), false),
+        (hook("hook"), true),
+        (mcp("update"), true),
+    ] {
+        arrivals.lock().await.clear();
+        let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        assert_eq!(
+            write_attempts(&pool, &run_id).await.len(),
+            usize::from(marked),
+            "{node}"
+        );
+        if marked {
+            sent += 1;
+            assert_eq!(*arrivals.lock().await, [sent], "{node}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_failed_write_is_sent_once_and_a_failed_read_is_retried() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {

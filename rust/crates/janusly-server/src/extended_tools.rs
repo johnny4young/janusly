@@ -128,8 +128,8 @@ pub async fn execute_extended_tool(
         "email.send" => {
             execute_email_send(state, pool, org_id, run_id, node_id, input, scope).await
         }
-        "pdf.generate" => execute_pdf_generate(state, pool, org_id, run_id, input).await,
-        "sheet.append" => execute_sheet_append(state, pool, org_id, input).await,
+        "pdf.generate" => execute_pdf_generate(state, pool, org_id, run_id, input, scope).await,
+        "sheet.append" => execute_sheet_append(state, pool, org_id, input, scope).await,
         "github.list_pull_requests"
         | "github.get_pull_request"
         | "github.list_issues"
@@ -161,7 +161,7 @@ pub async fn execute_extended_tool(
             execute_db_tool(state, pool, org_id, tool_name, input, scope).await
         }
         "vector.search" => execute_vector_search(pool, org_id, run_id, input).await,
-        "vector.upsert" => execute_vector_upsert(pool, org_id, run_id, input).await,
+        "vector.upsert" => execute_vector_upsert(pool, org_id, run_id, input, scope).await,
         _ => json!({ "ok": false, "error": format!("Unsupported tool: {tool_name}") }),
     }
 }
@@ -562,6 +562,7 @@ async fn execute_email_send(
     let started = Instant::now();
     let dispatched = Arc::new(AtomicBool::new(false));
     let body_bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    scope.begin_write().await;
     let res = fetch_http_target(
         &url,
         FetchOptions {
@@ -658,6 +659,7 @@ async fn execute_pdf_generate(
     org_id: &str,
     run_id: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let template = input.get("template").and_then(Value::as_str).unwrap_or("");
     if template.trim().is_empty() || template.len() > PDF_TEMPLATE_MAX {
@@ -713,6 +715,7 @@ async fn execute_pdf_generate(
     };
     let key = format!("orgs/{org_id}/pdf/{}/{final_name}", Uuid::new_v4());
     let owner = Owner::Run(run_id);
+    scope.begin_write().await;
     let put_res = match objectstore::put_owned(
         pool,
         org_id,
@@ -792,6 +795,7 @@ async fn execute_sheet_append(
     pool: &PgPool,
     org_id: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let raw_name = input
         .get("name")
@@ -821,6 +825,8 @@ async fn execute_sheet_append(
     if let Err(err) = enforce_family_limit(state, pool, org_id, "sheet.append", "sheet", 60).await {
         return limited(err);
     }
+    // Before the lock, which holds a connection while others may wait for one.
+    scope.begin_write().await;
     let Ok(tx) = lock_sheet(pool, &format!("sheet:{key}")).await else {
         return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
     };
@@ -1085,6 +1091,9 @@ async fn execute_github_extended(
         }
     };
 
+    if is_write_side_tool(tool_name) {
+        scope.begin_write().await;
+    }
     let started = Instant::now();
     let res = fetch_http_target(
         &url,
@@ -1247,6 +1256,9 @@ async fn execute_pagerduty_api(
         }
     };
 
+    if is_write_side_tool(tool_name) {
+        scope.begin_write().await;
+    }
     let started = Instant::now();
     let res = fetch_http_target(
         &url,
@@ -1497,6 +1509,9 @@ async fn execute_db_tool(
             Ok(p) => p,
             Err(err) => return refused(safe_db_error(&err, scope)),
         };
+    if is_write_side_tool(tool_name) {
+        scope.begin_write().await;
+    }
     let envelope = run_db_tool(&cust_pool, tool_name, input, scope).await;
     cust_pool.close().await;
     envelope
@@ -1542,6 +1557,7 @@ async fn execute_vector_upsert(
     org_id: &str,
     run_id: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let content = input
         .get("content")
@@ -1555,6 +1571,7 @@ async fn execute_vector_upsert(
         return json!({ "ok": false, "error": "vector memory is not enabled for this organization" });
     }
     let metadata = input.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    scope.begin_write().await;
     let stored = memory_commit(
         pool,
         MemoryCommitInput {

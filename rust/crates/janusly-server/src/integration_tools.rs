@@ -470,6 +470,7 @@ async fn execute_slack_post(
         return envelope_pre_dispatch_error("payload serialization failed", ms);
     };
 
+    scope.begin_write().await;
     match fetch_http_target(
         &hook_url,
         FetchOptions {
@@ -658,6 +659,7 @@ async fn execute_github_create_issue(
         ("content-type".to_owned(), "application/json".to_owned()),
     ];
 
+    scope.begin_write().await;
     match fetch_http_target(
         &target_url,
         FetchOptions {
@@ -858,6 +860,7 @@ async fn execute_webhook_send(
     }
     headers.push((sig_header, signature));
 
+    scope.begin_write().await;
     match fetch_http_target(
         raw_url,
         FetchOptions {

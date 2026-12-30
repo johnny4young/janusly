@@ -905,9 +905,6 @@ pub async fn execute_mcp_tool(
             .await
         }
         "stdio" => {
-            if let Some(scope) = write_scope {
-                scope.begin_write();
-            }
             call_tool_stdio(
                 pool,
                 &conn,
@@ -915,6 +912,7 @@ pub async fn execute_mcp_tool(
                 &call.input,
                 &resolved_env,
                 timeout_ms,
+                write_scope,
                 &mut stderr,
             )
             .await
@@ -1042,7 +1040,7 @@ async fn call_tool_http(
     });
     // Until here the tool itself cannot have run.
     if let Some(scope) = write_scope {
-        scope.begin_write();
+        scope.begin_write().await;
     }
     let answer = session.post(&call, timeout_ms).await;
     session.close();
@@ -1071,6 +1069,7 @@ fn extract_call_result_from_rpc_body(body: &[u8]) -> Result<Value, String> {
     Ok(result.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_tool_stdio(
     pool: &PgPool,
     conn: &McpConnectionRow,
@@ -1078,6 +1077,7 @@ async fn call_tool_stdio(
     input: &serde_json::Map<String, Value>,
     resolved_env: &HashMap<String, String>,
     timeout_ms: u64,
+    write_scope: Option<&ExecScope>,
     captured: &mut CapturedStderr,
 ) -> Result<Value, (String, String)> {
     let command = conn.command.as_deref().unwrap_or("").to_owned();
@@ -1113,6 +1113,9 @@ async fn call_tool_stdio(
     };
     let env_clone = resolved_env.clone();
 
+    if let Some(scope) = write_scope {
+        scope.begin_write().await;
+    }
     let call = tokio::task::spawn_blocking(move || {
         call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, &limits)
     })

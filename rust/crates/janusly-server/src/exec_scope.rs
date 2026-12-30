@@ -6,13 +6,19 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 use janusly_core::dag_exec::{MIN_REDACTED_LENGTH, TextLimit, redact_then_cut, redact_values};
+use janusly_db::run_lifecycle::NewRunEventRow;
 use serde_json::{Map, Value};
+use sqlx::PgPool;
+
+use crate::dag_engine::insert_single_event_best_effort;
 
 #[derive(Default)]
 pub struct ExecScope {
     /// Writes that may have reached a provider. A count, because one call of a
     /// loop can learn that it never left while another is still on its way.
     writes: AtomicUsize,
+    /// Stored when the first write is about to leave.
+    write_event: Mutex<Option<(PgPool, NewRunEventRow)>>,
     secrets: Mutex<Vec<String>>,
     approved: OnceLock<ApprovedCredentials>,
 }
@@ -26,9 +32,28 @@ impl ExecScope {
         self.secrets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Call it before a write leaves: the future may be dropped at any await.
-    pub fn begin_write(&self) {
+    /// Marks the one write a step holds, so the run map can say whether it is
+    /// spent. Agents record their own, and a loop holds none.
+    pub fn record_first_write(&self, pool: &PgPool, event: NewRunEventRow) {
+        *self.write_event() = Some((pool.clone(), event));
+    }
+
+    fn write_event(&self) -> MutexGuard<'_, Option<(PgPool, NewRunEventRow)>> {
+        self.write_event
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Call it after the last check and before the write leaves: the future may
+    /// be dropped at any await.
+    pub async fn begin_write(&self) {
         self.writes.fetch_add(1, Ordering::AcqRel);
+        let event = self.write_event().take();
+        if let Some((pool, event)) = event
+            && let Err(err) = insert_single_event_best_effort(&pool, &event).await
+        {
+            tracing::warn!(run_id = %event.run_id, node_id = ?event.node_id, error = %err, "write attempt event not recorded");
+        }
     }
 
     /// Takes back one `begin_write` whose request provably never left.
@@ -156,11 +181,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_that_never_left_does_not_hide_another_write() {
+    #[tokio::test]
+    async fn a_call_that_never_left_does_not_hide_another_write() {
         let scope = ExecScope::default();
-        scope.begin_write();
-        scope.begin_write();
+        scope.begin_write().await;
+        scope.begin_write().await;
         scope.withdraw_write();
         assert!(scope.may_have_written());
         scope.withdraw_write();

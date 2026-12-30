@@ -22,7 +22,6 @@ use janusly_core::hookwire::env_ref_allowed;
 use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
 };
-use janusly_core::runmap::holds_write_lease;
 use janusly_core::runstart::loop_config_digest;
 use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::semantic_recovery::{evaluate_semantic_outcome, stable_semantic_id};
@@ -1105,8 +1104,7 @@ impl DagEngine {
                 Ok(NodeOutcome::Succeeded(out))
             }
             "mcp_tool" => {
-                self.record_write_attempt(claim, "mcp_tool", config, dry_run)
-                    .await;
+                self.mark_write_attempt(claim, scope);
                 let out = self
                     .execute_mcp_tool_node(claim, &wf.id, config, dry_run, scope)
                     .await?;
@@ -1127,8 +1125,7 @@ impl DagEngine {
                 {
                     return Ok(NodeOutcome::Waiting(waiting));
                 }
-                self.record_write_attempt(claim, "http", config, dry_run)
-                    .await;
+                self.mark_write_attempt(claim, scope);
                 let out = self
                     .execute_http_node(claim, config, dry_run, scope)
                     .await?;
@@ -1330,7 +1327,7 @@ impl DagEngine {
         // Once sent, a mutating request may have been applied whatever comes back.
         let dispatched = Arc::new(AtomicBool::new(false));
         if write_side {
-            scope.begin_write();
+            scope.begin_write().await;
         }
         let resp = fetch_http_target(
             url,
@@ -1582,18 +1579,8 @@ impl DagEngine {
         Ok(json!({ "status": "completed", "output": env.output }))
     }
 
-    /// Marks the one write that a write step is about to dispatch, so the run map
-    /// can say whether it is spent. Agents record their own.
-    async fn record_write_attempt(
-        &self,
-        claim: &ClaimedNodeRow,
-        node_type: &str,
-        config: &Map<String, Value>,
-        dry_run: bool,
-    ) {
-        if dry_run || !holds_write_lease(node_type, Some(config)) {
-            return;
-        }
+    /// Has the first write of this step leave a mark once its checks passed.
+    fn mark_write_attempt(&self, claim: &ClaimedNodeRow, scope: &ExecScope) {
         let event = NewRunEventRow {
             id: new_uuid_v7(),
             run_id: claim.run_id.clone(),
@@ -1604,9 +1591,7 @@ impl DagEngine {
             created_at: event_now(),
             actor: ENGINE_ACTOR_ID.to_owned(),
         };
-        if let Err(err) = insert_single_event_best_effort(&self.pool, &event).await {
-            tracing::warn!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "write attempt event not recorded");
-        }
+        scope.record_first_write(&self.pool, event);
     }
 
     async fn execute_tool_node_outcome(
@@ -1657,8 +1642,7 @@ impl DagEngine {
             return Ok(NodeOutcome::Waiting(waiting));
         }
 
-        self.record_write_attempt(claim, "tool", config, dry_run)
-            .await;
+        self.mark_write_attempt(claim, scope);
         let out = self
             .execute_raw_tool(claim, tool_name, &input, result_policy, dry_run, scope)
             .await?;
@@ -2087,7 +2071,6 @@ impl DagEngine {
                     "Integration tool {tool_name} unavailable without server state"
                 )));
             };
-            scope.begin_write();
             let envelope = execute_integration_tool(
                 state,
                 &self.pool,
@@ -2127,9 +2110,6 @@ impl DagEngine {
                 )
             {
                 return Err(ExecError::plain(err_msg));
-            }
-            if !dry_run && is_write_side_tool(tool_name) {
-                scope.begin_write();
             }
             let envelope = execute_extended_tool(
                 self.state.as_ref(),
@@ -5104,7 +5084,7 @@ fn event_now() -> DateTime<Utc> {
     DateTime::from_timestamp_millis(millis).unwrap_or(now)
 }
 
-async fn insert_single_event_best_effort(
+pub(crate) async fn insert_single_event_best_effort(
     pool: &PgPool,
     ev: &NewRunEventRow,
 ) -> Result<(), sqlx::Error> {
