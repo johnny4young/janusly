@@ -944,7 +944,6 @@ async fn background_loops_schedule_reaper_retention_and_supervisor_drain() {
         janusly_server::background_loops::SupervisorConfig {
             worker_concurrency: 1,
             poll_interval: Duration::from_millis(100),
-            reaper_interval: Duration::from_secs(60),
             enable_gate_hub: true,
             ..Default::default()
         },

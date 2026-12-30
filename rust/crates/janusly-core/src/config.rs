@@ -1,14 +1,87 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use thiserror::Error;
 
 const DEFAULT_DATABASE_URL: &str = "postgres://janusly:janusly-local@127.0.0.1:15473/janusly";
 const DEFAULT_PORT: u16 = 3001;
 const DEFAULT_API_POOL_SIZE: u32 = 10;
+const MAX_REAPER_MS: u64 = 9_223_372_035_854;
 
 #[derive(Debug, Error)]
 #[error("invalid configuration: {0}")]
 pub struct ConfigError(String);
+
+/// Boot-time stall detection settings, never an organization override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaperConfig {
+    pub interval: Duration,
+    pub threshold: Duration,
+    pub floor: Duration,
+}
+
+impl Default for ReaperConfig {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(60),
+            threshold: Duration::from_secs(60 * 60),
+            floor: Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+impl ReaperConfig {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::load(|key| std::env::var(key).ok())
+    }
+
+    pub fn load<F>(getenv: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut problems = Vec::new();
+        let mut millis = |name: &str, default: Duration| {
+            let raw = getenv(name).unwrap_or_default();
+            if raw.trim().is_empty() {
+                return default;
+            }
+            match raw.trim().parse::<u64>() {
+                Ok(ms) if (1..=MAX_REAPER_MS).contains(&ms) => Duration::from_millis(ms),
+                _ => {
+                    problems.push(format!(
+                        "{name} must be an integer between 1 and {MAX_REAPER_MS}"
+                    ));
+                    default
+                }
+            }
+        };
+        let defaults = Self::default();
+        let config = Self {
+            interval: millis("JANUSLY_REAPER_INTERVAL_MS", defaults.interval),
+            threshold: millis("JANUSLY_REAPER_THRESHOLD_MS", defaults.threshold),
+            floor: millis("JANUSLY_REAPER_THRESHOLD_FLOOR_MS", defaults.floor),
+        };
+        if !getenv("JANUSLY_STALLED_NODE_THRESHOLD_MINUTES")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            problems.push(
+                "JANUSLY_STALLED_NODE_THRESHOLD_MINUTES is unsupported; use JANUSLY_REAPER_THRESHOLD_MS"
+                    .to_owned(),
+            );
+        }
+        if problems.is_empty() {
+            Ok(config)
+        } else {
+            Err(ConfigError(problems.join("; ")))
+        }
+    }
+
+    pub fn effective_threshold(&self) -> Duration {
+        self.threshold.max(self.floor)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -180,6 +253,33 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn reaper_config_reads_the_documented_variables() {
+        let defaults = ReaperConfig::load(map_env(&[])).unwrap();
+        assert_eq!(defaults, ReaperConfig::default());
+        assert_eq!(defaults.effective_threshold(), Duration::from_secs(3600));
+        let short = ReaperConfig::load(map_env(&[("JANUSLY_REAPER_THRESHOLD_MS", "1000")]));
+        assert_eq!(
+            short.unwrap().effective_threshold(),
+            Duration::from_secs(15 * 60)
+        );
+        let lowered = ReaperConfig::load(map_env(&[
+            ("JANUSLY_REAPER_THRESHOLD_MS", "1000"),
+            ("JANUSLY_REAPER_THRESHOLD_FLOOR_MS", "20"),
+        ]));
+        assert_eq!(
+            lowered.unwrap().effective_threshold(),
+            Duration::from_secs(1)
+        );
+        for (name, value) in [
+            ("JANUSLY_REAPER_THRESHOLD_MS", "0"),
+            ("JANUSLY_REAPER_INTERVAL_MS", "soon"),
+            ("JANUSLY_STALLED_NODE_THRESHOLD_MINUTES", "60"),
+        ] {
+            assert!(ReaperConfig::load(map_env(&[(name, value)])).is_err());
+        }
+    }
 
     fn map_env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs

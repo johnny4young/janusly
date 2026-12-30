@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use janusly_core::workflow::{AGENT_WRITE_GATE, CLIENT_WRITE_GATE};
+use janusly_server::background_loops::sweep_due_schedules_once;
 use janusly_server::run_engine::{
     TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, decide_tool_approval,
 };
@@ -650,4 +651,138 @@ async fn resolved_secrets_never_reach_the_database() {
         assert!(!stored.is_empty());
         assert!(!stored.contains(secret), "{sql}\n{stored}");
     }
+}
+
+#[tokio::test]
+async fn an_outcome_survives_transient_database_errors() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("persist-retry");
+    let tag = format!("persist_retry_{}", Uuid::new_v4().simple());
+    // Sequences survive a rollback, so the first two commits fail and the third passes.
+    for sql in [
+        format!("CREATE SEQUENCE {tag}"),
+        format!(
+            "CREATE FUNCTION {tag}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF NEW.org_id = '{org_id}' AND NEW.status = 'succeeded' AND nextval('{tag}') <= 2 \
+             THEN RAISE EXCEPTION 'busy' USING ERRCODE = '40001'; END IF; RETURN NEW; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {tag} BEFORE UPDATE ON run_nodes FOR EACH ROW EXECUTE FUNCTION {tag}()"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    let nodes = json!([{ "id": "a", "type": "noop", "config": {} }]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 3).await;
+    let status = step(&pool, &run_id, "a").await.0;
+    for sql in [
+        format!("DROP TRIGGER {tag} ON run_nodes"),
+        format!("DROP FUNCTION {tag}()"),
+        format!("DROP SEQUENCE {tag}"),
+    ] {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    assert_eq!(status, "succeeded");
+}
+
+#[tokio::test]
+async fn a_claim_is_released_only_by_its_own_generation() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("release");
+    let nodes = json!([{ "id": "a", "type": "noop", "config": {} }]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    let claim = engine.claim_batch(1).await.unwrap().remove(0);
+    assert_eq!(claim.run_id, run_id);
+    let release = async |generation: i32| {
+        janusly_db::dag_worker::release_claimed_node_to_queued(
+            &pool,
+            &run_id,
+            "a",
+            claim.attempt,
+            generation,
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(release(claim.queue_publication_generation + 1).await, 0);
+    assert_eq!(release(claim.queue_publication_generation).await, 1);
+    run_until_settled(&engine, 3).await;
+    assert_eq!(step(&pool, &run_id, "a").await.0, "succeeded");
+}
+
+#[tokio::test]
+async fn one_bad_schedule_does_not_hold_back_the_rest() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let org_id = org("schedules");
+    let mut entries = Vec::new();
+    // The first entry needs an input no tick can supply.
+    for needs_input in [true, false] {
+        let workflow_id = format!("wf-{}", Uuid::new_v4());
+        let version_id = Uuid::new_v4().to_string();
+        let entry_id = Uuid::new_v4().to_string();
+        let mut dag = json!({
+            "dslVersion": "1.0", "id": workflow_id, "name": "tick",
+            "nodes": [{ "id": "tick", "type": "schedule", "config": { "cronExpression": "*/5 * * * *" } }],
+            "edges": []
+        });
+        if needs_input {
+            dag["inputs"] = json!({ "type": "object", "properties": { "who": { "type": "string" } }, "required": ["who"] });
+        }
+        sqlx::query(
+            "INSERT INTO workflows (id, org_id, name, status) VALUES ($1, $2, 'tick', 'active')",
+        )
+        .bind(&workflow_id)
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) VALUES ($1, $2, $3, 1, $4)")
+            .bind(&version_id)
+            .bind(&org_id)
+            .bind(&workflow_id)
+            .bind(sqlx::types::Json(dag))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO schedule_entries (id, org_id, workflow_id, workflow_version_id, node_id, cron_expression, enabled, next_fire_at) \
+             VALUES ($1, $2, $3, $4, 'tick', '*/5 * * * *', true, now() - make_interval(mins => $5))",
+        )
+        .bind(&entry_id)
+        .bind(&org_id)
+        .bind(&workflow_id)
+        .bind(&version_id)
+        .bind(if needs_input { 10 } else { 5 })
+        .execute(&pool)
+        .await
+        .unwrap();
+        entries.push(entry_id);
+    }
+    sweep_due_schedules_once(&pool).await.expect("sweep");
+    let mut started = Vec::new();
+    for entry in &entries {
+        let (advanced, run_id): (bool, Option<String>) = sqlx::query_as(
+            "SELECT next_fire_at > now() AND claimed_due_at IS NULL, last_run_id FROM schedule_entries WHERE id = $1",
+        )
+        .bind(entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(advanced);
+        started.push(run_id.is_some_and(|id| !id.is_empty()));
+    }
+    assert_eq!(started, [false, true]);
+    run_until_settled(&engine(&pool), 5).await;
 }

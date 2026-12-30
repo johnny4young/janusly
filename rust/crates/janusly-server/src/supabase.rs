@@ -35,6 +35,35 @@ pub struct SupabaseVerifier {
     inflight: Arc<Mutex<InflightMap>>,
 }
 
+/// Owns one in-flight lookup. Dropping it, even on a panic, releases the
+/// callers waiting for the answer.
+struct InflightEntry {
+    verifier: SupabaseVerifier,
+    key: [u8; 32],
+}
+
+impl InflightEntry {
+    fn take(&self) -> Option<broadcast::Sender<Option<SupabaseUser>>> {
+        self.verifier
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key)
+    }
+
+    fn finish(self, result: Option<SupabaseUser>) {
+        if let Some(tx) = self.take() {
+            let _ = tx.send(result);
+        }
+    }
+}
+
+impl Drop for InflightEntry {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
 impl Default for SupabaseVerifier {
     fn default() -> Self {
         Self::new()
@@ -74,56 +103,54 @@ impl SupabaseVerifier {
             }
         }
 
-        // Singleflight deduplication across concurrent requests carrying the same token.
-        let (tx, mut rx_opt) = {
+        // One upstream request per token. It runs detached: a caller that goes
+        // away must not cancel the answer the others wait for.
+        let mut answer = {
             let mut inflight = self.inflight.lock().expect("supabase inflight lock");
             if let Some(existing) = inflight.get(&key) {
-                (None, Some(existing.subscribe()))
+                existing.subscribe()
             } else {
-                let (tx, _) = broadcast::channel(1);
-                inflight.insert(key, tx.clone());
-                (Some(tx), None)
+                let (tx, rx) = broadcast::channel(1);
+                inflight.insert(key, tx);
+                let entry = InflightEntry {
+                    verifier: self.clone(),
+                    key,
+                };
+                let (base_url, api_key, token) =
+                    (base_url.to_owned(), api_key.to_owned(), token.to_owned());
+                tokio::spawn(async move {
+                    let result = entry.verifier.fetch_user(&base_url, &api_key, &token).await;
+                    if let Some(user) = result.as_ref() {
+                        entry.verifier.remember(entry.key, user, &token);
+                    }
+                    entry.finish(result);
+                });
+                rx
             }
         };
+        answer.recv().await.ok().flatten()
+    }
 
-        if let Some(rx) = rx_opt.as_mut() {
-            return rx.recv().await.ok().flatten();
+    fn remember(&self, key: [u8; 32], user: &SupabaseUser, token: &str) {
+        let write_now = Instant::now();
+        let mut expires_at = write_now + SUPABASE_CACHE_TTL;
+        if let Some(remaining) = jwt_exp_remaining(token) {
+            expires_at = expires_at.min(write_now + remaining);
         }
-
-        let result = self.fetch_user(base_url, api_key, token).await;
-        if let Some(user) = result.as_ref() {
-            let write_now = Instant::now();
-            let mut expires_at = write_now + SUPABASE_CACHE_TTL;
-            if let Some(remaining) = jwt_exp_remaining(token) {
-                let exp_instant = write_now + remaining;
-                if exp_instant < expires_at {
-                    expires_at = exp_instant;
-                }
-            }
-            if write_now < expires_at {
-                let mut cache = self.cache.lock().expect("supabase cache lock");
-                if cache.len() >= SUPABASE_CACHE_MAX_ENTRIES {
-                    evict_cache_locked(&mut cache, write_now);
-                }
-                cache.insert(
-                    key,
-                    CacheEntry {
-                        user: user.clone(),
-                        expires_at,
-                    },
-                );
-            }
+        if write_now >= expires_at {
+            return;
         }
-
-        {
-            let mut inflight = self.inflight.lock().expect("supabase inflight lock");
-            inflight.remove(&key);
+        let mut cache = self.cache.lock().expect("supabase cache lock");
+        if cache.len() >= SUPABASE_CACHE_MAX_ENTRIES {
+            evict_cache_locked(&mut cache, write_now);
         }
-        if let Some(tx) = tx {
-            let _ = tx.send(result.clone());
-        }
-
-        result
+        cache.insert(
+            key,
+            CacheEntry {
+                user: user.clone(),
+                expires_at,
+            },
+        );
     }
 
     async fn fetch_user(&self, base_url: &str, api_key: &str, token: &str) -> Option<SupabaseUser> {

@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::Method;
 use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
+use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
     ExecError, RouterPlan, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
     execute_human_form_config, execute_pure_builtin_tool, execute_router_deterministic,
@@ -78,7 +79,9 @@ const DEAD_LETTER_ERROR_MAX_BYTES: usize = 32 * 1024;
 const EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 const NODE_SUCCEEDED_OUTPUT_MAX_BYTES: usize = 8 * 1024;
 const HTTP_JSON_PROJECTION_MAX: usize = 64 * 1024;
-const DEFAULT_NODE_DEADLINE: Duration = Duration::from_secs(120);
+const PERSIST_ATTEMPTS: u32 = 6;
+const PERSIST_BASE_DELAY: Duration = Duration::from_millis(250);
+const PERSIST_MAX_DELAY: Duration = Duration::from_secs(4);
 const NODE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const SUBWORKFLOW_DEPTH_WALKER_MAX: usize = 100;
 const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -89,6 +92,7 @@ pub struct DagEngine {
     state: Option<AppState>,
     signing_keys: SigningKeyRing,
     in_flight: Arc<Mutex<HashMap<String, Vec<watch::Sender<bool>>>>>,
+    reaper_threshold: Duration,
 }
 
 impl DagEngine {
@@ -98,7 +102,14 @@ impl DagEngine {
             state,
             signing_keys,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            reaper_threshold: ReaperConfig::default().effective_threshold(),
         }
+    }
+
+    /// Node deadlines and heartbeats stay below the age at which the reaper acts.
+    pub fn with_reaper_threshold(mut self, threshold: Duration) -> Self {
+        self.reaper_threshold = threshold;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -138,7 +149,10 @@ impl DagEngine {
             let fanout = fanout.clone();
             let rx = shutdown_rx.clone();
             handles.push(tokio::spawn(async move {
-                engine.listen_for_wakeups(rx, fanout).await;
+                restart_on_panic("wakeup listener", || {
+                    engine.listen_for_wakeups(rx.clone(), fanout.clone())
+                })
+                .await;
             }));
         }
 
@@ -148,7 +162,10 @@ impl DagEngine {
             let fanout = fanout.clone();
             let rx = shutdown_rx.clone();
             handles.push(tokio::spawn(async move {
-                engine.sweep_wakeups_loop(rx, fanout, poll_interval).await;
+                restart_on_panic("wakeup sweeper", || {
+                    engine.sweep_wakeups_loop(rx.clone(), fanout.clone(), poll_interval)
+                })
+                .await;
             }));
         }
 
@@ -246,7 +263,10 @@ impl DagEngine {
             if let Some(claim) = claims.into_iter().next() {
                 misses = 0;
                 // Claimed work finishes even if shutdown arrives mid-node.
-                self.execute_claim(claim).await;
+                let (run_id, node_id) = (claim.run_id.clone(), claim.node_id.clone());
+                if let Err(panic) = catch_panic(self.execute_claim(claim)).await {
+                    tracing::error!(%run_id, %node_id, %panic, "claim handling panicked; the reaper settles the node");
+                }
                 continue;
             }
             misses = misses.saturating_add(1);
@@ -410,13 +430,23 @@ impl DagEngine {
             Ok(None) => return,
             Err(err) => {
                 tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "load run for claim failed; releasing claim back to queue");
-                let _ = db_dw::release_claimed_node_to_queued(
+                match db_dw::release_claimed_node_to_queued(
                     &self.pool,
                     &claim.run_id,
                     &claim.node_id,
                     claim.attempt,
+                    claim.queue_publication_generation,
                 )
-                .await;
+                .await
+                {
+                    Ok(0) => {
+                        tracing::warn!(run_id = %claim.run_id, node_id = %claim.node_id, "claim already lost; nothing released");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "release claim failed; the reaper settles the node");
+                    }
+                }
                 return;
             }
         };
@@ -428,22 +458,21 @@ impl DagEngine {
         let (wf, run_input) = match workflow_from_run_input(raw_input_json) {
             Ok(v) => v,
             Err(err) => {
-                let _ = self.fail_node(&claim, None, &ExecError::plain(err)).await;
+                self.fail_claim(&claim, None, &ExecError::plain(err)).await;
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
                 return;
             }
         };
         let Some(node) = wf.nodes.iter().find(|n| n.id == claim.node_id).cloned() else {
-            let _ = self
-                .fail_node(
-                    &claim,
-                    Some(&wf),
-                    &ExecError::plain(format!(
-                        "node {} not in run workflow snapshot",
-                        claim.node_id
-                    )),
-                )
-                .await;
+            self.fail_claim(
+                &claim,
+                Some(&wf),
+                &ExecError::plain(format!(
+                    "node {} not in run workflow snapshot",
+                    claim.node_id
+                )),
+            )
+            .await;
             deliver_parent_notifications(&self.pool, &claim.run_id).await;
             return;
         };
@@ -458,7 +487,9 @@ impl DagEngine {
             draft_test_stand_in(replay_mode, raw_input_json, &node.id, &node.node_type)
         {
             if let Err(err) = self
-                .complete_node(&claim, &wf, &run_input, replay_mode, stand_in)
+                .persist_outcome("complete", &claim, || {
+                    self.complete_node(&claim, &wf, &run_input, replay_mode, stand_in.clone())
+                })
                 .await
             {
                 tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete stand-in node failed");
@@ -473,8 +504,12 @@ impl DagEngine {
         let hb_run_id = claim.run_id.clone();
         let hb_node_id = claim.node_id.clone();
         let hb_gen = claim.queue_publication_generation;
-        let hb_handle = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(NODE_HEARTBEAT_INTERVAL);
+        let hb_interval =
+            NODE_HEARTBEAT_INTERVAL.min((self.reaper_threshold / 4).max(Duration::from_millis(10)));
+        // Aborts on every exit: a heartbeat that outlives its executor would
+        // hide the node from the reaper.
+        let heartbeat = AbortOnDrop(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(hb_interval);
             ticker.tick().await;
             loop {
                 ticker.tick().await;
@@ -491,23 +526,29 @@ impl DagEngine {
                     }
                 }
             }
-        });
+        }));
 
         let scope = ExecScope::default();
+        let deadline = node_deadline(&node.node_type, self.reaper_threshold);
         let exec_outcome = tokio::select! {
             res = tokio::time::timeout(
-                DEFAULT_NODE_DEADLINE,
-                self.dispatch_node(&claim, &node, &wf, &run_input, replay_mode, &scope),
+                deadline,
+                catch_panic(self.dispatch_node(&claim, &node, &wf, &run_input, replay_mode, &scope)),
             ) => {
                 match res {
-                    Ok(outcome) => ExecRace::Finished(outcome),
+                    Ok(Ok(outcome)) => ExecRace::Finished(outcome),
+                    Ok(Err(panic)) => {
+                        let mut err = ExecError::plain(format!("executor panic: {panic}"));
+                        err.write_side = scope.write_started.load(Ordering::Acquire);
+                        ExecRace::Finished(Err(err))
+                    }
                     Err(_) => ExecRace::Timeout,
                 }
             }
             _ = cancel_rx.changed() => ExecRace::Cancelled,
             _ = claim_lost_rx.changed() => ExecRace::ClaimLost,
         };
-        hb_handle.abort();
+        drop(heartbeat);
 
         match exec_outcome {
             ExecRace::ClaimLost => {
@@ -521,11 +562,16 @@ impl DagEngine {
                     "NODE_TIMEOUT",
                     format!(
                         "Node execution exceeded deadline of {}ms",
-                        DEFAULT_NODE_DEADLINE.as_millis()
+                        deadline.as_millis()
                     ),
                 );
                 err.write_side = scope.write_started.load(Ordering::Acquire);
-                if let Err(retry_err) = self.retry_or_fail(&claim, &node, &wf, &err).await {
+                if let Err(retry_err) = self
+                    .persist_outcome("retry", &claim, || {
+                        self.retry_or_fail(&claim, &node, &wf, &err)
+                    })
+                    .await
+                {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail on timeout failed");
                 }
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
@@ -534,20 +580,38 @@ impl DagEngine {
                 if err.code == janusly_core::dag_exec::LOOP_SUPERSEDED_CODE {
                     return;
                 }
-                if let Err(retry_err) = self.retry_or_fail(&claim, &node, &wf, &err).await {
+                if let Err(retry_err) = self
+                    .persist_outcome("retry", &claim, || {
+                        self.retry_or_fail(&claim, &node, &wf, &err)
+                    })
+                    .await
+                {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail failed");
                 }
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Ok(NodeOutcome::AlreadyCheckpointed)) => {}
             ExecRace::Finished(Ok(NodeOutcome::Waiting(signal))) => {
-                if let Err(err) = self.mark_node_waiting(&claim, signal).await {
+                if let Err(err) = self
+                    .persist_outcome("waiting", &claim, || {
+                        self.mark_node_waiting(&claim, signal.clone())
+                    })
+                    .await
+                {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "mark waiting failed");
                 }
             }
             ExecRace::Finished(Ok(NodeOutcome::Router(plan))) => {
                 if let Err(err) = self
-                    .complete_router_node(&claim, &wf, &run_input, replay_mode, plan)
+                    .persist_outcome("complete", &claim, || {
+                        self.complete_router_node(
+                            &claim,
+                            &wf,
+                            &run_input,
+                            replay_mode,
+                            plan.clone(),
+                        )
+                    })
                     .await
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete router failed");
@@ -556,13 +620,54 @@ impl DagEngine {
             }
             ExecRace::Finished(Ok(NodeOutcome::Succeeded(output))) => {
                 if let Err(err) = self
-                    .complete_node(&claim, &wf, &run_input, replay_mode, output)
+                    .persist_outcome("complete", &claim, || {
+                        self.complete_node(&claim, &wf, &run_input, replay_mode, output.clone())
+                    })
                     .await
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete node failed");
                 }
                 deliver_parent_notifications(&self.pool, &claim.run_id).await;
             }
+        }
+    }
+
+    /// Runs an outcome transaction until it commits, fails for good or spends
+    /// the retry budget. Each one is fenced by the claim, so a replay is safe.
+    async fn persist_outcome<F, Fut>(
+        &self,
+        op: &str,
+        claim: &ClaimedNodeRow,
+        commit: F,
+    ) -> Result<(), PersistError>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<(), PersistError>>,
+    {
+        let mut delay = PERSIST_BASE_DELAY;
+        let mut attempt = 1;
+        loop {
+            let err = match commit().await {
+                Ok(()) => return Ok(()),
+                Err(err) => err,
+            };
+            if attempt >= PERSIST_ATTEMPTS || !err.transient {
+                return Err(err);
+            }
+            tracing::warn!(op, run_id = %claim.run_id, node_id = %claim.node_id, attempt, error = %err, "outcome persistence retried after a transient database error");
+            let jitter = rand::random::<f64>() / 2.0;
+            tokio::time::sleep(delay.mul_f64(1.0 + jitter)).await;
+            delay = (delay * 2).min(PERSIST_MAX_DELAY);
+            attempt += 1;
+        }
+    }
+
+    async fn fail_claim(&self, claim: &ClaimedNodeRow, wf: Option<&Workflow>, cause: &ExecError) {
+        if let Err(err) = self
+            .persist_outcome("fail", claim, || self.fail_node(claim, wf, cause))
+            .await
+        {
+            tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "fail node failed");
         }
     }
 
@@ -767,6 +872,8 @@ impl DagEngine {
             HashSet::new()
         };
         match node.node_type.as_str() {
+            #[cfg(test)]
+            "test_panic" => panic!("boom"),
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
             "transform" => {
                 let mapping = config.get("mapping").unwrap_or(&Value::Null);
@@ -2863,7 +2970,7 @@ impl DagEngine {
         run_input: &Value,
         replay_mode: &str,
         output: Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         self.complete_node_inner(claim, wf, run_input, replay_mode, output, None)
             .await
     }
@@ -2875,7 +2982,7 @@ impl DagEngine {
         run_input: &Value,
         replay_mode: &str,
         plan: RouterPlan,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let output = json!({ "decision": plan.decision });
         self.complete_node_inner(claim, wf, run_input, replay_mode, output, Some(plan))
             .await
@@ -2889,7 +2996,7 @@ impl DagEngine {
         replay_mode: &str,
         output: Value,
         router_plan: Option<RouterPlan>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let output = if output.is_null() { json!({}) } else { output };
         let output_bytes = serde_json::to_vec(&output).unwrap_or_default();
         let state_json = safe_persist_value(&json!({ "output": &output }), STATE_JSON_MAX_BYTES);
@@ -2915,10 +3022,10 @@ impl DagEngine {
             .pool
             .begin()
             .await
-            .map_err(|e| format!("begin completion tx: {e}"))?;
+            .map_err(|e| PersistError::sql("begin completion tx", &e))?;
         db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("acquire lock: {e}"))?;
+            .map_err(|e| PersistError::sql("acquire lock", &e))?;
 
         let completed = db_dw::complete_run_node_tx(
             &mut tx,
@@ -2929,7 +3036,7 @@ impl DagEngine {
             finished_at,
         )
         .await
-        .map_err(|e| format!("complete node: {e}"))?;
+        .map_err(|e| PersistError::sql("complete node", &e))?;
         if completed == 0 {
             return Ok(());
         }
@@ -2946,11 +3053,11 @@ impl DagEngine {
                 finished_at,
             )
             .await
-            .map_err(|e| format!("record routing outcome: {e}"))?;
+            .map_err(|e| PersistError::sql("record routing outcome", &e))?;
         }
         db_dw::delete_wakeup_tx(&mut tx, &claim.id)
             .await
-            .map_err(|e| format!("clear wakeup: {e}"))?;
+            .map_err(|e| PersistError::sql("clear wakeup", &e))?;
 
         let mut events = Vec::new();
         if let Some(ref plan) = router_plan {
@@ -3021,7 +3128,7 @@ impl DagEngine {
                         finished_at,
                     )
                     .await
-                    .map_err(|e| format!("skip router loser: {e}"))?;
+                    .map_err(|e| PersistError::sql("skip router loser", &e))?;
                     if skipped > 0 {
                         events.push(NewRunEventRow {
                             id: new_uuid_v7(),
@@ -3053,13 +3160,13 @@ impl DagEngine {
 
         db_rl::insert_run_events_tx(&mut tx, &events)
             .await
-            .map_err(|e| format!("insert completion events: {e}"))?;
+            .map_err(|e| PersistError::sql("insert completion events", &e))?;
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("notify run events: {e}"))?;
+            .map_err(|e| PersistError::sql("notify run events", &e))?;
         tx.commit()
             .await
-            .map_err(|e| format!("commit completion tx: {e}"))?;
+            .map_err(|e| PersistError::sql("commit completion tx", &e))?;
         Ok(())
     }
 
@@ -3069,7 +3176,7 @@ impl DagEngine {
         wf: &Workflow,
         replay_mode: &str,
         output: &Value,
-    ) -> Result<Vec<janusly_core::semantic_recovery::SemanticOutcomeViolation>, String> {
+    ) -> Result<Vec<janusly_core::semantic_recovery::SemanticOutcomeViolation>, PersistError> {
         if !replay_mode.is_empty() {
             return Ok(Vec::new());
         }
@@ -3090,7 +3197,7 @@ impl DagEngine {
         }
         let rows = db_dw::list_run_nodes_for_context(&self.pool, &claim.run_id)
             .await
-            .map_err(|e| format!("load context for semantic eval: {e}"))?;
+            .map_err(|e| PersistError::sql("load context for semantic eval", &e))?;
         let ctx_map = run_context_from_rows(&rows);
         let eval = evaluate_semantic_outcome(Some(contract), &claim.node_id, output, &ctx_map);
         Ok(eval.violations)
@@ -3104,10 +3211,10 @@ impl DagEngine {
         wf: &Workflow,
         violations: &[janusly_core::semantic_recovery::SemanticOutcomeViolation],
         finished_at: DateTime<Utc>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, PersistError> {
         let header = db_dw::get_run_header_tx(tx, &claim.run_id)
             .await
-            .map_err(|e| format!("read header: {e}"))?
+            .map_err(|e| PersistError::sql("read header", &e))?
             .ok_or_else(|| "run missing".to_owned())?;
         let wf_id_opt = (!wf.id.is_empty()).then_some(wf.id.as_str());
         for v in violations {
@@ -3136,7 +3243,7 @@ impl DagEngine {
                 state,
             )
             .await
-            .map_err(|e| format!("insert semantic case: {e}"))?;
+            .map_err(|e| PersistError::sql("insert semantic case", &e))?;
 
             if v.action == "quarantine" {
                 let trans_id = stable_semantic_id("sct", &[&case_id, "contained"]);
@@ -3153,7 +3260,7 @@ impl DagEngine {
                     finished_at,
                 )
                 .await
-                .map_err(|e| format!("insert containment transition: {e}"))?;
+                .map_err(|e| PersistError::sql("insert containment transition", &e))?;
             }
 
             let payload = safe_persist_value(
@@ -3182,7 +3289,7 @@ impl DagEngine {
 
         let counts = db_dw::count_run_semantic_cases_tx(tx, &header.org_id, &claim.run_id)
             .await
-            .map_err(|e| format!("count semantic cases: {e}"))?;
+            .map_err(|e| PersistError::sql("count semantic cases", &e))?;
         let quarantined = counts.open_quarantines > 0;
         let outcome_status = if quarantined {
             "semantic_quarantined"
@@ -3197,7 +3304,7 @@ impl DagEngine {
             counts.total as i32,
         )
         .await
-        .map_err(|e| format!("set run semantic outcome: {e}"))?;
+        .map_err(|e| PersistError::sql("set run semantic outcome", &e))?;
         Ok(quarantined)
     }
 
@@ -3207,7 +3314,7 @@ impl DagEngine {
         node: &Node,
         wf: &Workflow,
         exec_err: &ExecError,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let serr = exec_err.to_serialized_map();
         let policy = parse_retry_policy(&node.config);
         let max_attempts = policy.as_ref().map(|p| p.max_attempts.max(1)).unwrap_or(1);
@@ -3225,13 +3332,13 @@ impl DagEngine {
             .pool
             .begin()
             .await
-            .map_err(|e| format!("begin retry tx: {e}"))?;
+            .map_err(|e| PersistError::sql("begin retry tx", &e))?;
         db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("acquire lock: {e}"))?;
+            .map_err(|e| PersistError::sql("acquire lock", &e))?;
         let Some(header) = db_dw::get_run_header_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("read header: {e}"))?
+            .map_err(|e| PersistError::sql("read header", &e))?
         else {
             return Ok(());
         };
@@ -3247,13 +3354,13 @@ impl DagEngine {
             wake_at,
         )
         .await
-        .map_err(|e| format!("requeue retry: {e}"))?;
+        .map_err(|e| PersistError::sql("requeue retry", &e))?;
         if requeued == 0 {
             return Ok(());
         }
         db_dw::retire_tool_approvals_tx(&mut tx, &claim.run_id, &claim.node_id)
             .await
-            .map_err(|e| format!("retire approvals: {e}"))?;
+            .map_err(|e| PersistError::sql("retire approvals", &e))?;
         if header.replay_mode.as_deref().unwrap_or("").is_empty() && !claim.org_id.is_empty() {
             let _ = db_dw::record_routing_outcome_tx(
                 &mut tx,
@@ -3269,7 +3376,7 @@ impl DagEngine {
         }
         db_dw::upsert_wakeup_tx(&mut tx, &claim.id, wake_at, "retry")
             .await
-            .map_err(|e| format!("upsert retry wakeup: {e}"))?;
+            .map_err(|e| PersistError::sql("upsert retry wakeup", &e))?;
         let events = vec![NewRunEventRow {
             id: new_uuid_v7(),
             run_id: claim.run_id.clone(),
@@ -3286,13 +3393,13 @@ impl DagEngine {
         }];
         db_rl::insert_run_events_tx(&mut tx, &events)
             .await
-            .map_err(|e| format!("insert retry event: {e}"))?;
+            .map_err(|e| PersistError::sql("insert retry event", &e))?;
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("notify run events: {e}"))?;
+            .map_err(|e| PersistError::sql("notify run events", &e))?;
         tx.commit()
             .await
-            .map_err(|e| format!("commit retry tx: {e}"))?;
+            .map_err(|e| PersistError::sql("commit retry tx", &e))?;
         Ok(())
     }
 
@@ -3301,7 +3408,7 @@ impl DagEngine {
         claim: &ClaimedNodeRow,
         wf_opt: Option<&Workflow>,
         exec_err: &ExecError,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let serr = exec_err.to_serialized_map();
         let serr_val = Value::Object(serr.clone());
         let error_json = safe_persist_value(&serr_val, DEAD_LETTER_ERROR_MAX_BYTES);
@@ -3311,13 +3418,13 @@ impl DagEngine {
             .pool
             .begin()
             .await
-            .map_err(|e| format!("begin fail tx: {e}"))?;
+            .map_err(|e| PersistError::sql("begin fail tx", &e))?;
         db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("acquire lock: {e}"))?;
+            .map_err(|e| PersistError::sql("acquire lock", &e))?;
         let Some(run) = db_dw::get_run_execution_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("read run: {e}"))?
+            .map_err(|e| PersistError::sql("read run", &e))?
         else {
             return Ok(());
         };
@@ -3336,7 +3443,7 @@ impl DagEngine {
             failed_at,
         )
         .await
-        .map_err(|e| format!("fail run node: {e}"))?;
+        .map_err(|e| PersistError::sql("fail run node", &e))?;
         if failed == 0 {
             return Ok(());
         }
@@ -3355,7 +3462,7 @@ impl DagEngine {
         }
         db_dw::delete_wakeup_tx(&mut tx, &claim.id)
             .await
-            .map_err(|e| format!("delete wakeup: {e}"))?;
+            .map_err(|e| PersistError::sql("delete wakeup", &e))?;
 
         let parsed_fallback = if wf_opt.is_none() {
             run.input_json
@@ -3429,7 +3536,7 @@ impl DagEngine {
                 run.replay_mode.as_deref(),
             )
             .await
-            .map_err(|e| format!("insert dead letter: {e}"))?;
+            .map_err(|e| PersistError::sql("insert dead letter", &e))?;
 
             if run.replay_mode.as_deref().unwrap_or("").is_empty() {
                 let wf_id_opt = wf_json
@@ -3564,7 +3671,7 @@ impl DagEngine {
             if run.status == "running" {
                 let status_rows = db_dw::list_run_node_statuses_tx(&mut tx, &claim.run_id)
                     .await
-                    .map_err(|e| format!("read statuses: {e}"))?;
+                    .map_err(|e| PersistError::sql("read statuses", &e))?;
                 let failed_nodes = status_rows.iter().filter(|r| r.status == "failed").count();
                 flip_run_terminal_tx(
                     &mut tx,
@@ -3577,19 +3684,19 @@ impl DagEngine {
                     None,
                 )
                 .await
-                .map_err(str::to_owned)?;
+                .map_err(PersistError::opaque)?;
             }
         }
 
         db_rl::insert_run_events_tx(&mut tx, &events)
             .await
-            .map_err(|e| format!("insert fail events: {e}"))?;
+            .map_err(|e| PersistError::sql("insert fail events", &e))?;
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("notify run events: {e}"))?;
+            .map_err(|e| PersistError::sql("notify run events", &e))?;
         tx.commit()
             .await
-            .map_err(|e| format!("commit fail tx: {e}"))?;
+            .map_err(|e| PersistError::sql("commit fail tx", &e))?;
 
         if let Some((org_id, wf_id, dl_id, sig, rec_id)) = post_commit_alert {
             let master_keys = self.state.as_ref().and_then(|s| s.master_keys.as_ref());
@@ -3641,7 +3748,7 @@ impl DagEngine {
         &self,
         claim: &ClaimedNodeRow,
         waiting: WaitingSignal,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let checkpoint_at = event_now();
         let mut metadata = Map::new();
         if !waiting.reason.is_empty() {
@@ -3664,7 +3771,7 @@ impl DagEngine {
                     ttl_secs,
                     now_unix,
                 )
-                .map_err(|e| format!("sign resume token: {e}"))?;
+                .map_err(|e| PersistError::from(format!("sign resume token: {e}")))?;
             let exp = Utc::now() + ChronoDuration::seconds(ttl_secs);
             metadata.insert("resumeToken".to_owned(), json!(token));
             metadata.insert(
@@ -3753,13 +3860,13 @@ impl DagEngine {
             .pool
             .begin()
             .await
-            .map_err(|e| format!("begin waiting tx: {e}"))?;
+            .map_err(|e| PersistError::sql("begin waiting tx", &e))?;
         db_rl::acquire_run_completion_lock_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("acquire lock: {e}"))?;
+            .map_err(|e| PersistError::sql("acquire lock", &e))?;
         let Some(header) = db_dw::get_run_header_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("read header: {e}"))?
+            .map_err(|e| PersistError::sql("read header", &e))?
         else {
             return Ok(());
         };
@@ -3776,19 +3883,19 @@ impl DagEngine {
             &state_json,
         )
         .await
-        .map_err(|e| format!("mark waiting: {e}"))?;
+        .map_err(|e| PersistError::sql("mark waiting", &e))?;
         if marked == 0 {
             return Ok(());
         }
         db_dw::delete_wakeup_tx(&mut tx, &claim.id)
             .await
-            .map_err(|e| format!("clear wakeup: {e}"))?;
+            .map_err(|e| PersistError::sql("clear wakeup", &e))?;
         if let Some(at) = wake_at
             && !wake_reason.is_empty()
         {
             db_dw::upsert_wakeup_tx(&mut tx, &claim.id, at, wake_reason)
                 .await
-                .map_err(|e| format!("upsert wakeup: {e}"))?;
+                .map_err(|e| PersistError::sql("upsert wakeup", &e))?;
         }
         let events = vec![NewRunEventRow {
             id: new_uuid_v7(),
@@ -3802,13 +3909,13 @@ impl DagEngine {
         }];
         db_rl::insert_run_events_tx(&mut tx, &events)
             .await
-            .map_err(|e| format!("insert waiting event: {e}"))?;
+            .map_err(|e| PersistError::sql("insert waiting event", &e))?;
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
-            .map_err(|e| format!("notify run events: {e}"))?;
+            .map_err(|e| PersistError::sql("notify run events", &e))?;
         tx.commit()
             .await
-            .map_err(|e| format!("commit waiting tx: {e}"))?;
+            .map_err(|e| PersistError::sql("commit waiting tx", &e))?;
 
         if let Some(alert_payload) = tool_alert_payload {
             let master_keys = self.state.as_ref().and_then(|s| s.master_keys.as_ref());
@@ -3862,7 +3969,7 @@ impl DagEngine {
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         claim: &ClaimedNodeRow,
         cancelled_at: DateTime<Utc>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PersistError> {
         let updated = db_dw::cancel_running_node_tx(
             &mut tx,
             &claim.run_id,
@@ -3871,7 +3978,7 @@ impl DagEngine {
             cancelled_at,
         )
         .await
-        .map_err(|e| format!("cancel running node: {e}"))?;
+        .map_err(|e| PersistError::sql("cancel running node", &e))?;
         if updated == 0 {
             return Ok(());
         }
@@ -3890,7 +3997,7 @@ impl DagEngine {
         let _ = db_rl::notify_run_events_tx(&mut tx, &claim.run_id).await;
         tx.commit()
             .await
-            .map_err(|e| format!("commit cancel node tx: {e}"))?;
+            .map_err(|e| PersistError::sql("commit cancel node tx", &e))?;
         Ok(())
     }
 
@@ -3906,10 +4013,10 @@ impl DagEngine {
         wf: &Workflow,
         run_input: &Value,
         completed_at: DateTime<Utc>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, PersistError> {
         let Some(header) = db_dw::get_run_header_tx(tx, run_id)
             .await
-            .map_err(|e| format!("read header: {e}"))?
+            .map_err(|e| PersistError::sql("read header", &e))?
         else {
             return Ok(false);
         };
@@ -3924,7 +4031,7 @@ impl DagEngine {
         if need_full {
             let rows = db_dw::list_run_nodes_for_context_tx(tx, run_id)
                 .await
-                .map_err(|e| format!("read node rows: {e}"))?;
+                .map_err(|e| PersistError::sql("read node rows", &e))?;
             let mut ctx = run_context_from_rows(&rows);
             for (nid, entry) in &ctx {
                 if let Some(st) = entry.get("status").and_then(Value::as_str) {
@@ -3945,7 +4052,7 @@ impl DagEngine {
         } else {
             let rows = db_dw::list_run_node_statuses_tx(tx, run_id)
                 .await
-                .map_err(|e| format!("read node statuses: {e}"))?;
+                .map_err(|e| PersistError::sql("read node statuses", &e))?;
             for r in rows {
                 statuses.insert(r.node_id, r.status);
             }
@@ -3984,7 +4091,7 @@ impl DagEngine {
                                 None,
                             )
                             .await
-                            .map_err(str::to_owned)?;
+                            .map_err(PersistError::opaque)?;
                             append_status_checked(events, org_id, run_id, completed_at);
                             return Ok(true);
                         }
@@ -4001,7 +4108,7 @@ impl DagEngine {
                     let rows =
                         db_dw::skip_run_node_tx(tx, run_id, &node.id, &skip_state, skipped_at)
                             .await
-                            .map_err(|e| format!("skip node {}: {e}", node.id))?;
+                            .map_err(|e| PersistError::sql(format!("skip node {}", node.id), &e))?;
                     if rows > 0 {
                         events.push(NewRunEventRow {
                             id: new_uuid_v7(),
@@ -4032,7 +4139,7 @@ impl DagEngine {
                 }
                 let rows = db_dw::queue_run_node_tx(tx, run_id, &node.id)
                     .await
-                    .map_err(|e| format!("queue node {}: {e}", node.id))?;
+                    .map_err(|e| PersistError::sql(format!("queue node {}", node.id), &e))?;
                 if rows == 0 {
                     continue;
                 }
@@ -4055,7 +4162,7 @@ impl DagEngine {
         if queued > 0 {
             db_rl::notify_wake_tx(tx, run_id, queued)
                 .await
-                .map_err(|e| format!("notify wake: {e}"))?;
+                .map_err(|e| PersistError::sql("notify wake", &e))?;
             return Ok(false);
         }
 
@@ -4089,7 +4196,7 @@ impl DagEngine {
                 None,
             )
             .await
-            .map_err(str::to_owned)?;
+            .map_err(PersistError::opaque)?;
             append_status_checked(events, org_id, run_id, completed_at);
             return Ok(true);
         }
@@ -4118,7 +4225,7 @@ impl DagEngine {
                 output_json.as_ref(),
             )
             .await
-            .map_err(str::to_owned)?;
+            .map_err(PersistError::opaque)?;
             append_status_checked(events, org_id, run_id, completed_at);
             return Ok(true);
         }
@@ -4676,6 +4783,112 @@ fn loop_budget_exceeded(
         || tolerated_percentage.is_some_and(|max| failed as f64 / total.max(1) as f64 * 100.0 > max)
 }
 
+/// Why an outcome transaction did not commit.
+#[derive(Debug)]
+pub(crate) struct PersistError {
+    message: String,
+    transient: bool,
+}
+
+impl PersistError {
+    /// Lock-wait cancellations, serialization failures, deadlocks and lost
+    /// connections may pass on a replay. A statement timeout would not.
+    fn sql(context: impl std::fmt::Display, err: &sqlx::Error) -> Self {
+        let transient = match err {
+            sqlx::Error::Database(db) => db.code().is_some_and(|code| {
+                matches!(code.as_ref(), "55P03" | "40001" | "40P01") || code.starts_with("08")
+            }),
+            sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
+            _ => false,
+        };
+        Self {
+            message: format!("{context}: {err}"),
+            transient,
+        }
+    }
+
+    /// A shared helper that hides its database error: replaying costs little.
+    fn opaque(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            transient: true,
+        }
+    }
+}
+
+impl From<String> for PersistError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            transient: false,
+        }
+    }
+}
+
+impl std::fmt::Display for PersistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Polls `future` and turns a panic into its message, so one broken node
+/// cannot take the worker slot down with it.
+async fn catch_panic<F: Future>(future: F) -> Result<F::Output, String> {
+    let mut future = Box::pin(future);
+    std::future::poll_fn(move |cx| {
+        let polled =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx)));
+        match polled {
+            Ok(poll) => poll.map(Ok),
+            Err(payload) => std::task::Poll::Ready(Err(payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned()))),
+        }
+    })
+    .await
+}
+
+async fn restart_on_panic<F, Fut>(name: &str, mut run: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    while let Err(panic) = catch_panic(run()).await {
+        tracing::error!(name, %panic, "engine loop panicked; restarting");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// The wall-clock budget of a node type, kept strictly below the reaper
+/// threshold so a hung node times out instead of being reaped mid-execution.
+/// Work whose length the author decides is bound by that cap alone.
+fn node_deadline(node_type: &str, reaper_threshold: Duration) -> Duration {
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let desired = match node_type {
+        "multi_agent" | "agent" | "loop" => Duration::MAX,
+        "mcp_tool" => minutes(15),
+        "http" | "tool" => minutes(11),
+        "ai" => minutes(10),
+        "noop" | "transform" | "condition" | "router" | "router_llm" | "parallel_fork" | "join"
+        | "wait_until" | "approval" | "human_form" | "webhook" | "subworkflow" | "schedule"
+        | "webhook_received" | "email_received" | "file_dropped" | "mcp_server_event"
+        | "pagerduty_incident" => minutes(2),
+        _ => minutes(5),
+    };
+    let margin = minutes(1).min(reaper_threshold / 10);
+    desired.min(reaper_threshold.saturating_sub(margin))
+}
+
 enum NodeOutcome {
     Succeeded(Value),
     Waiting(WaitingSignal),
@@ -5010,6 +5223,98 @@ fn collect_secret_names(value: &Value, names: &mut HashSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_deadlines_follow_the_type_and_stay_below_the_reaper() {
+        let hour = Duration::from_secs(3600);
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        for (node_type, expected) in [
+            ("http", minutes(11)),
+            ("tool", minutes(11)),
+            ("ai", minutes(10)),
+            ("mcp_tool", minutes(15)),
+            ("agent", minutes(59)),
+            ("loop", minutes(59)),
+            ("noop", minutes(2)),
+        ] {
+            assert_eq!(node_deadline(node_type, hour), expected, "{node_type}");
+        }
+        assert_eq!(node_deadline("http", minutes(10)), minutes(9));
+        assert_eq!(
+            node_deadline("loop", Duration::from_millis(100)),
+            Duration::from_millis(90)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL"]
+    async fn a_panicking_executor_fails_its_node_and_keeps_the_worker() {
+        let url = std::env::var("JANUSLY_DATABASE_URL").expect("JANUSLY_DATABASE_URL");
+        let pool = janusly_db::connect_api_pool(&url, 5).await.expect("pg");
+        let engine = DagEngine::new(
+            pool.clone(),
+            None,
+            SigningKeyRing::load(|_| None).expect("dev ring"),
+        );
+        let (stop, stopped) = watch::channel(false);
+        let workers = {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                engine
+                    .run_workers(stopped, 1, Duration::from_millis(20))
+                    .await;
+            })
+        };
+        for (node_type, expected) in [("test_panic", "failed"), ("noop", "succeeded")] {
+            let wf = janusly_core::workflow::parse_workflow(
+                &serde_json::to_vec(&json!({
+                    "dslVersion": "1.0", "id": Uuid::new_v4().to_string(), "name": "panic",
+                    "nodes": [{ "id": "a", "type": node_type, "config": {} }], "edges": []
+                }))
+                .expect("json"),
+            )
+            .expect("workflow");
+            let run_id = crate::run_engine::start_run(
+                &pool,
+                crate::run_engine::RawStartInput {
+                    org_id: &format!("panic-{}", Uuid::new_v4()),
+                    workflow: &wf,
+                    workflow_version_id: "",
+                    input: Some(json!({})),
+                    created_by: "t",
+                    started_by: "t",
+                    service_principal: "",
+                    replay_mode: "",
+                    trigger_event_id: "",
+                    idempotency_key: "",
+                    idempotency_request_hash: "",
+                    idempotency_actor: "",
+                    workflow_rollout_id: "",
+                    workflow_rollout_variant: "",
+                    source_trigger_event_id: "",
+                    rerun: None,
+                    draft_test: None,
+                },
+            )
+            .await
+            .expect("start");
+            let mut status = String::new();
+            for _ in 0..200 {
+                status = sqlx::query_scalar("SELECT status FROM run_nodes WHERE run_id = $1")
+                    .bind(&run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("node");
+                if status == expected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(status, expected, "{node_type}");
+        }
+        stop.send(true).expect("stop");
+        workers.await.expect("workers drain");
+    }
 
     #[test]
     fn draft_test_stand_in_reads_draft_test_key() {

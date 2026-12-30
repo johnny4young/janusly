@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ai::REDACTED_PLACEHOLDER;
+use crate::config::ReaperConfig;
 use crate::grammar::is_sensitive_key;
 use crate::orgconfig::contains_guidance_secret;
 use crate::signature::{SignatureContext, normalize_json};
@@ -1321,27 +1322,12 @@ pub fn clone_runtime_failure_workflow(
     Ok((cloned, ancestors))
 }
 
+/// The drill ages its claim past the same threshold the reaper applies.
 pub fn effective_reaper_threshold_secs() -> i64 {
-    let mut threshold_secs: i64 = 3600;
-    let mut floor_secs: i64 = 15 * 60;
-    if let Ok(raw) = std::env::var("JANUSLY_REAPER_THRESHOLD_MS")
-        && let Ok(ms) = raw.trim().parse::<i64>()
-        && ms > 0
-    {
-        threshold_secs = (ms / 1000).max(1);
-    } else if let Ok(raw) = std::env::var("JANUSLY_STALLED_NODE_THRESHOLD_MINUTES")
-        && let Ok(mins) = raw.trim().parse::<i64>()
-        && mins > 0
-    {
-        threshold_secs = mins * 60;
-    }
-    if std::env::var("JANUSLY_ALLOW_SHORT_REAPER_THRESHOLD")
-        .map(|v| v.trim() == "true")
-        .unwrap_or(false)
-    {
-        floor_secs = 1;
-    }
-    threshold_secs.max(floor_secs)
+    let threshold = ReaperConfig::from_env()
+        .unwrap_or_default()
+        .effective_threshold();
+    (threshold.as_secs_f64().ceil() as i64).max(1)
 }
 
 #[cfg(test)]

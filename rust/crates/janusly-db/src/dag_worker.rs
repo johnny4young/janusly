@@ -904,6 +904,7 @@ pub async fn release_claimed_node_to_queued(
     run_id: &str,
     node_id: &str,
     attempt: i32,
+    claim_generation: i32,
 ) -> Result<u64, sqlx::Error> {
     sqlx::query(
         "UPDATE run_nodes \
@@ -912,11 +913,13 @@ pub async fn release_claimed_node_to_queued(
              enqueued_at = clock_timestamp(), \
              queue_publication_repair_after = clock_timestamp(), \
              queue_publication_generation = queue_publication_generation + 1 \
-         WHERE run_id = $1 AND node_id = $2 AND status = 'running' AND attempt = $3",
+         WHERE run_id = $1 AND node_id = $2 AND status = 'running' \
+           AND attempts = $3 AND queue_publication_generation = $4",
     )
     .bind(run_id)
     .bind(node_id)
     .bind(attempt)
+    .bind(claim_generation)
     .execute(pool)
     .await
     .map(|r| r.rows_affected())

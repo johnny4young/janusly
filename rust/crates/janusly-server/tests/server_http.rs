@@ -257,3 +257,29 @@ async fn supabase_verifier_refuses_redirects_and_caches_valid_users() {
     assert_eq!(u2.user_id, "u-1");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn supabase_lookup_survives_a_caller_that_goes_away() {
+    use janusly_server::supabase::SupabaseVerifier;
+
+    let slow = Router::new().route(
+        "/auth/v1/user",
+        get(|| async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            r#"{"id":"u-1","email":"a@example.com"}"#
+        }),
+    );
+    let base = spawn_axum(slow).await;
+    let verifier = SupabaseVerifier::new();
+    let first = tokio::time::timeout(
+        Duration::from_millis(50),
+        verifier.verify(base.as_str(), "srv-key", "tok-1"),
+    );
+    assert!(first.await.is_err(), "the first caller gives up");
+    let second = tokio::time::timeout(
+        Duration::from_secs(5),
+        verifier.verify(base.as_str(), "srv-key", "tok-1"),
+    );
+    let user = second.await.expect("the second caller hangs");
+    assert_eq!(user.unwrap().user_id, "u-1");
+}

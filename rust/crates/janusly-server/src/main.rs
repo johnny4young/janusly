@@ -7,7 +7,7 @@ use http::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use janusly_core::config::ServerConfig;
+use janusly_core::config::{ReaperConfig, ServerConfig};
 use janusly_core::headers::BrowserHeadersPolicy;
 use janusly_core::secretstore::CredentialMasterKeyRing;
 use janusly_core::tokenhmac::SigningKeyRing;
@@ -182,6 +182,7 @@ fn env_duration_ms(key: &str, default_ms: u64, min_ms: u64) -> Duration {
 
 async fn run_server() -> Result<(), String> {
     let cfg = ServerConfig::from_env().map_err(|e| e.to_string())?;
+    let reaper = ReaperConfig::from_env().map_err(|e| e.to_string())?;
     let identity = BuildIdentity::from_env();
     if cfg.production && !identity.verified {
         return Err(
@@ -276,6 +277,7 @@ async fn run_server() -> Result<(), String> {
             worker_concurrency,
             poll_interval,
             enable_gate_hub: mcp_enabled,
+            reaper,
             ..Default::default()
         },
     );

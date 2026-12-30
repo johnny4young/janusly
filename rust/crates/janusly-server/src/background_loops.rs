@@ -7,8 +7,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::Method;
+use janusly_core::config::ReaperConfig;
 use janusly_core::cron;
 use janusly_core::dag_exec::ExecError;
 use janusly_core::orgconfig::{get_definition, resolve_one};
@@ -157,8 +158,7 @@ pub struct SupervisorConfig {
     pub build_commit: String,
     pub worker_concurrency: usize,
     pub poll_interval: Duration,
-    pub reaper_interval: Duration,
-    pub reaper_threshold: Duration,
+    pub reaper: ReaperConfig,
     pub retention_days: i64,
     pub enable_gate_hub: bool,
 }
@@ -170,8 +170,7 @@ impl Default for SupervisorConfig {
             build_commit: String::new(),
             worker_concurrency: 4,
             poll_interval: Duration::from_millis(250),
-            reaper_interval: Duration::from_secs(30),
-            reaper_threshold: Duration::from_secs(15 * 60),
+            reaper: ReaperConfig::default(),
             retention_days: retention_days_from_env(),
             enable_gate_hub: false,
         }
@@ -195,6 +194,7 @@ impl BackgroundSupervisor {
         cfg: SupervisorConfig,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let engine = engine.with_reaper_threshold(cfg.reaper.effective_threshold());
         let sweeps = SweepHealthRegistry::default();
         let gate_hub = GateHub::new();
         let mut sup = Self {
@@ -425,12 +425,12 @@ impl BackgroundSupervisor {
         // 12. Stalled-node reaper
         sup.spawn_periodic(
             "stalled-node-reaper",
-            cfg.reaper_interval,
+            cfg.reaper.interval,
             shutdown_rx.clone(),
             {
                 let eng = engine.clone();
                 let sw = sweeps.clone();
-                let threshold = cfg.reaper_threshold;
+                let threshold = cfg.reaper.effective_threshold();
                 move || {
                     let eng = eng.clone();
                     let sw = sw.clone();
@@ -623,143 +623,164 @@ pub async fn sweep_due_schedules_once(pool: &PgPool) -> Result<(usize, usize), S
         .map_err(|e| format!("claim due schedules: {e}"))?;
     let mut fired = 0usize;
     let mut dropped = 0usize;
-
+    let mut failed: Vec<String> = Vec::new();
     for entry in due {
-        let Ok(_sched) = cron::parse(&entry.cron_expression) else {
-            let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
-            let audit_id = Uuid::new_v4().to_string();
-            let meta = json!({ "reason": "invalid_cron", "workflowId": entry.workflow_id });
-            let _ = insert_audit_log_row(
-                pool,
-                NewAuditLog {
-                    id: &audit_id,
-                    org_id: &entry.org_id,
-                    user_id: Some("system:scheduler"),
-                    action: "schedule.entry.disabled",
-                    target_type: Some("schedule_entry"),
-                    target_id: Some(&entry.id),
-                    metadata: &meta,
-                },
-            )
-            .await;
-            dropped += 1;
-            continue;
-        };
-        let Some(next) = cron::next_fires(&entry.cron_expression, now, 1)
-            .into_iter()
-            .next()
-        else {
-            let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
-            dropped += 1;
-            continue;
-        };
-
-        // Check workflow active & non-deleted; paused workflows drop the tick loudly.
-        let wf_state =
-            db_bg::get_workflow_state_for_schedule(pool, &entry.org_id, &entry.workflow_id)
-                .await
-                .map_err(|e| format!("read schedule workflow state: {e}"))?;
-        let Some(wf_state) = wf_state else {
-            let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
-            dropped += 1;
-            continue;
-        };
-        if wf_state.deleted_at.is_some() || wf_state.status != "active" {
-            let advanced =
-                db_bg::advance_schedule_entry(pool, &entry.id, next, now, "", entry.claimed_due_at)
-                    .await
-                    .unwrap_or(0);
-            if advanced > 0 {
-                let audit_id = Uuid::new_v4().to_string();
-                let meta = json!({
-                    "workflowId": entry.workflow_id,
-                    "nodeId": entry.node_id,
-                    "status": wf_state.status,
-                });
-                let _ = insert_audit_log_row(
-                    pool,
-                    NewAuditLog {
-                        id: &audit_id,
-                        org_id: &entry.org_id,
-                        user_id: Some("system:scheduler"),
-                        action: "schedule.tick.dropped",
-                        target_type: Some("workflow"),
-                        target_id: Some(&entry.workflow_id),
-                        metadata: &meta,
-                    },
-                )
-                .await;
-            }
-            dropped += 1;
-            continue;
+        match fire_schedule_entry(pool, &entry, now).await {
+            Ok(true) => fired += 1,
+            Ok(false) => dropped += 1,
+            Err(err) => failed.push(err),
         }
+    }
+    if let Some(first) = failed.first() {
+        return Err(format!(
+            "{} schedule ticks failed and will retry: {first}",
+            failed.len()
+        ));
+    }
+    Ok((fired, dropped))
+}
 
-        let Some(ver) = db_rl::get_workflow_version_by_id(
+async fn audit_dropped_tick(pool: &PgPool, entry: &db_bg::ClaimedScheduleEntryRow, reason: &str) {
+    let metadata = json!({
+        "workflowId": entry.workflow_id,
+        "nodeId": entry.node_id,
+        "status": reason,
+        "reason": reason,
+    });
+    let _ = insert_audit_log_row(
+        pool,
+        NewAuditLog {
+            id: &Uuid::new_v4().to_string(),
+            org_id: &entry.org_id,
+            user_id: Some("system:scheduler"),
+            action: "schedule.tick.dropped",
+            target_type: Some("workflow"),
+            target_id: Some(&entry.workflow_id),
+            metadata: &metadata,
+        },
+    )
+    .await;
+}
+
+/// Handles one due tick and reports whether a run started. An error is
+/// transient: the tick keeps its claim and retries after the lease.
+async fn fire_schedule_entry(
+    pool: &PgPool,
+    entry: &db_bg::ClaimedScheduleEntryRow,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let Ok(_sched) = cron::parse(&entry.cron_expression) else {
+        let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
+        let audit_id = Uuid::new_v4().to_string();
+        let meta = json!({ "reason": "invalid_cron", "workflowId": entry.workflow_id });
+        let _ = insert_audit_log_row(
             pool,
-            &entry.org_id,
-            &entry.workflow_id,
-            &entry.workflow_version_id,
-        )
-        .await
-        .map_err(|e| format!("load schedule workflow version: {e}"))?
-        else {
-            let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
-            dropped += 1;
-            continue;
-        };
-        let Ok(wf) = parse_workflow(ver.dag_json.0.get().as_bytes()) else {
-            let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
-            dropped += 1;
-            continue;
-        };
-        let due_at = entry.due_at.unwrap_or(now);
-        let idem_key = format!("schedule:{}:{}", entry.id, due_at.to_rfc3339());
-        let run_res = start_run(
-            pool,
-            RawStartInput {
+            NewAuditLog {
+                id: &audit_id,
                 org_id: &entry.org_id,
-                workflow: &wf,
-                workflow_version_id: &entry.workflow_version_id,
-                input: Some(json!({
-                    "scheduledAt": due_at.to_rfc3339(),
-                    "cronExpression": entry.cron_expression,
-                    "nodeId": entry.node_id,
-                })),
-                created_by: "system:scheduler",
-                started_by: "system:scheduler",
-                service_principal: "",
-                replay_mode: "",
-                trigger_event_id: "",
-                idempotency_key: &idem_key,
-                idempotency_request_hash: "",
-                idempotency_actor: "system:scheduler",
-                workflow_rollout_id: "",
-                workflow_rollout_variant: "",
-                source_trigger_event_id: "",
-                rerun: None,
-                draft_test: None,
+                user_id: Some("system:scheduler"),
+                action: "schedule.entry.disabled",
+                target_type: Some("schedule_entry"),
+                target_id: Some(&entry.id),
+                metadata: &meta,
             },
         )
         .await;
+        return Ok(false);
+    };
+    let Some(next) = cron::next_fires(&entry.cron_expression, now, 1)
+        .into_iter()
+        .next()
+    else {
+        let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
+        return Ok(false);
+    };
 
-        let run_id = match run_res {
-            Ok(id) => id,
-            Err(crate::run_engine::RawStartError::IdempotencyReplay { run_id, .. }) => run_id,
-            Err(err) => return Err(format!("start scheduled run: {err:?}")),
-        };
-        let _ = db_bg::advance_schedule_entry(
-            pool,
-            &entry.id,
-            next,
-            now,
-            &run_id,
-            entry.claimed_due_at,
-        )
-        .await;
-        fired += 1;
+    // Check workflow active & non-deleted; paused workflows drop the tick loudly.
+    let wf_state = db_bg::get_workflow_state_for_schedule(pool, &entry.org_id, &entry.workflow_id)
+        .await
+        .map_err(|e| format!("read schedule workflow state: {e}"))?;
+    let Some(wf_state) = wf_state else {
+        let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
+        return Ok(false);
+    };
+    if wf_state.deleted_at.is_some() || wf_state.status != "active" {
+        let advanced =
+            db_bg::advance_schedule_entry(pool, &entry.id, next, now, "", entry.claimed_due_at)
+                .await
+                .unwrap_or(0);
+        if advanced > 0 {
+            audit_dropped_tick(pool, entry, &wf_state.status).await;
+        }
+        return Ok(false);
     }
 
-    Ok((fired, dropped))
+    let Some(ver) = db_rl::get_workflow_version_by_id(
+        pool,
+        &entry.org_id,
+        &entry.workflow_id,
+        &entry.workflow_version_id,
+    )
+    .await
+    .map_err(|e| format!("load schedule workflow version: {e}"))?
+    else {
+        let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
+        return Ok(false);
+    };
+    let Ok(wf) = parse_workflow(ver.dag_json.0.get().as_bytes()) else {
+        let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
+        return Ok(false);
+    };
+    let due_at = entry.due_at.unwrap_or(now);
+    let idem_key = format!("schedule:{}:{}", entry.id, due_at.to_rfc3339());
+    let run_res = start_run(
+        pool,
+        RawStartInput {
+            org_id: &entry.org_id,
+            workflow: &wf,
+            workflow_version_id: &entry.workflow_version_id,
+            input: Some(json!({
+                "scheduledAt": due_at.to_rfc3339(),
+                "cronExpression": entry.cron_expression,
+                "nodeId": entry.node_id,
+            })),
+            created_by: "system:scheduler",
+            started_by: "system:scheduler",
+            service_principal: "",
+            replay_mode: "",
+            trigger_event_id: "",
+            idempotency_key: &idem_key,
+            idempotency_request_hash: "",
+            idempotency_actor: "system:scheduler",
+            workflow_rollout_id: "",
+            workflow_rollout_variant: "",
+            source_trigger_event_id: "",
+            rerun: None,
+            draft_test: None,
+        },
+    )
+    .await;
+
+    let run_id = match run_res {
+        Ok(id) => id,
+        Err(crate::run_engine::RawStartError::IdempotencyReplay { run_id, .. }) => run_id,
+        Err(crate::run_engine::RawStartError::InputInvalid(_)) => {
+            // The document refuses this input on every attempt: drop the tick.
+            let advanced =
+                db_bg::advance_schedule_entry(pool, &entry.id, next, now, "", entry.claimed_due_at)
+                    .await
+                    .map_err(|e| format!("advance schedule entry {}: {e}", entry.id))?;
+            if advanced > 0 {
+                audit_dropped_tick(pool, entry, "input_invalid").await;
+            }
+            return Ok(false);
+        }
+        Err(err) => return Err(format!("start scheduled run: {err:?}")),
+    };
+    db_bg::advance_schedule_entry(pool, &entry.id, next, now, &run_id, entry.claimed_due_at)
+        .await
+        .map_err(|e| format!("advance schedule entry {}: {e}", entry.id))?;
+    Ok(true)
 }
 
 /* ----------------------- 2. Stalled Node Reaper --------------------------- */
