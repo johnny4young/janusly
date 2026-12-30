@@ -27,6 +27,7 @@ pub mod recovery;
 pub mod recovery_extra;
 pub mod recovery_ops;
 pub mod reports;
+pub mod retention;
 pub mod run_lifecycle;
 pub mod runmap;
 pub mod runs;

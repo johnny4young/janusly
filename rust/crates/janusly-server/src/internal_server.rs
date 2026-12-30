@@ -209,6 +209,25 @@ async fn metrics_handler(State(state): State<InternalServerState>) -> Response<B
         }
     }
 
+    let _ = writeln!(
+        out,
+        "# HELP janusly_retention_failures_total Data retention table sweeps that failed, by table.\n\
+         # TYPE janusly_retention_failures_total counter"
+    );
+    for (table, failures) in crate::retention::failures() {
+        let _ = writeln!(
+            out,
+            "janusly_retention_failures_total{{table=\"{table}\"}} {failures}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "# HELP janusly_retention_orgs_skipped Organizations with a failed or skipped table in the last retention pass.\n\
+         # TYPE janusly_retention_orgs_skipped gauge\n\
+         janusly_retention_orgs_skipped {}",
+        crate::retention::orgs_skipped()
+    );
+
     // Supervised sweep counters.
     let snap = state.sweeps.snapshot();
     if !snap.is_empty() {

@@ -17,6 +17,7 @@ pub mod outbound_http;
 pub mod ratelimit;
 pub(crate) mod recovery_item_hook;
 pub mod response;
+pub mod retention;
 pub mod routes;
 pub mod run_engine;
 pub mod seed;

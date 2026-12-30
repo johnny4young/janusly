@@ -938,7 +938,8 @@ async fn background_loops_schedule_reaper_retention_and_supervisor_drain() {
     .execute(&pool)
     .await
     .unwrap();
-    let counts = janusly_server::background_loops::run_retention_sweep_once(&pool, 30)
+    let (_running, stopping) = tokio::sync::watch::channel(false);
+    let counts = janusly_server::retention::sweep(&pool, 30, &stopping)
         .await
         .expect("retention sweep");
     assert!(counts.workflows_purged >= 1);

@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
+use crate::retention;
 use crate::run_engine::{
     RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
     sweep_auto_healing,
@@ -39,7 +40,6 @@ const GATE_NOTIFY_CHANNEL: &str = "janusly_agent_gate";
 const CALIBRATION_WINDOW_DAYS: i32 = 30;
 const CALIBRATION_MIN_SAMPLES: usize = 10;
 const DEFAULT_RETENTION_DAYS: i64 = 30;
-const DEFAULT_AGENT_SESSION_RETENTION_DAYS: i64 = 30;
 
 /* -------------------------- Sweep Health Registry ------------------------- */
 
@@ -274,12 +274,17 @@ impl BackgroundSupervisor {
                 let p = worker_pool.clone();
                 let sw = sweeps.clone();
                 let days = cfg.retention_days;
+                let stop = shutdown_rx.clone();
                 move || {
                     let p = p.clone();
                     let sw = sw.clone();
+                    let stop = stop.clone();
                     async move {
                         let started = Instant::now();
-                        let res = run_retention_sweep_once(&p, days).await;
+                        let res = retention::sweep(&p, days, &stop).await;
+                        if let Err(problem) = &res {
+                            tracing::error!(error = %problem, "retention sweep failed");
+                        }
                         sw.record_pass("retention", started, res.err().as_deref());
                     }
                 }
@@ -595,18 +600,6 @@ pub fn memory_purge_delay_from_env() -> Duration {
         .filter(|h| *h <= 24 * 30)
         .map(|h| Duration::from_secs(h * 3600))
         .unwrap_or_else(|| Duration::from_secs(7 * 24 * 3600))
-}
-
-async fn load_org_number(pool: &PgPool, org_id: &str, key: &str) -> Option<i64> {
-    let rows = db_meta::list_org_config_rows(pool, org_id).await.ok()?;
-    let mut tenant = HashMap::with_capacity(rows.len());
-    for row in rows {
-        tenant.insert(row.key, row.value_json.0);
-    }
-    let lookup_env = |k: &str| std::env::var(k).ok();
-    get_definition(key)
-        .map(|def| resolve_one(def, &tenant, &lookup_env).0)
-        .and_then(|v| v.as_i64())
 }
 
 async fn load_org_bool(pool: &PgPool, org_id: &str, key: &str) -> bool {
@@ -976,54 +969,6 @@ async fn audit_campaign_completed(pool: &PgPool, c: &db_bg::ReplayCampaignRow) {
         },
     )
     .await;
-}
-
-/* ------------------------- 5. Retention Sweep ----------------------------- */
-
-#[derive(Debug, Default, Clone)]
-pub struct RetentionSweepCounts {
-    pub workflows_purged: i64,
-    pub rate_windows_deleted: u64,
-    pub sso_nonces_deleted: u64,
-    pub worker_instances_deleted: u64,
-    pub agent_sessions_deleted: u64,
-}
-
-pub async fn run_retention_sweep_once(
-    pool: &PgPool,
-    default_days: i64,
-) -> Result<RetentionSweepCounts, String> {
-    let mut counts = RetentionSweepCounts::default();
-    let orgs = db_bg::list_orgs_with_soft_deleted_workflows(pool)
-        .await
-        .map_err(|e| format!("list soft-deleted workflow orgs: {e}"))?;
-    for org_id in orgs {
-        let days = load_org_number(pool, &org_id, "retention.deletedWorkflowsDays")
-            .await
-            .filter(|d| *d >= 1)
-            .unwrap_or(default_days.max(1));
-        let cutoff = Utc::now() - ChronoDuration::days(days);
-        if let Ok(n) =
-            db_bg::purge_expired_soft_deleted_workflows_for_org(pool, &org_id, cutoff).await
-        {
-            counts.workflows_purged += n;
-        }
-    }
-    counts.rate_windows_deleted = db_bg::cleanup_expired_rate_windows(pool)
-        .await
-        .map_err(|e| format!("cleanup rate windows: {e}"))?;
-    counts.sso_nonces_deleted = db_bg::cleanup_expired_sso_nonces(pool)
-        .await
-        .map_err(|e| format!("cleanup sso nonces: {e}"))?;
-    counts.worker_instances_deleted = db_bg::delete_silent_worker_instances(pool)
-        .await
-        .map_err(|e| format!("cleanup silent workers: {e}"))?;
-    let sess_cutoff = Utc::now() - ChronoDuration::days(DEFAULT_AGENT_SESSION_RETENTION_DAYS);
-    counts.agent_sessions_deleted =
-        db_bg::delete_expired_agent_sessions_batch(pool, sess_cutoff, 200)
-            .await
-            .map_err(|e| format!("cleanup agent sessions: {e}"))?;
-    Ok(counts)
 }
 
 /* ----------------------- 6. Memory Consent Purge -------------------------- */
