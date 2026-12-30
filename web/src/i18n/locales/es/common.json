@@ -4066,6 +4066,8 @@
   "runEvents.decision.made": "Decisión tomada en {{nodeId}}",
   "runEvents.agent.memory.recalled": "Episodios previos influyeron en este plan: {{count}}",
   "runEvents.agent.reasoning": "Criterio del agente",
+  "runEvents.router.condition_failed_one": "El paso {{nodeId}} descartó {{count}} ruta porque su condición no se pudo evaluar",
+  "runEvents.router.condition_failed_other": "El paso {{nodeId}} descartó {{count}} rutas porque sus condiciones no se pudieron evaluar",
   "runEvents.template.unresolved_path_one": "El paso {{nodeId}} encontró {{count}} referencia de plantilla sin resolver",
   "runEvents.template.unresolved_path_other": "El paso {{nodeId}} encontró {{count}} referencias de plantilla sin resolver",
   "runEvents.improvement.evaluated": "Mejora evaluada",

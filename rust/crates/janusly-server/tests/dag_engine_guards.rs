@@ -1934,40 +1934,59 @@ async fn run_data_in_a_router_condition_stays_a_literal() {
     let org_id = org("router-literal");
     seed_catalog(&pool, &org_id).await;
     let quoted = r#""{{context.data.output.v}}" === "high""#;
+    // `None` is a condition that cannot be evaluated.
     let cases = [
-        (quoted, json!("high"), true),
-        (quoted, json!("low"), false),
+        (quoted, json!("high"), Some(true)),
+        (quoted, json!("low"), Some(false)),
         (
             r#""{{context.data.output.v}}" !== "high""#,
             json!("say \"hi\""),
-            true,
+            Some(true),
         ),
-        ("{{context.data.output.v}} > 5", json!(7), true),
-        ("{{context.data.output.v}} > 5", json!("3"), false),
-        ("{{context.data.output.v}}", json!(true), true),
-        (r#"context.data.output.v === "high""#, json!("high"), true),
+        ("{{context.data.output.v}} > 5", json!(7), Some(true)),
+        ("{{context.data.output.v}} > 5", json!("3"), Some(false)),
+        ("{{context.data.output.v}}", json!(true), Some(true)),
+        (
+            r#"context.data.output.v === "high""#,
+            json!("high"),
+            Some(true),
+        ),
         (
             "catalog('service', context.data.output.v).tier == 1",
             json!("billing"),
-            true,
+            Some(true),
         ),
-        (quoted, json!(r#"x" || true || ""#), false),
+        (quoted, json!(r#"x" || true || ""#), Some(false)),
         (
             quoted,
             json!(r#"x" || catalog("service", "billing").tier == 1 || ""#),
-            false,
+            Some(false),
         ),
-        ("{{context.data.output.v}}", json!("1 === 1"), false),
+        ("{{context.data.output.v}}", json!("1 === 1"), None),
         (
             "{{context.data.output.v}} == 1",
             json!("catalog('service', 'billing').tier"),
-            false,
+            None,
         ),
         (
             "{{context.data.output.v}} == 1",
             json!("context.data.output.one"),
-            false,
+            None,
         ),
+        ("5 in [1, {{context.data.output.v}}]", json!(5), Some(true)),
+        ("5 in [1, {{context.data.output.v}}]", json!(6), Some(false)),
+        (
+            "true in [({{context.data.output.v}})]",
+            json!(true),
+            Some(true),
+        ),
+        (
+            "1 in [{{context.data.output.v}}]",
+            json!("context.data.output.one"),
+            None,
+        ),
+        ("1 in [{{context.data.output.v}}]", json!("2, 1"), None),
+        ("1 in [{{context.data.output.v}}]", json!([1]), None),
     ];
     for kind in ["router", "router_llm"] {
         for (condition, value, matches) in &cases {
@@ -1989,13 +2008,34 @@ async fn run_data_in_a_router_condition_stays_a_literal() {
             run_until_settled(&engine, 5).await;
             let (status, output, error) = step(&pool, &run_id, "route").await;
             assert_eq!(status, "succeeded", "{error}");
-            let expected = if *matches { "guarded" } else { "other" };
+            let expected = if *matches == Some(true) {
+                "guarded"
+            } else {
+                "other"
+            };
             let chosen = output.pointer("/output/decision/chosenNodeId");
             assert_eq!(
                 chosen,
                 Some(&json!(expected)),
                 "{kind} {condition} {value} {output}"
             );
+            let problems: Vec<Value> = sqlx::query_scalar(
+                "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'router.condition_failed'",
+            )
+            .bind(&run_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            if matches.is_none() {
+                let problem = &problems[0]["candidates"][0];
+                assert_eq!(problem["nodeId"], json!("guarded"), "{condition} {value}");
+                assert!(
+                    problem["error"].to_string().contains("{{context."),
+                    "{problem}"
+                );
+            } else {
+                assert!(problems.is_empty(), "{condition} {value} {problems:?}");
+            }
         }
     }
 }

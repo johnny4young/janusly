@@ -598,7 +598,6 @@ impl RenderState<'_> {
         if let Some(authored) = found
             && opts.authored_inputs
             && expr.starts_with("inputs.")
-            && !self.in_authored_input
         {
             self.authored_reads += 1;
             if self.authored_inputs.len() >= MAX_AUTHORED_INPUT_DEPTH
@@ -1074,6 +1073,9 @@ pub struct RouterPlan {
     pub decision: Value,
     pub candidate_node_ids: Vec<String>,
     pub successor_ids: HashSet<String>,
+    /// The candidates left out because their condition could not be evaluated,
+    /// with the reason.
+    pub condition_problems: Vec<(String, String)>,
 }
 
 pub fn execute_router_deterministic(
@@ -1125,6 +1127,7 @@ pub fn execute_router_deterministic(
         f64::NEG_INFINITY
     };
     let mut ranking_entries: Vec<(f64, Value)> = Vec::with_capacity(candidates.len());
+    let mut condition_problems = Vec::new();
     let inputs_val = Value::Object(rendered_config.clone());
     for (index, cand) in candidates.iter().enumerate() {
         let mut eligible = true;
@@ -1139,9 +1142,11 @@ pub fn execute_router_deterministic(
                 catalog,
                 ..Scope::default()
             };
-            eligible = conditions
-                .evaluate(&candidate_condition_pointer(index), scope)
-                .unwrap_or(false);
+            let matched = conditions.evaluate(&candidate_condition_pointer(index), scope);
+            eligible = matched.unwrap_or_else(|problem| {
+                condition_problems.push((cand.node_id.clone(), problem));
+                false
+            });
         }
         let cost = cand.avg_cost.unwrap_or(0.0);
         let latency = cand.avg_latency_ms.unwrap_or(0.0);
@@ -1215,6 +1220,7 @@ pub fn execute_router_deterministic(
         decision,
         candidate_node_ids,
         successor_ids,
+        condition_problems,
     })
 }
 

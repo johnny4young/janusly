@@ -757,13 +757,24 @@ fn read_value_depth(
     }
 
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        let mut items = parse_primitive_array(trimmed, |s| ctx.literal_mode.matches(s))?;
-        for item in &mut items {
-            if let ExprValue::String(text) = item {
-                *text = ctx.unmask(text, false);
+        let parts = split_array_items(trimmed);
+        let read = |part: &str| {
+            let token = strip_outer_parens(part.trim());
+            // An array has no place among primitive items.
+            let value = ctx
+                .bare_template(token)
+                .filter(|v| !matches!(v, ExprValue::Array(_)));
+            if let Some(value) = value {
+                return Ok(value);
             }
-        }
-        return Ok(ExprValue::Array(items));
+            let item = read_primitive_array_item(part, &|s| ctx.literal_mode.matches(s))?;
+            Ok(match item {
+                ExprValue::String(text) => ExprValue::String(ctx.unmask(&text, false)),
+                item => item,
+            })
+        };
+        let items: Result<Vec<_>, ExprError> = parts.into_iter().map(read).collect();
+        return items.map(ExprValue::Array);
     }
 
     if NUMBER_LITERAL_PATTERN.is_match(trimmed) {
@@ -792,20 +803,22 @@ fn read_value_depth(
     )))
 }
 
-fn parse_primitive_array<F>(trimmed: &str, is_literal: F) -> Result<Vec<ExprValue>, ExprError>
+fn split_array_items(array: &str) -> Vec<&str> {
+    let inner = array[1..array.len() - 1].trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    split_top_level(inner, ",")
+}
+
+fn parse_primitive_array<F>(array: &str, is_literal: F) -> Result<Vec<ExprValue>, ExprError>
 where
     F: Fn(&str) -> bool,
 {
-    let inner = trimmed[1..trimmed.len() - 1].trim();
-    if inner.is_empty() {
-        return Ok(Vec::new());
-    }
-    let parts = split_top_level(inner, ",");
-    let mut out = Vec::with_capacity(parts.len());
-    for part in parts {
-        out.push(read_primitive_array_item(part, &is_literal)?);
-    }
-    Ok(out)
+    let parts = split_array_items(array).into_iter();
+    parts
+        .map(|part| read_primitive_array_item(part, &is_literal))
+        .collect()
 }
 
 fn read_primitive_array_item<F>(token: &str, is_literal: &F) -> Result<ExprValue, ExprError>

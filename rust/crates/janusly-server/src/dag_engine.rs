@@ -13,14 +13,15 @@ use janusly_core::dag_exec::{
     RenderOptions, RouterPlan, SecondPass, TextLimit, WaitingSignal, deps_doomed, deps_satisfied,
     execute_approval_config, execute_human_form_config, execute_pure_builtin_tool,
     execute_router_deterministic, execute_wait_until_config, format_millis_z, is_open_node_status,
-    materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy, redact_values,
-    render_template_with_redactions, resolve_join_sources, resolve_parallel_fork_branches,
-    retry_delay_ms, should_retry, template_spans,
+    materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy,
+    redact_then_cut, redact_values, render_template_with_redactions, resolve_join_sources,
+    resolve_parallel_fork_branches, retry_delay_ms, should_retry, template_spans,
 };
 use janusly_core::grammar::{CatalogAnswers, Scope, validate_stored_expression};
 use janusly_core::hookwire::env_ref_allowed;
 use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
+    scrub_secret_shapes,
 };
 use janusly_core::runstart::loop_config_digest;
 use janusly_core::secretstore::CredentialMasterKeyRing;
@@ -1012,6 +1013,7 @@ impl DagEngine {
                         run_context,
                         &stats,
                         expressions,
+                        redacted_values,
                     )
                     .await?
                 };
@@ -4833,6 +4835,7 @@ impl DagEngine {
 
 /* --------------------- Support Helpers ----------------------------------- */
 
+const CONDITION_PROBLEM_CHARS: usize = 300;
 const LOOP_DEFAULT_CONCURRENCY: u64 = 4;
 const LOOP_MAX_CONCURRENCY: u64 = 20;
 const LOOP_ITEM_MAX_BYTES: usize = 64 * 1024;
@@ -5233,8 +5236,9 @@ pub(crate) async fn route_candidates(
     run_context: &Value,
     stats: &HashMap<String, f64>,
     conditions: &AuthoredExpressions,
+    redacted_values: &[String],
 ) -> Result<RouterPlan, ExecError> {
-    CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
+    let plan = CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
         .run(|answers| {
             execute_router_deterministic(
                 wf,
@@ -5247,7 +5251,41 @@ pub(crate) async fn route_candidates(
             )
         })
         .await
-        .map_err(|e| ExecError::plain(e.to_string()))?
+        .map_err(|e| ExecError::plain(e.to_string()))??;
+    report_condition_problems(pool, claim, &plan.condition_problems, redacted_values).await;
+    Ok(plan)
+}
+
+/// A candidate whose condition fails is left out, and the run says why.
+async fn report_condition_problems(
+    pool: &PgPool,
+    claim: &ClaimedNodeRow,
+    problems: &[(String, String)],
+    redacted_values: &[String],
+) {
+    if problems.is_empty() {
+        return;
+    }
+    let candidates: Vec<Value> = problems
+        .iter()
+        .map(|(node_id, problem)| {
+            let limit = TextLimit::Chars(CONDITION_PROBLEM_CHARS);
+            let (error, _) =
+                redact_then_cut(problem, redacted_values, false, scrub_secret_shapes, limit);
+            json!({ "nodeId": node_id, "error": error })
+        })
+        .collect();
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: claim.run_id.clone(),
+        org_id: claim.org_id.clone(),
+        node_id: Some(claim.node_id.clone()),
+        event_type: "router.condition_failed".to_owned(),
+        payload: json!({ "count": candidates.len(), "candidates": candidates }),
+        created_at: event_now(),
+        actor: ENGINE_ACTOR_ID.to_owned(),
+    };
+    let _ = insert_single_event_best_effort(pool, &event).await;
 }
 
 fn append_status_checked(

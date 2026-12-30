@@ -4066,6 +4066,8 @@
   "runEvents.decision.made": "Decision made at {{nodeId}}",
   "runEvents.agent.memory.recalled": "Prior agent episodes influenced this plan: {{count}}",
   "runEvents.agent.reasoning": "Agent reasoning",
+  "runEvents.router.condition_failed_one": "Step {{nodeId}} left out {{count}} route because its condition could not be evaluated",
+  "runEvents.router.condition_failed_other": "Step {{nodeId}} left out {{count}} routes because their conditions could not be evaluated",
   "runEvents.template.unresolved_path_one": "Step {{nodeId}} found {{count}} unresolved template reference",
   "runEvents.template.unresolved_path_other": "Step {{nodeId}} found {{count}} unresolved template references",
   "runEvents.improvement.evaluated": "Improvement evaluated",

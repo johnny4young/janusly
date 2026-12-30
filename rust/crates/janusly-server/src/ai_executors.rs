@@ -1773,6 +1773,7 @@ pub async fn execute_router_llm_node(
         run_context,
         stats,
         conditions,
+        redacted_values,
     )
     .await?;
     if dry_run || plan.candidate_node_ids.len() <= 1 {

@@ -55,8 +55,11 @@ a `catalog()` call in an expression written with `{{...}}` fails the step.
 A router candidate's `condition` keeps run data as a literal too: a value that
 contains quotes, operators or a call is compared as text. Quote a text value, as
 in `"{{context.a.output.tier}}" === "high"`; without quotes only a number, a
-boolean, `null` or an array has a value. A condition that fails, such as one that
-mixes `{{...}}` with `catalog(`, makes its candidate ineligible.
+boolean, `null` or an array has a value. The same holds for each item of an array
+literal, as in `context.a.output.level in [1, {{context.b.output.level}}]`. A
+condition that cannot be evaluated, such as one that mixes `{{...}}` with
+`catalog(`, makes its candidate ineligible, and the run records a
+`router.condition_failed` event with the reason.
 
 A value from a run is never read as a template. When a loop, a crew agent or a
 transform receives text that contains `{{...}}`, that text is passed on as it is;
