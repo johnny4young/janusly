@@ -23,6 +23,7 @@ pub struct RunExecutionRow {
     pub input_json: Option<Json<Box<RawValue>>>,
     pub replay_mode: Option<String>,
     pub parent_link_kind: Option<String>,
+    pub trace_id: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -156,7 +157,8 @@ pub async fn get_run_execution(
     run_id: &str,
 ) -> Result<Option<RunExecutionRow>, sqlx::Error> {
     sqlx::query_as::<_, RunExecutionRow>(
-        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind, \
+                trace_id \
          FROM runs WHERE id = $1",
     )
     .bind(run_id)
@@ -169,7 +171,8 @@ pub async fn get_run_execution_tx(
     run_id: &str,
 ) -> Result<Option<RunExecutionRow>, sqlx::Error> {
     sqlx::query_as::<_, RunExecutionRow>(
-        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind \
+        "SELECT status, org_id, workflow_version_id, input_json, replay_mode, parent_link_kind, \
+                trace_id \
          FROM runs WHERE id = $1",
     )
     .bind(run_id)

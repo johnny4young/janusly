@@ -31,10 +31,11 @@ fn the_executable_withholds_the_message_of_a_panic() {
 }
 
 /// Runs `panicking_child`, which panics in a thread and in a task.
-fn child_output(filter: &str) -> String {
+fn child_output(filter: &str, exporter: &str) -> String {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "panicking_child", "--ignored", "--nocapture"])
         .env("RUST_LOG", filter)
+        .env("OTEL_EXPORTER", exporter)
         .output()
         .expect("run the child");
     let text = written(&output);
@@ -47,19 +48,35 @@ fn child_output(filter: &str) -> String {
 
 #[test]
 fn a_panicking_thread_or_task_logs_only_where_it_happened() {
-    for filter in ["info", "error", "janusly_server=error"] {
-        let text = child_output(filter);
-        assert!(text.contains(r#""thread":"worker-7""#), "{text}");
+    for exporter in ["none", "otlp"] {
+        for filter in [
+            "info",
+            "error",
+            "janusly_server=error",
+            "error,janusly_server::mcp_client[call]=debug",
+        ] {
+            let text = child_output(filter, exporter);
+            assert!(text.contains(r#""thread":"worker-7""#), "{filter}: {text}");
+        }
+        let text = child_output("info", exporter);
+        assert!(text.contains(r#""error":"task panicked""#), "{text}");
     }
-    assert!(child_output("info").contains(r#""error":"task panicked""#));
 }
 
 #[test]
 fn a_panic_that_the_log_filter_hides_goes_to_stderr() {
-    for filter in ["janusly_server::mcp_client=debug", "off"] {
-        let text = child_output(filter);
-        assert!(!text.contains(r#""thread""#), "{text}");
-        assert!(text.contains("thread=worker-7)"), "{text}");
+    for exporter in ["none", "otlp"] {
+        for filter in [
+            "janusly_server::mcp_client=debug",
+            "off",
+            "janusly_server::mcp_client[call]=debug",
+            "[call]=trace",
+            "off,[call{tool=x}]=error",
+        ] {
+            let text = child_output(filter, exporter);
+            assert!(!text.contains(r#""thread""#), "{filter}: {text}");
+            assert!(text.contains("thread=worker-7)"), "{filter}: {text}");
+        }
     }
 }
 

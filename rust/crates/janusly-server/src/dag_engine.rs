@@ -79,6 +79,7 @@ use crate::run_engine::{
     after_run_settled, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
 };
 use crate::semantic_recovery_engine::record_recovery_impact_tx;
+use crate::telemetry;
 
 const ENGINE_ACTOR_ID: &str = "engine";
 const WAKE_CHANNEL: &str = "janusly_wake";
@@ -552,10 +553,13 @@ impl DagEngine {
         let scope = ExecScope::default();
         let deadline = node_deadline(&node.node_type, self.reaper_threshold);
         let execution_started = std::time::Instant::now();
+        let span = telemetry::node_span(&claim, &node.node_type, run.trace_id.as_deref());
         let exec_outcome = tokio::select! {
             res = tokio::time::timeout(
                 deadline,
-                catch_panic(self.dispatch_node(&claim, &node, &wf, &run_input, replay_mode, &scope)),
+                span.scope(catch_panic(self.dispatch_node(
+                    &claim, &node, &wf, &run_input, replay_mode, &scope,
+                ))),
             ) => {
                 match res {
                     Ok(Ok(outcome)) => ExecRace::Finished(outcome),
@@ -572,6 +576,15 @@ impl DagEngine {
             _ = claim_lost_rx.changed() => ExecRace::ClaimLost,
         };
         metrics::observe_node_execution(&node.node_type, execution_started.elapsed());
+        // Only a code goes on the span: the message can carry provider text.
+        match &exec_outcome {
+            ExecRace::Finished(Ok(_)) => span.ok(),
+            ExecRace::Finished(Err(err)) => span.fail(&err.code),
+            ExecRace::Timeout => span.fail("NODE_TIMEOUT"),
+            ExecRace::Cancelled => span.fail("cancelled"),
+            ExecRace::ClaimLost => span.fail("claim_lost"),
+        }
+        drop(span);
         drop(heartbeat);
 
         match exec_outcome {
@@ -2918,11 +2931,14 @@ impl DagEngine {
             .map(|n| n.id.as_str())
             .collect();
 
-        sqlx::query(
+        // The whole chain keeps the trace id of its root run.
+        let trace_id: String = sqlx::query_scalar(
             "INSERT INTO runs (id, org_id, workflow_id, workflow_version_id, status, input_json, \
                                parent_run_id, parent_node_id, parent_link_kind, replay_mode, \
-                               workflow_rollout_id, workflow_rollout_variant) \
-             VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, 'subworkflow', $8, $9, $10)",
+                               workflow_rollout_id, workflow_rollout_variant, trace_id) \
+             VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, 'subworkflow', $8, $9, $10, \
+                     COALESCE((SELECT trace_id FROM runs WHERE id = $6), $11)) \
+             RETURNING trace_id",
         )
         .bind(&child_run_id)
         .bind(&claim.org_id)
@@ -2934,9 +2950,12 @@ impl DagEngine {
         .bind((!replay_mode.is_empty()).then_some(replay_mode))
         .bind(rollout_id.as_deref())
         .bind(rollout_variant.as_deref())
-        .execute(&mut *tx)
+        .bind(Uuid::new_v4().to_string())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| ExecError::plain(format!("insert child run: {e}")))?;
+        let _span =
+            telemetry::run_start_span(&child_run_id, &claim.org_id, &child_version_id, &trace_id);
 
         let mut events = vec![
             NewRunEventRow {
