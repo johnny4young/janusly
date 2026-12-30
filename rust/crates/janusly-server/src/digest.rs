@@ -24,6 +24,9 @@ const RECIPIENTS_PER_PASS: usize = 50;
 pub const PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Shorter than `PASS_EVERY`, so the next pass always retries.
 const RETRY_AFTER: Duration = Duration::from_secs(PASS_EVERY.as_secs() / 2);
+/// Somebody has to repair the account, and every try uses the email limit.
+const ACCOUNT_RETRY_AFTER: Duration =
+    Duration::from_secs(PASS_EVERY.as_secs() * 6 - RETRY_AFTER.as_secs());
 /// What one pass may take; the next one goes on from there.
 pub const PASS_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -103,6 +106,13 @@ async fn send_org(
     }
     let mut pending = missing(&batch.taken);
     let mut left = pending.len();
+    let mut reached = batch.taken.len();
+    let mut unknown_in_a_row = batch
+        .taken
+        .iter()
+        .rev()
+        .take_while(|to| to.starts_with(db::UNCONFIRMED))
+        .count();
     // Each retry starts one further on, or refused addresses could use up every pass.
     let first = batch.attempts.max(1) as usize - 1;
     pending.rotate_left(first % left.max(1));
@@ -131,6 +141,8 @@ async fn send_org(
         match outcome(&sent) {
             Outcome::Sent => {
                 left -= 1;
+                reached += 1;
+                unknown_in_a_row = 0;
                 db::confirm_recipient(pool, org_id, &lease, to)
                     .await
                     .map_err(|err| format!("confirm recipient: {err}"))?;
@@ -138,21 +150,29 @@ async fn send_org(
             // The next message would probably be lost too.
             Outcome::Unknown => {
                 left -= 1;
+                reached += 1;
                 cause = Some("a delivery is unknown".to_owned());
-                wait = wait_after_unknown(batch.attempts);
+                wait = wait_after_unknown(unknown_in_a_row);
                 break;
             }
             unsent => {
                 db::return_recipient(pool, org_id, &lease, to, last_sent_at)
                     .await
                     .map_err(|err| format!("return recipient: {err}"))?;
-                if matches!(unsent, Outcome::Held) {
-                    break;
+                match unsent {
+                    Outcome::Held => break,
+                    Outcome::AccountRefused => {
+                        cause = Some("the mail provider refused the account".to_owned());
+                        wait = ACCOUNT_RETRY_AFTER;
+                        break;
+                    }
+                    // The provider answers, so an earlier outage is over.
+                    _ => unknown_in_a_row = 0,
                 }
             }
         }
     }
-    if left > 0 {
+    if left > 0 || reached == 0 {
         let mut reason = format!("{left} recipient(s) pending");
         if let Some(cause) = cause {
             reason = format!("{reason}: {cause}");
@@ -188,8 +208,8 @@ async fn spend_digest_share(
 
 /// Retries after 2, 4, 8 and then every 16 passes, because each one may lose a
 /// recipient while the provider is down.
-fn wait_after_unknown(attempts: i32) -> Duration {
-    PASS_EVERY * 2_u32.pow(attempts.clamp(1, 4) as u32) - RETRY_AFTER
+fn wait_after_unknown(earlier_in_a_row: usize) -> Duration {
+    PASS_EVERY * (2 << earlier_in_a_row.min(3)) - RETRY_AFTER
 }
 
 async fn retry_later(
@@ -232,6 +252,8 @@ enum Outcome {
     Unknown,
     /// The provider does not want this message.
     Refused,
+    /// The provider wants no message at all: a revoked key, a blocked sender.
+    AccountRefused,
     /// Nothing can be sent for now: no mailer, no connection or a used-up limit.
     Held,
 }
@@ -241,8 +263,10 @@ fn outcome(answer: &Value) -> Outcome {
         return Outcome::Sent;
     }
     match answer["statusCode"].as_u64() {
-        Some(429) => Outcome::Held,
-        Some(400..500) => Outcome::Refused,
+        Some(400 | 422) => Outcome::Refused,
+        Some(408 | 429) => Outcome::Held,
+        // Resend, SendGrid and Cloudflare use 403 for the account, not for a recipient.
+        Some(401..500) => Outcome::AccountRefused,
         None if answer["dispatched"] == json!(false) => Outcome::Held,
         _ => Outcome::Unknown,
     }
@@ -270,4 +294,39 @@ fn body(stats: &db::DigestStats) -> String {
          Open the Operations page for details. You receive this because your organization enabled \
          the weekly digest (setting digest.weeklyEnabled).\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_says_whether_to_repeat_go_on_or_stop() {
+        let name = |answer: Value| match outcome(&answer) {
+            Outcome::Sent => "sent",
+            Outcome::Unknown => "unknown",
+            Outcome::Refused => "refused",
+            Outcome::AccountRefused => "account",
+            Outcome::Held => "held",
+        };
+        for (status, expected) in [
+            (302, "unknown"),
+            (400, "refused"),
+            (401, "account"),
+            (402, "account"),
+            (403, "account"),
+            (404, "account"),
+            (408, "held"),
+            (422, "refused"),
+            (429, "held"),
+            (500, "unknown"),
+            (503, "unknown"),
+        ] {
+            let answer = json!({ "ok": false, "dispatched": true, "statusCode": status });
+            assert_eq!(name(answer), expected, "{status}");
+        }
+        assert_eq!(name(json!({ "ok": true, "dispatched": true })), "sent");
+        assert_eq!(name(json!({ "ok": false, "dispatched": true })), "unknown");
+        assert_eq!(name(json!({ "ok": false, "dispatched": false })), "held");
+    }
 }

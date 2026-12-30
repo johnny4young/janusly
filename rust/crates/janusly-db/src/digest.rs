@@ -5,8 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-/// The organization whose last attempt is the oldest comes first, so a pass that
-/// runs out of time does not always leave out the same ones.
+/// Oldest attempt first, so a pass out of time does not always skip the same ones.
 pub async fn list_opted_in_orgs(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT c.org_id FROM org_configs c \
@@ -18,24 +17,19 @@ pub async fn list_opted_in_orgs(pool: &PgPool) -> Result<Vec<String>, sqlx::Erro
     .await
 }
 
-/// Marks a taken recipient in `delivered_recipients` until the provider confirms
-/// the message. A mark that stays means that the delivery is unknown.
+/// Prefix of a recipient in `delivered_recipients` until the provider confirms.
 pub const UNCONFIRMED: &str = "unconfirmed ";
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct ClaimedBatch {
-    /// Recipients already taken in this batch, with or without the mark.
+    /// Oldest first, with or without the `UNCONFIRMED` prefix.
     pub taken: Vec<String>,
-    /// Recipients taken in the unfinished batch that this one replaces.
+    /// What the unfinished batch of last week had taken.
     pub replaced: Option<Vec<String>>,
-    /// Claims of this batch, this one included.
     pub attempts: i32,
 }
 
-/// Starts the week's batch, or resumes one that is due for a retry or whose
-/// lease ran out. A batch that is still open when the next week is due gives way
-/// to a new one. `None` means that the organization is not due, has turned the
-/// digest off, or is held by another process.
+/// `None` means that the organization is not due, off, or held by another process.
 pub async fn claim_batch(
     pool: &PgPool,
     org_id: &str,
@@ -47,22 +41,17 @@ pub async fn claim_batch(
          SELECT org_id, now(), $2, now() + interval '5 minutes', 1 FROM org_configs \
          WHERE org_id = $1 AND key = 'digest.weeklyEnabled' AND value_json = 'true'::jsonb \
          ON CONFLICT (org_id) DO UPDATE SET \
-           (batch_started_at, delivered_recipients, attempts) = ( \
-             SELECT CASE WHEN fresh THEN now() ELSE s.batch_started_at END, \
-                    CASE WHEN fresh THEN '{}'::text[] ELSE s.delivered_recipients END, \
-                    CASE WHEN fresh THEN 1 ELSE s.attempts + 1 END \
-             FROM (SELECT s.batch_started_at IS NULL \
-                       OR GREATEST(s.batch_started_at, s.last_sent_at) \
-                          <= now() - interval '167 hours' AS fresh) AS week), \
+           batch_started_at = COALESCE(s.batch_started_at, now()), \
+           delivered_recipients = CASE WHEN s.last_sent_at <= now() - interval '167 hours' \
+                                       THEN '{}'::text[] ELSE s.delivered_recipients END, \
+           attempts = s.attempts + 1, \
            lease_token = excluded.lease_token, \
            lease_expires_at = excluded.lease_expires_at, \
-           next_attempt_at = now(), last_error = NULL, updated_at = now() \
-         WHERE (s.batch_started_at IS NULL \
-                AND (s.last_sent_at IS NULL OR s.last_sent_at <= now() - interval '167 hours')) \
-            OR (s.batch_started_at IS NOT NULL AND s.next_attempt_at <= now() \
-                AND (s.lease_expires_at IS NULL OR s.lease_expires_at <= now())) \
+           last_error = NULL, updated_at = now() \
+         WHERE s.next_attempt_at <= now() \
+           AND (s.lease_expires_at IS NULL OR s.lease_expires_at <= now()) \
          RETURNING delivered_recipients AS taken, \
-                   CASE WHEN old.batch_started_at <> new.batch_started_at \
+                   CASE WHEN old.delivered_recipients <> delivered_recipients \
                         THEN old.delivered_recipients END AS replaced, \
                    attempts",
     )
@@ -72,10 +61,8 @@ pub async fn claim_batch(
     .await
 }
 
-/// Takes one recipient as unconfirmed, renews the lease and moves `last_sent_at`, so the next
-/// week counts from the last message even if the batch never finishes. Returns
-/// the earlier `last_sent_at`, or `None` when the lease is lost, the recipient was
-/// already taken or the organization has turned the digest off.
+/// Returns the earlier `last_sent_at`, which `return_recipient` puts back, or
+/// `None` when the lease is lost, the recipient is taken or the digest is off.
 pub async fn take_recipient(
     pool: &PgPool,
     org_id: &str,
@@ -121,8 +108,7 @@ pub async fn confirm_recipient(
     .map(|done| done.rows_affected() == 1)
 }
 
-/// Gives back a recipient whose message was certainly not accepted, with the
-/// `last_sent_at` that taking it returned.
+/// Only for a message that was certainly not accepted.
 pub async fn return_recipient(
     pool: &PgPool,
     org_id: &str,
@@ -168,8 +154,7 @@ pub async fn retry_batch_later(
     .map(|done| done.rows_affected() == 1)
 }
 
-/// Closes the batch. `last_error` keeps how many deliveries stayed unconfirmed,
-/// and is returned; the outer `None` means that the lease was lost.
+/// Returns the new `last_error`; the outer `None` means that the lease was lost.
 pub async fn complete_batch(
     pool: &PgPool,
     org_id: &str,
@@ -177,9 +162,9 @@ pub async fn complete_batch(
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE org_digest_state \
-         SET last_sent_at = now(), batch_started_at = NULL, delivered_recipients = '{}'::text[], \
+         SET batch_started_at = NULL, delivered_recipients = '{}'::text[], \
              lease_token = NULL, lease_expires_at = NULL, attempts = 0, \
-             next_attempt_at = now(), updated_at = now(), \
+             next_attempt_at = last_sent_at + interval '167 hours', updated_at = now(), \
              last_error = (SELECT count(*) || ' recipient(s) with an unknown delivery' \
                            FROM unnest(delivered_recipients) AS taken \
                            WHERE starts_with(taken, $3) HAVING count(*) > 0) \

@@ -86,21 +86,28 @@ the detailed instance/build/concurrency rows for platform telemetry, while the
 tenant-admin `/system/workers` route returns only `healthy`, `degraded`, or
 `unhealthy`; global replica topology never crosses the tenant boundary.
 
-The opt-in weekly operations digest is also multi-replica safe. An admin turns
-it on with `digest.weeklyEnabled` through `POST /org/config`; it is off by
-default. The claim and every message check the setting again, so turning it off
-stops the messages that are left. One leased `org_digest_state` batch records
-each admin recipient before its message leaves, so a crash or an unknown answer
-(a timeout, a dropped connection, a provider 5xx) skips that recipient for the
-week and never sends twice. An unknown answer also ends the pass for that
-organization, which waits 2, 4, 8 and then 16 hours, so an outage costs at most
-one recipient per attempt. A batch that ends with unknown deliveries keeps their
-count in `last_error`. A message that never left, or a provider 4xx, gives the
-recipient back, and the next hourly pass retries only the remaining ones. The
-next batch is due 167 hours
-after the last message. It replaces one that is still open, so an address that
-is always refused never stops the other admins and nobody is skipped after a
-long pause; a warning logs how many were not reached.
+### Weekly digest
+
+An admin turns the opt-in weekly operations digest on with
+`digest.weeklyEnabled` through `POST /org/config`. One leased `org_digest_state`
+batch per organization keeps it safe across replicas. Each recipient is recorded
+as `unconfirmed` before the message leaves, so no message is sent twice:
+
+| What happens | Recipient | Organization |
+|---|---|---|
+| Accepted | recorded | goes on, at most 50 per pass |
+| Unknown: 5xx, or no answer after connecting | stays `unconfirmed`, skipped this week | stops; next try after 2, 4, 8, then every 16 hours while unknowns follow each other |
+| Refused: 400 or 422 | given back | goes on; next hourly pass |
+| Held: no mailer, no connection, 408, 429, a limit, tool approval | given back | stops; next hourly pass |
+| Account refused: any other 4xx | given back | stops; next try after 6 hours |
+| Turned off | the rest is not sent | stops; goes on if turned on again |
+| Crash, shutdown or end of the pass | one in flight stays `unconfirmed` | goes on after the 5-minute lease |
+| Everybody recorded | cleared | closes; due 167 hours after the last message |
+| Nobody to mail | none | stays open; next hourly pass |
+| Still open 167 hours after the last message | cleared, a warning logs how many were not reached | starts the next week |
+
+`last_error` says why a batch waits, or how many deliveries of a closed one are
+unknown, without addresses.
 
 The totals cover the last seven days up to the moment of sending, on the
 database clock. They count finished runs and compute the success rate like the

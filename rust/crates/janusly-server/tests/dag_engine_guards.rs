@@ -3101,8 +3101,7 @@ fn unknown(count: u8) -> String {
 /// One pass when the state of the organization is `minutes` older.
 async fn digest_pass_after(pool: &PgPool, org_id: &str, minutes: i32) {
     let age = format!(
-        "UPDATE org_digest_state SET batch_started_at = batch_started_at - interval '{minutes} minutes', \
-           last_sent_at = last_sent_at - interval '{minutes} minutes', \
+        "UPDATE org_digest_state SET last_sent_at = last_sent_at - interval '{minutes} minutes', \
            next_attempt_at = next_attempt_at - interval '{minutes} minutes' WHERE org_id = $1"
     );
     digest_state_sql(pool, org_id, &age).await;
@@ -3211,13 +3210,9 @@ async fn the_weekly_digest_goes_once_a_week_to_the_admins_who_asked() {
         .unwrap();
     assert_eq!((shown.succeeded, shown.failed, shown.cancelled), (3, 1, 1));
 
-    for (hours, messages) in [("166 hours 59 minutes", 1), ("167 hours", 2)] {
-        let age = format!(
-            "UPDATE org_digest_state SET last_sent_at = now() - interval '{hours}' WHERE org_id = $1"
-        );
-        digest_state_sql(&pool, &quiet, &age).await;
-        digest_pass(&pool).await;
-        assert_eq!(mail.sent_to(&quiet).await.len(), messages, "{hours}");
+    for (minutes, messages) in [(167 * 60 - 1, 1), (1, 2)] {
+        digest_pass_after(&pool, &quiet, minutes).await;
+        assert_eq!(mail.sent_to(&quiet).await.len(), messages, "{minutes}");
     }
     assert_eq!(mail.sent_to(&busy).await.len(), 2);
 }
@@ -3240,9 +3235,8 @@ async fn servers_at_the_same_time_send_one_weekly_digest() {
     );
     assert_eq!(mail.sent_to(&org_id).await, ["ada", "grace"]);
     // A later week starts from the stored state instead of a new row.
-    let age =
-        "UPDATE org_digest_state SET last_sent_at = now() - interval '8 days' WHERE org_id = $1";
-    digest_state_sql(&pool, &org_id, age).await;
+    let next_week = "UPDATE org_digest_state SET last_sent_at = last_sent_at - interval '8 days', next_attempt_at = now() WHERE org_id = $1";
+    digest_state_sql(&pool, &org_id, next_week).await;
     tokio::join!(digest_pass(&pool), digest_pass(&other));
     assert_eq!(
         mail.sent_to(&org_id).await,
@@ -3397,6 +3391,119 @@ async fn an_address_that_is_always_refused_does_not_hold_back_the_next_digest() 
     ] {
         attempts += 1;
         assert_eq!(pass_after(hours).await, (accepted, attempts));
+    }
+}
+
+#[tokio::test]
+async fn an_outage_after_healthy_passes_waits_as_little_as_the_first_one() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| match to.split('@').next() {
+        Some("bad") => 422,
+        Some("new") => 503,
+        _ => 200,
+    })
+    .await;
+    let org_id = digest_org(
+        &pool,
+        "digest-streak",
+        &[("ada", "admin"), ("bad", "admin")],
+    )
+    .await;
+    digest_pass(&pool).await;
+    for _ in 0..5 {
+        digest_pass_after(&pool, &org_id, 60).await;
+    }
+    assert_eq!(mail.sent_to(&org_id).await.len(), 7);
+    sqlx::query("UPDATE org_members SET email = 'new@' || org_id || '.example' WHERE org_id = $1 AND user_id = 'bad'")
+        .bind(&org_id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO org_members (id, org_id, user_id, email, role) VALUES ($1 || 'zoe', $1, 'zoe', 'zoe@' || $1 || '.example', 'admin')")
+        .bind(&org_id).execute(&pool).await.unwrap();
+    for sent in [&["new"][..], &["new"], &["new", "zoe"]] {
+        digest_pass_after(&pool, &org_id, 60).await;
+        assert_eq!(mail.sent_to(&org_id).await[7..], *sent);
+    }
+    assert_eq!(
+        digest_state(&pool, &org_id).await,
+        (false, Some(unknown(1)))
+    );
+}
+
+#[tokio::test]
+async fn a_refused_account_stops_the_digest_and_loses_nobody() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    for status in [401, 403] {
+        let revoked = Arc::new(AtomicBool::new(true));
+        let answer = revoked.clone();
+        let mail = MailStub::start(move |_| match answer.load(Ordering::Acquire) {
+            true => status,
+            false => 200,
+        })
+        .await;
+        let admins = ["ada", "bob", "cyd"].map(|name| (name, "admin"));
+        let org_id = digest_org(&pool, "digest-account", &admins).await;
+        digest_pass(&pool).await;
+        let reason = "3 recipient(s) pending: the mail provider refused the account";
+        assert_eq!(
+            digest_state(&pool, &org_id).await,
+            (true, Some(reason.to_owned()))
+        );
+        digest_pass_after(&pool, &org_id, 5 * 60).await;
+        assert_eq!(mail.sent_to(&org_id).await, ["ada"], "{status}");
+        revoked.store(false, Ordering::Release);
+        digest_pass_after(&pool, &org_id, 60).await;
+        let mut sent = mail.sent_to(&org_id).await.split_off(1);
+        sent.sort();
+        assert_eq!(sent, ["ada", "bob", "cyd"]);
+        assert_eq!(digest_state(&pool, &org_id).await, (false, None));
+    }
+}
+
+#[tokio::test]
+async fn a_week_counts_from_the_last_message_and_not_from_an_empty_pass() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| if to.starts_with("bad@") { 422 } else { 200 }).await;
+    // Nobody can be mailed yet, so the first digest does not wait for a week.
+    let empty = digest_org(&pool, "digest-empty", &[("eve", "viewer")]).await;
+    digest_pass(&pool).await;
+    let pending = Some("0 recipient(s) pending".to_owned());
+    assert_eq!(digest_state(&pool, &empty).await, (true, pending));
+    sqlx::query("UPDATE org_members SET role = 'admin' WHERE org_id = $1")
+        .bind(&empty)
+        .execute(&pool)
+        .await
+        .unwrap();
+    digest_pass_after(&pool, &empty, 60).await;
+    assert_eq!(mail.sent_to(&empty).await, ["eve"]);
+
+    // The refused admin leaves three days later: the batch closes without a message.
+    let org_id = digest_org(
+        &pool,
+        "digest-leaver",
+        &[("ada", "admin"), ("bad", "admin")],
+    )
+    .await;
+    digest_pass(&pool).await;
+    sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = 'bad'")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    digest_pass_after(&pool, &org_id, 72 * 60).await;
+    assert_eq!(digest_state(&pool, &org_id).await, (false, None));
+    for (hours, messages) in [(94, 1), (1, 2)] {
+        digest_pass_after(&pool, &org_id, 60 * hours).await;
+        let mut sent = mail.sent_to(&org_id).await;
+        sent.retain(|to| to == "ada");
+        assert_eq!(sent.len(), messages);
     }
 }
 
