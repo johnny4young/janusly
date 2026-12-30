@@ -16,6 +16,8 @@ use uuid::Uuid;
 const POLL_MS: i32 = 25;
 /// Any pipe that polls as writable takes this many bytes without blocking.
 const WRITE_CHUNK: usize = 512;
+/// How long a killed server may take to disappear.
+const REAP_LIMIT: Duration = Duration::from_secs(2);
 /// How long a dead server's stderr may take to reach its end.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 
@@ -96,8 +98,8 @@ pub struct StdioEnd {
     pub stderr: CapturedStderr,
 }
 
-/// The running server. Everything it starts stays in its process group, unless
-/// it leaves on purpose, and dies with it.
+/// The running server. Everything it starts dies with it, except a process that
+/// leaves the group on purpose.
 struct Group {
     /// `None` once reaped: from then on the id may belong to someone else.
     child: Mutex<Option<Child>>,
@@ -106,8 +108,8 @@ struct Group {
 
 impl Group {
     fn kill(&self) {
-        if let Some(child) = lock(&self.child).as_ref() {
-            kill_group(child);
+        if let Some(child) = lock(&self.child).as_mut() {
+            kill_all(child);
         }
         // Whoever left the group may still hold the pipes.
         self.stop.store(true, Ordering::Release);
@@ -116,22 +118,55 @@ impl Group {
     /// Kills whatever is left and reaps the server. Says whether the server
     /// had already ended by itself.
     fn reap(&self) -> bool {
-        let mut slot = lock(&self.child);
-        let Some(mut child) = slot.take() else {
+        // No one signals the ids once the slot is empty.
+        let Some(mut child) = lock(&self.child).take() else {
             return false;
         };
-        // Signal before the wait: until then no one else can get this id.
-        kill_group(&child);
-        child.wait().is_ok_and(|status| status.code().is_some())
+        kill_all(&mut child);
+        let limit = Instant::now() + REAP_LIMIT;
+        while Instant::now() < limit {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.code().is_some(),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => return false,
+            }
+        }
+        // Stuck in the kernel. It must not hold the call, only be reaped.
+        tracing::error!(
+            pid = child.id(),
+            "a stdio server did not end after it was killed"
+        );
+        std::thread::spawn(move || child.wait());
+        false
     }
 }
 
-fn kill_group(child: &Child) {
-    let Ok(group) = libc::pid_t::try_from(child.id()) else {
-        return;
-    };
-    // SAFETY: the server leads this group and has not been reaped.
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+/// Signals the group and the server itself, which may have moved to another
+/// group. Only for a server that was not reaped: until then both ids are its own.
+fn kill_all(child: &mut Child) {
+    // SAFETY: getpgrp only reads.
+    let own_group = unsafe { libc::getpgrp() };
+    if let Ok(group) = libc::pid_t::try_from(child.id())
+        && group > 1
+        && group != own_group
+    {
+        // SAFETY: the id is the group that the server was started to lead.
+        let sent = unsafe { libc::kill(-group, libc::SIGKILL) };
+        if sent != 0 {
+            let err = io::Error::last_os_error();
+            // macOS answers EPERM when only the ended server is left in it.
+            let empty = err.raw_os_error() == Some(libc::ESRCH)
+                || (cfg!(target_os = "macos") && err.raw_os_error() == Some(libc::EPERM));
+            if !empty {
+                tracing::warn!(group, error = %err, "could not kill the group of a stdio server");
+            }
+        }
+    }
+    if let Err(err) = child.kill()
+        && err.raw_os_error() != Some(libc::ESRCH)
+    {
+        tracing::warn!(pid = child.id(), error = %err, "could not kill a stdio server");
+    }
 }
 
 pub struct StdioServer {
@@ -349,6 +384,27 @@ mod tests {
         );
         // SAFETY: the test started this process.
         unsafe { libc::kill(escaped.parse().unwrap(), libc::SIGKILL) };
+    }
+
+    #[test]
+    fn a_server_that_left_its_group_still_ends_with_the_call() {
+        // The leader of a group cannot call setsid, so it joins its child's
+        // group first. A new session then gives it the old group id back.
+        for (then, own_group) in [("", false), ("POSIX::setsid() > 0 or die;", true)] {
+            let script = format!(
+                r#"exec perl -e 'use POSIX; $| = 1; my $k = fork; if (!$k) {{ setpgrp(0, 0); sleep 3; exit }} setpgrp($k, $k); setpgrp(0, $k) or die; {then} print "$$\n"; sleep 6'"#
+            );
+            let started = Instant::now();
+            let mut server = server(&script, 700);
+            let pid = line(&mut server);
+            // SAFETY: getpgid only reads.
+            let group = unsafe { libc::getpgid(pid.parse().unwrap()) };
+            assert_eq!(group.to_string() == pid, own_group);
+            assert_eq!(line(&mut server), "");
+            assert!(server.finish().timed_out);
+            assert!(started.elapsed() < Duration::from_secs(3), "{then}");
+            assert!(gone(&pid));
+        }
     }
 
     #[test]
