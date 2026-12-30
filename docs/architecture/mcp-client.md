@@ -27,7 +27,9 @@ cap is stopped; an answer it already gave still counts, and the run records an
 
 A step reads the first text as `output.text`, the structured content as
 `output.structuredContent` and the whole result as `output.raw`; the other fields
-of the result, such as `output.content`, keep their place. The input check knows
+of the result, such as `output.content`, keep their place. When the output is too
+large to store, those other fields go first, then the parts of `output.raw` that
+`output.text` and `output.structuredContent` repeat. The input check knows
 required fields, property types and `additionalProperties: false`. A schema part
 it does not know, such as `patternProperties` or `$ref`, is left to the server.
 

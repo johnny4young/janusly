@@ -2596,6 +2596,60 @@ async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
 }
 
 #[tokio::test]
+async fn a_large_mcp_answer_loses_its_copies_before_its_text() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let kb = 1024;
+    // (bytes of text, whether `content` and the text inside `raw` stay)
+    for (size, content, raw_text) in [
+        (100, true, true),
+        (100 * kb, false, true),
+        (200 * kb, false, false),
+    ] {
+        let org_id = org("mcp-large");
+        let text = "a".repeat(size);
+        let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": {
+            "content": [{ "type": "text", "text": text }, { "type": "text", "text": "second" }],
+            "structuredContent": { "n": 1 }
+        }});
+        let (url, _) = http_stub(200, answer.to_string().leak()).await;
+        seed_mcp_write_tool(&pool, &org_id, &url).await;
+        sqlx::query("UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
+            .bind(&org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nodes = json!([
+            { "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } },
+            { "id": "next", "type": "transform", "config": { "mapping": {
+                "text": "{{context.call.output.output.text}}",
+                "n": "{{context.call.output.output.structuredContent.n}}",
+                "second": "{{context.call.output.output.raw.content.1.text}}"
+            }}}
+        ]);
+        let edges = json!([{ "from": "call", "to": "next" }]);
+        let run_id = start(&pool, &org_id, nodes, edges, "").await;
+        run_until_settled(&engine, 5).await;
+        let next = step(&pool, &run_id, "next").await.1;
+        let expected = json!({ "text": text, "n": 1, "second": "second" });
+        assert!(
+            next["output"] == expected,
+            "{size}: a later step lost a value"
+        );
+        let output = &step(&pool, &run_id, "call").await.1["output"]["output"];
+        assert_eq!(output["isError"], json!(false), "{size}");
+        let kept = output.pointer("/content/0/text") == Some(&json!(text));
+        assert_eq!(kept, content, "{size}");
+        let kept = output.pointer("/raw/content/0/text") == Some(&json!(text));
+        assert_eq!(kept, raw_text, "{size}");
+    }
+}
+
+#[tokio::test]
 async fn an_approval_says_how_many_members_can_decide_it() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {

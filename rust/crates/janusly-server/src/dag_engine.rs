@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use http::Method;
-use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
+use janusly_core::ai::{persisted_len, redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH,
@@ -64,7 +64,9 @@ use crate::extended_tools::{
     load_org_config_string, tool_call_write_side,
 };
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
-use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
+use crate::mcp_client::{
+    McpToolCall, check_write_gate, drop_raw_copies, drop_result_copies, execute_mcp_tool,
+};
 use crate::metrics::{self, commit_with_events};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::recovery_item_hook::{NewIncident, auto_create_recovery_item};
@@ -1578,7 +1580,14 @@ impl DagEngine {
             err.write_side = env.write_side && scope.may_have_written();
             return Err(err);
         }
-        Ok(json!({ "status": "completed", "output": env.output }))
+        let mut step = json!({ "status": "completed", "output": env.output });
+        for drop_copies in [drop_result_copies, drop_raw_copies] {
+            if persisted_len(&json!({ "output": &step })) <= STATE_JSON_MAX_BYTES {
+                break;
+            }
+            drop_copies(&mut step["output"]);
+        }
+        Ok(step)
     }
 
     /// Has the first write of this step leave a mark once its checks passed.

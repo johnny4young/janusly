@@ -1040,6 +1040,28 @@ fn normalize_output(result: Value) -> Value {
     output
 }
 
+/// First cut of an output too large to store: the top-level fields that `raw`
+/// holds too.
+pub(crate) fn drop_result_copies(output: &mut Value) {
+    if let Some(output) = output.as_object_mut() {
+        let own = ["isError", "text", "structuredContent", "raw"];
+        output.retain(|key, _| own.contains(&key.as_str()));
+    }
+}
+
+/// Second cut: what `raw` repeats from `text` and `structuredContent`.
+pub(crate) fn drop_raw_copies(output: &mut Value) {
+    let Some(raw) = output.get_mut("raw").and_then(Value::as_object_mut) else {
+        return;
+    };
+    raw.remove("structuredContent");
+    let parts = raw.get_mut("content").and_then(Value::as_array_mut);
+    let first = parts.and_then(|parts| parts.iter_mut().find(|part| part["type"] == "text"));
+    if let Some(first) = first.and_then(Value::as_object_mut) {
+        first.remove("text");
+    }
+}
+
 async fn call_tool_http(
     conn: &McpConnectionRow,
     tool_name: &str,
