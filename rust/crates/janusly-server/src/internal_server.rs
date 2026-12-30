@@ -215,10 +215,17 @@ async fn metrics_handler(State(state): State<InternalServerState>) -> Response<B
         .expect("metrics response")
 }
 
+/// Below the scrape timeout, so a slow database costs only these series.
+const QUEUE_METRICS_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 async fn write_queue_metrics(out: &mut String, pool: &PgPool) {
-    let limit = std::time::Duration::from_secs(3);
-    if let Ok(Ok(health)) = tokio::time::timeout(limit, system_ops::query_queue_health(pool)).await
-    {
+    let limit = QUEUE_METRICS_LIMIT;
+    let (health, depths, dead_letters) = tokio::join!(
+        tokio::time::timeout(limit, system_ops::query_queue_health(pool)),
+        tokio::time::timeout(limit, system_ops::count_open_run_nodes(pool)),
+        tokio::time::timeout(limit, system_ops::count_dead_letters(pool)),
+    );
+    if let Ok(Ok(health)) = health {
         let _ = writeln!(
             out,
             "# HELP workflow_queue_waiting_jobs Eligible queued workflow nodes awaiting a worker.\n\
@@ -230,8 +237,7 @@ async fn write_queue_metrics(out: &mut String, pool: &PgPool) {
             health.waiting, health.active
         );
     }
-    if let Ok(Ok(rows)) = tokio::time::timeout(limit, system_ops::count_open_run_nodes(pool)).await
-    {
+    if let Ok(Ok(rows)) = depths {
         let help = "# HELP janusly_queue_depth Open run-node rows by state.\n\
                     # TYPE janusly_queue_depth gauge";
         let _ = writeln!(out, "{help}");
@@ -239,7 +245,7 @@ async fn write_queue_metrics(out: &mut String, pool: &PgPool) {
             let _ = writeln!(out, "janusly_queue_depth{{state=\"{state}\"}} {depth}");
         }
     }
-    if let Ok(Ok(rows)) = tokio::time::timeout(limit, system_ops::count_dead_letters(pool)).await {
+    if let Ok(Ok(rows)) = dead_letters {
         let help = "# HELP janusly_dead_letters Production dead letters by status, across tenants.\n\
                     # TYPE janusly_dead_letters gauge";
         let _ = writeln!(out, "{help}");
