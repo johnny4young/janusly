@@ -299,7 +299,7 @@ reachable from `{{secret.NAME}}` templates; see [Templates](templates.md).
 | Variable | Meaning |
 | --- | --- |
 | `JANUSLY_INSTANCE_ID` | Stable process instance label. |
-| `JANUSLY_ACCESS_LOG` | `all`, `errors` (default: 4xx/5xx and requests over one second), or `off`. |
+| `JANUSLY_ACCESS_LOG` | `all`, `errors` (default: 4xx/5xx, aborted requests and requests over one second), or `off`. |
 | `OTEL_EXPORTER` | Unset or `none` exports nothing (default); `console` prints every span to stdout (local use only); `otlp` exports over OTLP/HTTP. |
 | `JANUSLY_DB_TRACING` | `off` leaves out the span of each PostgreSQL statement; they need an exporter in any case. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | OTLP/HTTP trace destination. |

@@ -119,6 +119,43 @@ impl Server {
     }
 }
 
+async fn call(server: &Server, path: &str, id: &str, body: Value) -> Value {
+    let answer = reqwest::Client::new()
+        .post(format!("{}{path}", server.url))
+        .header("x-org-id", "default")
+        .header("x-user-id", "dev-user")
+        .header("x-request-id", id)
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap()
+}
+
+fn get(server: &Server, path: &str, id: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .get(format!("{}{path}", server.url))
+        .header("x-org-id", "default")
+        .header("x-user-id", "dev-user")
+        .header("x-request-id", id)
+}
+
+async fn wait_for(pool: &sqlx::PgPool, run_id: &str, wanted: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if status == wanted {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the run is {status}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_run_are_traced_and_logged_without_secrets() {
     let Some(pool) = test_pool().await else {
@@ -144,16 +181,9 @@ async fn a_request_and_a_run_are_traced_and_logged_without_secrets() {
         ],
         "edges": [{ "from": "first", "to": "refused" }],
     });
-    let started = http
-        .post(format!("{}/v1/start?token={SECRET}", server.url))
-        .header("x-org-id", "default")
-        .header("x-user-id", "dev-user")
-        .header("x-request-id", "request-7")
-        .body(json!({ "workflow": workflow, "input": { "password": SECRET } }).to_string())
-        .send()
-        .await
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&started.bytes().await.unwrap()).unwrap();
+    let path = format!("/v1/start?token={SECRET}");
+    let body = json!({ "workflow": workflow, "input": { "password": SECRET } });
+    let answer = call(&server, &path, "request-7", body).await;
     let run_id = answer["data"]["runId"].as_str();
     let run_id = run_id.unwrap_or_else(|| panic!("no run started: {answer}"));
 
@@ -167,20 +197,12 @@ async fn a_request_and_a_run_are_traced_and_logged_without_secrets() {
             request.bearer_auth(SECRET).send().await.unwrap();
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let trace_id = loop {
-        let (status, trace_id): (String, String) =
-            sqlx::query_as("SELECT status, trace_id FROM runs WHERE id = $1")
-                .bind(run_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        if status == "failed" {
-            break trace_id;
-        }
-        assert!(Instant::now() < deadline, "the run is {status}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    wait_for(&pool, run_id, "failed").await;
+    let trace_id: String = sqlx::query_scalar("SELECT trace_id FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let log = server.stop();
 
     let spans = collector.spans();
@@ -234,6 +256,174 @@ async fn a_request_and_a_run_are_traced_and_logged_without_secrets() {
     assert!(sent.contains("replica-1"));
     for text in [&sent, &log] {
         assert!(!text.contains(SECRET), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_leaves_is_reported_once_and_a_stream_is_not_aborted() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let _alone = ONE_SERVER.lock().await;
+    let (collector, endpoint) = Collector::start().await;
+    let server = Server::start(&[
+        ("OTEL_EXPORTER", "otlp"),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint),
+        ("JANUSLY_ACCESS_LOG", "all"),
+    ])
+    .await;
+    let workflow = json!({
+        "dslVersion": "1.0", "id": format!("wf-{}", Uuid::new_v4()), "name": "Waits",
+        "nodes": [{ "id": "ask", "type": "approval", "config": { "message": "Go on?" } }],
+        "edges": [],
+    });
+    let started = call(
+        &server,
+        "/v1/start",
+        "normal",
+        json!({ "workflow": workflow }),
+    )
+    .await;
+    let run_id = started["data"]["runId"].as_str().unwrap();
+
+    let mut stream = get(&server, &format!("/runs/{run_id}/stream"), "stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), 200);
+    assert!(stream.chunk().await.unwrap().is_some());
+    drop(stream);
+
+    // The handler waits for this lock until the caller gives up.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE runs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let left = get(&server, "/v1/runs", "left").timeout(Duration::from_millis(500));
+    assert!(left.send().await.unwrap_err().is_timeout());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    lock.rollback().await.unwrap();
+    sqlx::query("UPDATE runs SET status = 'cancelled' WHERE id = $1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let log = server.stop();
+
+    let spans = collector.spans();
+    for (id, status) in [("normal", Some(200)), ("stream", Some(200)), ("left", None)] {
+        let lines: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|mut line| line["fields"].take())
+            .filter(|fields| fields["request_id"] == id)
+            .collect();
+        assert_eq!(lines.len(), 1, "{id}: {log}");
+        let outcome = if status.is_some() {
+            Value::Null
+        } else {
+            json!("aborted")
+        };
+        assert_eq!(lines[0]["outcome"], outcome, "{id}");
+        assert_eq!(lines[0]["status"], json!(status), "{id}");
+
+        let mine = |span: &&Value| attribute(span, "janusly.request_id") == id;
+        let requests: Vec<&Value> = spans.iter().filter(mine).collect();
+        assert_eq!(requests.len(), 1, "{id}");
+        assert_eq!(requests[0]["status"]["message"], outcome, "{id}");
+        let code = attribute(requests[0], "http.response.status_code");
+        assert_eq!(
+            code,
+            status.map_or(String::new(), |code: i32| code.to_string())
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_shares_one_trace_id_with_its_subworkflows() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let _alone = ONE_SERVER.lock().await;
+    let (collector, endpoint) = Collector::start().await;
+    let server = Server::start(&[
+        ("OTEL_EXPORTER", "otlp"),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint),
+    ])
+    .await;
+    let child = format!("wf-{}", Uuid::new_v4());
+    let snapshot = json!({
+        "dslVersion": "1.0", "id": &child, "name": "Child",
+        "nodes": [{ "id": "only", "type": "noop", "config": {} }], "edges": [],
+    });
+    sqlx::query("INSERT INTO workflows (id, org_id, name) VALUES ($1, 'default', 'Child')")
+        .bind(&child)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) \
+         VALUES ($1, 'default', $2, 1, $3)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&child)
+    .bind(&snapshot)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let step = |id: &str| json!({ "id": id, "type": "subworkflow", "config": { "workflowId": &child, "input": {} } });
+    let workflow = json!({
+        "dslVersion": "1.0", "id": format!("wf-{}", Uuid::new_v4()), "name": "Parent",
+        "nodes": [step("one"), step("two")],
+        "edges": [{ "from": "one", "to": "two" }],
+    });
+    let started = call(
+        &server,
+        "/v1/start",
+        "start",
+        json!({ "workflow": workflow }),
+    )
+    .await;
+    let source = started["data"]["runId"].as_str().unwrap();
+    wait_for(&pool, source, "succeeded").await;
+    let replayed = call(
+        &server,
+        "/runs/replay-lab",
+        "replay",
+        json!({ "sourceRunId": source }),
+    )
+    .await;
+    let replay = replayed["runId"].as_str();
+    let replay = replay.unwrap_or_else(|| panic!("no replay started: {replayed}"));
+    wait_for(&pool, replay, "succeeded").await;
+    server.stop();
+
+    let runs: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, trace_id FROM runs \
+         WHERE id = $1 OR (parent_run_id = $1 AND parent_link_kind = 'subworkflow')",
+    )
+    .bind(replay)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runs.len(), 3);
+    let trace_id = runs[0].1.clone().expect("a trace id");
+    let spans = collector.spans();
+    for (run_id, id) in &runs {
+        assert_eq!(id.as_ref(), Some(&trace_id));
+        for name in ["run.start", "node.execute"] {
+            let mine = |span: &&Value| {
+                span["name"] == name && attribute(span, "janusly.run_id") == *run_id
+            };
+            let ids: Vec<String> = spans
+                .iter()
+                .filter(mine)
+                .map(|span| attribute(span, "janusly.trace_id"))
+                .collect();
+            assert!(!ids.is_empty(), "no {name} span for {run_id}");
+            assert!(ids.iter().all(|id| *id == trace_id), "{name}: {ids:?}");
+        }
     }
 }
 

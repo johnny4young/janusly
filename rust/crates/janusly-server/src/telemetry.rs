@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, HttpBody};
 use axum::extract::MatchedPath;
@@ -35,6 +35,7 @@ const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest an unreachable collector can hold back the end of the process.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const SLOW_REQUEST: Duration = Duration::from_secs(1);
+const ABORTED: &str = "aborted";
 
 static TRACER: OnceLock<SdkTracer> = OnceLock::new();
 
@@ -310,6 +311,14 @@ impl Span {
     }
 }
 
+/// Names a new root run and opens the span of its start. Its subworkflow runs
+/// copy the id, so every insert of a root run takes it from here.
+pub fn start_root_run(run_id: &str, org_id: &str, version_id: &str) -> (String, Span) {
+    let trace_id = uuid::Uuid::new_v4().to_string();
+    let span = run_start_span(run_id, org_id, version_id, &trace_id);
+    (trace_id, span)
+}
+
 pub fn run_start_span(run_id: &str, org_id: &str, version_id: &str, trace_id: &str) -> Span {
     Span::open("run.start", SpanKind::Internal, || {
         vec![
@@ -439,25 +448,30 @@ impl AccessLog {
         }
     }
 
-    fn logs(self, status: u16, elapsed: Duration) -> bool {
+    fn logs(self, status: Option<u16>, elapsed: Duration) -> bool {
         match self {
             Self::All => true,
             Self::Off => false,
-            Self::Errors => status >= 400 || elapsed >= SLOW_REQUEST,
+            Self::Errors => status.is_none_or(|code| code >= 400) || elapsed >= SLOW_REQUEST,
         }
     }
 }
 
-/// What a request may show: its route template, never its path or query.
+/// One request: its span and its log line. It shows the route template, never
+/// the path or the query. Dropped before `finish`, because the caller left or
+/// the handler panicked, it reports `aborted`.
 pub(crate) struct RequestLog {
     method: &'static str,
     pattern: String,
     request_id: String,
     probe: bool,
+    span: Span,
+    started: Instant,
+    finished: bool,
 }
 
 impl RequestLog {
-    pub(crate) fn new(req: &Request<Body>, pattern: String, request_id: String) -> Self {
+    pub(crate) fn start(req: &Request<Body>, pattern: String, request_id: String) -> Self {
         let method = match *req.method() {
             Method::GET => "GET",
             Method::HEAD => "HEAD",
@@ -470,36 +484,49 @@ impl RequestLog {
         let route = req.extensions().get::<MatchedPath>();
         let probe =
             route.is_some_and(|route| matches!(route.as_str(), "/health" | "/healthz" | "/readyz"));
+        let span = Span::open(pattern.clone(), SpanKind::Server, || {
+            let mut attributes = vec![
+                KeyValue::new("http.request.method", method),
+                KeyValue::new("janusly.request_id", request_id.clone()),
+            ];
+            if let Some((_, route)) = pattern.split_once(' ') {
+                attributes.push(KeyValue::new("http.route", route.to_owned()));
+            }
+            attributes
+        });
         Self {
             method,
             pattern,
             request_id,
             probe,
+            span,
+            started: Instant::now(),
+            finished: false,
         }
     }
 
-    pub(crate) fn span(&self) -> Span {
-        Span::open(self.pattern.clone(), SpanKind::Server, || {
-            let mut attributes = vec![
-                KeyValue::new("http.request.method", self.method),
-                KeyValue::new("janusly.request_id", self.request_id.clone()),
-            ];
-            if let Some((_, route)) = self.pattern.split_once(' ') {
-                attributes.push(KeyValue::new("http.route", route.to_owned()));
-            }
-            attributes
-        })
+    pub(crate) fn scope<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
+        self.span.scope(work)
     }
 
-    pub(crate) fn finish(&self, span: &Span, res: &Response<Body>, elapsed: Duration) {
+    /// Call it when the response is ready; the body of a stream comes later.
+    pub(crate) fn finish(mut self, res: &Response<Body>) -> Duration {
+        self.finished = true;
+        let elapsed = self.started.elapsed();
         let status = res.status().as_u16();
-        if let Some(context) = &span.0 {
+        if let Some(context) = &self.span.0 {
             let code = KeyValue::new("http.response.status_code", i64::from(status));
             context.span().set_attribute(code);
         }
         if status >= 500 {
-            span.fail(res.status().canonical_reason().unwrap_or("server error"));
+            let reason = res.status().canonical_reason();
+            self.span.fail(reason.unwrap_or("server error"));
         }
+        self.log(Some(status), res.body().size_hint().exact(), elapsed);
+        elapsed
+    }
+
+    fn log(&self, status: Option<u16>, bytes: Option<u64>, elapsed: Duration) {
         if self.probe || !ACCESS_LOG.logs(status, elapsed) {
             return;
         }
@@ -507,11 +534,21 @@ impl RequestLog {
             method = self.method,
             pattern = self.pattern,
             status,
-            bytes = res.body().size_hint().exact(),
+            outcome = status.is_none().then_some(ABORTED),
+            bytes,
             duration_ms = elapsed.as_millis() as u64,
             request_id = self.request_id,
             "http request"
         );
+    }
+}
+
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.span.fail(ABORTED);
+            self.log(None, None, self.started.elapsed());
+        }
     }
 }
 
@@ -530,9 +567,10 @@ mod tests {
             ("none", false, false, false),
         ] {
             let policy = AccessLog::parse(value);
-            assert_eq!(policy.logs(200, fast), ok, "{value}");
-            assert_eq!(policy.logs(404, fast), failed, "{value}");
-            assert_eq!(policy.logs(200, SLOW_REQUEST), slow, "{value}");
+            assert_eq!(policy.logs(Some(200), fast), ok, "{value}");
+            assert_eq!(policy.logs(Some(404), fast), failed, "{value}");
+            assert_eq!(policy.logs(None, fast), failed, "{value}");
+            assert_eq!(policy.logs(Some(200), SLOW_REQUEST), slow, "{value}");
         }
     }
 

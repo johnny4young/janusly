@@ -438,8 +438,7 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
         roots.retain(|id| scope.contains(*id));
     }
 
-    let trace_id = Uuid::new_v4().to_string();
-    let _span = telemetry::run_start_span(&run_id, input.org_id, version_id, &trace_id);
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, input.org_id, version_id);
     let mut tx = pool.begin().await.map_err(|_| RawStartError::Internal)?;
 
     if let Some(seed) = input.rerun {
@@ -515,7 +514,7 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
                 .then_some(input.workflow_rollout_id),
             workflow_rollout_variant: (!input.workflow_rollout_variant.is_empty())
                 .then_some(input.workflow_rollout_variant),
-            trace_id: Some(&trace_id),
+            trace_id: &trace_id,
             workflow_id: run_workflow_id,
             trigger_kind,
         },
@@ -2952,6 +2951,7 @@ pub async fn replay_dead_letter_as_validation_with_playbook(
     }
     let input_json = Value::Object(env);
 
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let mut tx = pool.begin().await.map_err(|_| ValidateFixError::Internal)?;
     if db_rl::lock_source_run_tx(&mut tx, org_id, &item.run_id)
         .await
@@ -2982,7 +2982,7 @@ pub async fn replay_dead_letter_as_validation_with_playbook(
             parent_link_kind: Some("replay"),
             workflow_rollout_id: None,
             workflow_rollout_variant: None,
-            trace_id: None,
+            trace_id: &trace_id,
             workflow_id: wf_id,
             trigger_kind: None,
         },
@@ -3081,6 +3081,7 @@ pub async fn replay_run_as_validation(
         roots.remove(edge.to.as_str());
     }
 
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let mut tx = pool.begin().await.map_err(|_| ReplayLabError::Internal)?;
     if db_rl::lock_source_run_tx(&mut tx, org_id, source_run_id)
         .await
@@ -3111,7 +3112,7 @@ pub async fn replay_run_as_validation(
             parent_link_kind: Some("replay"),
             workflow_rollout_id: None,
             workflow_rollout_variant: None,
-            trace_id: None,
+            trace_id: &trace_id,
             workflow_id: wf_id,
             trigger_kind: None,
         },
@@ -3225,6 +3226,7 @@ pub async fn replay_run_as_validation_fork(
     }
 
     let run_id = Uuid::new_v4().to_string();
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let input_val = input.unwrap_or_else(|| json!({}));
     let wf_val = serde_json::to_value(wf).map_err(|_| ReplayLabError::Internal)?;
     let input_json = json!({
@@ -3258,7 +3260,7 @@ pub async fn replay_run_as_validation_fork(
             parent_link_kind: Some("replay"),
             workflow_rollout_id: None,
             workflow_rollout_variant: None,
-            trace_id: None,
+            trace_id: &trace_id,
             workflow_id: wf_id,
             trigger_kind: None,
         },
@@ -3761,6 +3763,7 @@ pub async fn start_sandbox_run(
         return Err("sandbox workflow has no root node");
     }
 
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let mut tx = pool.begin().await.map_err(|_| "begin sandbox run")?;
     let wf_id = if !wf.id.is_empty() {
         Some(wf.id.as_str())
@@ -3783,7 +3786,7 @@ pub async fn start_sandbox_run(
             parent_link_kind: None,
             workflow_rollout_id: None,
             workflow_rollout_variant: None,
-            trace_id: None,
+            trace_id: &trace_id,
             workflow_id: wf_id,
             trigger_kind: None,
         },
@@ -3955,6 +3958,7 @@ pub async fn run_runtime_failure_drill(
         roots.remove(edge.to.as_str());
     }
 
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let mut tx = pool.begin().await.map_err(|_| "begin drill")?;
     let wf_id = if !cloned_wf.id.is_empty() {
         Some(cloned_wf.id.as_str())
@@ -3971,6 +3975,7 @@ pub async fn run_runtime_failure_drill(
         (!created_by.is_empty()).then_some(created_by),
         now,
         wf_id,
+        &trace_id,
     )
     .await
     .map_err(|_| "insert drill run")?;
@@ -4121,6 +4126,7 @@ pub async fn run_stalled_node_drill(
         0,
     );
 
+    let (trace_id, _span) = telemetry::start_root_run(&run_id, org_id, &run_id);
     let mut tx = pool.begin().await.map_err(|_| "begin stall drill")?;
     let wf_id = if !wf.id.is_empty() {
         Some(wf.id.as_str())
@@ -4137,6 +4143,7 @@ pub async fn run_stalled_node_drill(
         (!created_by.is_empty()).then_some(created_by),
         stalled_at,
         wf_id,
+        &trace_id,
     )
     .await
     .map_err(|_| "insert stall drill run")?;

@@ -58,8 +58,12 @@ duration and the request id that `X-Request-Id` returned to the caller. The line
 has the route pattern (`GET /public/status/{token}`) and never the path or the
 query, which can hold a token; a request outside the route table shows `other`.
 The `/health`, `/healthz` and `/readyz` probes are left out. `JANUSLY_ACCESS_LOG`
-is `errors` by default (4xx, 5xx and requests of one second or more), `all` or
-`off`.
+is `errors` by default (4xx, 5xx, aborted requests and requests of one second or
+more), `all` or `off`.
+
+A request that ends without a response, because the caller left or the handler
+panicked, has `outcome: aborted` instead of a status, in the line and on the span.
+A stream is reported when it opens, so a client that leaves it is not aborted.
 
 A panic is logged with its location and thread, never with its message, which
 can carry a secret. If `RUST_LOG` hides that line, it goes to stderr as text.
@@ -88,11 +92,14 @@ Traces are off by default and cost nothing then. `OTEL_EXPORTER` accepts:
 | `db.SELECT` and the other verbs | client | `db.system` |
 
 A span never has a path, a query string, a header, SQL text or an error message;
-a failed step has its error code only. Statement spans exist only inside a request
+a failed step has its error code only. Spans do have the organization id and the
+step id, which is the one the workflow author chose, so do not put personal data
+in step ids if the collector belongs to someone else. Statement spans exist only inside a request
 or a step, and `JANUSLY_DB_TRACING=off` leaves them out.
 
-The trace id on the run page is `runs.trace_id`. Janusly creates it for the root
-run and every subworkflow run keeps it. It is not the OpenTelemetry trace id: a
+The trace id on the run page is `runs.trace_id`. Janusly creates it for each
+root run, which includes replays, forks, sandbox runs and drills, and every
+subworkflow run keeps it. It is not the OpenTelemetry trace id: a
 request and each step are separate traces. To find a run, search for the copied
 value, for example `{ span.janusly.trace_id = "<id>" }` in Tempo. Janusly does not
 read an incoming `traceparent` header and does not send one.
