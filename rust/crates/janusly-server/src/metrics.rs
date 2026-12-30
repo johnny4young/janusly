@@ -27,6 +27,9 @@ struct Family {
     name: &'static str,
     help: &'static str,
     labels: &'static [&'static str],
+    /// Every value of the one label, when the set is closed. They start at zero,
+    /// or `increase()` would miss the first event.
+    known: &'static [&'static str],
     /// Upper bounds of a histogram; empty for a counter.
     buckets: Vec<f64>,
 }
@@ -63,27 +66,34 @@ fn families() -> Vec<Family> {
         name,
         help,
         labels,
+        known: &[],
         buckets,
     };
     vec![
-        family(
-            NODE_COMPLETIONS,
-            "Terminal node transitions by outcome.",
-            &["outcome"],
-            Vec::new(),
-        ),
+        Family {
+            known: &["succeeded", "failed", "skipped", "cancelled"],
+            ..family(
+                NODE_COMPLETIONS,
+                "Terminal node transitions by outcome.",
+                &["outcome"],
+                Vec::new(),
+            )
+        },
         family(
             NODE_RETRIES,
             "Retry requeues scheduled by the failure ladder.",
             &[],
             Vec::new(),
         ),
-        family(
-            RUNS_TERMINAL,
-            "Run-level terminal transitions by status.",
-            &["status"],
-            Vec::new(),
-        ),
+        Family {
+            known: &["succeeded", "failed", "cancelled"],
+            ..family(
+                RUNS_TERMINAL,
+                "Run-level terminal transitions by status.",
+                &["status"],
+                Vec::new(),
+            )
+        },
         family(
             NODE_EXECUTION,
             "Executor wall time per claimed node.",
@@ -217,9 +227,10 @@ pub(crate) fn render(out: &mut String) {
     let all = series().clone();
     for family in FAMILIES.iter() {
         let mut rows = all.get(family.name).cloned().unwrap_or_default();
-        if family.labels.is_empty() {
-            // Without labels a zero is known before the first event.
-            rows.entry(Vec::new()).or_insert_with(|| Series {
+        let unlabeled = family.labels.is_empty().then(Vec::new);
+        let known = family.known.iter().map(|value| vec![(*value).to_owned()]);
+        for labels in unlabeled.into_iter().chain(known) {
+            rows.entry(labels).or_insert_with(|| Series {
                 buckets: vec![0; family.buckets.len()],
                 ..Series::default()
             });
@@ -249,5 +260,23 @@ pub(crate) fn render(out: &mut String) {
                 count = series.count
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_label_set_starts_at_zero() {
+        let mut out = String::new();
+        render(&mut out);
+        for line in [
+            "janusly_node_completions_total{outcome=\"skipped\"} 0",
+            "janusly_runs_terminal_total{status=\"cancelled\"} 0",
+        ] {
+            assert!(out.contains(line), "{line} is missing\n{out}");
+        }
+        assert!(!out.contains("janusly_http_requests_total{"));
     }
 }
