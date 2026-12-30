@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
 use crate::metrics;
+use crate::panics::task_failure;
 use crate::retention;
 use crate::run_engine::{
     RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
@@ -494,7 +495,7 @@ impl BackgroundSupervisor {
                 match inner.await {
                     Ok(()) => return,
                     Err(join_err) => {
-                        tracing::error!(loop_name = %label, error = %join_err, "supervised loop panicked; restarting");
+                        tracing::error!(loop_name = %label, error = task_failure(&join_err), "supervised loop panicked; restarting");
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                             res = shutdown_rx.changed() => {
@@ -531,7 +532,7 @@ impl BackgroundSupervisor {
                     _ = ticker.tick() => {
                         let inner = tokio::spawn(tick_fn());
                         if let Err(err) = inner.await {
-                            tracing::error!(loop_name = %label, error = %err, "periodic sweep panicked");
+                            tracing::error!(loop_name = %label, error = task_failure(&err), "periodic sweep panicked");
                         }
                     }
                     res = shutdown_rx.changed() => {
@@ -555,7 +556,7 @@ impl BackgroundSupervisor {
         let _ = self.shutdown_tx.send(true);
         for (name, handle) in self.handles {
             if let Err(err) = handle.await {
-                tracing::warn!(loop_name = %name, error = %err, "supervised loop join error on shutdown");
+                tracing::warn!(loop_name = %name, error = task_failure(&err), "supervised loop join error on shutdown");
             }
         }
     }
@@ -575,7 +576,7 @@ impl BackgroundSupervisor {
             match tokio::time::timeout(remaining, &mut handle).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
-                    tracing::warn!(loop_name = %name, error = %err, "supervised loop join error on shutdown");
+                    tracing::warn!(loop_name = %name, error = task_failure(&err), "supervised loop join error on shutdown");
                 }
                 Err(_) => {
                     tracing::warn!(loop_name = %name, "shutdown drain timeout elapsed; aborting loop");

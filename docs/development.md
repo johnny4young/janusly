@@ -31,7 +31,7 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 
 | Lane | Command | Needs |
 |---|---|---|
-| Rust unit & contract | `cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
+| Rust unit & contract | `cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf --test panic_output` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
 | Host test ladder | `make test` | Rust (`rust/rust-toolchain.toml`), git, jq, python3, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
 | CI classification/gate | `make test-ci` | git, bash, jq, python3; fixture repositories only; the same harness regressions as the CI `Changed paths` job |
 | Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `dag_engine_e2e`, `dag_engine_guards`, `retention`, `schema_gate`, `trigger_submitter` and the ignored library tests |

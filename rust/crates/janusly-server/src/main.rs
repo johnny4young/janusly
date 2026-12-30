@@ -32,6 +32,7 @@ const READINESS_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[tokio::main]
 async fn main() {
+    janusly_server::panics::install_hook();
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("provenance") => {

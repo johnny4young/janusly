@@ -53,6 +53,10 @@ default). There is no per-request access log: use
 `janusly_http_requests_total{pattern,status}` to find failing routes. AI cost and
 token use are in the product's usage pages, not in Prometheus.
 
+A panic is logged with its location and thread, never with its message, which
+can carry a secret. Only a panic inside a workflow step also logs its text, with
+the secrets the step resolved redacted.
+
 The public `/health` response exposes only bounded safe status: `ok` is a
 constant liveness marker, and the rate-limiter and queue fields are the
 bounded public projections. Readiness (a live database) is `/readyz`.

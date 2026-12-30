@@ -4990,8 +4990,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
 {
-    while let Err(panic) = catch_panic(run()).await {
-        tracing::error!(name, %panic, "engine loop panicked; restarting");
+    while catch_panic(run()).await.is_err() {
+        tracing::error!(name, "engine loop panicked; restarting");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

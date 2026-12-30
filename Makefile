@@ -91,7 +91,7 @@ lint:
 test:
 	$(MAKE) test-ci
 	bash scripts/local-db-port.test.sh
-	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf
+	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf --test panic_output
 	cd web && $(PNPM) test && $(PNPM) test:scripts && $(PNPM) test:browser && $(PNPM) test:auth-e2e
 
 # The same harness regressions the CI changes job runs.
@@ -146,7 +146,7 @@ verify:
 verify-fast:
 	$(MAKE) test-ci
 	$(MAKE) lint
-	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf
+	cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf --test panic_output
 	cd web && $(PNPM) test && $(PNPM) test:scripts
 
 # Internal seam used by scripts/verify-isolated.sh after it has created and

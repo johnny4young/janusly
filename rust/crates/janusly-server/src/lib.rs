@@ -16,6 +16,7 @@ pub mod metrics;
 pub mod migrate;
 pub mod objectstore;
 pub mod outbound_http;
+pub mod panics;
 pub mod ratelimit;
 pub(crate) mod recovery_item_hook;
 pub mod response;

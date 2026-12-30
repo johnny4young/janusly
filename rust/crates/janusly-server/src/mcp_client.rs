@@ -25,6 +25,7 @@ use crate::AppState;
 use crate::exec_scope::ExecScope;
 use crate::mcp_stdio::{CapturedStderr, StdioLimits, StdioServer};
 use crate::outbound_http::{FetchOptions, FetchResult, fetch_http_target};
+use crate::panics::task_failure;
 use crate::ratelimit::RateLimitOptions;
 
 const MAX_DISCOVERY_TOOLS: usize = 200;
@@ -528,7 +529,7 @@ async fn discover_stdio(
         discover_stdio_blocking(&command, &args, &env_clone, &limits)
     })
     .await
-    .map_err(|e| format!("stdio task failed: {e}"))?
+    .map_err(|e| format!("stdio {}", task_failure(&e)))?
 }
 
 fn discover_stdio_blocking(
@@ -1165,7 +1166,8 @@ async fn call_tool_stdio(
         call_tool_stdio_blocking(&command, &args, &env_clone, &tool, &input_val, &limits)
     })
     .await;
-    let (result, stderr) = call.map_err(|e| (String::new(), format!("stdio task failed: {e}")))?;
+    let (result, stderr) =
+        call.map_err(|e| (String::new(), format!("stdio {}", task_failure(&e))))?;
     *captured = stderr;
     result
 }
