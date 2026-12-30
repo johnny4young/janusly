@@ -44,7 +44,7 @@ async fn send_org(
 ) -> Result<(), String> {
     let lease = Uuid::new_v4().to_string();
     let claimed = db::claim_batch(pool, org_id, &lease).await;
-    let Some(taken) = claimed.map_err(|err| format!("claim: {err}"))? else {
+    let Some(batch) = claimed.map_err(|err| format!("claim: {err}"))? else {
         return Ok(());
     };
     let data = tokio::try_join!(
@@ -59,7 +59,14 @@ async fn send_org(
         }
     };
     let text = body(&stats);
-    let pending: Vec<_> = admins.iter().filter(|to| !taken.contains(to)).collect();
+    let missing = |taken: &[String]| -> Vec<&String> {
+        admins.iter().filter(|to| !taken.contains(to)).collect()
+    };
+    if let Some(taken) = &batch.replaced {
+        let undelivered = missing(taken).len();
+        tracing::warn!(org_id, undelivered, "weekly digest closed unfinished");
+    }
+    let pending = missing(&batch.taken);
     let mut left = pending.len().saturating_sub(RECIPIENTS_PER_PASS);
     let mut cause = None;
     for to in pending.into_iter().take(RECIPIENTS_PER_PASS) {
@@ -74,17 +81,16 @@ async fn send_org(
             continue;
         }
         // Taken before it is sent: a crash loses this message, never repeats it.
-        match db::take_recipient(pool, org_id, &lease, to).await {
-            Ok(true) => {}
-            Ok(false) => return Err("the lease was lost".to_owned()),
-            Err(err) => return Err(format!("take recipient: {err}")),
-        }
+        let last_sent_at = db::take_recipient(pool, org_id, &lease, to)
+            .await
+            .map_err(|err| format!("take recipient: {err}"))?
+            .ok_or("the lease was lost")?;
         let sent = send(state, pool, org_id, to, &text).await;
         if sent["ok"] == json!(true) {
             continue;
         }
         if certainly_not_sent(&sent) {
-            db::return_recipient(pool, org_id, &lease, to)
+            db::return_recipient(pool, org_id, &lease, to, last_sent_at)
                 .await
                 .map_err(|err| format!("return recipient: {err}"))?;
             left += 1;

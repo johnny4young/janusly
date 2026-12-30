@@ -93,7 +93,9 @@ its message leaves, so a crash or an unknown answer (a timeout, a dropped
 connection, a provider 5xx) skips that recipient for the week and never sends
 twice. A message that never left, or a provider 4xx, gives the recipient back:
 the pass releases the lease with a one-hour backoff and a later one retries only
-the remaining recipients. A completed batch is not eligible again for 167 hours.
+the remaining recipients. The next batch is due 167 hours after the last message.
+It replaces one that is still open, so an address that is always refused never
+stops the other admins, and a warning logs how many were not reached.
 The totals cover the last seven days up to the moment of sending, on the
 database clock. Custom roles inheriting `admin` are recipients, and large
 recipient sets are continued in bounded batches instead of silently truncated.

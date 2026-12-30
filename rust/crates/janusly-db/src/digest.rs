@@ -1,5 +1,6 @@
 //! The weekly digest: opt-ins, one leased batch per organization, and its data.
 
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 pub async fn list_opted_in_orgs(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
@@ -12,23 +13,35 @@ pub async fn list_opted_in_orgs(pool: &PgPool) -> Result<Vec<String>, sqlx::Erro
     .await
 }
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct ClaimedBatch {
+    /// Recipients already taken in this batch.
+    pub taken: Vec<String>,
+    /// Recipients taken in the unfinished batch that this one replaces.
+    pub replaced: Option<Vec<String>>,
+}
+
 /// Starts the week's batch, or resumes one that is due for a retry or whose
-/// lease ran out. Returns the recipients already taken, or `None` when the
-/// organization is not due or another process holds it.
+/// lease ran out. A batch that is still open when the next week is due gives way
+/// to a new one. `None` means that the organization is not due or another
+/// process holds it.
 pub async fn claim_batch(
     pool: &PgPool,
     org_id: &str,
     lease_token: &str,
-) -> Result<Option<Vec<String>>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<ClaimedBatch>, sqlx::Error> {
+    sqlx::query_as(
         "INSERT INTO org_digest_state AS s \
            (org_id, batch_started_at, lease_token, lease_expires_at, attempts) \
          VALUES ($1, now(), $2, now() + interval '5 minutes', 1) \
          ON CONFLICT (org_id) DO UPDATE SET \
-           batch_started_at = COALESCE(s.batch_started_at, now()), \
-           delivered_recipients = CASE WHEN s.batch_started_at IS NULL THEN '{}'::text[] \
-                                       ELSE s.delivered_recipients END, \
-           attempts = CASE WHEN s.batch_started_at IS NULL THEN 1 ELSE s.attempts + 1 END, \
+           (batch_started_at, delivered_recipients, attempts) = ( \
+             SELECT CASE WHEN fresh THEN now() ELSE s.batch_started_at END, \
+                    CASE WHEN fresh THEN '{}'::text[] ELSE s.delivered_recipients END, \
+                    CASE WHEN fresh THEN 1 ELSE s.attempts + 1 END \
+             FROM (SELECT s.batch_started_at IS NULL \
+                       OR (s.delivered_recipients <> '{}' \
+                           AND s.last_sent_at <= now() - interval '167 hours') AS fresh) AS week), \
            lease_token = excluded.lease_token, \
            lease_expires_at = excluded.lease_expires_at, \
            next_attempt_at = now(), last_error = NULL, updated_at = now() \
@@ -36,7 +49,9 @@ pub async fn claim_batch(
                 AND (s.last_sent_at IS NULL OR s.last_sent_at <= now() - interval '167 hours')) \
             OR (s.batch_started_at IS NOT NULL AND s.next_attempt_at <= now() \
                 AND (s.lease_expires_at IS NULL OR s.lease_expires_at <= now())) \
-         RETURNING delivered_recipients",
+         RETURNING delivered_recipients AS taken, \
+                   CASE WHEN old.batch_started_at <> new.batch_started_at \
+                        THEN old.delivered_recipients END AS replaced",
     )
     .bind(org_id)
     .bind(lease_token)
@@ -44,43 +59,49 @@ pub async fn claim_batch(
     .await
 }
 
-/// Takes one recipient and renews the lease. `false` means that the lease is
-/// lost or the recipient was already taken.
+/// Takes one recipient, renews the lease and moves `last_sent_at`, so the next
+/// week counts from the last message even if the batch never finishes. Returns
+/// the earlier `last_sent_at`, or `None` when the lease is lost or the recipient
+/// was already taken.
 pub async fn take_recipient(
     pool: &PgPool,
     org_id: &str,
     lease_token: &str,
     recipient: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query(
+) -> Result<Option<Option<DateTime<Utc>>>, sqlx::Error> {
+    sqlx::query_scalar(
         "UPDATE org_digest_state \
-         SET delivered_recipients = array_append(delivered_recipients, $3), \
+         SET delivered_recipients = array_append(delivered_recipients, $3), last_sent_at = now(), \
              lease_expires_at = now() + interval '5 minutes', updated_at = now() \
-         WHERE org_id = $1 AND lease_token = $2 AND NOT ($3 = ANY(delivered_recipients))",
+         WHERE org_id = $1 AND lease_token = $2 AND NOT ($3 = ANY(delivered_recipients)) \
+         RETURNING old.last_sent_at",
     )
     .bind(org_id)
     .bind(lease_token)
     .bind(recipient)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
-    .map(|done| done.rows_affected() == 1)
 }
 
-/// Gives back a recipient whose message was certainly not accepted.
+/// Gives back a recipient whose message was certainly not accepted, with the
+/// `last_sent_at` that taking it returned.
 pub async fn return_recipient(
     pool: &PgPool,
     org_id: &str,
     lease_token: &str,
     recipient: &str,
+    last_sent_at: Option<DateTime<Utc>>,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "UPDATE org_digest_state \
-         SET delivered_recipients = array_remove(delivered_recipients, $3), updated_at = now() \
+         SET delivered_recipients = array_remove(delivered_recipients, $3), \
+             last_sent_at = $4, updated_at = now() \
          WHERE org_id = $1 AND lease_token = $2",
     )
     .bind(org_id)
     .bind(lease_token)
     .bind(recipient)
+    .bind(last_sent_at)
     .execute(pool)
     .await
     .map(|done| done.rows_affected() == 1)

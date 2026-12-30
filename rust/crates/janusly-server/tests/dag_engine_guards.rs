@@ -3169,6 +3169,8 @@ async fn a_restart_after_a_digest_left_does_not_send_it_again() {
     };
     let admins = [("ada", "admin"), ("grace", "admin")];
     let org_id = digest_org(&pool, "digest-restart", &admins).await;
+    let last_week = "INSERT INTO org_digest_state (org_id, last_sent_at) VALUES ($1, now() - interval '8 days')";
+    digest_state_sql(&pool, &org_id, last_week).await;
     {
         // The provider has the message, and the process dies before the answer.
         let mail = MailStub::start(|_| 1).await;
@@ -3231,6 +3233,49 @@ async fn a_failed_digest_is_repeated_only_when_it_was_certainly_not_sent() {
     digest_pass(&pool).await;
     assert_eq!(mail.sent_to(&first).await[4..], ["refused"]);
     assert_eq!(digest_state(&pool, &first).await, (false, None));
+}
+
+#[tokio::test]
+async fn an_address_that_is_always_refused_does_not_hold_back_the_next_digest() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| if to.starts_with("bad@") { 422 } else { 200 }).await;
+    let admins = ["ada", "bad", "grace"].map(|name| (name, "admin"));
+    let org_id = digest_org(&pool, "digest-refused", &admins).await;
+    // One more pass after `hours`; returns every accepted and refused message so far.
+    let pass_after = async |hours: i32| {
+        let age = format!(
+            "UPDATE org_digest_state SET batch_started_at = batch_started_at - interval '{hours} hours', \
+               last_sent_at = last_sent_at - interval '{hours} hours', \
+               next_attempt_at = next_attempt_at - interval '{hours} hours' WHERE org_id = $1"
+        );
+        digest_state_sql(&pool, &org_id, &age).await;
+        digest_pass(&pool).await;
+        let sent = mail.sent_to(&org_id).await;
+        let (refused, accepted): (Vec<_>, Vec<_>) = sent.into_iter().partition(|to| to == "bad");
+        (accepted, refused.len())
+    };
+    digest_pass(&pool).await;
+    let mut attempts = 1;
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    // The next digest is due 167 hours after the last accepted message.
+    for (hours, accepted) in [
+        (2, names(&["ada", "grace"])),
+        (164, names(&["ada", "grace"])),
+        (2, names(&["ada", "grace", "ada", "grace"])),
+        (2, names(&["ada", "grace", "ada", "grace"])),
+        (164, names(&["ada", "grace", "ada", "grace"])),
+    ] {
+        attempts += 1;
+        assert_eq!(pass_after(hours).await, (accepted, attempts));
+    }
 }
 
 #[tokio::test]
