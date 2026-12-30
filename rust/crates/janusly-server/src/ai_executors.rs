@@ -1179,6 +1179,16 @@ pub async fn execute_agent_loop<'a>(
             last_result = res;
             break;
         }
+        if write_side {
+            let _ = emit_event_best_effort(
+                pool,
+                claim,
+                redacted_values,
+                &format!("{event_prefix}.write.attempted"),
+                json!({ "agent": name, "iteration": i, "tool": plan.tool }),
+            )
+            .await;
+        }
 
         let _ = emit_event_best_effort(
             pool,

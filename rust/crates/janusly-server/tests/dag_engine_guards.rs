@@ -102,6 +102,15 @@ async fn agent_write_needs_every_key() {
         );
         let allowed = attempt(opted_in, true).await;
         assert_eq!(allowed["appendedRows"], json!(1), "{allowed}");
+        let marks: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload FROM run_events WHERE org_id = $1 AND type = 'agent.write.attempted'",
+        )
+        .bind(&org_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["tool"], json!("sheet.append"));
     }
 }
 
@@ -311,6 +320,7 @@ async fn an_approved_integration_call_is_sent() {
     let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
     run_until_settled(&engine, 5).await;
     assert!(seen.lock().await.is_empty());
+    assert_eq!(write_attempts(&pool, &run_id).await, []);
     let waiting = step(&pool, &run_id, "send").await.1["waiting"].clone();
     decide_tool_approval(
         &pool,
@@ -327,6 +337,43 @@ async fn an_approved_integration_call_is_sent() {
     let (status, _, error) = step(&pool, &run_id, "send").await;
     assert_eq!(status, "succeeded", "{error}");
     assert_eq!(seen.lock().await.len(), 1);
+    assert_eq!(
+        write_attempts(&pool, &run_id).await,
+        [("send".to_owned(), json!({ "attempt": 1 }))]
+    );
+}
+
+async fn write_attempts(pool: &PgPool, run_id: &str) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "SELECT node_id, payload FROM run_events WHERE run_id = $1 AND type = 'node.write.attempted' ORDER BY node_id",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_dispatched_write_leaves_a_mark_and_a_read_does_not() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("write-mark");
+    let (url, _) = http_stub(200, "{}").await;
+    let nodes = json!([
+        { "id": "read", "type": "http", "config": { "url": url, "method": "GET" } },
+        { "id": "write", "type": "http", "config": { "url": url, "method": "POST" } }
+    ]);
+    for (mode, expected) in [("", vec!["write"]), ("validation", vec![])] {
+        let run_id = start(&pool, &org_id, nodes.clone(), json!([]), mode).await;
+        run_until_settled(&engine, 5).await;
+        let marks = write_attempts(&pool, &run_id).await;
+        let marked: Vec<&str> = marks.iter().map(|(node, _)| node.as_str()).collect();
+        assert_eq!(marked, expected, "{mode}");
+    }
 }
 
 #[tokio::test]
