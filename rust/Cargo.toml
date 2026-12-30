@@ -22,7 +22,7 @@ chrono-tz = "0.10"
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "client", "server"] }
