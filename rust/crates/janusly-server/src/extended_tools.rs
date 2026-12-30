@@ -196,8 +196,10 @@ async fn resolve_named_credential(
         if let Ok(Some(row)) =
             db_ti::get_webhook_credential_by_name_and_kind(pool, org_id, kind, name).await
         {
-            if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
-                return Err(format!("Credential '{name}' has expired"));
+            if let Some(problem) =
+                scope.credential_problem(name, &row.id, row.updated_at, row.expires_at)
+            {
+                return Err(problem);
             }
             let secret = resolve_credential_secret_ref(pool, master_keys, org_id, &row.secret_ref)
                 .await

@@ -1935,7 +1935,17 @@ async fn an_approved_call_refuses_a_credential_that_changed_since() {
     let (url, seen) = http_stub(200, "{}").await;
     seed_credential(&pool, &org_id, "hook", "webhook_secret", "hook-value-1").await;
     seed_credential(&pool, &org_id, "api", "http_credential", "api-value-1").await;
-    let listed = json!("webhook.send,http.request");
+    seed_credential(&pool, &org_id, "hub", "github_token", "hub-value-1").await;
+    // Not a header value, so a regression cannot reach the real provider.
+    seed_credential(&pool, &org_id, "mail", "resend_api_key", "mail\nvalue-1").await;
+    set_org_config(&pool, &org_id, "email.provider", json!("resend")).await;
+    set_org_config(&pool, &org_id, "email.credential", json!("mail")).await;
+    let _simulator = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &url),
+    ];
+    let listed = json!("webhook.send,http.request,email.send,github.create_comment");
     set_org_config(&pool, &org_id, "tools.approvalRequired", listed).await;
     // Rotates the credential between the spent approval and the secret lookup.
     let suffix = Uuid::new_v4().simple().to_string();
@@ -1961,6 +1971,20 @@ async fn an_approved_call_refuses_a_credential_that_changed_since() {
             "api",
             json!({ "id": "call", "type": "http", "config": {
                 "url": url, "method": "POST", "auth": { "type": "bearer", "credential": "api" }
+            }}),
+        ),
+        (
+            "hub",
+            json!({ "id": "call", "type": "tool", "config": {
+                "tool": "github.create_comment",
+                "input": { "credential": "hub", "owner": "o", "repo": "r", "issueNumber": 1, "body": "hi" }
+            }}),
+        ),
+        (
+            "mail",
+            json!({ "id": "call", "type": "tool", "config": {
+                "tool": "email.send",
+                "input": { "to": "a@example.com", "subject": "s", "text": "t" }
             }}),
         ),
     ];
