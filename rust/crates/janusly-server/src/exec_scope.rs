@@ -65,8 +65,6 @@ impl ExecScope {
                 secrets.push(part);
             }
         }
-        // Longest first, so a part never leaves the rest of its whole behind.
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     }
 
     pub fn secrets(&self) -> Vec<String> {

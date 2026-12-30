@@ -631,6 +631,14 @@ fn is_deferred_path(expr: &str, deferred_roots: &[&str]) -> bool {
 }
 
 pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
+    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    secrets.retain(|secret| !secret.is_empty());
+    // Longest first, so a part never leaves the rest of its whole behind.
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    redact_sorted(value, &secrets)
+}
+
+fn redact_sorted(value: &Value, secrets: &[&str]) -> Value {
     if secrets.is_empty() {
         return value.clone();
     }
@@ -638,18 +646,18 @@ pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
         Value::String(s) => {
             let mut out = s.clone();
             for secret in secrets {
-                if !secret.is_empty() && out.contains(secret.as_str()) {
-                    out = out.replace(secret.as_str(), "[redacted]");
+                if out.contains(secret) {
+                    out = out.replace(secret, "[redacted]");
                 }
             }
             Value::String(out)
         }
         Value::Array(items) => {
-            Value::Array(items.iter().map(|v| redact_values(v, secrets)).collect())
+            Value::Array(items.iter().map(|v| redact_sorted(v, secrets)).collect())
         }
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), redact_values(v, secrets)))
+                .map(|(k, v)| (k.clone(), redact_sorted(v, secrets)))
                 .collect(),
         ),
         other => other.clone(),
@@ -1798,6 +1806,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(win["inWindow"], json!(true));
+    }
+
+    #[test]
+    fn a_secret_that_starts_another_leaves_no_rest_behind() {
+        let secrets = ["tok-1234".to_owned(), "tok-1234-9f3c21".to_owned()];
+        let text = json!({ "echo": "a tok-1234-9f3c21 b tok-1234" });
+        assert_eq!(
+            redact_values(&text, &secrets),
+            json!({ "echo": "a [redacted] b [redacted]" })
+        );
     }
 
     #[test]
