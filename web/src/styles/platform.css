@@ -305,7 +305,8 @@
     grid-area: actions;
   }
 
-  .builder-action { padding: 0 8px; }
+  .builder-action { min-height: 36px; height: auto; padding: 0 8px; }
+  .builder-action--icon { min-width: 36px; width: 36px; }
   .builder-actions__primary > .builder-action {
     flex: 1 1 auto;
     justify-content: center;

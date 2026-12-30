@@ -36,9 +36,13 @@
    shortcut-driven flow (`/`, `g r`).
    ========================================================================== */
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid var(--we-primary-ring);
+  outline: 2px solid var(--we-primary);
   outline-offset: 2px;
   border-radius: 6px;
+}
+
+[data-theme="dark"] :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline-color: var(--we-primary-text);
 }
 
 /* Code moves focus to these headings for screen readers; they are not controls. */

@@ -123,48 +123,65 @@ export function useRunPolling(
     let stopped = false
     let inFlight = false
     let loadedInitialStatus = false
+    let inError = false
+    let consecutiveErrors = 0
+    let timer: number | null = null
     setStreamStatus('connecting')
 
+    const scheduleNext = () => {
+      if (closed || stopped) return
+      const delay = consecutiveErrors > 0
+        ? Math.min(24_000, 1500 * (2 ** Math.min(consecutiveErrors, 4)))
+        : 1500
+      timer = window.setTimeout(() => { void tick() }, delay)
+    }
+
     const tick = async () => {
-      if (stopped || inFlight) return
+      if (inFlight || stopped) return
       // SSE is the live updater after the first status snapshot. Keep the
       // initial `/status` fetch even when SSE connects first; otherwise a
       // node.waiting event published before subscription can be missed and
       // `runNodes` never materializes.
-      if (loadedInitialStatus && useWorkflowStore.getState().streamTransport === 'sse') return
+      if (loadedInitialStatus && useWorkflowStore.getState().streamTransport === 'sse') {
+        scheduleNext()
+        return
+      }
       inFlight = true
       try {
         const result = await loadStatus(runId)
         if (closed) return
         if (result.discarded) return
         loadedInitialStatus = true
+        inError = false
+        consecutiveErrors = 0
         setStreamStatus('connected')
 
         if (isTerminalRunStatus(result.status.run?.status)) {
           stopped = true
-          window.clearInterval(interval)
           await onTerminal()
         }
       } catch (error) {
         if (!closed) {
+          consecutiveErrors += 1
           setStreamStatus('error')
-          addToast(error instanceof Error ? error.message : t('toasts.runStatusFailed'), 'error')
+          if (!inError) {
+            inError = true
+            addToast(error instanceof Error ? error.message : t('toasts.runStatusFailed'), 'error')
+          }
         }
       } finally {
         inFlight = false
+        scheduleNext()
       }
     }
 
     void tick()
-    const interval = window.setInterval(() => {
-      if (!stopped) void tick()
-    }, 1500)
 
     return () => {
       closed = true
       requestSequence.current += 1
       activeRequest.current?.abort()
-      window.clearInterval(interval)
+      if (timer !== null) window.clearTimeout(timer)
       setStreamStatus('idle')
     }
   }, [addToast, loadStatus, onTerminal, runId, setStreamStatus, t])

@@ -177,7 +177,7 @@ export function useRunEventStream(runId: string | null, patchRunSummary?: RunSum
       if (pendingNodes.length > 0) {
         const nodes = pendingNodes
         pendingNodes = []
-        for (const node of nodes) store.getState().mergeRunNode(node)
+        store.getState().mergeRunNodes(nodes)
       }
     }
     const scheduleFlush = () => {
@@ -256,7 +256,8 @@ export function useRunEventStream(runId: string | null, patchRunSummary?: RunSum
 
       try {
         const res = await openRunEventStream(runId, { lastEventId: newestCursor(), signal: controller.signal })
-        const reader = res.body!.getReader()
+        if (!res.body) throw new Error('Run event stream returned an empty body')
+        const reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
 
@@ -274,7 +275,7 @@ export function useRunEventStream(runId: string | null, patchRunSummary?: RunSum
               store.getState().setStreamStatus('connected')
             }
           }
-          buffer += decoder.decode(value, { stream: true })
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
           let sep: number
           while ((sep = buffer.indexOf('\n\n')) !== -1) {
             const rawFrame = buffer.slice(0, sep)
