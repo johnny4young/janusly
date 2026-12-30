@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::exec_scope::ExecScope;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
-use crate::ratelimit::RateLimitOptions;
+use crate::ratelimit::{LimitError, RateLimitOptions};
 use crate::routes::credentials::resolve_credential_secret_ref;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -118,7 +118,7 @@ async fn load_tool_approval_policy(
     parse_tool_approval_policy(&text).map_err(|_| "bad_policy")
 }
 
-async fn resolve_family_rate_limit(
+pub(crate) async fn resolve_family_rate_limit(
     pool: &PgPool,
     org_id: &str,
     family: &str,
@@ -146,6 +146,26 @@ async fn resolve_family_rate_limit(
         .and_then(|v| v.parse::<i32>().ok())
         .filter(|&n| n >= 1)
         .unwrap_or(fallback)
+}
+
+/// Counts one call against `bucket`, one minute wide, with the family's limit.
+pub(crate) async fn enforce_family_limit(
+    state: Option<&AppState>,
+    pool: &PgPool,
+    org_id: &str,
+    bucket: &str,
+    family: &str,
+    fallback: i32,
+) -> Result<(), LimitError> {
+    let Some(limiter) = state.and_then(|s| s.limiter.as_ref()) else {
+        return Ok(());
+    };
+    let options = RateLimitOptions {
+        name: bucket,
+        max: resolve_family_rate_limit(pool, org_id, family, fallback).await,
+        window: Duration::from_secs(60),
+    };
+    limiter.enforce(org_id, options).await
 }
 
 #[allow(clippy::too_many_arguments)]

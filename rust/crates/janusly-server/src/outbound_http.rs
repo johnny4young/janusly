@@ -59,6 +59,7 @@ pub struct FetchResult {
     pub body_bytes: Vec<u8>,
     pub ok: bool,
     pub content_type: String,
+    pub headers: HeaderMap,
     /// A redirect turned the request into a GET, so the status does not say
     /// whether the original write was applied.
     pub method_changed: bool,
@@ -245,6 +246,7 @@ pub async fn fetch_http_target_with_policy(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_owned();
+        let response_headers = res.headers().clone();
         let status_code = status.as_u16();
         let ok = (200..300).contains(&status_code);
 
@@ -266,6 +268,7 @@ pub async fn fetch_http_target_with_policy(
                 body_bytes: Vec::new(),
                 ok,
                 content_type,
+                headers: response_headers,
                 method_changed: current_method != opts.method,
             });
         }
@@ -304,6 +307,7 @@ pub async fn fetch_http_target_with_policy(
             body_bytes: buf,
             ok,
             content_type,
+            headers: response_headers,
             method_changed: current_method != opts.method,
         });
     }

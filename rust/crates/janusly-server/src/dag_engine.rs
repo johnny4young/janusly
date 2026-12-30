@@ -59,7 +59,7 @@ use crate::extended_tools::{
     execute_extended_tool, http_method_write_side, is_extended_tool, is_write_side_tool,
     load_org_config_string, tool_call_write_side,
 };
-use crate::integration_tools::execute_integration_tool;
+use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
 use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
@@ -1259,6 +1259,24 @@ impl DagEngine {
                 )));
             }
             scope.register_secret(secret);
+            let bucket = format!("http.auth.{cred_name}");
+            enforce_family_limit(
+                self.state.as_ref(),
+                &self.pool,
+                &claim.org_id,
+                &bucket,
+                "http",
+                600,
+            )
+            .await
+            .map_err(|limit| ExecError {
+                name: "HTTPRateLimitError".to_owned(),
+                status_code: 429,
+                details: Some(json!({
+                    "bucket": limit.bucket, "retryAfterSec": limit.retry_after_sec,
+                })),
+                ..ExecError::coded("HTTP_AUTH_RATE_LIMITED", limit.to_string())
+            })?;
             let kind = auth_obj
                 .get("type")
                 .and_then(Value::as_str)
@@ -1447,6 +1465,7 @@ impl DagEngine {
         .await;
 
         let env = execute_mcp_tool(
+            self.state.as_ref(),
             &self.pool,
             &claim.org_id,
             McpToolCall {
@@ -1526,7 +1545,7 @@ impl DagEngine {
                 env.error.as_str()
             };
             let mut err = ExecError::plain(format!("mcp_tool failed: {err_txt}"));
-            err.write_side = env.write_side;
+            err.write_side = env.write_side && scope.write_started.load(Ordering::Acquire);
             return Err(err);
         }
         Ok(json!({ "status": "completed", "output": env.output }))

@@ -891,6 +891,12 @@ async fn background_loops_schedule_reaper_retention_and_supervisor_drain() {
             .fetch_one(&pool)
             .await
             .unwrap();
+    // A schedule left behind would fire into the queue of a later test.
+    sqlx::query("DELETE FROM schedule_entries WHERE org_id = $1")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let run_id = last_run_id.expect("scheduled run id");
 
     // 2. Stalled-node reaper reaps a node stuck in running past threshold into DLQ.

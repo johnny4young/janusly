@@ -31,10 +31,13 @@ use crate::ai_runtime::{
 };
 use crate::db_tools::{check_db_input, run_db_tool, safe_db_error};
 use crate::exec_scope::ExecScope;
+use crate::integration_tools::enforce_family_limit;
 use crate::objectstore::{self, Owner};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
+use crate::ratelimit::LimitError;
 use crate::routes::credentials::resolve_credential_secret_ref;
 
+const EMAIL_RATE_LIMIT: i32 = 100;
 const SHEET_MAX_BYTES: usize = 8 << 20;
 const SHEET_MAX_ROWS_PER_CALL: usize = 1000;
 
@@ -125,8 +128,8 @@ pub async fn execute_extended_tool(
         "email.send" => {
             execute_email_send(state, pool, org_id, run_id, node_id, input, scope).await
         }
-        "pdf.generate" => execute_pdf_generate(pool, org_id, run_id, input).await,
-        "sheet.append" => execute_sheet_append(pool, org_id, input).await,
+        "pdf.generate" => execute_pdf_generate(state, pool, org_id, run_id, input).await,
+        "sheet.append" => execute_sheet_append(state, pool, org_id, input).await,
         "github.list_pull_requests"
         | "github.get_pull_request"
         | "github.list_issues"
@@ -204,6 +207,30 @@ async fn resolve_named_credential(
         }
     }
     Err(format!("Credential '{name}' not found"))
+}
+
+/// Resolves the credential of `tool` and counts the call against its limit.
+#[allow(clippy::too_many_arguments)]
+async fn gate_named_credential(
+    state: Option<&AppState>,
+    pool: &PgPool,
+    org_id: &str,
+    tool: &str,
+    name: &str,
+    kind: &str,
+    (family, fallback): (&str, i32),
+    scope: &ExecScope,
+) -> Result<String, String> {
+    let secret = resolve_named_credential(state, pool, org_id, name, &[kind], scope).await?;
+    let bucket = format!("tool.{tool}.{name}");
+    enforce_family_limit(state, pool, org_id, &bucket, family, fallback)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(secret)
+}
+
+fn limited(err: LimitError) -> Value {
+    json!({ "ok": false, "dispatched": false, "provider": "noop", "error": err.to_string() })
 }
 
 fn is_safe_url_path_segment(segment: &str) -> bool {
@@ -336,6 +363,13 @@ async fn execute_email_send(
         .or((!org_cred.trim().is_empty()).then_some(org_cred.trim()))
         .unwrap_or("");
 
+    // The organization's bucket applies on every path; a vault credential adds its own.
+    if let Err(err) =
+        enforce_family_limit(state, pool, org_id, "email.send", "email", EMAIL_RATE_LIMIT).await
+    {
+        return json!({ "ok": false, "dispatched": false, "provider": provider, "error": err.to_string() });
+    }
+
     let (url, headers, payload, provider_label) = match provider.as_str() {
         "simulator" => {
             let Some(base) = local_simulator_base() else {
@@ -362,8 +396,17 @@ async fn execute_email_send(
         }
         "resend" => {
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(state, pool, org_id, cred_name, &["resend_api_key"], scope)
-                    .await
+                gate_named_credential(
+                    state,
+                    pool,
+                    org_id,
+                    "email.send",
+                    cred_name,
+                    "resend_api_key",
+                    ("email", EMAIL_RATE_LIMIT),
+                    scope,
+                )
+                .await
             } else {
                 std::env::var("RESEND_API_KEY")
                     .inspect(|v| scope.register_secret(v))
@@ -404,12 +447,14 @@ async fn execute_email_send(
                 });
             }
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(
+                gate_named_credential(
                     state,
                     pool,
                     org_id,
+                    "email.send",
                     cred_name,
-                    &["sendgrid_api_key"],
+                    "sendgrid_api_key",
+                    ("email", EMAIL_RATE_LIMIT),
                     scope,
                 )
                 .await
@@ -459,12 +504,14 @@ async fn execute_email_send(
                 });
             }
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(
+                gate_named_credential(
                     state,
                     pool,
                     org_id,
+                    "email.send",
                     cred_name,
-                    &["cloudflare_email_token"],
+                    "cloudflare_email_token",
+                    ("email", EMAIL_RATE_LIMIT),
                     scope,
                 )
                 .await
@@ -603,6 +650,7 @@ async fn execute_email_send(
 /* ------------------------------ pdf.generate ------------------------------ */
 
 async fn execute_pdf_generate(
+    state: Option<&AppState>,
     pool: &PgPool,
     org_id: &str,
     run_id: &str,
@@ -641,6 +689,9 @@ async fn execute_pdf_generate(
             };
             vars.insert(k.clone(), s);
         }
+    }
+    if let Err(err) = enforce_family_limit(state, pool, org_id, "pdf.generate", "pdf", 60).await {
+        return limited(err);
     }
     let Some(expanded) =
         substitute_pdf_variables_bounded(template, &vars, PDF_EXPANDED_TEMPLATE_MAX)
@@ -714,7 +765,12 @@ fn csv_escape_cell(value: &Value) -> String {
     }
 }
 
-async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, Value>) -> Value {
+async fn execute_sheet_append(
+    state: Option<&AppState>,
+    pool: &PgPool,
+    org_id: &str,
+    input: &Map<String, Value>,
+) -> Value {
     let raw_name = input
         .get("name")
         .and_then(Value::as_str)
@@ -740,6 +796,9 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
     };
     let key = format!("orgs/{org_id}/sheets/{file_name}");
 
+    if let Err(err) = enforce_family_limit(state, pool, org_id, "sheet.append", "sheet", 60).await {
+        return limited(err);
+    }
     let Ok(mut tx) = pool.begin().await else {
         return json!({ "ok": false, "dispatched": false, "error": "failed to acquire sheet lock" });
     };
@@ -877,13 +936,21 @@ async fn execute_github_extended(
             "error": format!("{tool_name}: owner and repo must be safe path segments")
         });
     }
-    let token =
-        match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"], scope)
-            .await
-        {
-            Ok(t) => t,
-            Err(err) => return json!({ "ok": false, "error": err }),
-        };
+    let token = match gate_named_credential(
+        state,
+        pool,
+        org_id,
+        tool_name,
+        cred_name,
+        "github_token",
+        ("github", 60),
+        scope,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(err) => return json!({ "ok": false, "dispatched": false, "error": err }),
+    };
     let base = local_simulator_base()
         .map(|b| format!("{b}/github"))
         .unwrap_or_else(|| "https://api.github.com".to_owned());
@@ -1100,18 +1167,20 @@ async fn execute_pagerduty_api(
             "error": format!("{tool_name}: incidentId must be a safe path segment")
         });
     }
-    let token = match resolve_named_credential(
+    let token = match gate_named_credential(
         state,
         pool,
         org_id,
+        tool_name,
         cred_name,
-        &["pagerduty_api_token"],
+        "pagerduty_api_token",
+        ("pagerduty", 120),
         scope,
     )
     .await
     {
         Ok(t) => t,
-        Err(err) => return json!({ "ok": false, "error": err }),
+        Err(err) => return json!({ "ok": false, "dispatched": false, "error": err }),
     };
     let region = input
         .get("region")
@@ -1365,11 +1434,21 @@ async fn connect_customer_pg(
     state: Option<&AppState>,
     pool: &PgPool,
     org_id: &str,
+    tool: &str,
     cred_name: &str,
     scope: &ExecScope,
 ) -> Result<PgPool, String> {
-    let dsn =
-        resolve_named_credential(state, pool, org_id, cred_name, &["postgres"], scope).await?;
+    let dsn = gate_named_credential(
+        state,
+        pool,
+        org_id,
+        tool,
+        cred_name,
+        "postgres",
+        ("db", 60),
+        scope,
+    )
+    .await?;
     validate_customer_pg_dsn(&dsn, allow_private_db_targets()).await?;
     PgPoolOptions::new()
         .max_connections(1)
@@ -1395,10 +1474,11 @@ async fn execute_db_tool(
         .get("credential")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name, scope).await {
-        Ok(p) => p,
-        Err(err) => return refused(safe_db_error(&err, scope)),
-    };
+    let cust_pool =
+        match connect_customer_pg(state, pool, org_id, tool_name, cred_name, scope).await {
+            Ok(p) => p,
+            Err(err) => return refused(safe_db_error(&err, scope)),
+        };
     let envelope = run_db_tool(&cust_pool, tool_name, input, scope).await;
     cust_pool.close().await;
     envelope

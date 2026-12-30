@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,10 +21,13 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::exec_scope::ExecScope;
-use crate::outbound_http::{FetchOptions, fetch_http_target};
+use crate::outbound_http::{FetchOptions, FetchResult, fetch_http_target};
+use crate::ratelimit::RateLimitOptions;
 
 const MAX_DISCOVERY_TOOLS: usize = 200;
+const DEFAULT_RATE_LIMIT_PER_MIN: i32 = 60;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const ERROR_TEXT_MAX_RUNES: usize = 200;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -262,6 +265,110 @@ fn build_mcp_http_headers(resolved_env: &HashMap<String, String>) -> Vec<(String
     headers
 }
 
+/// One Streamable HTTP session: what the server chose at `initialize` goes
+/// back with every later request.
+struct McpHttpSession {
+    url: String,
+    headers: Vec<(String, String)>,
+    has_id: bool,
+}
+
+impl McpHttpSession {
+    async fn open(
+        url: &str,
+        resolved_env: &HashMap<String, String>,
+        timeout_ms: u64,
+    ) -> Result<Self, String> {
+        let mut session = Self {
+            url: url.to_owned(),
+            headers: build_mcp_http_headers(resolved_env),
+            has_id: false,
+        };
+        let initialize = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "janusly", "version": "0.1.0" },
+            },
+        });
+        let answer = session.post(&initialize, timeout_ms).await?;
+        if !answer.ok {
+            return Err(format!(
+                "mcp initialize returned HTTP {}",
+                answer.status_code
+            ));
+        }
+        let id = answer.headers.get("mcp-session-id");
+        if let Some(id) = id.and_then(|value| value.to_str().ok()) {
+            session
+                .headers
+                .push(("Mcp-Session-Id".to_owned(), id.to_owned()));
+            session.has_id = true;
+        }
+        let version = rpc_message(answer.body.as_bytes())
+            .and_then(|message| {
+                message["result"]["protocolVersion"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| MCP_PROTOCOL_VERSION.to_owned());
+        session
+            .headers
+            .push(("Mcp-Protocol-Version".to_owned(), version));
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        let _ = session.post(&initialized, timeout_ms.min(5_000)).await;
+        Ok(session)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        body: Option<Vec<u8>>,
+        timeout_ms: u64,
+    ) -> Result<FetchResult, String> {
+        let options = FetchOptions {
+            method,
+            headers: self.headers.clone(),
+            body,
+            timeout_ms: Some(timeout_ms),
+            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
+            disable_redirects: true,
+            ..Default::default()
+        };
+        fetch_http_target(&self.url, options)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn post(&self, message: &Value, timeout_ms: u64) -> Result<FetchResult, String> {
+        let body = message.to_string().into_bytes();
+        self.send(Method::POST, Some(body), timeout_ms).await
+    }
+
+    /// Lets the server free the session without holding up the caller.
+    fn close(self) {
+        if self.has_id {
+            tokio::spawn(async move { self.send(Method::DELETE, None, 5_000).await });
+        }
+    }
+}
+
+/// The JSON-RPC answer in a plain or an event-stream body.
+fn rpc_message(body: &[u8]) -> Option<Value> {
+    if let Ok(message) = serde_json::from_slice(body) {
+        return Some(message);
+    }
+    std::str::from_utf8(body)
+        .ok()?
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .find(|message| message.get("result").is_some() || message.get("error").is_some())
+}
+
 async fn discover_http(
     conn: &McpConnectionRow,
     resolved_env: &HashMap<String, String>,
@@ -271,80 +378,15 @@ async fn discover_http(
     validate_mcp_transport_url(raw_url, allow_private).map_err(str::to_owned)?;
     let _parsed = Url::parse(raw_url).map_err(|e| format!("invalid mcp url: {e}"))?;
 
-    let headers = build_mcp_http_headers(resolved_env);
+    let session = McpHttpSession::open(raw_url, resolved_env, DEFAULT_TIMEOUT_MS).await?;
+    let listed = list_http_tools(&session).await;
+    session.close();
+    listed
+}
 
-    let init_body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": { "name": "janusly", "version": "0.1.0" },
-        },
-    }))
-    .unwrap_or_default();
-    let init_res = fetch_http_target(
-        raw_url,
-        FetchOptions {
-            method: Method::POST,
-            headers: headers.clone(),
-            body: Some(init_body),
-            timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
-            disable_redirects: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    if !init_res.ok {
-        return Err(format!(
-            "mcp initialize returned HTTP {}",
-            init_res.status_code
-        ));
-    }
-
-    let notif_body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized",
-    }))
-    .unwrap_or_default();
-    let _ = fetch_http_target(
-        raw_url,
-        FetchOptions {
-            method: Method::POST,
-            headers: headers.clone(),
-            body: Some(notif_body),
-            timeout_ms: Some(5_000),
-            max_response_bytes: Some(64 * 1024),
-            disable_redirects: true,
-            ..Default::default()
-        },
-    )
-    .await;
-
-    let list_body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/list",
-        "params": {},
-    }))
-    .unwrap_or_default();
-    let list_res = fetch_http_target(
-        raw_url,
-        FetchOptions {
-            method: Method::POST,
-            headers,
-            body: Some(list_body),
-            timeout_ms: Some(DEFAULT_TIMEOUT_MS),
-            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
-            disable_redirects: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+async fn list_http_tools(session: &McpHttpSession) -> Result<Vec<DiscoveredMcpTool>, String> {
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+    let list_res = session.post(&list, DEFAULT_TIMEOUT_MS).await?;
     if !list_res.ok {
         return Err(format!(
             "mcp tools/list returned HTTP {}",
@@ -356,20 +398,8 @@ async fn discover_http(
 }
 
 fn extract_tools_from_rpc_body(body: &[u8]) -> Result<Vec<DiscoveredMcpTool>, String> {
-    if let Ok(val) = serde_json::from_slice::<Value>(body) {
-        return parse_tools_list_envelope(&val);
-    }
-    let text = std::str::from_utf8(body).map_err(|_| "invalid mcp response encoding".to_owned())?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(data) = trimmed.strip_prefix("data:")
-            && let Ok(val) = serde_json::from_str::<Value>(data.trim())
-            && val.get("result").is_some()
-        {
-            return parse_tools_list_envelope(&val);
-        }
-    }
-    Err("invalid mcp tools/list response".to_owned())
+    let message = rpc_message(body).ok_or_else(|| "invalid mcp tools/list response".to_owned())?;
+    parse_tools_list_envelope(&message)
 }
 
 fn parse_tools_list_envelope(val: &Value) -> Result<Vec<DiscoveredMcpTool>, String> {
@@ -454,18 +484,18 @@ fn discover_stdio_blocking(
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
     let done_watchdog = Arc::clone(&done);
     let child_watchdog = Arc::clone(&child_slot);
     let watchdog = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
         while std::time::Instant::now() < deadline {
-            if done_watchdog.load(std::sync::atomic::Ordering::SeqCst) {
+            if done_watchdog.load(Ordering::SeqCst) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        if !done_watchdog.load(std::sync::atomic::Ordering::SeqCst)
+        if !done_watchdog.load(Ordering::SeqCst)
             && let Ok(mut guard) = child_watchdog.lock()
             && let Some(ref mut proc) = *guard
         {
@@ -518,7 +548,7 @@ fn discover_stdio_blocking(
         parse_tools_list_envelope(&list_resp)
     })();
 
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    done.store(true, Ordering::SeqCst);
     if let Ok(mut guard) = child_slot.lock()
         && let Some(mut proc) = guard.take()
     {
@@ -715,6 +745,7 @@ async fn audit_refused_mcp_write(
 
 /// Executes one discovered & enabled MCP tool over stdio sandbox or HTTP/SSE transport.
 pub async fn execute_mcp_tool(
+    state: Option<&AppState>,
     pool: &PgPool,
     org_id: &str,
     call: McpToolCall,
@@ -818,15 +849,31 @@ pub async fn execute_mcp_tool(
         Err(err) => return fail(&conn.transport, desc.write_side, "", truncate_error(&err)),
     };
 
+    if let Some(limiter) = state.and_then(|s| s.limiter.as_ref()) {
+        let max = match desc.rate_limit_per_min {
+            Some(limit) => limit,
+            None => match load_mcp_org_number(pool, org_id, "mcp.clientRateLimitPerMin").await {
+                0 => DEFAULT_RATE_LIMIT_PER_MIN,
+                limit => i32::try_from(limit).unwrap_or(i32::MAX),
+            },
+        };
+        let options = RateLimitOptions {
+            name: &format!("mcp_client.{}.{}", conn.alias, desc.name),
+            max,
+            window: Duration::from_secs(60),
+        };
+        if let Err(err) = limiter.enforce(org_id, options).await {
+            return fail(&conn.transport, desc.write_side, "", err.to_string());
+        }
+    }
+
     let timeout_ms = if call.timeout_ms > 0 {
         call.timeout_ms.min(120_000)
     } else {
         DEFAULT_TIMEOUT_MS
     };
 
-    if desc.write_side {
-        scope.write_started.store(true, Ordering::Release);
-    }
+    let write_started = desc.write_side.then_some(&scope.write_started);
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
             call_tool_http(
@@ -835,10 +882,14 @@ pub async fn execute_mcp_tool(
                 &call.input,
                 &resolved_env,
                 timeout_ms,
+                write_started,
             )
             .await
         }
         "stdio" => {
+            if let Some(flag) = write_started {
+                flag.store(true, Ordering::Release);
+            }
             call_tool_stdio(
                 pool,
                 &conn,
@@ -880,125 +931,50 @@ async fn call_tool_http(
     input: &serde_json::Map<String, Value>,
     resolved_env: &HashMap<String, String>,
     timeout_ms: u64,
+    write_started: Option<&AtomicBool>,
 ) -> Result<Value, (String, String)> {
+    let plain = |error: String| (String::new(), error);
     let raw_url = conn.url.as_deref().unwrap_or("");
     validate_mcp_transport_url(raw_url, allow_private_mcp_urls())
-        .map_err(|e| (String::new(), e.to_owned()))?;
-    let mut headers = vec![
-        ("Content-Type".to_owned(), "application/json".to_owned()),
-        (
-            "Accept".to_owned(),
-            "application/json, text/event-stream".to_owned(),
-        ),
-    ];
-    if let Some(token) = resolved_env
-        .get("AUTHORIZATION")
-        .or_else(|| resolved_env.get("MCP_TOKEN"))
-    {
-        let val = if token.to_ascii_lowercase().starts_with("bearer ") {
-            token.clone()
-        } else {
-            format!("Bearer {token}")
-        };
-        headers.push(("Authorization".to_owned(), val));
-    }
-
-    let init_body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": { "name": "janusly", "version": "1.0" },
-        }
-    }))
-    .unwrap_or_default();
-    let _ = fetch_http_target(
-        raw_url,
-        FetchOptions {
-            method: Method::POST,
-            headers: headers.clone(),
-            body: Some(init_body),
-            timeout_ms: Some(timeout_ms),
-            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
-            max_redirects: Some(0),
-            disable_redirects: true,
-            discard_body: false,
-            extra_sensitive_headers: vec!["authorization".to_owned()],
-            dispatched: None,
-        },
-    )
-    .await
-    .map_err(|e| (String::new(), format!("mcp initialize failed: {e}")))?;
-
-    let call_body = serde_json::to_vec(&json!({
+        .map_err(|e| plain(e.to_owned()))?;
+    let session = McpHttpSession::open(raw_url, resolved_env, timeout_ms)
+        .await
+        .map_err(|e| plain(format!("mcp initialize failed: {e}")))?;
+    let call = json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
-        "params": {
-            "name": tool_name,
-            "arguments": Value::Object(input.clone()),
-        }
-    }))
-    .unwrap_or_default();
-    let res = fetch_http_target(
-        raw_url,
-        FetchOptions {
-            method: Method::POST,
-            headers,
-            body: Some(call_body),
-            timeout_ms: Some(timeout_ms),
-            max_response_bytes: Some(MAX_HTTP_DISCOVERY_BYTES),
-            max_redirects: Some(0),
-            disable_redirects: true,
-            discard_body: false,
-            extra_sensitive_headers: vec!["authorization".to_owned()],
-            dispatched: None,
-        },
-    )
-    .await
-    .map_err(|e| (String::new(), format!("mcp tools/call failed: {e}")))?;
-    if !(200..300).contains(&res.status_code) {
-        return Err((
-            String::new(),
-            format!("mcp server returned HTTP {}", res.status_code),
-        ));
+        "params": { "name": tool_name, "arguments": input },
+    });
+    // Until here the tool itself cannot have run.
+    if let Some(flag) = write_started {
+        flag.store(true, Ordering::Release);
     }
-    extract_call_result_from_rpc_body(res.body.as_bytes()).map_err(|e| (String::new(), e))
+    let answer = session.post(&call, timeout_ms).await;
+    session.close();
+    let answer = answer.map_err(|e| plain(format!("mcp tools/call failed: {e}")))?;
+    if !answer.ok {
+        return Err(plain(format!(
+            "mcp server returned HTTP {}",
+            answer.status_code
+        )));
+    }
+    extract_call_result_from_rpc_body(answer.body.as_bytes()).map_err(plain)
 }
 
 fn extract_call_result_from_rpc_body(body: &[u8]) -> Result<Value, String> {
-    let parse_envelope = |val: &Value| -> Result<Value, String> {
-        if let Some(err_obj) = val.get("error") {
-            let msg = err_obj
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("mcp tool returned error");
-            return Err(msg.to_owned());
-        }
-        let result = val
-            .get("result")
-            .cloned()
-            .ok_or_else(|| "mcp response missing result".to_owned())?;
-        if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(format!("mcp tool reported error: {result}"));
-        }
-        Ok(result)
-    };
-    if let Ok(val) = serde_json::from_slice::<Value>(body) {
-        return parse_envelope(&val);
+    let message = rpc_message(body).ok_or_else(|| "invalid mcp tools/call response".to_owned())?;
+    if let Some(error) = message.get("error") {
+        let text = error.get("message").and_then(Value::as_str);
+        return Err(text.unwrap_or("mcp tool returned error").to_owned());
     }
-    let text = std::str::from_utf8(body).map_err(|_| "invalid mcp utf8 response".to_owned())?;
-    for line in text.lines() {
-        if let Some(data) = line.trim().strip_prefix("data:")
-            && let Ok(val) = serde_json::from_str::<Value>(data.trim())
-            && (val.get("result").is_some() || val.get("error").is_some())
-        {
-            return parse_envelope(&val);
-        }
+    let result = message
+        .get("result")
+        .ok_or_else(|| "mcp response missing result".to_owned())?;
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Err(format!("mcp tool reported error: {result}"));
     }
-    Err("invalid mcp tools/call response".to_owned())
+    Ok(result.clone())
 }
 
 async fn call_tool_stdio(
@@ -1080,21 +1056,21 @@ fn call_tool_stdio_blocking(
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let timed_out = Arc::new(AtomicBool::new(false));
     let done_clone = done.clone();
     let timed_out_clone = timed_out.clone();
     let child_watchdog = Arc::clone(&child_slot);
     let watchdog = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_millis(lifetime_ms);
         while std::time::Instant::now() < deadline {
-            if done_clone.load(std::sync::atomic::Ordering::SeqCst) {
+            if done_clone.load(Ordering::SeqCst) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        if !done_clone.load(std::sync::atomic::Ordering::SeqCst) {
-            timed_out_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        if !done_clone.load(Ordering::SeqCst) {
+            timed_out_clone.store(true, Ordering::SeqCst);
             if let Ok(mut guard) = child_watchdog.lock()
                 && let Some(ref mut proc) = *guard
             {
@@ -1154,7 +1130,7 @@ fn call_tool_stdio_blocking(
         Ok(result)
     })();
 
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    done.store(true, Ordering::SeqCst);
     if let Ok(mut guard) = child_slot.lock()
         && let Some(mut proc) = guard.take()
     {
@@ -1165,7 +1141,7 @@ fn call_tool_stdio_blocking(
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     result.map_err(|e| {
-        if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        if timed_out.load(Ordering::SeqCst) {
             ("mcp_sandbox_lifetime_exceeded".to_owned(), e)
         } else {
             (String::new(), e)

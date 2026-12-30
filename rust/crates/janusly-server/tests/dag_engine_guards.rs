@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -13,6 +14,9 @@ use janusly_server::run_engine::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 fn org(prefix: &str) -> String {
@@ -101,6 +105,23 @@ async fn agent_write_needs_every_key() {
     }
 }
 
+async fn seed_mcp_write_tool(pool: &PgPool, org_id: &str, url: &str) {
+    let connection = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status) VALUES ($1, $2, 'crm', 'http', $3, 'active')")
+        .bind(&connection)
+        .bind(org_id)
+        .bind(url)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'update', true, true)")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&connection)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn mcp_write_needs_the_server_and_the_organization() {
     let _guard = DB_QUEUE_LOCK.lock().await;
@@ -111,20 +132,7 @@ async fn mcp_write_needs_the_server_and_the_organization() {
     let engine = engine(&pool);
     let org_id = org("mcp-gate");
     let (url, seen) = http_stub(500, "{}").await;
-    let connection = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status) VALUES ($1, $2, 'crm', 'http', $3, 'active')")
-        .bind(&connection)
-        .bind(&org_id)
-        .bind(&url)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'update', true, true)")
-        .bind(Uuid::new_v4().to_string())
-        .bind(&connection)
-        .execute(&pool)
-        .await
-        .unwrap();
+    seed_mcp_write_tool(&pool, &org_id, &url).await;
     let attempt = async || {
         let nodes = json!([{ "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } }]);
         let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
@@ -765,6 +773,12 @@ async fn one_bad_schedule_does_not_hold_back_the_rest() {
         assert!(advanced);
         started.push(run_id.is_some_and(|id| !id.is_empty()));
     }
+    // A schedule left behind would fire into the queue of a later test.
+    sqlx::query("DELETE FROM schedule_entries WHERE org_id = $1")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(started, [false, true]);
     run_until_settled(&engine(&pool), 5).await;
 }
@@ -1087,4 +1101,204 @@ async fn files_go_to_the_documented_store() {
         link.starts_with(&format!("{url}{path}?")) && link.contains("X-Amz-Signature="),
         "{link}"
     );
+}
+
+/// An MCP server that refuses every request outside the session it opened.
+async fn mcp_session_stub() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut request = String::new();
+            // Headers and body can arrive apart.
+            while !request.ends_with('}') && !request.starts_with("DELETE") {
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.push_str(&String::from_utf8_lossy(&buf[..read]));
+            }
+            let in_session = request.contains("mcp-session-id: s-1\r\n")
+                && request.contains("mcp-protocol-version: 2025-06-18\r\n");
+            let (kind, status, body) = if request.starts_with("DELETE") {
+                ("close", 204, "")
+            } else if request.contains("\"initialize\"") {
+                (
+                    "initialize",
+                    200,
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#,
+                )
+            } else if !in_session {
+                ("outside the session", 400, "")
+            } else if request.contains("notifications/initialized") {
+                ("initialized", 202, "")
+            } else {
+                (
+                    "call",
+                    200,
+                    "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[]}}\n\n",
+                )
+            };
+            log.lock().await.push(kind.to_owned());
+            let answer = format!(
+                "HTTP/1.1 {status} Stub\r\nmcp-session-id: s-1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    (url, seen)
+}
+
+#[tokio::test]
+async fn an_mcp_call_stays_in_its_session_and_within_its_limit() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let _server = EnvSwitch::on(CLIENT_WRITE_GATE.setting);
+    let write = async |org_id: &str, url: &str, calls: usize| {
+        seed_mcp_write_tool(&pool, org_id, url).await;
+        set_org_config(&pool, org_id, CLIENT_WRITE_GATE.consent, json!(true)).await;
+        set_org_config(&pool, org_id, "mcp.clientRateLimitPerMin", json!(1)).await;
+        let mut last = (String::new(), Value::Null, Value::Null);
+        for _ in 0..calls {
+            let node = json!([{ "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } }]);
+            let run_id = start(&pool, org_id, node, json!([]), "").await;
+            run_until_settled(&engine, 3).await;
+            last = step(&pool, &run_id, "call").await;
+        }
+        last
+    };
+
+    let (url, seen) = mcp_session_stub().await;
+    let (status, _, error) = write(&org("mcp-session"), &url, 1).await;
+    assert_eq!(status, "succeeded", "{error}");
+    let kinds = seen.lock().await.clone();
+    assert_eq!(kinds[..3], ["initialize", "initialized", "call"]);
+
+    let (_, _, error) = write(&org("mcp-limit"), &url, 2).await;
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Rate limit exceeded for mcp_client.crm.update"),
+        "{error}"
+    );
+    let calls = seen
+        .lock()
+        .await
+        .iter()
+        .filter(|kind| *kind == "call")
+        .count();
+    assert_eq!(calls, 2);
+
+    // The tool cannot have run before the session exists.
+    let (down, _) = http_stub(500, "").await;
+    let (_, _, error) = write(&org("mcp-down"), &down, 1).await;
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("mcp initialize"),
+        "{error}"
+    );
+    assert_eq!(error["writeSide"], Value::Null, "{error}");
+}
+
+#[tokio::test]
+async fn tools_stop_at_the_limits_of_the_organization() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("limits");
+    let (url, seen) = http_stub(200, "{}").await;
+    let _store = local_store();
+    let _env = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &url),
+        EnvSwitch::set("JANUSLY_MAILER_PROVIDER", "simulator"),
+        EnvSwitch::set("JANUSLY_SHEET_RATE_LIMIT_PER_MIN", "1"),
+        EnvSwitch::set("JANUSLY_PAGERDUTY_RATE_LIMIT_PER_MIN", "1"),
+    ];
+    for family in ["email", "pdf", "db", "github", "http"] {
+        set_org_config(
+            &pool,
+            &org_id,
+            &format!("{family}.rateLimitPerMin"),
+            json!(1),
+        )
+        .await;
+    }
+    let dsn = std::env::var("JANUSLY_DATABASE_URL").unwrap();
+    seed_credential(&pool, &org_id, "customer", "postgres", &dsn).await;
+    seed_credential(&pool, &org_id, "hub", "github_token", "github-token-value").await;
+    seed_credential(
+        &pool,
+        &org_id,
+        "pager",
+        "pagerduty_api_token",
+        "pager-token-value",
+    )
+    .await;
+    seed_credential(&pool, &org_id, "api", "http_credential", "http-token-value").await;
+    for (tool, bucket, input) in [
+        (
+            "email.send",
+            "email.send",
+            json!({ "to": "a@example.com", "subject": "x", "text": "x" }),
+        ),
+        ("pdf.generate", "pdf.generate", json!({ "template": "x" })),
+        (
+            "sheet.append",
+            "sheet.append",
+            json!({ "name": "s", "rows": [[1]] }),
+        ),
+        (
+            "db.query.read",
+            "tool.db.query.read.customer",
+            json!({ "credential": "customer", "sql": "select 1 as n" }),
+        ),
+        (
+            "github.list_issues",
+            "tool.github.list_issues.hub",
+            json!({ "credential": "hub", "owner": "o", "repo": "r" }),
+        ),
+        (
+            "pagerduty.incident.get",
+            "tool.pagerduty.incident.get.pager",
+            json!({ "credential": "pager", "requesterEmail": "a@example.com", "incidentId": "P1" }),
+        ),
+    ] {
+        let (_, first) = run_tool(&engine, &pool, &org_id, tool, input.clone()).await;
+        assert_ne!(first["dispatched"], json!(false), "{tool}: {first}");
+        let (_, second) = run_tool(&engine, &pool, &org_id, tool, input).await;
+        let error = second["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains(&format!("Rate limit exceeded for {bucket}.")),
+            "{tool}: {second}"
+        );
+        assert_eq!(second["dispatched"], json!(false), "{tool}: {second}");
+    }
+
+    let sent = seen.lock().await.len();
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        let node = json!([{ "id": "call", "type": "http", "config": { "url": url, "auth": { "type": "bearer", "credential": "api" } } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 3).await;
+        last = step(&pool, &run_id, "call").await.2;
+    }
+    assert_eq!(seen.lock().await.len(), sent + 1);
+    assert_eq!(last["code"], json!("HTTP_AUTH_RATE_LIMITED"), "{last}");
+    assert_eq!(last["details"]["bucket"], json!("http.auth.api"), "{last}");
 }
