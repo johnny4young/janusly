@@ -56,6 +56,9 @@ describe('<HomeOperatorField />', () => {
     expect(await screen.findByTestId('home-operator-panel')).toContainElement(screen.getByTestId('home-operator-field'))
     expect(screen.getByTestId('home-operator-ask')).toBeDisabled()
     expect(api).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
   })
 
   it('answers about the failed run without AI, says so, and cites the returned run', async () => {

@@ -114,6 +114,14 @@ export function HomeOperatorPanel({
   }, [])
 
   useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => { window.removeEventListener('keydown', onWindowKeyDown) }
+  }, [onClose])
+
+  useEffect(() => {
     if (!request || (!request.runId && useWorkflowStore.getState().nodes.length === 0)) return
     const controller = new AbortController()
     const settle = (outcome: Outcome) => {

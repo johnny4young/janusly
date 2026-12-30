@@ -223,9 +223,11 @@ describe('useWorkflowStore', () => {
   it('places new nodes through the lazy canvas resolver when available', () => {
     const unregister = registerNodePlacementResolver(() => ({ x: 640, y: 360 }))
     useWorkflowStore.getState().addNode('noop')
+    useWorkflowStore.getState().addNode('schedule')
     unregister()
 
     expect(useWorkflowStore.getState().nodes[0].position).toEqual({ x: 640, y: 360 })
+    expect(useWorkflowStore.getState().nodes[1].position).toEqual({ x: 680, y: 400 })
   })
 
   it('prefers an explicit drop position over the viewport placement resolver', () => {

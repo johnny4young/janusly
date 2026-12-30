@@ -578,19 +578,28 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
 
   addNode: (type, position) => {
     const id = crypto.randomUUID().slice(0, 8)
-    set((state) => ({
-      workflowDirty: true,
-      workflowRevision: state.workflowRevision + 1,
-      selectedNodeId: id,
-      selectedEdgeId: null,
-      nodes: state.nodes.concat({
-        id,
-        position: position ?? nodePlacementResolver?.() ?? { x: 120 + state.nodes.length * 80, y: 120 + state.nodes.length * 40 },
-        // Leave `data.label` empty so the canvas component resolves the
-        // human label via `getNodeLabel(type)` at render time.
-        data: { label: '', type, config: getNodePreset(type) },
-      })
-    }))
+    set((state) => {
+      let resolved = position ?? nodePlacementResolver?.() ?? { x: 120 + state.nodes.length * 80, y: 120 + state.nodes.length * 40 }
+      if (!position) {
+        // Stagger away from occupied coordinates so repeated "+ Add step" clicks stay visible.
+        while (state.nodes.some((node) => Math.abs(node.position.x - resolved.x) < 24 && Math.abs(node.position.y - resolved.y) < 24)) {
+          resolved = { x: resolved.x + 40, y: resolved.y + 40 }
+        }
+      }
+      return {
+        workflowDirty: true,
+        workflowRevision: state.workflowRevision + 1,
+        selectedNodeId: id,
+        selectedEdgeId: null,
+        nodes: state.nodes.concat({
+          id,
+          position: resolved,
+          // Leave `data.label` empty so the canvas component resolves the
+          // human label via `getNodeLabel(type)` at render time.
+          data: { label: '', type, config: getNodePreset(type) },
+        }),
+      }
+    })
   },
 
   duplicateNode: (nodeId) => {

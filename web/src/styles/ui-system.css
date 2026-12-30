@@ -165,9 +165,8 @@ textarea.ui-control { min-height: 96px; resize: vertical; }
 .ui-control[aria-invalid="true"] { border-color: var(--we-danger); }
 .ui-control[aria-invalid="true"]:focus-visible { box-shadow: 0 0 0 3px var(--we-danger-border-25); }
 
-.ui-field__hint, .ui-field__error { display: flex; align-items: flex-start; gap: var(--we-space-1); font-size: 12px; line-height: 1.45; }
-.ui-field__hint { color: var(--we-muted); }
-.ui-field__error { color: var(--we-danger-text); }
+.ui-field__hint { display: block; color: var(--we-muted); font-size: 12px; line-height: 1.45; }
+.ui-field__error { display: flex; align-items: flex-start; gap: var(--we-space-1); color: var(--we-danger-text); font-size: 12px; line-height: 1.45; }
 
 .ui-form-section {
   min-width: 0;
