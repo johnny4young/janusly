@@ -732,6 +732,45 @@ pub async fn count_buffered_trigger_events(
     .await
 }
 
+/// Organization and id, after the given pair. A watched probe below its
+/// threshold pauses nothing, but it holds the buffer while its last answer is a
+/// failure or it has none; a blocked target does not.
+pub async fn list_active_workflows_with_buffered_triggers(
+    pool: &PgPool,
+    after_org_id: &str,
+    after_workflow_id: &str,
+    limit: i64,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT DISTINCT te.org_id, te.workflow_id::text AS workflow_id \
+         FROM trigger_events AS te \
+         JOIN workflows AS w ON w.org_id = te.org_id AND w.id = te.workflow_id \
+         WHERE te.status = 'buffered' \
+           AND te.workflow_id IS NOT NULL \
+           AND (te.backfill_claim_token IS NULL OR te.backfill_claimed_at < now() - interval '5 minutes') \
+           AND w.status = 'active' \
+           AND w.deleted_at IS NULL \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM upstream_health_sources AS s \
+             WHERE s.org_id = w.org_id AND s.enabled AND s.kind = 'http_probe' \
+               AND COALESCE(s.last_error_reason <> 'target_blocked', s.last_status IS NULL) \
+               AND ( \
+                 SELECT v.upstream_health_sources FROM workflow_versions AS v \
+                 WHERE v.org_id = w.org_id AND v.workflow_id = w.id \
+                 ORDER BY v.version DESC LIMIT 1 \
+               ) @> jsonb_build_array(s.name) \
+           ) \
+           AND (te.org_id, te.workflow_id) > ($1, $2) \
+         ORDER BY te.org_id ASC, workflow_id ASC \
+         LIMIT $3",
+    )
+    .bind(after_org_id)
+    .bind(after_workflow_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn release_buffered_trigger_event_claims(
     pool: &PgPool,
     org_id: &str,

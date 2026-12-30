@@ -2,9 +2,7 @@
 //! replay campaign, calibration, retention, memory purge, upstream health, and auto-healing loops.
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 use sqlx::PgPool;
-use sqlx::types::Json;
 
 /* ------------------------------ Scheduler --------------------------------- */
 
@@ -714,78 +712,6 @@ pub async fn upsert_confidence_calibration(
     .bind(sample_size)
     .bind(curve_slope)
     .bind(curve_intercept)
-    .execute(pool)
-    .await
-    .map(|_| ())
-}
-
-/* ------------------------- Upstream Health Poller ------------------------- */
-
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct UpstreamHealthSourceRow {
-    pub id: String,
-    pub org_id: String,
-    pub name: String,
-    pub kind: String,
-    pub url: String,
-    pub expected_components: Json<Value>,
-    pub check_interval_seconds: i32,
-    pub consecutive_failures: i32,
-    pub failure_threshold: i32,
-    pub last_degraded: bool,
-}
-
-pub async fn claim_due_upstream_health_sources(
-    pool: &PgPool,
-    limit: i64,
-) -> Result<Vec<UpstreamHealthSourceRow>, sqlx::Error> {
-    sqlx::query_as::<_, UpstreamHealthSourceRow>(
-        "UPDATE upstream_health_sources SET last_checked_at = now() \
-         FROM ( \
-           SELECT due.id FROM upstream_health_sources AS due \
-           WHERE due.enabled = true \
-             AND (due.last_checked_at IS NULL \
-                  OR due.last_checked_at <= now() - make_interval(secs => due.check_interval_seconds)) \
-           ORDER BY due.last_checked_at NULLS FIRST \
-           LIMIT $1 \
-           FOR UPDATE SKIP LOCKED \
-         ) AS claimed \
-         WHERE upstream_health_sources.id = claimed.id \
-         RETURNING upstream_health_sources.id, upstream_health_sources.org_id, \
-                   upstream_health_sources.name, upstream_health_sources.kind, \
-                   upstream_health_sources.url, upstream_health_sources.expected_components, \
-                   upstream_health_sources.check_interval_seconds, \
-                   upstream_health_sources.consecutive_failures, \
-                   upstream_health_sources.failure_threshold, \
-                   upstream_health_sources.last_degraded",
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn record_upstream_status(
-    pool: &PgPool,
-    org_id: &str,
-    id: &str,
-    last_status: &str,
-    last_degraded: bool,
-    consecutive_failures: i32,
-    last_error_reason: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE upstream_health_sources \
-         SET last_status = $3, last_degraded = $4, consecutive_failures = $5, \
-             last_error_reason = $6, last_checked_at = now(), updated_at = now() \
-         WHERE org_id = $1 AND id = $2",
-    )
-    .bind(org_id)
-    .bind(id)
-    .bind(last_status)
-    .bind(last_degraded)
-    .bind(consecutive_failures)
-    .bind(last_error_reason)
     .execute(pool)
     .await
     .map(|_| ())

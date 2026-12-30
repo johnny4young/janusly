@@ -1050,7 +1050,7 @@ async fn background_loops_calibration_and_memory_consent_purge() {
     let _ = janusly_server::background_loops::sweep_auto_healing_once(&pool)
         .await
         .expect("auto healing");
-    let _ = janusly_server::background_loops::sweep_upstream_health_once(&pool)
+    let _ = janusly_server::upstream_poller::sweep(&pool, &mut Default::default())
         .await
         .expect("upstream health");
 }

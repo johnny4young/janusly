@@ -8,13 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use http::Method;
 use janusly_core::config::ReaperConfig;
 use janusly_core::cron;
 use janusly_core::dag_exec::ExecError;
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::secretstore::CredentialMasterKeyRing;
-use janusly_core::upstream_feed::{is_degraded_status, parse_feed};
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::background_loops as db_bg;
@@ -31,10 +29,10 @@ use uuid::Uuid;
 
 use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
-use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::run_engine::{
     RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
 };
+use crate::upstream_poller::{self, BackfillCursor};
 
 const GATE_NOTIFY_CHANNEL: &str = "janusly_agent_gate";
 const CALIBRATION_WINDOW_DAYS: i32 = 30;
@@ -295,12 +293,14 @@ impl BackgroundSupervisor {
             {
                 let p = api_pool.clone();
                 let sw = sweeps.clone();
+                let cursor = Arc::new(tokio::sync::Mutex::new(BackfillCursor::default()));
                 move || {
                     let p = p.clone();
                     let sw = sw.clone();
+                    let cursor = cursor.clone();
                     async move {
                         let started = Instant::now();
-                        let res = sweep_upstream_health_once(&p).await;
+                        let res = upstream_poller::sweep(&p, &mut *cursor.lock().await).await;
                         sw.record_pass("upstream-health", started, res.err().as_deref());
                     }
                 }
@@ -1278,73 +1278,6 @@ pub async fn run_calibration_sweep_once(pool: &PgPool) -> Result<usize, String> 
         after = orgs.last().cloned();
     }
     Ok(written)
-}
-
-/* --------------------- 9. Upstream Health Poller -------------------------- */
-
-pub async fn sweep_upstream_health_once(pool: &PgPool) -> Result<usize, String> {
-    let sources = db_bg::claim_due_upstream_health_sources(pool, 100)
-        .await
-        .map_err(|e| format!("claim upstream sources: {e}"))?;
-    let count = sources.len();
-    for src in sources {
-        let expected: Vec<String> = src
-            .expected_components
-            .0
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let (status, err_reason) = match fetch_http_target(
-            &src.url,
-            FetchOptions {
-                method: Method::GET,
-                headers: vec![("Accept".to_owned(), "application/json".to_owned())],
-                body: None,
-                timeout_ms: Some(10_000),
-                max_response_bytes: Some(512 * 1024),
-                max_redirects: Some(3),
-                disable_redirects: false,
-                discard_body: false,
-                extra_sensitive_headers: Vec::new(),
-                dispatched: None,
-            },
-        )
-        .await
-        {
-            Ok(resp) => {
-                let doc = serde_json::from_str::<Value>(&resp.body).ok();
-                let parsed = parse_feed(&src.kind, &expected, doc.as_ref(), resp.status_code);
-                let reason = (!parsed.reason.is_empty()).then(|| parsed.reason.to_owned());
-                (parsed.status.to_owned(), reason)
-            }
-            Err(err) => ("unknown".to_owned(), Some(err.to_string())),
-        };
-
-        let probe_degraded = is_degraded_status(&status);
-        let consecutive = if probe_degraded {
-            src.consecutive_failures.saturating_add(1)
-        } else {
-            0
-        };
-        let now_degraded = probe_degraded && consecutive >= src.failure_threshold.max(1);
-        let _ = db_bg::record_upstream_status(
-            pool,
-            &src.org_id,
-            &src.id,
-            &status,
-            now_degraded,
-            consecutive,
-            err_reason.as_deref(),
-        )
-        .await;
-    }
-    Ok(count)
 }
 
 /* ------------------------ 10. Auto-Healing Watcher ------------------------ */

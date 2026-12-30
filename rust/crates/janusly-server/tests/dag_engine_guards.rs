@@ -1611,3 +1611,81 @@ async fn a_failure_opens_the_incident_the_organization_configured() {
         .unwrap();
     assert_eq!(alerts, 0);
 }
+
+#[tokio::test]
+async fn a_failing_probe_pauses_its_workflows_until_it_recovers() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let org_id = org("upstream");
+    let node = json!([{ "id": "hook", "type": "webhook", "config": {} }]);
+    let workflow_id = publish(&pool, &org_id, node, json!([])).await;
+    sqlx::query(
+        "UPDATE workflow_versions SET upstream_health_sources = '[\"api\"]' WHERE workflow_id = $1",
+    )
+    .bind(&workflow_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO upstream_health_sources (id, org_id, name, kind, url, expected_components, check_interval_seconds, failure_threshold) VALUES ($1, $1, 'api', 'http_probe', '', '[]', 60, 2)")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO trigger_events (id, org_id, trigger_type, workflow_id, workflow_version_id, node_id, status, payload_json) SELECT $1, $1, 'webhook_received', workflow_id, id, 'hook', 'buffered', '{\"event\":{\"n\":1}}' FROM workflow_versions WHERE workflow_id = $2")
+        .bind(&org_id)
+        .bind(&workflow_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let poll = async |url: &str| -> (String, Option<String>, i32, String) {
+        sqlx::query(
+            "UPDATE upstream_health_sources SET url = $2, last_checked_at = NULL WHERE org_id = $1",
+        )
+        .bind(&org_id)
+        .bind(url)
+        .execute(&pool)
+        .await
+        .unwrap();
+        janusly_server::upstream_poller::sweep(&pool, &mut Default::default())
+            .await
+            .unwrap();
+        sqlx::query_as("SELECT w.status, w.paused_reason, s.consecutive_failures, e.status FROM workflows w JOIN upstream_health_sources s USING (org_id) JOIN trigger_events e USING (org_id) WHERE w.id = $1")
+            .bind(&workflow_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let (down, _) = http_stub(503, "down").await;
+    let (up, _) = http_stub(200, "ok").await;
+
+    let active = |failures, event: &str| ("active".to_owned(), None, failures, event.to_owned());
+    assert_eq!(poll(&down).await, active(1, "buffered"));
+    let reason = "Upstream \"api\" degraded (major_outage)".to_owned();
+    let paused = "paused_upstream_degraded".to_owned();
+    let expected = (paused, Some(reason), 2, "buffered".to_owned());
+    assert_eq!(poll(&down).await, expected);
+    assert_eq!(poll(&up).await, active(0, "started"));
+    run_until_settled(&engine(&pool), 3).await;
+
+    let started: Value =
+        sqlx::query_scalar("SELECT input_json -> 'input' -> 'event' FROM runs WHERE org_id = $1")
+            .bind(&org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(started, json!({ "n": 1 }));
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_logs WHERE org_id = $1 AND user_id = 'system:upstream-health' ORDER BY created_at")
+        .bind(&org_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let expected = [
+        "workflow.paused.upstream",
+        "workflow.resumed.upstream",
+        "workflow.trigger_backfill",
+    ];
+    assert_eq!(actions, expected);
+}

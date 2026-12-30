@@ -312,3 +312,108 @@ pub async fn pause_workflows_for_upstream_tx(
     .fetch_all(conn)
     .await
 }
+
+/// Stamping the clock inside the claim leaves the source not due for the
+/// sweep of any other replica.
+pub async fn claim_due_upstream_health_sources(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<UpstreamHealthSourceRow>, sqlx::Error> {
+    sqlx::query_as::<_, UpstreamHealthSourceRow>(
+        r#"
+        UPDATE upstream_health_sources SET last_checked_at = now()
+        FROM (
+          SELECT due.id FROM upstream_health_sources AS due
+          WHERE due.enabled = true
+            AND (due.last_checked_at IS NULL
+                 OR due.last_checked_at <= now() - make_interval(secs => due.check_interval_seconds))
+          ORDER BY due.last_checked_at NULLS FIRST
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED
+        ) AS claimed
+        WHERE upstream_health_sources.id = claimed.id
+        RETURNING upstream_health_sources.id, upstream_health_sources.org_id, upstream_health_sources.name,
+                  upstream_health_sources.kind, upstream_health_sources.url,
+                  upstream_health_sources.expected_components,
+                  upstream_health_sources.check_interval_seconds,
+                  upstream_health_sources.consecutive_failures, upstream_health_sources.failure_threshold,
+                  upstream_health_sources.enabled, upstream_health_sources.last_status,
+                  upstream_health_sources.last_degraded, upstream_health_sources.last_checked_at,
+                  upstream_health_sources.last_error_reason, upstream_health_sources.created_by,
+                  upstream_health_sources.created_at, upstream_health_sources.updated_at
+        "#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct MissingPauseRow {
+    pub org_id: String,
+    pub id: String,
+    pub source_name: String,
+    pub source_kind: String,
+    pub last_status: String,
+}
+
+/// Pauses every active workflow whose latest version watches a degraded source.
+pub async fn pause_unpaused_upstream_workflows(
+    pool: &PgPool,
+) -> Result<Vec<MissingPauseRow>, sqlx::Error> {
+    sqlx::query_as::<_, MissingPauseRow>(
+        r#"
+        UPDATE workflows AS w
+        SET status = 'paused_upstream_degraded',
+            paused_reason = 'Upstream "' || degraded.name || '" degraded (' || degraded.last_status || ')'
+        FROM (
+          SELECT DISTINCT ON (active.id) active.id, s.org_id, s.name, s.kind,
+                 COALESCE(s.last_status, '') AS last_status
+          FROM upstream_health_sources AS s
+          JOIN workflows AS active
+            ON active.org_id = s.org_id AND active.status = 'active' AND active.deleted_at IS NULL
+          WHERE s.enabled AND s.last_degraded
+            AND (
+              SELECT v.upstream_health_sources FROM workflow_versions AS v
+              WHERE v.org_id = active.org_id AND v.workflow_id = active.id
+              ORDER BY v.version DESC LIMIT 1
+            ) @> jsonb_build_array(s.name)
+          ORDER BY active.id, s.name
+        ) AS degraded
+        WHERE w.org_id = degraded.org_id AND w.id = degraded.id AND w.status = 'active'
+        RETURNING w.org_id, w.id, degraded.name AS source_name, degraded.kind AS source_kind,
+                  degraded.last_status::text AS last_status
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Lifts every upstream pause with no degraded source left. Returns the
+/// organization and id of each workflow.
+pub async fn resume_orphaned_upstream_pauses(
+    pool: &PgPool,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"
+        UPDATE workflows AS w
+        SET status = 'active', paused_reason = NULL
+        WHERE w.deleted_at IS NULL
+          AND w.status = 'paused_upstream_degraded'
+          AND NOT EXISTS (
+            SELECT 1 FROM upstream_health_sources AS s
+            WHERE s.org_id = w.org_id
+              AND s.enabled = true
+              AND s.last_degraded = true
+              AND (
+                SELECT v.upstream_health_sources FROM workflow_versions AS v
+                WHERE v.org_id = w.org_id AND v.workflow_id = w.id
+                ORDER BY v.version DESC LIMIT 1
+              ) @> jsonb_build_array(s.name)
+          )
+        RETURNING w.org_id, w.id
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+}

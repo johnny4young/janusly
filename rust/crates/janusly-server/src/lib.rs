@@ -23,6 +23,7 @@ pub mod seed;
 pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
+pub mod upstream_poller;
 pub mod webdist;
 
 use std::future::Future;

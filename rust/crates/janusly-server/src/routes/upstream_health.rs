@@ -7,7 +7,7 @@ use janusly_core::rbac::Role;
 use janusly_core::upstream_feed::{
     DEFAULT_CHECK_INTERVAL_SECONDS, DEFAULT_FAILURE_THRESHOLD, MAX_CHECK_INTERVAL_SECONDS,
     MAX_EXPECTED_COMPONENTS, MAX_FAILURE_THRESHOLD, MIN_CHECK_INTERVAL_SECONDS,
-    MIN_FAILURE_THRESHOLD, ParseResult, fail_open, is_valid_kind, parse_feed,
+    MIN_FAILURE_THRESHOLD, is_valid_kind,
 };
 use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
@@ -21,14 +21,12 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::response::{OpResult, write_unversioned};
 use crate::routes::authenticate_and_gate;
+use crate::upstream_poller::{expected_components, poll_source, same_target};
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-const FEED_MAX_BYTES: usize = 256 * 1024;
-const FEED_TIMEOUT_MS: u64 = 10_000;
 
 const UPSTREAM_READ_GATE: RouteGate = RouteGate {
     role: Some(Role::Viewer),
@@ -503,182 +501,26 @@ async fn check_source_core(state: &AppState, ctx: &AuthContext, id: &str) -> OpR
         );
     }
 
-    let fetch_res = fetch_http_target(
-        &source.url,
-        FetchOptions {
-            method: Method::GET,
-            timeout_ms: Some(FEED_TIMEOUT_MS),
-            max_response_bytes: Some(FEED_MAX_BYTES),
-            discard_body: source.kind == "http_probe",
-            ..FetchOptions::default()
-        },
-    )
-    .await;
-
-    let expected = decode_expected_components(&source.expected_components.0);
-    let is_probe = source.kind == "http_probe";
-    let (mut parse, count_failure): (ParseResult, bool) = match fetch_res {
-        Err(ref err) if err.is_target_blocked() => (fail_open("target_blocked"), false),
-        Err(_) => (fail_open("unreachable"), is_probe),
-        Ok(ref res) if is_probe && !res.ok => (fail_open("http_status"), true),
-        Ok(res) => {
-            let doc = serde_json::from_str::<Value>(&res.body).ok();
-            (
-                parse_feed(&source.kind, &expected, doc.as_ref(), res.status_code),
-                false,
-            )
-        }
-    };
-
-    let failed_open = !parse.ok && !count_failure;
-    let mut consecutive_failures = source.consecutive_failures;
-    let mut failure_threshold = source.failure_threshold;
-    let mut paused_ids: Vec<String> = Vec::new();
-    let mut resumed_ids: Vec<String> = Vec::new();
-
-    if let Ok(mut tx) = pool.begin().await
-        && let Ok(Some(locked)) =
-            db_up::lock_upstream_health_source_tx(&mut tx, &source.org_id, &source.id).await
-        && locked.enabled
-        && locked.name == source.name
-        && same_target(&locked, &source.kind, &source.url, &expected)
-    {
-        consecutive_failures = locked.consecutive_failures;
-        failure_threshold = locked.failure_threshold;
-        let error_reason = (!parse.ok).then_some(parse.reason);
-
-        let mut committed_early = false;
-        let mut record_status = true;
-        if count_failure {
-            if let Ok(counts) = db_up::increment_upstream_probe_failure_tx(
-                &mut tx,
-                &locked.org_id,
-                &locked.id,
-                error_reason,
-            )
-            .await
-            {
-                consecutive_failures = counts.consecutive_failures;
-                failure_threshold = counts.failure_threshold;
-                if counts.consecutive_failures < counts.failure_threshold {
-                    committed_early = true;
-                    record_status = false;
-                } else {
-                    parse = ParseResult {
-                        ok: true,
-                        status: "major_outage",
-                        degraded: true,
-                        components: Vec::new(),
-                        reason: "",
-                    };
-                }
-            } else {
-                record_status = false;
-            }
-        } else if !parse.ok {
-            if db_up::record_upstream_poll_error_tx(
-                &mut tx,
-                &locked.org_id,
-                &locked.id,
-                error_reason,
-            )
-            .await
-            .is_ok()
-            {
-                committed_early = true;
-            }
-            record_status = false;
-        }
-
-        if committed_early {
-            let _ = tx.commit().await;
-        } else if record_status
-            && db_up::record_upstream_status_tx(
-                &mut tx,
-                &locked.org_id,
-                &locked.id,
-                parse.status,
-                parse.degraded,
-            )
-            .await
-            .is_ok()
-        {
-            let changed_res = if parse.degraded {
-                let reason = format!(r#"Upstream "{}" degraded ({})"#, locked.name, parse.status);
-                db_up::pause_workflows_for_upstream_tx(
-                    &mut tx,
-                    &locked.org_id,
-                    &locked.name,
-                    &reason,
-                )
-                .await
-            } else {
-                db_meta::resume_upstream_paused_workflows_tx(
-                    &mut tx,
-                    &locked.org_id,
-                    None,
-                    Some(&locked.name),
-                )
-                .await
-            };
-            if let Ok(changed) = changed_res
-                && tx.commit().await.is_ok()
-            {
-                let mut audit_meta = Map::new();
-                audit_meta.insert("sourceName".to_owned(), Value::String(locked.name.clone()));
-                audit_meta.insert("sourceKind".to_owned(), Value::String(locked.kind.clone()));
-                audit_meta.insert("status".to_owned(), Value::String(parse.status.to_owned()));
-                let action = if parse.degraded {
-                    audit_meta.insert(
-                        "components".to_owned(),
-                        serde_json::to_value(&parse.components).unwrap_or(Value::Array(Vec::new())),
-                    );
-                    paused_ids = changed.clone();
-                    "workflow.paused.upstream"
-                } else {
-                    consecutive_failures = 0;
-                    resumed_ids = changed.clone();
-                    "workflow.resumed.upstream"
-                };
-                let meta_val = Value::Object(audit_meta);
-                for wf_id in &changed {
-                    let aid = Uuid::new_v4().to_string();
-                    let _ = insert_audit_log_row(
-                        pool,
-                        NewAuditLog {
-                            id: &aid,
-                            org_id: &locked.org_id,
-                            user_id: Some("system:upstream-health"),
-                            action,
-                            target_type: Some("workflow"),
-                            target_id: Some(wf_id),
-                            metadata: &meta_val,
-                        },
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
+    let outcome = poll_source(pool, &source).await;
     let mut response = Map::new();
-    response.insert("failedOpen".to_owned(), Value::Bool(failed_open));
+    response.insert("failedOpen".to_owned(), Value::Bool(outcome.failed_open));
     response.insert(
         "pausedWorkflowIds".to_owned(),
-        serde_json::json!(paused_ids),
+        serde_json::json!(outcome.paused_workflow_ids),
     );
     response.insert(
         "resumedWorkflowIds".to_owned(),
-        serde_json::json!(resumed_ids),
+        serde_json::json!(outcome.resumed_workflow_ids),
     );
     response.insert(
         "consecutiveFailures".to_owned(),
-        serde_json::json!(consecutive_failures),
+        serde_json::json!(outcome.consecutive_failures),
     );
     response.insert(
         "failureThreshold".to_owned(),
-        serde_json::json!(failure_threshold),
+        serde_json::json!(outcome.failure_threshold),
     );
+    let parse = outcome.parse;
     if parse.ok {
         response.insert("status".to_owned(), Value::String(parse.status.to_owned()));
         response.insert("degraded".to_owned(), Value::Bool(parse.degraded));
@@ -755,24 +597,8 @@ async fn parse_source_body(body: Body) -> Result<ParsedSource, OpResult> {
     })
 }
 
-fn decode_expected_components(val: &Value) -> Vec<String> {
-    val.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn same_target(row: &UpstreamHealthSourceRow, kind: &str, url: &str, comps: &[String]) -> bool {
-    row.kind == kind
-        && row.url == url
-        && decode_expected_components(&row.expected_components.0) == comps
-}
-
 fn source_view(row: UpstreamHealthSourceRow) -> Value {
-    let comps = decode_expected_components(&row.expected_components.0);
+    let comps = expected_components(&row.expected_components.0);
     serde_json::json!({
         "checkIntervalSeconds": row.check_interval_seconds,
         "consecutiveFailures": row.consecutive_failures,

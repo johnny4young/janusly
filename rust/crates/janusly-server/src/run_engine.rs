@@ -1388,7 +1388,7 @@ pub async fn resume_workflow(
     Ok((outcome, lifted))
 }
 
-async fn backfill_buffered_trigger_events(
+pub(crate) async fn backfill_buffered_trigger_events(
     pool: &PgPool,
     org_id: &str,
     workflow_id: &str,
