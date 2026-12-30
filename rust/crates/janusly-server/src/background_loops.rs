@@ -39,6 +39,8 @@ use crate::upstream_poller::{self, BackfillCursor};
 
 const GATE_NOTIFY_CHANNEL: &str = "janusly_agent_gate";
 const CALIBRATION_WINDOW_DAYS: i32 = 30;
+const CALIBRATION_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+const CALIBRATION_RETRY: Duration = Duration::from_secs(300);
 const CALIBRATION_MIN_SAMPLES: usize = 10;
 const DEFAULT_RETENTION_DAYS: i64 = 30;
 
@@ -391,24 +393,11 @@ impl BackgroundSupervisor {
         );
 
         // 9. Confidence calibration sweep
-        sup.spawn_periodic(
-            "confidence-calibration",
-            Duration::from_secs(24 * 3600),
-            shutdown_rx.clone(),
-            {
-                let p = worker_pool.clone();
-                let sw = sweeps.clone();
-                move || {
-                    let p = p.clone();
-                    let sw = sw.clone();
-                    async move {
-                        let started = Instant::now();
-                        let res = run_calibration_sweep_once(&p).await;
-                        sw.record_pass("confidence-calibration", started, res.err().as_deref());
-                    }
-                }
-            },
-        );
+        sup.spawn_supervised("confidence-calibration", shutdown_rx.clone(), {
+            let p = worker_pool.clone();
+            let sw = sweeps.clone();
+            move |r| run_calibration_loop(p.clone(), sw.clone(), r)
+        });
 
         // 10. Memory consent purge sweep
         sup.spawn_periodic(
@@ -1187,6 +1176,32 @@ fn fit_linear_calibration(samples: &[(f64, bool)]) -> Option<(f64, f64, f64)> {
     }
     let intercept = mean_y - slope * mean_x;
     Some((mean_y, slope, intercept))
+}
+
+/// The first pass runs at startup, so curves never wait a day after a deploy,
+/// and a failed one is repeated soon.
+async fn run_calibration_loop(
+    pool: PgPool,
+    sweeps: SweepHealthRegistry,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    while !*shutdown_rx.borrow() {
+        let started = Instant::now();
+        let res = run_calibration_sweep_once(&pool).await;
+        let wait = if res.is_ok() {
+            CALIBRATION_INTERVAL
+        } else {
+            CALIBRATION_RETRY
+        };
+        if let Err(error) = &res {
+            tracing::error!(%error, "calibration sweep failed");
+        }
+        sweeps.record_pass("confidence-calibration", started, res.err().as_deref());
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            res = shutdown_rx.changed() => if res.is_err() { return },
+        }
+    }
 }
 
 pub async fn run_calibration_sweep_once(pool: &PgPool) -> Result<usize, String> {

@@ -962,8 +962,20 @@ async fn background_loops_schedule_reaper_retention_and_supervisor_drain() {
             ..Default::default()
         },
     );
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The calibration interval is a day, so only a pass at startup shows up here.
+    let mut calibrated = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let sweeps = supervisor.sweeps.snapshot();
+        calibrated = sweeps
+            .get("confidence-calibration")
+            .is_some_and(|sweep| sweep.last_success_unix.is_some());
+        if calibrated {
+            break;
+        }
+    }
     supervisor.shutdown().await;
+    assert!(calibrated, "calibration did not run at startup");
 }
 
 #[tokio::test]
