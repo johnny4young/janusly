@@ -64,6 +64,7 @@ use crate::extended_tools::{
 };
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
 use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
+use crate::metrics::{self, commit_with_events};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::recovery_item_hook::{NewIncident, auto_create_recovery_item};
 use crate::routes::credentials::{
@@ -421,6 +422,9 @@ impl DagEngine {
         tx.commit()
             .await
             .map_err(|e| format!("commit claim tx: {e}"))?;
+        for row in &rows {
+            metrics::observe_queue_wait(row.queue_wait_seconds);
+        }
 
         let now = event_now();
         for row in &rows {
@@ -547,6 +551,7 @@ impl DagEngine {
 
         let scope = ExecScope::default();
         let deadline = node_deadline(&node.node_type, self.reaper_threshold);
+        let execution_started = std::time::Instant::now();
         let exec_outcome = tokio::select! {
             res = tokio::time::timeout(
                 deadline,
@@ -566,6 +571,7 @@ impl DagEngine {
             _ = cancel_rx.changed() => ExecRace::Cancelled,
             _ = claim_lost_rx.changed() => ExecRace::ClaimLost,
         };
+        metrics::observe_node_execution(&node.node_type, execution_started.elapsed());
         drop(heartbeat);
 
         match exec_outcome {
@@ -2955,7 +2961,7 @@ impl DagEngine {
         db_rl::notify_run_events_tx(&mut tx, &child_run_id)
             .await
             .map_err(|e| ExecError::plain(format!("notify child events: {e}")))?;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| ExecError::plain(format!("commit subworkflow start: {e}")))?;
 
@@ -3283,7 +3289,7 @@ impl DagEngine {
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
             .map_err(|e| PersistError::sql("notify run events", &e))?;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| PersistError::sql("commit completion tx", &e))?;
         Ok(())
@@ -3516,7 +3522,7 @@ impl DagEngine {
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
             .map_err(|e| PersistError::sql("notify run events", &e))?;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| PersistError::sql("commit retry tx", &e))?;
         Ok(())
@@ -3734,7 +3740,7 @@ impl DagEngine {
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
             .map_err(|e| PersistError::sql("notify run events", &e))?;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| PersistError::sql("commit fail tx", &e))?;
 
@@ -3936,7 +3942,7 @@ impl DagEngine {
         db_rl::notify_run_events_tx(&mut tx, &claim.run_id)
             .await
             .map_err(|e| PersistError::sql("notify run events", &e))?;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| PersistError::sql("commit waiting tx", &e))?;
 
@@ -4018,7 +4024,7 @@ impl DagEngine {
         }];
         let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
         let _ = db_rl::notify_run_events_tx(&mut tx, &claim.run_id).await;
-        tx.commit()
+        commit_with_events(tx, &events)
             .await
             .map_err(|e| PersistError::sql("commit cancel node tx", &e))?;
         Ok(())
@@ -4448,7 +4454,7 @@ impl DagEngine {
         }];
         let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
         let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
-        if tx.commit().await.is_err() {
+        if commit_with_events(tx, &events).await.is_err() {
             return false;
         }
         if let Some(state) = self.state.as_ref() {
@@ -4524,7 +4530,7 @@ impl DagEngine {
         let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
         let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
         let _ = db_rl::notify_wake_tx(&mut tx, run_id, 1).await;
-        tx.commit().await.is_ok()
+        commit_with_events(tx, &events).await.is_ok()
     }
 
     async fn complete_wait_until_timer(
@@ -4596,7 +4602,7 @@ impl DagEngine {
         }
         let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
         let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
-        tx.commit().await.is_ok()
+        commit_with_events(tx, &events).await.is_ok()
     }
 
     async fn process_approval_timeout(
@@ -4701,7 +4707,7 @@ impl DagEngine {
                 }];
                 let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
                 let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
-                return tx.commit().await.is_ok();
+                return commit_with_events(tx, &events).await.is_ok();
             }
         }
 
@@ -4769,7 +4775,7 @@ impl DagEngine {
         .await;
         let _ = db_rl::insert_run_events_tx(&mut tx, &events).await;
         let _ = db_rl::notify_run_events_tx(&mut tx, run_id).await;
-        tx.commit().await.is_ok()
+        commit_with_events(tx, &events).await.is_ok()
     }
 }
 

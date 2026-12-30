@@ -181,6 +181,7 @@ fn env_duration_ms(key: &str, default_ms: u64, min_ms: u64) -> Duration {
 }
 
 async fn run_server() -> Result<(), String> {
+    janusly_server::metrics::mark_process_start();
     let cfg = ServerConfig::from_env().map_err(|e| e.to_string())?;
     let reaper = ReaperConfig::from_env().map_err(|e| e.to_string())?;
     let identity = BuildIdentity::from_env();

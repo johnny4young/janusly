@@ -47,6 +47,7 @@ use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::alerts::dispatch_alert;
 use crate::auth::AuthContext;
 use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
+use crate::metrics::commit_with_events;
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
 
@@ -1681,7 +1682,9 @@ pub async fn resume_run_as(
     db_rl::notify_run_events_tx(&mut tx, run_id)
         .await
         .map_err(|_| ResumeRunError::Internal)?;
-    tx.commit().await.map_err(|_| ResumeRunError::Internal)?;
+    commit_with_events(tx, &events)
+        .await
+        .map_err(|_| ResumeRunError::Internal)?;
 
     after_run_settled(pool, run_id).await;
     Ok(())
@@ -2217,7 +2220,7 @@ async fn settle_parent_on_child_success(
             || db_rl::notify_run_events_tx(&mut tx, parent_run_id)
                 .await
                 .is_err()
-            || tx.commit().await.is_err()
+            || commit_with_events(tx, &events).await.is_err()
         {
             return false;
         }
@@ -2320,7 +2323,7 @@ async fn settle_parent_on_child_failure(
             || db_rl::notify_run_events_tx(&mut tx, parent_run_id)
                 .await
                 .is_err()
-            || tx.commit().await.is_err()
+            || commit_with_events(tx, &events).await.is_err()
         {
             return false;
         }
@@ -3850,7 +3853,9 @@ pub async fn start_sandbox_run(
     db_rl::notify_run_events_tx(&mut tx, &run_id)
         .await
         .map_err(|_| "notify sandbox events")?;
-    tx.commit().await.map_err(|_| "commit sandbox run")?;
+    commit_with_events(tx, &events)
+        .await
+        .map_err(|_| "commit sandbox run")?;
     Ok(run_id)
 }
 
@@ -4013,7 +4018,9 @@ pub async fn run_runtime_failure_drill(
     db_rl::notify_run_events_tx(&mut tx, &run_id)
         .await
         .map_err(|_| "notify events")?;
-    tx.commit().await.map_err(|_| "commit drill")?;
+    commit_with_events(tx, &events)
+        .await
+        .map_err(|_| "commit drill")?;
 
     let started = std::time::Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -4225,7 +4232,9 @@ pub async fn run_stalled_node_drill(
         db_rl::notify_run_events_tx(&mut rtx, &cand.run_id)
             .await
             .map_err(|_| "notify reap events")?;
-        rtx.commit().await.map_err(|_| "commit reap")?;
+        commit_with_events(rtx, &revents)
+            .await
+            .map_err(|_| "commit reap")?;
         reaped += 1;
     }
 

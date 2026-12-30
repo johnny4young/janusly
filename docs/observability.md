@@ -7,11 +7,14 @@ address is `127.0.0.1:9464`; it is not part of the public API.
 
 Important series include:
 
-- `janusly_queue_depth` (labeled by `state`, including `queued`, `waiting`, and `active`)
+- `janusly_queue_depth{state}`: `pending`, `queued`, `running` and `waiting`
+  rows; `waiting` is a step parked on a person, a timer or a child run
 - `janusly_queue_wait_seconds` (histogram from durable eligibility to claim;
   retry backoff is excluded)
 - `janusly_runs_terminal_total`
 - `janusly_rate_limit_degraded_buckets`
+- `workflow_queue_waiting_jobs` (eligible rows that no worker took yet)
+- `workflow_queue_active_jobs`
 - workflow task duration, retry, and failure metrics
 - `janusly_sweep_pass_seconds`,
   `janusly_sweep_last_success_timestamp_seconds`, and
@@ -30,14 +33,9 @@ Important series include:
   listener, labeled by the registered route pattern (requests outside the
   gated route table share `other`; long-lived streams are counted but not
   timed)
-- `janusly_db_pool_connections{pool,state}`,
-  `janusly_db_pool_acquires_total{pool,outcome}` and
-  `janusly_db_pool_acquire_wait_seconds_total{pool}` from `sqlx::PgPool` for
-  the `api` and `worker` pools (`rust/crates/janusly-server/src/internal_server.rs`
-  exposes `janusly_db_pool_connections{pool,state}` for `size` and `idle`,
-  along with `target_info`, `janusly_rate_limit_degraded_buckets`,
-  `janusly_queue_depth`, `janusly_dead_letters_open`,
-  `janusly_sweep_runs_total`, and `janusly_sweep_failures_total`)
+- `janusly_db_pool_connections{pool,state}`: `acquired`, `idle` and `max` for
+  the `api` and `worker` pools. SQLx does not count acquires, so
+  `janusly_db_pool_acquires_total` is not exported and its alert stays silent
 - `janusly_dead_letters{status}`: the production recovery queue by status
 - `janusly_ai_cost_usd_total{provider,model}` and
   `janusly_ai_tokens_total{provider,model,kind}` from every recorded AI call

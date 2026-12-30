@@ -50,7 +50,7 @@ this repository sets no numeric promise.
 
   ```promql
   max(janusly_queue_depth{job="janusly",state="queued"})
-  max(janusly_queue_depth{job="janusly",state="waiting"})
+  max(workflow_queue_waiting_jobs{job="janusly"})
   histogram_quantile(0.95, sum by (le) (rate(janusly_queue_wait_seconds_bucket{job="janusly"}[5m])))
   sum by (pool,state) (janusly_db_pool_connections{job="janusly"})
   ```

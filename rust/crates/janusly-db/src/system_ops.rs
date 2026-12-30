@@ -72,6 +72,42 @@ pub async fn query_queue_health(pool: &PgPool) -> Result<QueueHealthRow, sqlx::E
     .await
 }
 
+/// Open run-node rows by state, zero included. Each literal status has its own
+/// partial index, which a grouped scan would not use.
+pub async fn count_open_run_nodes(pool: &PgPool) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"
+        SELECT 'pending', count(*) FROM run_nodes WHERE status = 'pending'
+        UNION ALL
+        SELECT 'queued', count(*) FROM run_nodes WHERE status = 'queued'
+        UNION ALL
+        SELECT 'running', count(*) FROM run_nodes WHERE status = 'running'
+        UNION ALL
+        SELECT 'waiting', count(*) FROM run_nodes WHERE status = 'waiting'
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Production dead letters by status, zero included.
+pub async fn count_dead_letters(pool: &PgPool) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"
+        SELECT s.status, coalesce(dl.total, 0)
+        FROM unnest(ARRAY['open', 'replayed', 'resolved']) AS s(status)
+        LEFT JOIN (
+          SELECT status, count(*) AS total
+          FROM dead_letters
+          WHERE replay_mode IS NULL
+          GROUP BY status
+        ) dl USING (status)
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn list_worker_instances(pool: &PgPool) -> Result<Vec<WorkerInstanceRow>, sqlx::Error> {
     sqlx::query_as::<_, WorkerInstanceRow>(
         r#"

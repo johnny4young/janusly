@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
+use crate::metrics;
 use crate::retention;
 use crate::run_engine::{
     RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
@@ -47,6 +48,7 @@ const DEFAULT_RETENTION_DAYS: i64 = 30;
 pub struct SweepStatus {
     pub last_started_at: Option<String>,
     pub last_succeeded_at: Option<String>,
+    pub last_success_unix: Option<i64>,
     pub last_error: Option<String>,
     pub last_duration_ms: u64,
     pub runs: u64,
@@ -61,7 +63,9 @@ pub struct SweepHealthRegistry {
 impl SweepHealthRegistry {
     pub fn record_pass(&self, name: &str, started: Instant, err: Option<&str>) {
         let now_str = format_rfc3339_nano(Utc::now());
-        let dur_ms = started.elapsed().as_millis() as u64;
+        let elapsed = started.elapsed();
+        metrics::observe_sweep_pass(name, elapsed);
+        let dur_ms = elapsed.as_millis() as u64;
         if let Ok(mut map) = self.inner.lock() {
             let entry = map.entry(name.to_owned()).or_default();
             entry.last_started_at = Some(now_str.clone());
@@ -70,6 +74,7 @@ impl SweepHealthRegistry {
             match err {
                 None => {
                     entry.last_succeeded_at = Some(now_str);
+                    entry.last_success_unix = Some(Utc::now().timestamp());
                     entry.last_error = None;
                 }
                 Some(msg) => {
@@ -315,7 +320,7 @@ impl BackgroundSupervisor {
 
         // 6. Subworkflow terminal reconciler
         sup.spawn_periodic(
-            "subworkflow-reconciler",
+            "subworkflow-terminal-reconciler",
             Duration::from_secs(60),
             shutdown_rx.clone(),
             {
@@ -327,26 +332,35 @@ impl BackgroundSupervisor {
                     async move {
                         let started = Instant::now();
                         let res = reconcile_subworkflow_terminals_once(&p).await;
-                        sw.record_pass("subworkflow-reconciler", started, res.err().as_deref());
+                        sw.record_pass(
+                            "subworkflow-terminal-reconciler",
+                            started,
+                            res.err().as_deref(),
+                        );
                     }
                 }
             },
         );
 
         // 7. Schedule sweep
-        sup.spawn_periodic("schedule", Duration::from_secs(15), shutdown_rx.clone(), {
-            let p = worker_pool.clone();
-            let sw = sweeps.clone();
-            move || {
-                let p = p.clone();
-                let sw = sw.clone();
-                async move {
-                    let started = Instant::now();
-                    let res = sweep_due_schedules_once(&p).await;
-                    sw.record_pass("schedule", started, res.err().as_deref());
+        sup.spawn_periodic(
+            "schedule-sweep",
+            Duration::from_secs(15),
+            shutdown_rx.clone(),
+            {
+                let p = worker_pool.clone();
+                let sw = sweeps.clone();
+                move || {
+                    let p = p.clone();
+                    let sw = sw.clone();
+                    async move {
+                        let started = Instant::now();
+                        let res = sweep_due_schedules_once(&p).await;
+                        sw.record_pass("schedule-sweep", started, res.err().as_deref());
+                    }
                 }
-            }
-        });
+            },
+        );
 
         // 8. Auto-healing sweep
         sup.spawn_periodic(
@@ -378,7 +392,7 @@ impl BackgroundSupervisor {
 
         // 9. Confidence calibration sweep
         sup.spawn_periodic(
-            "calibration",
+            "confidence-calibration",
             Duration::from_secs(24 * 3600),
             shutdown_rx.clone(),
             {
@@ -390,7 +404,7 @@ impl BackgroundSupervisor {
                     async move {
                         let started = Instant::now();
                         let res = run_calibration_sweep_once(&p).await;
-                        sw.record_pass("calibration", started, res.err().as_deref());
+                        sw.record_pass("confidence-calibration", started, res.err().as_deref());
                     }
                 }
             },

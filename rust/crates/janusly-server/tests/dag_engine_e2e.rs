@@ -2,13 +2,19 @@ mod common;
 
 use std::time::Duration;
 
-use common::{DB_QUEUE_LOCK, local_store, run_until_settled, test_pool};
+use axum::body::Body;
+use axum::http::Request;
+use common::*;
 use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::parse_workflow;
+use janusly_server::background_loops::SweepHealthRegistry;
+use janusly_server::build_router;
 use janusly_server::dag_engine::DagEngine;
+use janusly_server::internal_server::{BuildIdentity, InternalServerState, build_internal_router};
 use janusly_server::run_engine::{RawStartInput, start_run};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -1383,4 +1389,73 @@ async fn replaying_a_dead_letter_sends_the_incident_alert() {
     .await
     .unwrap();
     assert_eq!(alerts, [(format!("item:{dead_letter}"), "p3".to_owned())]);
+}
+
+#[tokio::test]
+async fn the_metrics_feed_every_shipped_alert_and_dashboard() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine_with_state(&pool);
+    let org_id = format!("metrics-{}", Uuid::new_v4());
+    let nodes = json!([
+        { "id": "ok", "type": "tool", "config": { "tool": "text.uppercase", "input": { "value": "a" } } },
+        { "id": "bad", "type": "tool", "config": { "tool": "no.such.tool" } }
+    ]);
+    start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+
+    let state = app_state(&pool);
+    let request = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
+    build_router(state)
+        .oneshot(request("/no/such/page"))
+        .await
+        .unwrap();
+    let sweeps = SweepHealthRegistry::default();
+    sweeps.record_pass("retention", std::time::Instant::now(), None);
+    sweeps.record_pass("auto-healing", std::time::Instant::now(), Some("down"));
+    let internal = build_internal_router(InternalServerState {
+        identity: BuildIdentity::from_env(),
+        instance_id: "test".to_owned(),
+        api_pool: Some(pool.clone()),
+        worker_pool: Some(pool.clone()),
+        limiter: None,
+        sweeps,
+    });
+    let response = internal.oneshot(request("/metrics")).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+
+    let shipped = concat!(
+        include_str!("../../../../deploy/observability/prometheus/rules.yml"),
+        include_str!("../../../../deploy/observability/grafana/dashboards/janusly-operations.json"),
+    );
+    let names = regex::Regex::new(r"\b(janusly|workflow_queue|process)_[a-z_]+(_total|_seconds|_bucket|_buckets|_depth|_letters|_connections|_jobs)\b").unwrap();
+    for name in names.find_iter(shipped).map(|found| found.as_str()) {
+        // SQLx has no counter for a pool that ran empty.
+        let known_gap = name == "janusly_db_pool_acquires_total";
+        let exported = text.lines().any(|line| {
+            line.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(['{', ' ']))
+        });
+        assert!(exported || known_gap, "{name} is not exported");
+    }
+    for line in [
+        "janusly_node_completions_total{outcome=\"failed\"}",
+        "janusly_node_completions_total{outcome=\"succeeded\"}",
+        "janusly_runs_terminal_total{status=\"failed\"}",
+        "janusly_queue_depth{state=\"queued\"}",
+        "janusly_http_requests_total{pattern=\"other\",status=\"404\"}",
+        "janusly_node_execution_seconds_bucket{node_type=\"tool\",le=\"+Inf\"}",
+        "janusly_sweep_failures_total{sweep=\"auto-healing\"} 1",
+        "janusly_sweep_failures_total{sweep=\"upstream-health\"} 0",
+        "janusly_sweep_last_success_timestamp_seconds{sweep=\"retention\"}",
+    ] {
+        assert!(text.contains(line), "{line} is missing\n{text}");
+    }
+    let never = "janusly_sweep_last_success_timestamp_seconds{sweep=\"auto-healing\"}";
+    assert!(!text.contains(never), "a failing sweep has no success time");
 }

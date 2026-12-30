@@ -11,6 +11,7 @@ pub mod extended_tools;
 pub mod integration_tools;
 pub mod internal_server;
 pub mod mcp_client;
+pub mod metrics;
 pub mod migrate;
 pub mod objectstore;
 pub mod outbound_http;
@@ -34,7 +35,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{MatchedPath, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, Request, Response, StatusCode};
 use axum::middleware::{self, Next};
@@ -94,6 +95,21 @@ pub fn build_router(state: AppState) -> Router {
         ))
 }
 
+/// The registered route of a request. Probes, assets and unknown paths or
+/// methods share one label, so a caller cannot add series.
+fn route_pattern(req: &Request<Body>) -> String {
+    let known = matches!(
+        *req.method(),
+        Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    match req.extensions().get::<MatchedPath>() {
+        Some(path) if known && !matches!(path.as_str(), "/healthz" | "/readyz") => {
+            format!("{} {}", req.method(), path.as_str())
+        }
+        _ => "other".to_owned(),
+    }
+}
+
 async fn browser_headers_middleware(
     State(state): State<AppState>,
     mut req: Request<Body>,
@@ -122,7 +138,10 @@ async fn browser_headers_middleware(
     }
 
     req.extensions_mut().insert(RequestId(request_id.clone()));
+    let pattern = route_pattern(&req);
+    let started = std::time::Instant::now();
     let mut res = next.run(req).await;
+    metrics::observe_http_request(&pattern, res.status().as_u16(), started.elapsed());
     state
         .headers_policy
         .apply_to_response(res.headers_mut(), origin.as_deref(), &request_id);

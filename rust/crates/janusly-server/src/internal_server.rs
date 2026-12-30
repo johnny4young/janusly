@@ -15,7 +15,9 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::background_loops::SweepHealthRegistry;
+use crate::metrics::{self, prom_escape};
 use crate::ratelimit::RateLimiter;
+use janusly_db::system_ops;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,48 +167,20 @@ async fn metrics_handler(State(state): State<InternalServerState>) -> Response<B
         if let Some(pool) = pool_opt {
             let size = pool.size();
             let idle = pool.num_idle();
-            let _ = writeln!(
-                out,
-                "janusly_db_pool_connections{{pool=\"{name}\",state=\"size\"}} {size}"
-            );
-            let _ = writeln!(
-                out,
-                "janusly_db_pool_connections{{pool=\"{name}\",state=\"idle\"}} {idle}"
-            );
+            let max = pool.options().get_max_connections() as usize;
+            let acquired = (size as usize).saturating_sub(idle);
+            for (state, count) in [("acquired", acquired), ("idle", idle), ("max", max)] {
+                let _ = writeln!(
+                    out,
+                    "janusly_db_pool_connections{{pool=\"{name}\",state=\"{state}\"}} {count}"
+                );
+            }
         }
     }
 
-    // Live Postgres queue depth & open dead letters (bounded 1s query).
+    // Live queue and recovery depth, each query bounded.
     if let Some(pool) = state.api_pool.as_ref() {
-        if let Ok(Ok(qh)) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            janusly_db::system_ops::query_queue_health(pool),
-        )
-        .await
-        {
-            let _ = writeln!(
-                out,
-                "# HELP janusly_queue_depth Current workflow node queue depth.\n\
-                 # TYPE janusly_queue_depth gauge\n\
-                 janusly_queue_depth{{state=\"waiting\"}} {}\n\
-                 janusly_queue_depth{{state=\"active\"}} {}",
-                qh.waiting, qh.active
-            );
-        }
-        if let Ok(Ok(open_dlq)) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM dead_letters WHERE status = 'open'")
-                .fetch_one(pool),
-        )
-        .await
-        {
-            let _ = writeln!(
-                out,
-                "# HELP janusly_dead_letters_open Open dead-letter entries awaiting triage.\n\
-                 # TYPE janusly_dead_letters_open gauge\n\
-                 janusly_dead_letters_open {open_dlq}"
-            );
-        }
+        write_queue_metrics(&mut out, pool).await;
     }
 
     let _ = writeln!(
@@ -228,36 +202,8 @@ async fn metrics_handler(State(state): State<InternalServerState>) -> Response<B
         crate::retention::orgs_skipped()
     );
 
-    // Supervised sweep counters.
-    let snap = state.sweeps.snapshot();
-    if !snap.is_empty() {
-        let _ = writeln!(
-            out,
-            "# HELP janusly_sweep_runs_total Total supervised background sweep passes.\n\
-             # TYPE janusly_sweep_runs_total counter"
-        );
-        for (name, st) in &snap {
-            let _ = writeln!(
-                out,
-                "janusly_sweep_runs_total{{sweep=\"{}\"}} {}",
-                prom_escape(name),
-                st.runs
-            );
-        }
-        let _ = writeln!(
-            out,
-            "# HELP janusly_sweep_failures_total Total failed supervised background sweep passes.\n\
-             # TYPE janusly_sweep_failures_total counter"
-        );
-        for (name, st) in &snap {
-            let _ = writeln!(
-                out,
-                "janusly_sweep_failures_total{{sweep=\"{}\"}} {}",
-                prom_escape(name),
-                st.failures
-            );
-        }
-    }
+    write_sweep_metrics(&mut out, &state.sweeps);
+    metrics::render(&mut out);
 
     Response::builder()
         .status(StatusCode::OK)
@@ -269,10 +215,80 @@ async fn metrics_handler(State(state): State<InternalServerState>) -> Response<B
         .expect("metrics response")
 }
 
-fn prom_escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
+async fn write_queue_metrics(out: &mut String, pool: &PgPool) {
+    let limit = std::time::Duration::from_secs(3);
+    if let Ok(Ok(health)) = tokio::time::timeout(limit, system_ops::query_queue_health(pool)).await
+    {
+        let _ = writeln!(
+            out,
+            "# HELP workflow_queue_waiting_jobs Eligible queued workflow nodes awaiting a worker.\n\
+             # TYPE workflow_queue_waiting_jobs gauge\n\
+             workflow_queue_waiting_jobs {}\n\
+             # HELP workflow_queue_active_jobs Workflow nodes currently executing.\n\
+             # TYPE workflow_queue_active_jobs gauge\n\
+             workflow_queue_active_jobs {}",
+            health.waiting, health.active
+        );
+    }
+    if let Ok(Ok(rows)) = tokio::time::timeout(limit, system_ops::count_open_run_nodes(pool)).await
+    {
+        let help = "# HELP janusly_queue_depth Open run-node rows by state.\n\
+                    # TYPE janusly_queue_depth gauge";
+        let _ = writeln!(out, "{help}");
+        for (state, depth) in rows {
+            let _ = writeln!(out, "janusly_queue_depth{{state=\"{state}\"}} {depth}");
+        }
+    }
+    if let Ok(Ok(rows)) = tokio::time::timeout(limit, system_ops::count_dead_letters(pool)).await {
+        let help = "# HELP janusly_dead_letters Production dead letters by status, across tenants.\n\
+                    # TYPE janusly_dead_letters gauge";
+        let _ = writeln!(out, "{help}");
+        for (status, count) in rows {
+            let status = prom_escape(&status);
+            let _ = writeln!(out, "janusly_dead_letters{{status=\"{status}\"}} {count}");
+        }
+    }
+}
+
+/// Every known sweep reports its failures from the start. One that never
+/// succeeded has no timestamp: the alert reads that absence.
+fn write_sweep_metrics(out: &mut String, sweeps: &SweepHealthRegistry) {
+    let snap = sweeps.snapshot();
+    let status = |name: &str| snap.get(name).cloned().unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "# HELP janusly_sweep_runs_total Total supervised background sweep passes.\n\
+         # TYPE janusly_sweep_runs_total counter"
+    );
+    for name in metrics::SWEEP_NAMES {
+        let runs = status(name).runs;
+        let _ = writeln!(out, "janusly_sweep_runs_total{{sweep=\"{name}\"}} {runs}");
+    }
+    let _ = writeln!(
+        out,
+        "# HELP janusly_sweep_failures_total Background-loop passes that completed with an error.\n\
+         # TYPE janusly_sweep_failures_total counter"
+    );
+    for name in metrics::SWEEP_NAMES {
+        let failures = status(name).failures;
+        let _ = writeln!(
+            out,
+            "janusly_sweep_failures_total{{sweep=\"{name}\"}} {failures}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "# HELP janusly_sweep_last_success_timestamp_seconds Unix time of the last background-loop pass that completed without error.\n\
+         # TYPE janusly_sweep_last_success_timestamp_seconds gauge"
+    );
+    for name in metrics::SWEEP_NAMES {
+        if let Some(at) = status(name).last_success_unix {
+            let _ = writeln!(
+                out,
+                "janusly_sweep_last_success_timestamp_seconds{{sweep=\"{name}\"}} {at}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
