@@ -21,7 +21,7 @@ vi.mock('../store', () => ({
 
 import { api } from '../api'
 import { changeAppLanguage } from '../i18n'
-import wire from '../../../internal/httpapi/testdata/console-wire.json'
+import wire from '../../../contract/testdata/console-wire.json'
 import { ScheduleHistoryPanel } from './ScheduleHistoryPanel'
 
 const apiMock = vi.mocked(api)

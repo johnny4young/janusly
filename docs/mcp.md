@@ -2,9 +2,11 @@
 
 Janusly supports both sides of MCP:
 
-1. workflows can consume external MCP tools through `internal/mcpclient`;
-2. external agents can inspect and operate Janusly through `cmd/mcp` and
-   `internal/mcpserver`.
+1. workflows can consume external MCP tools through `rust/crates/janusly-server/src/mcp_client.rs`;
+2. external agents can inspect and operate Janusly through
+   `rust/crates/janusly-core/src/mcp_protocol.rs` and
+   `rust/crates/janusly-server/src/routes/mcp_http.rs` (backed by
+   `rust/crates/janusly-db/src/mcp_server.rs`).
 
 ## Client transports
 
@@ -32,13 +34,10 @@ Descriptors include input validation, an output schema for the top level of
 each structured result, truthful read-only/destructive annotations, and static
 write capability. Every call is
 permission-checked, rate-limited and audited. `JANUSLY_MCP_PERMISSIONS` is the
-explicit stdio service-account ceiling; when omitted it grants only
+explicit service-account ceiling; when omitted it grants only
 `workflows.read`, `runs.read`, `dlq.read`, and `recovery.read`. Write dispatch
 also requires `JANUSLY_MCP_WRITES_ENABLED=true` plus tenant
 `mcp.writeConsent=true`.
-
-`cmd/mcp` speaks MCP over stdio: stdout carries only JSON-RPC messages and the
-process writes its JSON logs to stderr.
 
 The server uses durable Janusly run IDs for asynchronous work. It does not keep
 a second task database and never exposes secrets, identity configuration, or

@@ -620,14 +620,15 @@ describe('<ExperimentsPanel />', () => {
     })
 
     it('uses the same noise floor as the server recommendation', () => {
-      const source = readFileSync(resolve(process.cwd(), '../internal/experiment/experiment.go'), 'utf8')
-      expect(Number(source.match(/MinScoreDelta\s*=\s*([\d.]+)/)?.[1])).toBe(MIN_SCORE_DELTA)
-      expect(Number(source.match(/MinExamples\s*=\s*(\d+)/)?.[1])).toBe(MIN_EXAMPLES)
+      const source = readFileSync(resolve(process.cwd(), '../rust/crates/janusly-core/src/ai.rs'), 'utf8')
+      expect(Number(source.match(/EXPERIMENT_MIN_SCORE_DELTA:\s*f64\s*=\s*([\d.]+)/)?.[1])).toBe(MIN_SCORE_DELTA)
+      expect(Number(source.match(/EXPERIMENT_MIN_EXAMPLES:\s*usize\s*=\s*(\d+)/)?.[1])).toBe(MIN_EXAMPLES)
     })
 
     it('knows and explains every reason code the server can return', () => {
-      const source = readFileSync(resolve(process.cwd(), '../internal/experiment/experiment.go'), 'utf8')
-      const codes = [...source.matchAll(/reasonCode(?:, reason)? :?= (?:"(?:promote_candidate|keep_control|inconclusive)", )?"([a-z_]+)"/g)]
+      const source = readFileSync(resolve(process.cwd(), '../rust/crates/janusly-server/src/ai_runtime.rs'), 'utf8')
+      const block = source.slice(source.indexOf('let (recommendation, reason_code, reason)'))
+      const codes = [...block.matchAll(/"(?:promote_candidate|keep_control|inconclusive)",\s*"([a-z_]+)"/g)]
         .map((match) => match[1]).sort()
       expect(codes).toContain('insufficient_sample')
       const prefix = 'experiments.recommendation.reason.'

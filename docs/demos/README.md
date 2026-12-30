@@ -1,7 +1,7 @@
 # Janusly demos
 
 These demos are operator-facing stories backed by deterministic authoring
-recipes or templates in `internal/httpapi/assets/templates.json`. Template
+recipes or templates in `assets/templates.json`. Template
 labels live under `web/src/i18n`; browser coverage lives in `web/e2e`.
 
 ## Flagship demos
@@ -24,7 +24,7 @@ Every demo must state required credentials, input, visible run evidence, human
 decisions, recovery behavior, and a measured result. Never present sample data
 or estimated timing as production evidence.
 
-Solution packs are embedded under `internal/packs/packs` and exposed through
+Solution packs are embedded under `assets/packs` and exposed through
 the solution-pack API. Controlled drills execute through the normal durable
 engine and are tagged as validation activity.
 
@@ -33,5 +33,5 @@ engine and are tagged as validation activity.
 1. Add or update the template JSON.
 2. Add English and Spanish labels in `web/src/i18n`.
 3. Document setup, run sequence, evidence, and recovery here.
-4. Add Go validation coverage and a browser journey in `web/e2e`.
+4. Add Rust validation coverage and a browser journey in `web/e2e`.
 5. Run `make test`, `make test-integration`, and the relevant E2E test.

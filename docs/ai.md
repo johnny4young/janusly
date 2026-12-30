@@ -1,6 +1,7 @@
 # AI surfaces
 
-Janusly uses a provider-neutral Go client in `internal/ai`. The supported
+Janusly uses a provider-neutral Rust client in `rust/crates/janusly-core/src/ai.rs`
+and `rust/crates/janusly-server/src/ai_runtime.rs`. The supported
 completion posture is Anthropic with `claude-haiku-5-5`; embeddings are
 independent and may use self-hosted Ollama. Completions send
 `output_config.effort: low` so default provider-side thinking cannot consume a
@@ -58,7 +59,8 @@ limits. REUSE/ADAPT need no new model; GENERATE uses existing provider admission
 ## Engine surfaces
 
 The `ai`, `agent`, and `multi_agent` workflow task types resolve tenant-safe AI
-configuration before calling `internal/ai`. Sequential multi-agent execution
+configuration in `rust/crates/janusly-server/src/ai_executors.rs` before calling
+`rust/crates/janusly-server/src/ai_runtime.rs`. Sequential multi-agent execution
 may use the bounded summaries of completed agents; parallel execution may not.
 
 Agents are read-only unless four gates agree: process

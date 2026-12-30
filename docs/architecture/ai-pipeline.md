@@ -1,6 +1,7 @@
 # AI pipeline
 
-All completion traffic passes through `internal/ai`. API handlers and workflow
+All completion traffic passes through `rust/crates/janusly-core/src/ai.rs` and
+`rust/crates/janusly-server/src/ai_runtime.rs`. API handlers and workflow
 executors resolve tenant-safe configuration, budget, model, and output limits
 before calling the client.
 
@@ -81,7 +82,8 @@ transport retries. Best-effort audit failures never fail an otherwise valid copy
 - Every call catches provider errors and returns a deterministic fallback.
 - Usage recording occurs at the client boundary and cannot fail the call.
 - Generated text is bounded before parsing or persistence.
-- Workflow generation and patching pass `internal/domain` validation.
+- Workflow generation and patching pass `rust/crates/janusly-core`
+  (`workflow.rs`, `workflow_validate.rs`) validation.
 - Workflow generation audits preserve the first draft's `repairIssueCodes`,
   including when a repair succeeds. Success and fallback record at most five
   codes and omit the field when there are none; fallback's final
@@ -241,7 +243,9 @@ use only the room the 4000-character prompt has left; past it, 400
   cannot synthesize a target or promote a read into a write.
 - Semantic recovery always builds a deterministic diagnosis from the detector,
   retained snapshot/contract availability, and aggregate comparable-case
-  counts. `internal/aidiagnosis` may enrich only bounded explanatory prose in a
+  counts. AI diagnosis enrichment (`rust/crates/janusly-core/src/semantic_recovery.rs`
+  and `rust/crates/janusly-server/src/semantic_recovery_engine.rs`) may enrich
+  only bounded explanatory prose in a
   closed JSON envelope. Candidate kinds, evidence references, validation,
   approval, apply, and verification remain engine-controlled; provider failure
   or absence never blocks recovery.
@@ -269,25 +273,30 @@ use only the room the 4000-character prompt has left; past it, 400
   five-second context and a checked running-to-terminal CAS, so experiments
   cannot remain silently stranded.
 
-Terminal run summaries do not spawn request- or worker-owned goroutines.
+Terminal run summaries do not spawn untracked request- or worker-owned tasks.
 Completion enqueues one row in `run_summary_memory_jobs`; a supervised sweep
 claims jobs with expiring leases, applies bounded retry, and drains an in-flight
 claim on shutdown. `memory_entries` has a final unique run-summary key so lease
 redelivery is idempotent. Semantic-search reads are tenant-rate-limited before
 embedding work.
 
-HTTP surfaces live in `internal/httpapi/aigenerate.go`, `aiassurance.go`,
-`aipatch.go`, and `aisurfaces.go`. Workflow AI execution lives in
-`internal/executors`.
+HTTP surfaces live in `rust/crates/janusly-server/src/routes/ai_surfaces.rs`
+and `rust/crates/janusly-server/src/routes/authoring.rs`. Workflow AI execution
+lives in `rust/crates/janusly-server/src/ai_executors.rs` and
+`rust/crates/janusly-server/src/ai_runtime.rs`.
 
-Contract-first authoring lives in `internal/httpapi/authoring.go`. Its
+Contract-first authoring lives in `rust/crates/janusly-core/src/authoring.rs`,
+`rust/crates/janusly-core/src/authoring_pagerduty.rs`,
+`rust/crates/janusly-db/src/authoring.rs`, and
+`rust/crates/janusly-server/src/routes/authoring.rs`. Its
 compile/proposal operations are canonical versioned routes in OpenAPI and keep
 the corresponding unversioned `/ai/...` aliases for existing callers; both
 lanes share one core, one strict decoder, and the `ai.write` gate.
 
-Anthropic model pricing lives once in `internal/ai/pricing.go`. `make generate`
-projects that dated catalog into `web/src/lib/llm-pricing.generated.ts`; the UI
-never maintains an independent hand-copied price table. The snapshot date is
+Anthropic model pricing lives in `rust/crates/janusly-core/src/ai.rs` (validated
+alongside `rust/crates/janusly-core/src/orgconfig.rs`), with the matching dated
+browser catalog in `web/src/lib/llm-pricing.generated.ts`; the UI never
+maintains an independent hand-copied price table. The snapshot date is
 checked against [Anthropic's first-party API pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 Sonnet 5 retains the $2/$10 per-million input/output rate as standard. Unknown
 models remain explicitly unpriced rather than inheriting an optimistic
@@ -306,22 +315,11 @@ and do not require a price entry.
 
 ### Pricing verification
 
-`make pricing-check` (`scripts/pricing-check.sh`, opt-in, needs network)
-fetches the vendor pricing page, reads the per-model input and output rates
-from the model pricing table, and diffs them against
-`go run ./cmd/pricing --json`. It prints one row per catalog entry and fails
-on a mismatched rate or on a catalog model the page no longer lists; dated
-aliases inherit their family's row, and page models absent from the catalog
-are reported but allowed. `scripts/pricing-check.test.sh` covers the parser
-offline against `scripts/testdata/pricing-page.html` and runs in
-`make qualify-local-selftest`; neither runs in CI. The networked check is a
-manual step on purpose (the page is not a stable API); the 120-day test below
-forces it to happen. The parser is exercised with BSD awk; run the self-test
-once on a Linux host before relying on it there.
-
-`TestModelPricingSnapshotIsRecent` fails once `ModelPricingSnapshotDate` is
-more than 120 days old. Re-verify with `make pricing-check`, fix any drift,
-bump the date, run `make generate`, and add a line to the log below.
+When Anthropic updates its pricing page, compare the per-model input, output,
+cache, and long-context tier rates against `rust/crates/janusly-core/src/ai.rs`,
+`rust/crates/janusly-core/src/orgconfig.rs`, and
+`web/src/lib/llm-pricing.generated.ts`, update any drift together with the
+snapshot date, verify the Rust and web pricing unit tests (`make test`), and add a line to the log below.
 
 Verification log:
 
@@ -332,13 +330,15 @@ Verification log:
 
 ## Qualification layers
 
-`internal/httpapi/testdata/workflow-assurance-golden.json` remains the focused
-provider-free compiler set. The broader
-`workflow-assurance-evaluation.json` corpus contains 10 assisted-authoring and
-10 semantic-diagnosis cases, balanced EN/ES. Its ordinary test path makes zero
-external calls and covers bounded brief questions, typed primitives, exact and
-explicitly missing bindings, deterministic diagnosis, malicious evidence,
-payload limits, and engine-owned recovery candidate authority.
+Provider-free compiler and evaluation coverage in
+`rust/crates/janusly-core/src/authoring.rs`,
+`rust/crates/janusly-core/src/authoring_pagerduty.rs`,
+`rust/crates/janusly-core/src/semantic_recovery.rs`, and
+`rust/crates/janusly-server/src/routes/authoring.rs` exercises the focused
+assisted-authoring and semantic-diagnosis cases (balanced EN/ES) with zero
+external calls: bounded brief questions, typed primitives, exact and explicitly
+missing bindings, deterministic diagnosis, malicious evidence, payload limits,
+and engine-owned recovery candidate authority.
 
 The opt-in `make qualify-real-provider` profile is deliberately separate from
 ordinary tests. With explicit consent and `ANTHROPIC_API_KEY`, it replays the

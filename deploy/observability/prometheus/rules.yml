@@ -164,7 +164,7 @@ groups:
           severity: warning
         annotations:
           summary: The public API answered with 5xx in the last five minutes
-          description: Check janusly_http_requests_total by pattern and the access log lines carrying the request ids.
+          description: Check janusly_http_requests_total by pattern and the process log of the same minutes.
           runbook_url: https://github.com/johnny4young/janusly/blob/main/docs/runbooks/alerts.md#failures-and-rate-limits
       - alert: JanuslyDBPoolStarved
         expr: sum by (pool) (increase(janusly_db_pool_acquires_total{job="janusly",outcome="empty"}[5m])) > 50

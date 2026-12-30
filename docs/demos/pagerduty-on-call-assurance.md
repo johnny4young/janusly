@@ -144,30 +144,23 @@ creates signed events, persists a normal workflow/run, performs both simulated
 writes, re-reads provider state, and checks the durable evidence and semantic
 detector. It makes zero PagerDuty and zero AI-provider calls.
 
-Run the isolated flagship profile. It freezes the clean commit and tree, creates
-a detached source worktree for every Docker, browser, and Go input, then starts
-its own guarded Compose project. It captures the English and Spanish browser
-journeys, runs the signed webhook/outcome and bounded MCP cases against fresh
-PostgreSQL 18, records zero provider calls/cost, and tears both the stack and
-source snapshot down:
+Run the isolated flagship verification against a clean commit and tree.
+`make test-integration` and `make test-e2e` exercise the compiled recipe,
+signed webhooks, semantic recovery cases, and English/Spanish browser journeys
+against fresh PostgreSQL 18 with zero live provider calls or cost:
 
 ```bash
-make qualify-pagerduty CONFIRM=reset
+make test-integration
+make test-e2e
 ```
-
-The profile intentionally refuses a dirty worktree: its embedded commit/tree
-provenance must describe the exact immutable source being qualified. It also
-fails if final diagnostics or the checksummed summary cannot be written. Commit
-the local candidate first; this does not push, merge, tag, release, or deploy
-it.
 
 For a focused developer rerun against an already fresh PostgreSQL 18 database:
 
 ```bash
 ANTHROPIC_API_KEY='' \
 JANUSLY_DATABASE_URL='postgres://janusly:janusly-local@127.0.0.1:15473/janusly?sslmode=disable' \
-go test -tags=integration -count=1 ./internal/httpapi \
-  -run '^TestCompiledPagerDutyFlagshipVerifiesProviderOutcome$'
+cargo test --manifest-path rust/Cargo.toml -p janusly-core authoring_pagerduty
+cargo test --manifest-path rust/Cargo.toml -p janusly-server --test dag_engine_e2e
 ```
 
 The simulator redirect is protected by two local-only gates inside the test.
@@ -305,9 +298,13 @@ Use the existing regression suite to inspect failure behavior before a pilot:
 | Recovery fails downstream | `TestSemanticRecoveryTerminalFailureRecurs` | Seeded monitoring state reaches failed/cancelled, not verified recovery |
 | Snapshot is incompatible | `TestIncompatibleSnapshotFailsBeforeExecution`, `TestIncompatibleSnapshotFailsDueTimer`, `TestIncompatibleSnapshotRejectsApprovalWithoutMutation` | Current-runtime rejection; not a two-version upgrade test |
 
-The PagerDuty flagship and lost-response cases live in `internal/httpapi`; the
-lost-completion, semantic recovery and snapshot cases live in `internal/engine`.
-Run them with the `integration` tag against an isolated PostgreSQL 18 database.
+The PagerDuty recipe compilation and approval-recheck rules live in
+`rust/crates/janusly-core/src/authoring_pagerduty.rs`; the durable execution,
+reaper, semantic recovery, and snapshot checks live in
+`rust/crates/janusly-server/src/dag_engine.rs`,
+`rust/crates/janusly-server/src/semantic_recovery_engine.rs`, and
+`rust/crates/janusly-server/tests/dag_engine_e2e.rs`.
+Run them via `make test-integration` against an isolated PostgreSQL 18 database.
 Workflow snapshots do not pin executable versions; see
 [run model](../architecture/run-model.md#snapshot-compatibility).
 

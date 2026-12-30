@@ -112,7 +112,7 @@ async function capture(page: Page, name: string) {
 test.describe.configure({ mode: 'serial' })
 
 for (const locale of ['en', 'es'] as const) {
-  test(`bounded Unicode search works against Go and PostgreSQL 18 in ${locale}`, async ({ page, request }) => {
+  test(`bounded Unicode search works against Janusly and PostgreSQL 18 in ${locale}`, async ({ page, request }) => {
     test.skip(!enabled, 'requires the isolated full-stack search gate')
     test.setTimeout(120_000)
     const orgID = `qualification-text-search-ui-${locale}-${Date.now()}`

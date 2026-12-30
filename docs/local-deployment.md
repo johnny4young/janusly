@@ -13,12 +13,12 @@ make dev
 ```
 
 - React development URL: <http://127.0.0.1:5173>
-- Go public URL: <http://127.0.0.1:3001>
+- Rust public URL: <http://127.0.0.1:3001>
 - internal metrics: <http://127.0.0.1:9464/metrics>
 - PostgreSQL from the host: `127.0.0.1:15473` (loopback only)
 
-Vite proxies API traffic to the Go listener. The production build does not use
-that proxy because the same Go process serves both surfaces.
+Vite proxies API traffic to the Rust listener. The production build does not use
+that proxy because the same `janusly` binary serves both surfaces.
 
 ### Database port isolation
 
@@ -47,10 +47,12 @@ port is occupied, select another override instead of stopping another project.
 
 The root `Dockerfile` has three responsibilities:
 
-1. install and compile `/web`;
-2. copy the generated bundle into `internal/webdist/dist` inside the build
-   container and compile a CGO-disabled Go executable;
-3. copy only `janusly` into a non-root minimal image.
+1. install and compile `/web` (`node:26-trixie`);
+2. embed the generated `/web/dist` bundle (`JANUSLY_EMBED_WEB_DIST_DIR=/src/web/dist`)
+   into `janusly-server` (`rust/crates/janusly-server/src/webdist.rs`) and
+   compile the release `janusly` binary with `rust:1.101.0-trixie`;
+3. copy only `janusly` into the non-root `gcr.io/distroless/cc-debian13:nonroot`
+   runtime image.
 
 Build provenance is injected with exact 40-character Git commit and tree IDs.
 The build refuses a dirty checkout so those labels cannot misrepresent local
@@ -133,7 +135,7 @@ sensitive data even though managed credential values remain encrypted.
 ### Isolated local recovery drill
 
 Run the negative guard selftests, then the opt-in positive drill from a checkout
-with Docker, Go, `jq`, `make`, and Python 3:
+with Docker, Rust (`rust/rust-toolchain.toml`), `jq`, `make`, and Python 3:
 
 ```bash
 make recovery-local-selftest
@@ -220,7 +222,7 @@ immutable image and the platform-specific network/secret controls instead.
    and `API_ALLOWED_ORIGINS` to the final HTTPS origin, and apply edge rate
    limiting (per `IP + path`) plus a `<= 2 MiB` body limit in front of
    `/webhooks/inbound/*` and `/webhooks/pagerduty/*` to bound unauthenticated
-   bad-signature flood cost. Keep `9464` (metrics, build identity, pprof) on a
+   bad-signature flood cost. Keep `9464` (metrics and build identity) on a
    private collector network with no public domain.
 6. Run as the image's built-in non-root user. Configure readiness with
    `/readyz`, not only process liveness `/healthz`; retain a termination grace
@@ -251,9 +253,10 @@ make artifact
 ./artifacts/janusly provenance
 ```
 
-The artifact builder requires a clean Git tree. It stages committed source and
-the generated web bundle in a temporary directory, writes `janusly` plus
-`manifest.json`, and leaves the worktree unchanged.
+The artifact target runs `make frontend-build`, embeds `web/dist` via
+`JANUSLY_EMBED_WEB_DIST_DIR` with Git commit/tree/id build metadata, compiles
+`rust/Cargo.toml` with `--release --locked --bin janusly`, and writes
+`artifacts/janusly` without modifying tracked source files.
 
 ## Supply-chain evidence
 

@@ -39,22 +39,21 @@ Janusly ships as one `janusly` executable:
   optional and does not replace it, and local development needs neither;
 - Ollama is optional and used only when self-hosted embeddings are enabled.
 
-The React production bundle is embedded in the Go executable. Browser requests
+The React production bundle is embedded in the `janusly` executable. Browser requests
 use the same origin as the page. During development, Vite proxies API requests
 to `127.0.0.1:3001`.
 
 ```text
 /
-├── cmd/                 executable entry points and generators
-├── internal/            Go runtime
-├── contract/            checked-in OpenAPI 3.1 document
+├── rust/                Rust workspace (janusly-core, janusly-db, janusly-server)
+├── db/migrations/       PostgreSQL 18 baseline migration
+├── assets/              embedded templates, solution packs, and prompts
+├── contract/            checked-in OpenAPI 3.1 document and shared fixtures
 ├── web/                 standalone React application
-├── e2e/                 executable-level Go tests
 ├── docs/                operator and architecture documentation
 ├── deploy/              observability configuration
 ├── scripts/             Bash development and E2E harnesses
-├── go.mod
-├── go.sum
+├── schema.sql           generated PostgreSQL 18 schema snapshot
 ├── Makefile
 ├── Dockerfile
 └── docker-compose.yml
@@ -62,7 +61,7 @@ to `127.0.0.1:3001`.
 
 ## Requirements
 
-- Go 1.27.5
+- Rust 1.101.0
 - PostgreSQL 18
 - Node.js 26 LTS, 26.15.1 or newer (the line is in `.nvmrc`)
 - pnpm 11.17.0, pinned in `web/package.json`; `npm install -g corepack@0.36.0 && corepack enable` provides it (Node 26 no longer bundles corepack)
@@ -80,7 +79,7 @@ make dev
 `make dev` starts the project database and applies the baseline migration
 before launching the API and Vite.
 
-Open <http://127.0.0.1:5173>. The Go API remains available at
+Open <http://127.0.0.1:5173>. The API remains available at
 <http://127.0.0.1:3001>.
 
 Local PostgreSQL is published only at `127.0.0.1:15473`, not the shared default
@@ -126,22 +125,21 @@ See [development](docs/development.md), [local deployment](docs/local-deployment
 
 | Command | Purpose |
 | --- | --- |
-| `make dev` | Run the Go runtime and Vite development server. |
+| `make dev` | Run the Rust runtime and Vite development server. |
 | `make build` | Build the single production image. |
-| `make artifact` | Produce `artifacts/janusly` and `manifest.json`. |
+| `make artifact` | Produce `artifacts/janusly` with embedded web assets. |
 | `make supply-chain` | Build the image plus checksummed provenance metadata and an SPDX SBOM. |
 | `make db-up` / `make db-down` | Start or stop the project PostgreSQL service. |
 | `make db-reset CONFIRM=reset` | Remove only this Compose project's volumes. |
 | `make migrate` | Apply the embedded PostgreSQL 18 baseline. |
-| `make generate` | Regenerate SQLC and OpenAPI outputs. |
-| `make lint` | Check Go formatting/lint and frontend lint/types. |
-| `make test` | Run Go race tests and frontend unit/browser tests. |
+| `make generate` | Regenerate OpenAPI-derived TypeScript types and guards. |
+| `make lint` | Check Rust clippy and frontend lint/types. |
+| `make test` | Run Rust tests, harness tests, and frontend unit/browser tests. |
 | `make test-integration` | Run integration tests against PostgreSQL 18. |
 | `make test-e2e` | Exercise the embedded React application and real API image. |
 | `make test-e2e-full` | Opt-in full Playwright suite against a running `make dev` stack. |
 | `make verify-fast` | Run lint, unit tests, and frontend checks without Docker. |
 | `make verify` | Run the complete local acceptance ladder. |
-| `make qualify-real-provider` | Explicit-cost Anthropic product check over 20 EN/ES cases; requires consent, a local key, and an external durable ledger. Up to four calls per case and 160 lifetime calls remain under one cumulative USD 6 ceiling. |
 
 ## Configuration
 
@@ -169,15 +167,15 @@ setting: production is same-origin.
 
 ## Database
 
-`internal/migrate/sql/00001_baseline.sql` is the only schema baseline.
+`db/migrations/00001_baseline.sql` is the only schema baseline.
 Migrations are embedded in the executable and recorded in
 `janusly_schema_version`. `schema.sql` is generated from an empty PostgreSQL 18
-database and is the input to SQLC.
+database via `scripts/verify-isolated.sh schema`.
 
 ```bash
 make migrate
 make generate
-git diff -- schema.sql internal/store contract
+git diff -- schema.sql contract web/src/lib/api-types.generated.ts web/src/lib/api-guards
 ```
 
 ## API and frontend

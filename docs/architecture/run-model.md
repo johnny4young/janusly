@@ -96,11 +96,8 @@ matches the tool name rendered for the call (an `http` step is
 override cannot move a listed call out of the gate. A listed tool runs only as
 an approved `tool` or `http` step. A `for_each` loop or an agent that reaches
 it, including an agent's `http.request`, gets a `TOOL_APPROVAL_REQUIRED`
-refusal. Report and digest deliveries go through
-`Engine.ExecuteIntegrationTool`, which refuses a listed tool because nobody
-approves them: report delivery answers 409 `tool_approval_required`, and
-listing `email.send` stops the weekly digest, whose `last_error` names
-`TOOL_APPROVAL_REQUIRED`. A policy that cannot be read refuses as
+refusal. Report delivery refuses a listed tool because nobody approves it, and
+answers 409 `tool_approval_required`. A policy that cannot be read refuses as
 `TOOL_APPROVAL_POLICY_UNAVAILABLE` (report delivery answers 503), which a later
 attempt may clear. Alert notifications are sent through the HTTP executor
 directly, so listing `http.request` does not hold them back.
@@ -127,7 +124,8 @@ run's completion lock. The request records:
     replay links, plus every subworkflow descendant): form submitters and resumes
     with input (`resume`), a redrive that replaced the document (`fix`), a
     person who created or applied a semantic output replacement (`output`),
-    and a service-token starter (`service`);
+    a service-token starter (`service`), and whoever sent the trigger event
+    the run started from or replays (`submit`, copied from `trigger_events.submitted_by`);
   - in this run and the runs above it: a plain redrive (`redrive`), whose
     re-run steps can feed this call;
   - the creators up the lineage, and everyone an earlier request for the same
@@ -139,7 +137,10 @@ run's completion lock. The request records:
     the author, and the source run's actors count as above.
 
   A service token's user id is a free-form header, so its actions are recorded
-  as `service-token:<suffix>`;
+  as `service-token:<suffix>`. A verified provider webhook records its
+  `system:*` actor: no person sent it. An event stored without a submitter
+  records `system:unknown-submitter`, which bars everyone while a second person
+  is required, because the sender could be anyone;
 - how many members can approve: members who can start runs and are not
   requesters. When none can, the card says so.
 
@@ -151,9 +152,11 @@ reviewed and `approve` or `deny`. It:
 
 - needs `runs.start` and refuses service tokens;
 - refuses the requesters when `approvals.requireSecondPerson` is `true`
-  (default `false`), checked in the decision's conditional update. The
+  (default `false`), checked in the decision's conditional update. When the
+  submitter is unknown the answer is `tool_approval_submitter_unknown`: cancel
+  the run and send the event again as a new one (a new event id). The
   boot gate refuses a database whose earlier baseline still has the table
-  CHECK; recreate it;
+  CHECK or has no `submit` role; recreate it;
 - refuses a stale digest or a request past its decision deadline;
 - serializes concurrent approvers on the run lock, so the first decision wins;
   repeating your own decision is a no-op.
@@ -182,12 +185,13 @@ to no retry rather than being partially interpreted.
 
 `retryOn` and `ignoreOn` match labels derived from the failure: its name, its
 code, the exact HTTP status, the status family (`5xx`), and two synthetic labels.
-`network` covers resolver and connection failures, in Go wording (`connection
-refused`, `no such host`, a transport `EOF`) or as Node codes (`ECONNRESET`,
-`ENOTFOUND`). `timeout` covers timeout wording, `deadline exceeded`, and timeout
-codes. A dial that times out carries both. An error with an HTTP status never
-gets `network` from its message, because the peer answered. `internal/signature`
-owns the wording, so retries and failure clusters read a failure the same way.
+`network` covers resolver and connection failures, in standard transport wording
+(`connection refused`, `no such host`, `dial tcp`, a transport `EOF`) or as Node
+codes (`ECONNRESET`, `ENOTFOUND`). `timeout` covers timeout wording, `deadline
+exceeded`, and timeout codes. A dial that times out carries both. An error with
+an HTTP status never gets `network` from its message, because the peer answered.
+`rust/crates/janusly-core/src/signature.rs` owns the wording, so retries and
+failure clusters read a failure the same way.
 
 A failure marked `writeSide` never retries the whole node, whatever the policy
 says: external effects may already have happened, so replay stays with an
@@ -197,6 +201,9 @@ failures, and `mcp_tool` marks every failure of a write-side descriptor. That
 includes failures before the call is sent, such as the local rate limit. An
 `agent` or `multi_agent` node observes tool failures as results and does not
 raise them.
+
+A `for_each` loop runs up to `concurrency` items at once (4 by default, 20 at
+most). `sheet.append` runs one item at a time, so the rows keep the item order.
 
 `for_each` loops that write persist a checkpoint per write in `run_loop_items`
 (never in validation/dry-run mode; reads store nothing and always run again)

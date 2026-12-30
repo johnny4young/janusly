@@ -31,13 +31,13 @@ export const en = {
     docs: 'Docs',
   },
   hero: {
-    pill: 'Self-hosted · one Go binary · PostgreSQL 18',
+    pill: 'Self-hosted · one Rust binary · PostgreSQL 18',
     titleBefore: 'The ',
     titleAccent: 'AI operator',
     titleAfter: ' for your business workflows.',
     lede:
       'Janusly turns intent into a reviewable workflow, holds risky writes in a live decision inbox, governs external agents over Remote MCP, and brings failures into recovery with the evidence attached.',
-    note: 'Single Go binary or Docker image. PostgreSQL 18. Supabase Auth for production sign-in. Light and dark console.',
+    note: 'Single Rust binary or Docker image. PostgreSQL 18. Supabase Auth for production sign-in. Light and dark console.',
     statusBadge: '1 waiting · 2 open',
     screenshotAlt:
       'Janusly Home decision inbox: a pending tool approval with the exact call payload, deadline ring, and second-person rule beside open recovery failures',
@@ -46,11 +46,11 @@ export const en = {
   },
   trust: {
     ariaLabel: 'Platform facts',
-    binary: 'One Go executable',
+    binary: 'One Rust executable',
     postgres: 'PostgreSQL 18 durable queue',
     mcp: 'Remote MCP + OAuth',
     lanes: 'Actor lanes & human gates',
-    otel: 'OpenTelemetry built in',
+    metrics: 'Prometheus metrics built in',
   },
   why: {
     kicker: 'Why Janusly',
@@ -78,7 +78,7 @@ export const en = {
     operate: {
       title: 'Operate',
       body:
-        'Three-key write gates, second-person publish approvals, AI spend budgets per workflow, a global circuit breaker, and OpenTelemetry metrics out of the box.',
+        'Three-key write gates, second-person publish approvals, AI spend budgets per workflow, a global circuit breaker, and Prometheus metrics out of the box.',
       tag: 'Write keys · publish gates',
     },
   },
@@ -153,7 +153,7 @@ export const en = {
     kicker: 'External agents · Remote MCP',
     title: 'Govern Claude Code, Codex and Cursor without handing over the keys.',
     lede:
-      'One Go binary and PostgreSQL 18 govern the coding agents your team already runs: Remote MCP with OAuth or scoped tokens, live --gate hooks, three-key write checks, and observed sessions compiled into reviewable workflow drafts.',
+      'One Rust binary and PostgreSQL 18 govern the coding agents your team already runs: Remote MCP with OAuth or scoped tokens, live --gate hooks, three-key write checks, and observed sessions compiled into reviewable workflow drafts.',
     cliLabel: 'Install Remote MCP for Claude Code, Cursor & Codex (no tokens written to disk)',
     cliCmd: 'janusly mcp install --target claude-code,cursor,codex --url https://your-host',
     cards: [
@@ -186,7 +186,7 @@ export const en = {
     cta: 'View on GitHub',
     cardTitle: 'Evaluation path',
     steps: [
-      'Inspect the Go runtime, PostgreSQL 18 schema and test suite on GitHub.',
+      'Inspect the Rust runtime, PostgreSQL 18 schema and test suite on GitHub.',
       'Run the provider-free PagerDuty walkthrough locally under GNU AGPLv3 before wiring real credentials.',
       'Reach out on GitHub if your organization needs a commercial or Enterprise Edition license.',
     ],
@@ -229,7 +229,7 @@ export const en = {
   waitlist: {
     kicker: 'v0.1 release waitlist',
     title: 'Get notified when Janusly v0.1 ships.',
-    body: 'One email when the first self-hostable Go binary and Docker image under AGPLv3 are ready to evaluate locally.',
+    body: 'One email when the first self-hostable Rust binary and Docker image under AGPLv3 are ready to evaluate locally.',
     emailLabel: 'Email address',
     emailPlaceholder: 'you@company.com',
     crossPromo: 'Also notify me when new apps launch',
@@ -312,7 +312,7 @@ export const en = {
         {
           area: 'Deployment footprint',
           n8n: 'Docker-based deployment (npm/npx removed; Helm chart 2.0 for Kubernetes).',
-          janusly: 'One Go executable or Docker image serving API, React console, workers, and maintenance loops. Production sign-in needs Supabase Auth.',
+          janusly: 'One Rust executable or Docker image serving API, React console, workers, and maintenance loops. Production sign-in needs Supabase Auth.',
         },
         {
           area: 'Durable queue & state',
@@ -332,14 +332,14 @@ export const en = {
         {
           area: 'Observability',
           n8n: 'Metrics endpoint and external telemetry setup.',
-          janusly: 'OpenTelemetry metrics and traces built into the binary on a loopback internal listener.',
+          janusly: 'Prometheus metrics on a loopback internal listener and structured JSON logs, built in.',
         },
       ],
     },
     checklist: {
       kicker: 'Migration checklist',
       title: 'Map existing workflows to Janusly primitives.',
-      lede: 'Every identifier below is verified against the Go runtime.',
+      lede: 'Every identifier below is verified against the Rust runtime.',
       groups: [
         {
           title: 'Triggers',

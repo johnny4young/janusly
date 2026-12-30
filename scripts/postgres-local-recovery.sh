@@ -59,7 +59,7 @@ schema_source_sha256() {
     while IFS= read -r -d '' file; do
       printf '%s\0' "$file"
       cat "$file"
-    done < <(find internal/migrate/sql -type f -name '*.sql' -print0 | sort -z)
+    done < <(find db/migrations -type f -name '*.sql' -print0 | sort -z)
   ) | shasum -a 256 | awk '{print $1}'
 }
 

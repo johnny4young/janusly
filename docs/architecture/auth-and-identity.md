@@ -1,6 +1,8 @@
 # Authentication and identity
 
-`internal/auth` resolves one `AuthContext` for each request. Human identity may
+`rust/crates/janusly-server/src/auth.rs` (using RBAC and context types in
+`rust/crates/janusly-core/src/rbac.rs`) resolves one `AuthContext` for each
+request. Human identity may
 come from Supabase or a WorkOS browser session; automation may use a service
 token; local development may use explicit headers when policy allows it.
 Production startup requires Supabase; WorkOS is added per organization.
@@ -72,7 +74,7 @@ Production behavior is selected only by `JANUSLY_ENV=production`.
 
 ## Signing secret rotation (`JANUSLY_RESUME_TOKEN_SECRET`)
 
-`internal/tokenhmac` signs WorkOS browser session cookies, SSO state cookies,
+`rust/crates/janusly-core/src/tokenhmac.rs` signs WorkOS browser session cookies, SSO state cookies,
 human-form resume tokens, tool-approval parameter digests, and recovery
 evidence package HMACs using `JANUSLY_RESUME_TOKEN_SECRET`. Production always
 requires a non-empty secret, and non-loopback listeners outside production also

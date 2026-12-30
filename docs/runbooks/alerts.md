@@ -45,7 +45,7 @@ this repository sets no numeric promise.
 `JanuslyQueueWaitDegraded`, `JanuslyQueueWaitCritical`.
 
 - **Detect/diagnose:** Compare depth and eligible-to-claim wait; retry backoff
-  is excluded from the latter. Check worker and pool state before concluding
+  is excluded from both and has its own `retry_backoff` depth. Check worker and pool state before concluding
   that a nonzero depth means starvation:
 
   ```promql
@@ -72,7 +72,7 @@ this repository sets no numeric promise.
 - **Detect/diagnose:** Check the affected tenant in the authorized Activity/
   recovery UI. A failed or cancelled run can be an expected business outcome;
   identify the error class before retrying. Correlate 5xx by registered route
-  pattern and request ID, without logging payloads:
+  pattern and the process log, without logging payloads:
 
   ```promql
   sum by (pattern,status) (increase(janusly_http_requests_total{job="janusly",status=~"5.."}[5m]))

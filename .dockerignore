@@ -23,12 +23,6 @@ coverage
 **/coverage
 artifacts
 output
-/admin
-/api
-/artifact
-/loadgen
-/mcp
-/seed
 web/playwright-report
 web/test-results
 web/**/__screenshots__
@@ -46,3 +40,4 @@ docs/ROADMAP.md
 deploy/observability/cloud.env
 *.log
 *.profraw
+rust/target

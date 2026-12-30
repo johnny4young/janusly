@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 pnpm_command=${PNPM:-pnpm --ignore-workspace}
 
-# The Go binary reads only real environment variables — it never parses
+# The server binary reads only real environment variables — it never parses
 # .env files (and must not: production config is explicit). The DEV
 # harness is where developer expectation lives, so it loads the
 # repository root .env here, with variables already exported by the
@@ -58,7 +58,7 @@ trap cleanup EXIT INT TERM
 # on loopback unless the caller opens it explicitly.
 export JANUSLY_HTTP_HOST="${JANUSLY_HTTP_HOST:-127.0.0.1}"
 
-(cd "$root" && go run ./cmd/api) &
+(cd "$root/rust" && cargo run --bin janusly) &
 api_pid=$!
 (cd "$root/web" && $pnpm_command dev --host 127.0.0.1) &
 web_pid=$!

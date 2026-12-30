@@ -1,6 +1,9 @@
 # MCP server
 
-`cmd/mcp` and `internal/mcpserver` expose a stable catalog for external agents.
+`rust/crates/janusly-core/src/mcp_protocol.rs`,
+`rust/crates/janusly-db/src/mcp_server.rs`, and
+`rust/crates/janusly-server/src/routes/mcp_http.rs` expose a stable catalog for
+external agents from the `janusly` executable.
 The catalog order, schemas, risk annotations, and write-capability flags are
 part of the public contract. Agent identity, the remote transport and the publish
 gate are designed in `agent-platform.md`.
@@ -46,8 +49,11 @@ does not maintain another task store.
 
 ## Write keys
 
-Three kinds of write each need every key in their row, and
-`internal/writegate` is the one place that names and checks them. The MCP
+Three kinds of write each need every key in their row, and the write-gate rules
+in `rust/crates/janusly-core/src/mcp_protocol.rs` and
+`rust/crates/janusly-core/src/workflow.rs` (surfaced by
+`rust/crates/janusly-server/src/routes/workflow_lifecycle.rs`) are the one place
+that names and checks them. The MCP
 guard, the engine's agent dispatch and the MCP client call it, and so does the
 read model below.
 
@@ -113,7 +119,8 @@ A client carries a capability ceiling (`read`, `propose`, `test`, `publish`,
 ids and tags, an expiry of at most 90 days and a per-minute call limit of at
 most 600. A person can grant only capabilities whose permissions they hold.
 
-`cmd/mcp` with `JANUSLY_AGENT_TOKEN` resolves the token on every call, so
+An agent client token (`jly_agent_…`, or `JANUSLY_AGENT_TOKEN` in local
+operator tooling) is resolved on every call, so
 revocation, expiry and the creator's removal take effect on the next request.
 Each call then runs with:
 
@@ -235,11 +242,11 @@ mode: no session is kept, so any instance answers any request, and `GET` and
   logged. In production behind `JANUSLY_TRUSTED_PROXY`, a request with `http`
   in any `X-Forwarded-Proto` hop is refused, so a token never travels in clear.
 - A `Host` other than loopback, the `JANUSLY_WEB_BASE_URL` host or one in
-  `JANUSLY_MCP_ALLOWED_HOSTS` is refused, which defeats DNS rebinding. This
-  allowlist replaces the SDK's localhost check, which would refuse a reverse
-  proxy on the same host. Browsers are not supported callers: any request
-  carrying an `Origin` is refused, and `http.CrossOriginProtection` wraps the
-  handler.
+  `JANUSLY_MCP_ALLOWED_HOSTS` is refused, which defeats DNS rebinding while
+  still accepting a reverse proxy on the configured host. Browsers are not
+  supported callers: any request carrying an `Origin` is refused, and
+  cross-origin browser requests are rejected at the `/mcp` route boundary
+  (`rust/crates/janusly-server/src/routes/mcp_http.rs`).
 - Request bodies are capped at 256000 bytes (413 beyond), the same as the
   per-call request guard. Authenticated JSON-RPC batches are refused with 400,
   because one request would otherwise fan out into thousands of concurrent,

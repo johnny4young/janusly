@@ -8,7 +8,7 @@
  * components/*).
  *
  * Invariants:
- * - Dev-header values match the Go API's expected
+ * - Dev-header values match the Janusly API's expected
  *   header names. Don't drift.
  * - JSON body assumed; binary uploads aren't supported here.
  * - **In-flight dedup is part of the contract.** Two callers issuing
@@ -113,7 +113,7 @@ function dedupKey(scope: ApiRequestScope, method: string, path: string, body: Bo
  * `serverEvents.fallback`.
  */
 export class ApiError extends Error {
-  /** Stable snake_case code emitted by the Go API (`internal/httpapi`). */
+  /** Stable snake_case code emitted by the Janusly API. */
   readonly code?: string
   /** Structured interpolation values for `apiErrors.<code>` catalog templates. */
   readonly params?: Record<string, unknown>

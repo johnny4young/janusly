@@ -1464,7 +1464,7 @@ CREATE TABLE public.run_actors (
     role text NOT NULL,
     actor text NOT NULL,
     acted_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT run_actors_role_check CHECK ((role = ANY (ARRAY['redrive'::text, 'fix'::text, 'resume'::text, 'output'::text, 'service'::text])))
+    CONSTRAINT run_actors_role_check CHECK ((role = ANY (ARRAY['redrive'::text, 'fix'::text, 'resume'::text, 'output'::text, 'service'::text, 'submit'::text])))
 );
 
 
@@ -1893,7 +1893,8 @@ CREATE TABLE public.trigger_events (
     backfill_claim_token text,
     backfill_claimed_at timestamp with time zone,
     workflow_rollout_id text,
-    workflow_rollout_variant text
+    workflow_rollout_variant text,
+    submitted_by text
 );
 
 
@@ -4369,6 +4370,13 @@ CREATE INDEX snippets_org_updated_idx ON public.snippets USING btree (org_id, up
 --
 
 CREATE UNIQUE INDEX sso_connections_org_provider_idx ON public.sso_connections USING btree (org_id, provider);
+
+
+--
+-- Name: sso_connections_provider_conn_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_connections_provider_conn_id_idx ON public.sso_connections USING btree (provider, provider_connection_id);
 
 
 --

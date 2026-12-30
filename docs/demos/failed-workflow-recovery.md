@@ -1,7 +1,7 @@
 # Demo: Inspect and validate a failed workflow
 
 **Template:** `failed-workflow-recovery` in
-`internal/httpapi/assets/templates.json`
+`assets/templates.json`
 
 **Audience:** Operators evaluating native workflow recovery
 
@@ -37,7 +37,7 @@ alone does not supply a credential or prove that billing will succeed.
 3. Request a patch without an Anthropic key. The API returns `mode: fallback`
    with the **original workflow unchanged**, not a generated approval or
    secret swap. The recovery dialog may present that envelope, but it is not
-   a repair. `internal/httpapi/aipatch_integration_test.go` pins this behavior.
+   a repair. The AI patch route tests and `web/e2e/recovery-confidence-passport.spec.ts` pin this behavior.
 4. Validate the unchanged workflow in the sandbox. It fails again at the
    unresolved node; the red result is correct and should prevent treating a
    non-fix as success. The provider-free `web/e2e/recovery-loop.spec.ts` covers

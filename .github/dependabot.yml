@@ -1,13 +1,13 @@
 version: 2
 updates:
-  - package-ecosystem: "gomod"
-    directory: "/"
+  - package-ecosystem: "cargo"
+    directory: "/rust"
     schedule:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
     groups:
-      go-minor-patch:
+      rust-minor-patch:
         applies-to: version-updates
         patterns:
           - "*"
@@ -62,8 +62,8 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     ignore:
-      # Go bumps update go.mod, Dockerfile, and README.md atomically.
-      - dependency-name: "golang"
+      # Rust bumps update rust/rust-toolchain.toml, Dockerfile, and README.md atomically.
+      - dependency-name: "rust"
         update-types:
           - "version-update:semver-major"
           - "version-update:semver-minor"

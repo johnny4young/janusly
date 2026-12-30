@@ -148,6 +148,16 @@ describe('<RunDecisionPanel />', () => {
     expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('not you')
   })
 
+  it('says how to continue when nobody knows who sent the event', async () => {
+    const system = { id: null, kind: 'system' as const, name: null }
+    serve(decision({ canDecide: false, approvers: null, excluded: [{ actor: system, reason: 'submitter_unknown' }] }))
+    renderPanel()
+
+    expect(await screen.findByTestId('tool-approval-no-eligible-refund')).toHaveTextContent('Cancel the run and send the event again as a new one.')
+    expect(screen.queryByTestId('tool-approval-approve-refund')).not.toBeInTheDocument()
+    expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('submitter_unknown')
+  })
+
   it('lets a requester decide from the run map when the org allows self-approval and the read fails', async () => {
     serve(new Error('offline'))
     const onApproveNode = renderPanel({ userId: 'marco' })
@@ -192,15 +202,19 @@ describe('<RunDecisionPanel />', () => {
     expect(await screen.findByTestId('run-decision-deciders')).toHaveTextContent('Waiting for a person who can decide')
   })
 
-  it('counts deciders from the run map, not the request-time snapshot', async () => {
-    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(1), { status: 'waiting', needsYou: true })] }
+  it.each([
+    [0, 'Nobody can decide this'],
+    [1, 'Waiting for the one person who can decide'],
+    [2, 'Waiting for one of 2 people who can decide'],
+  ])('counts %i deciders from the run map, not the request-time snapshot', async (count, text) => {
+    const liveMap = { ...runMap, nodes: [mapNode('refund', 'tool', waitingLease(count), { status: 'waiting', needsYou: true })] }
     vi.mocked(api).mockImplementation(async (path: string) => {
       if (path.endsWith('/activity')) return activity
       if (path.endsWith('/map')) return liveMap
       return decision({ approvers: null })
     })
-    renderPanel({ runId: 'run-live-count' })
-    expect(await screen.findByText('Waiting for the one person who can decide')).toBeInTheDocument()
+    renderPanel({ runId: `run-live-count-${count}` })
+    expect(await screen.findByText(text)).toBeInTheDocument()
   })
 
   it('drops a stale decision read when the next read fails', async () => {

@@ -85,7 +85,7 @@ describe('list read boundaries', () => {
   })
 
   it('accepts the actual embedded template catalog, including absent credentials', async () => {
-    const catalog: unknown = JSON.parse(readFileSync('../internal/httpapi/assets/templates.json', 'utf8'))
+    const catalog: unknown = JSON.parse(readFileSync('../assets/templates.json', 'utf8'))
     respond(catalog)
     expect(await readTemplateCatalog()).toEqual(catalog)
   })

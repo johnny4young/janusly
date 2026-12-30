@@ -19,22 +19,27 @@ RUN JANUSLY_BUILD_ID="${JANUSLY_BUILD_ID}" \
     VITE_DOCS_URL="${VITE_DOCS_URL}" \
     pnpm build
 
-FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go-build
+FROM rust:1.101.0-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS rust-build
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN --mount=type=cache,id=janusly-mod,target=/go/pkg/mod go mod download
-COPY . .
-RUN rm -rf internal/webdist/dist
-COPY --from=web-build /src/web/dist/ internal/webdist/dist/
+COPY rust/ ./rust/
+COPY db/ ./db/
+COPY assets/ ./assets/
+COPY contract/ ./contract/
+COPY --from=web-build /src/web/dist/ /src/web/dist/
 ARG JANUSLY_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG JANUSLY_BUILD_TREE=0000000000000000000000000000000000000000
-RUN --mount=type=cache,id=janusly-mod,target=/go/pkg/mod \
-    --mount=type=cache,id=janusly-build,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-      -ldflags="-s -w -X github.com/johnny4young/janusly/internal/buildinfo.buildCommit=${JANUSLY_BUILD_COMMIT} -X github.com/johnny4young/janusly/internal/buildinfo.buildTree=${JANUSLY_BUILD_TREE}" \
-      -o /out/janusly ./cmd/api
+ARG JANUSLY_BUILD_ID=local
+RUN --mount=type=cache,id=janusly-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=janusly-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=janusly-cargo-target,target=/src/rust/target \
+    JANUSLY_EMBED_WEB_DIST_DIR=/src/web/dist \
+    JANUSLY_BUILD_COMMIT="${JANUSLY_BUILD_COMMIT}" \
+    JANUSLY_BUILD_TREE="${JANUSLY_BUILD_TREE}" \
+    JANUSLY_BUILD_ID="${JANUSLY_BUILD_ID}" \
+    cargo build --manifest-path /src/rust/Cargo.toml --release --locked --bin janusly && \
+    mkdir -p /out && cp /src/rust/target/release/janusly /out/janusly
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 ARG JANUSLY_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG JANUSLY_BUILD_TREE=0000000000000000000000000000000000000000
 LABEL org.opencontainers.image.title="Janusly" \
@@ -42,7 +47,7 @@ LABEL org.opencontainers.image.title="Janusly" \
       org.opencontainers.image.source="https://github.com/johnny4young/janusly" \
       org.opencontainers.image.revision="${JANUSLY_BUILD_COMMIT}" \
       io.janusly.source-tree="${JANUSLY_BUILD_TREE}"
-COPY --from=go-build --chown=nonroot:nonroot /out/janusly /janusly
+COPY --from=rust-build --chown=nonroot:nonroot /out/janusly /janusly
 USER nonroot:nonroot
 EXPOSE 3001
 ENTRYPOINT ["/janusly"]

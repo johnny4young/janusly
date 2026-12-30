@@ -277,7 +277,10 @@ wait_ready
 # The seeder IS the documented first-run path; running it here means a
 # regression in it fails CI instead of the next fresh install. Idempotent
 # by design, so re-running against a warm stack is safe.
-(cd "$root" && JANUSLY_SEED_API="$origin" JANUSLY_SEED_ORG=default go run ./cmd/seed)
+compose run --rm ${compose_run_flags[@]+"${compose_run_flags[@]}"} \
+  -e JANUSLY_SEED_API="http://janusly:3001" \
+  -e JANUSLY_SEED_ORG=default \
+  janusly seed
 
 cd "$root/web"
 playwright=(./node_modules/.bin/playwright)

@@ -1,0 +1,27 @@
+[package]
+name = "janusly-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+psl.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

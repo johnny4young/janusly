@@ -40,7 +40,7 @@ export function isToolApprovalDecision(value: unknown): value is Api.ToolApprova
     }),
     excluded: arrayOf(shape({
       actor: isDecisionActor,
-      reason: literal("started_run", "saved_version", "owns_agent", "acted_in_run"),
+      reason: literal("started_run", "saved_version", "owns_agent", "acted_in_run", "submitter_unknown"),
     })),
     ifDenied: literal("error_path", "run_fails"),
     priorSteps: shape({

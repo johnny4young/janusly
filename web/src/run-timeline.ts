@@ -132,6 +132,9 @@ export function dedupeAgentReasoningEvents(chronological: RunEvent[]): RunEvent[
 export function getRunEventPresentation(event: RunEvent): RunEventPresentation {
   const type = event.type.toLowerCase()
   if (type === 'agent.reasoning') return { tone: 'info', noise: false }
+  if (type === 'template.unresolved_path' || type === 'router.condition_failed') {
+    return { tone: 'warning', noise: false }
+  }
   if (type.includes('failed') || type.includes('error') || type.includes('dead_letter')) {
     return { tone: 'error', noise: false }
   }
@@ -141,7 +144,6 @@ export function getRunEventPresentation(event: RunEvent): RunEventPresentation {
   if (type.includes('waiting') || type.includes('retry') || type.includes('cancelled') || type.includes('rollback.triggered')) {
     return { tone: 'warning', noise: false }
   }
-  if (type === 'template.unresolved_path') return { tone: 'warning', noise: false }
   if (NOISE_EVENT_TYPES.has(type)) return { tone: 'neutral', noise: true }
   if (type.includes('started') || type.includes('running') || type.includes('decision')) {
     return { tone: 'info', noise: false }

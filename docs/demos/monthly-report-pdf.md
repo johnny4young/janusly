@@ -1,6 +1,6 @@
 # Demo: Monthly metrics report with PDF + email
 
-**Template:** `monthly-report-pdf` in `internal/httpapi/assets/templates.json`
+**Template:** `monthly-report-pdf` in `assets/templates.json`
 **Audience:** Enterprise ops, finance ops, business analytics buyers
 **Time:** 3-5 minutes
 **Story:** "Every month, the operations team manually pulls metrics, summarizes them, exports a PDF, and emails it to leadership. Janusly does the whole loop on cron, with the AI doing the narrative summary."

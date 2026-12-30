@@ -76,7 +76,7 @@ the image and signing registry attestations require a separate release action.
    `JANUSLY_INTERNAL_HOST=0.0.0.0`, expose only `3001`, and set Alloy
    `JANUSLY_METRICS_ADDRESS` to the Janusly private DNS name plus `:9464`.
    Use `deploy/observability/alloy/railway.alloy`; the internal listener also
-   carries build identity and pprof and must never receive a public domain.
+   carries build identity and must never receive a public domain.
 10. Keep Serverless off and start with one replica. Multiple replicas require a
     separate online qualification of scheduler/worker behavior and capacity.
 

@@ -1,5 +1,5 @@
 /**
- * Janusly smoke: the real React app served by the Go binary must boot,
+ * Janusly smoke: the real React app served by the Janusly binary must boot,
  * read the /v1 surfaces, and render real data.
  * Guarded behind JANUSLY_SMOKE=1 so the browser-only e2e lane never
  * runs it; driven by the repository E2E lane.
@@ -28,7 +28,7 @@ function headers(orgId: string): Record<string, string> {
 async function seed(request: APIRequestContext, orgId: string): Promise<void> {
   const linear = {
     id: `smoke-linear-${orgId}`,
-    name: 'Go smoke linear',
+    name: 'Smoke linear',
     nodes: [
       { id: 'shape', type: 'transform', config: { mapping: { verdict: 'ok' } } },
       { id: 'done', type: 'noop', config: {} },
@@ -37,7 +37,7 @@ async function seed(request: APIRequestContext, orgId: string): Promise<void> {
   }
   const approval = {
     id: `smoke-gate-${orgId}`,
-    name: 'Go smoke gate',
+    name: 'Smoke gate',
     nodes: [
       { id: 'gate', type: 'approval', config: { message: 'Smoke gate' } },
       { id: 'after', type: 'noop', config: {} },
@@ -82,9 +82,9 @@ async function preparePage(page: Page, orgId: string): Promise<void> {
   await page.goto('/')
 }
 
-test('the real web boots against Go and renders live data', async ({ page, request }) => {
+test('the real web boots against Janusly and renders live data', async ({ page, request }) => {
   test.setTimeout(90_000)
-  const orgId = `go-smoke-${Date.now()}`
+  const orgId = `smoke-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   page.on('console', (message) => {
@@ -94,16 +94,16 @@ test('the real web boots against Go and renders live data', async ({ page, reque
   await seed(request, orgId)
   await preparePage(page, orgId)
 
-  // The Activity workspace is the app's home: it must mount against Go.
+  // The Activity workspace is the app's home: it must mount cleanly.
   await expect(page.getByTestId('activity-workspace')).toBeVisible()
 
-  // The feed reads /v1/runs from Go: both seeded runs render as rows.
+  // The feed reads /v1/runs from the backend: both seeded runs render as rows.
   const rows = page.getByTestId('activity-feed-list').locator('[data-testid^="activity-row-"]')
   await expect(rows.first()).toBeVisible()
   expect(await rows.count()).toBeGreaterThanOrEqual(2)
 
   // The waiting approval surfaces as needs-action — reading nodes through
-  // Go's run projection, not just the list.
+  // the backend run projection, not just the list.
   await expect(page.getByTestId('activity-filter-needs_action')).toContainText('1')
 
   // No uncaught page errors: out-of-scope panels must degrade, not throw.
@@ -112,7 +112,7 @@ test('the real web boots against Go and renders live data', async ({ page, reque
 
 test('the URL names the workspace: hash routes, deep links and the back button', async ({ page, request }) => {
   test.setTimeout(90_000)
-  const orgId = `go-route-${Date.now()}`
+  const orgId = `smoke-route-${Date.now()}`
   await seed(request, orgId)
   await preparePage(page, orgId)
 
@@ -131,13 +131,13 @@ test('the URL names the workspace: hash routes, deep links and the back button',
   await expect(page.getByTestId('activity-workspace')).toBeVisible()
 })
 
-test('operator loop against Go: redrive and approve through the real UI', async ({ page, request }) => {
+test('operator loop: redrive and approve through the real UI', async ({ page, request }) => {
   test.setTimeout(120_000)
-  const orgId = `go-loop-${Date.now()}`
+  const orgId = `smoke-loop-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
 
-  // Healable upstream hosted by the spec itself; the Go backend (booted
+  // Healable upstream hosted by the spec itself; the backend (booted
   // with ALLOW_PRIVATE_HTTP_TARGETS=true by the runner) can reach it.
   const { createServer } = await import('node:http')
   let healed = false
@@ -224,9 +224,9 @@ test('operator loop against Go: redrive and approve through the real UI', async 
   }
 })
 
-test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ page, request }) => {
+test('ai studio: $0 fallback generate, save, run, approve', async ({ page, request }) => {
   test.setTimeout(120_000)
-  const orgId = `go-ai-${Date.now()}`
+  const orgId = `smoke-ai-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await preparePage(page, orgId)
@@ -235,7 +235,7 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
   await openWorkflowAiAction(page, 'Workflows')
 
   // Build the contract-first proposal through every authoring stage. With no
-  // key the Go backend answers with the deterministic $0 approval template,
+  // key the backend answers with the deterministic $0 approval template,
   // but it must still compile the brief and bind the exact tenant catalog
   // before an explicit Apply may touch the local canvas.
   await page.locator('.ai-studio-prompt').fill(
@@ -298,9 +298,9 @@ test('ai studio against Go: $0 fallback generate, save, run, approve', async ({ 
   expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toHaveLength(0)
 })
 
-test('human form against Go: pause, fill through the real UI, resume', async ({ page, request }) => {
+test('human form: pause, fill through the real UI, resume', async ({ page, request }) => {
   test.setTimeout(120_000)
-  const orgId = `go-form-${Date.now()}`
+  const orgId = `smoke-form-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await preparePage(page, orgId)
@@ -309,7 +309,7 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   await openWorkspaceDestination(page, 'Workflows')
   await page.getByRole('button', { name: 'New workflow', exact: true }).first().click()
   await page.getByRole('menuitem', { name: /^Start blank\b/ }).click()
-  await page.getByRole('textbox', { name: 'Name' }).fill(`Go form ${Date.now()}`)
+  await page.getByRole('textbox', { name: 'Name' }).fill(`Smoke form ${Date.now()}`)
   await addCanvasStep(page, 'Collect form')
 
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
@@ -318,7 +318,7 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   await expect(page.getByText(/Run started:/)).toBeVisible()
 
   // The paused form surfaces in the run panel with the SIGNED token wired
-  // in; filling it through the real dialog resumes the run on the Go side.
+  // in; filling it through the real dialog resumes the run on the backend.
   const started = await request.get(`${API_URL}/v1/runs`, { headers: headers(orgId) })
   const startedBody = await started.json() as { data?: Array<{ id?: string }> }
   const startedRunId = startedBody.data?.[0]?.id ?? ''
@@ -341,9 +341,9 @@ test('human form against Go: pause, fill through the real UI, resume', async ({ 
   expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toHaveLength(0)
 })
 
-test('recovery queue, drawer, and bulk replay against Go', async ({ page, request }) => {
+test('recovery queue, drawer, and bulk replay', async ({ page, request }) => {
   test.setTimeout(120_000)
-  const orgId = `go-queue-${Date.now()}`
+  const orgId = `smoke-queue-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
 
@@ -397,7 +397,7 @@ test('recovery queue, drawer, and bulk replay against Go', async ({ page, reques
       runIds.push(runId)
       await waitStatus(runId, 'failed')
     }
-    // The Go /dlq bare array feeds the id lookup (T-143 closed that gap).
+    // The /dlq bare array feeds the id lookup.
     const dlqRes = await request.get(`${API_URL}/dlq`, { headers: headers(orgId) })
     const dlqRows = await dlqRes.json() as Array<{ id: string; runId: string }>
     expect(dlqRows.length).toBeGreaterThanOrEqual(6)
@@ -518,9 +518,9 @@ test('recovery queue, drawer, and bulk replay against Go', async ({ page, reques
   }
 })
 
-test('every workspace tab mounts against Go without page errors', async ({ page, request }) => {
+test('every workspace tab mounts without page errors', async ({ page, request }) => {
   test.setTimeout(180_000)
-  const orgId = `go-smoke-tabs-${Date.now()}`
+  const orgId = `smoke-tabs-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
 
@@ -547,7 +547,7 @@ test('every workspace tab mounts against Go without page errors', async ({ page,
     // white screen is a failed mount even if nothing threw).
     await expect(page.locator('#root > *').first(), `tab ${tab} must mount`).toBeVisible()
     if (tab === 'packs') {
-      // Not just "didn't crash": the catalog card renders from Go's
+      // Not just "didn't crash": the catalog card renders from the backend's
       // reference-shaped pack projection (the boundary fallback would
       // swallow a shape drift silently).
       await expect(page.getByTestId('solution-pack-incident-triage')).toBeVisible()
@@ -559,9 +559,9 @@ test('every workspace tab mounts against Go without page errors', async ({ page,
   }
 })
 
-test('first kilometer against Go: Home cluster CTA lands on an actionable recovery dialog', async ({ page, request }) => {
+test('first kilometer: Home cluster CTA lands on an actionable recovery dialog', async ({ page, request }) => {
   test.setTimeout(120_000)
-  const orgId = `go-firstkm-${Date.now()}`
+  const orgId = `smoke-firstkm-${Date.now()}`
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
 
@@ -628,9 +628,9 @@ test('first kilometer against Go: Home cluster CTA lands on an actionable recove
 })
 
 for (const locale of ['en', 'es'] as const) {
-  test(`Home evidence and provider-free first action against Go in ${locale}`, async ({ page, request }) => {
+  test(`Home evidence and provider-free first action in ${locale}`, async ({ page, request }) => {
     test.setTimeout(90_000)
-    const orgId = `go-home-${locale}-${Date.now()}`
+    const orgId = `smoke-home-${locale}-${Date.now()}`
     const pageErrors: string[] = []
     page.on('pageerror', error => pageErrors.push(String(error)))
     await page.addInitScript(({ orgId, locale }) => {
@@ -662,8 +662,9 @@ for (const locale of ['en', 'es'] as const) {
     expect(dlqResponse.ok()).toBe(true)
     const dlq = await dlqResponse.json() as { data: { status: string } }
     expect(dlq.data.status).toBe('open')
-    // The drill opens the queue once its refresh settles; going Home earlier loses that race.
-    await expect(page).toHaveURL(/#\/runs\/dlq/)
+    // The drill opens the queue once its refresh settles (and consume-once focus
+    // normalizes #/runs/dlq/<id> back to #/runs); going Home earlier loses that race.
+    await expect(page).toHaveURL(/#\/runs(?:\/dlq(?:\/|$)|$)/)
     await page.goto('/#/home')
     // Validation evidence never becomes a successful production sample.
     await expect(health).not.toContainText(locale === 'en' ? 'On track' : 'Todo encaminado')

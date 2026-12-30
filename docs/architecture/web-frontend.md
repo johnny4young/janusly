@@ -3,7 +3,8 @@
 The React 19 application lives in `/web` as a standalone pnpm project. It uses
 Vite, TypeScript, Tailwind CSS, Vitest, and Playwright.
 
-Production requests are same-origin. The Go executable serves the embedded
+Production requests are same-origin. The `janusly` executable
+(`rust/crates/janusly-server/src/webdist.rs`) serves the embedded
 bundle with SPA fallback, one-year immutable caching for hashed `/assets/`, and
 `no-cache` for the HTML shell and top-level files. Vite proxies API paths to
 `127.0.0.1:3001` during development.
@@ -15,7 +16,9 @@ the browser accepts, brotli first, with `Content-Encoding`,
 `Vary: Accept-Encoding`, the original `Content-Type` and a strong ETag for each
 representation. Nothing is compressed per request. Fonts and images are served
 as they are, and range requests get the uncompressed bytes. The extension list
-lives in the plugin and in `internal/webdist`; a Go test fails when they differ.
+lives in the plugin (`web/scripts/precompress-plugin.mjs`) and in
+`rust/crates/janusly-server/src/webdist.rs` (embedded at build time by
+`rust/crates/janusly-server/build.rs`).
 A first Home load moves about 210 KiB of static assets instead of about 800 KiB.
 
 API responses are not compressed. They are dynamic, cookie-authenticated and
@@ -27,10 +30,11 @@ gzips it once and serves it the same way.
 The operator-visible build stamp is injected into the no-cache HTML root and
 read by the browser from that document. It is not compiled into hashed JS:
 building unchanged frontend source for a new commit must not invalidate every
-asset or make gzip budgets depend on the commit ID. The Go binary's verified
+asset or make gzip budgets depend on the commit ID. The `janusly` binary's verified
 commit/tree provenance remains the authoritative runtime identity.
 
-The Go browser boundary applies the CORS allowlist and defense-in-depth browser
+The Axum browser boundary (`rust/crates/janusly-core/src/headers.rs` and
+`rust/crates/janusly-server/src/lib.rs`) applies the CORS allowlist and defense-in-depth browser
 headers to API, SPA, and public responses: CSP, frame denial, MIME sniffing
 prevention, a bounded permissions policy, and a referrer policy. New browser
 methods must also be added to the explicit preflight method list.
@@ -234,7 +238,7 @@ Do not add a second frontend project, root package workspace, production API URL
 setting, or separate production web process.
 
 Workflow and recovery substring search share `web/src/lib/text-search.ts` with
-the Go API boundary. The raw input remains visible, while only a valid,
+the Rust API boundary (`rust/crates/janusly-core`). The raw input remains visible, while only a valid,
 Unicode-bounded term is debounced and sent. Short in-progress terms show neutral
 guidance rather than issuing a database request; overlong or control-containing
 terms show inline validation. This keeps browser behavior and direct API clients
@@ -501,7 +505,7 @@ the dialog opens this view; New recovery job returns to the queue in selection
 mode, because a job's cohort is always chosen there.
 
 Templates has two views over one shared search. Recipes groups by the category
-each template carries in `internal/httpapi/assets/templates.json`, so a new
+each template carries in `assets/templates.json`, so a new
 category gets its chip without a web change. Packs renders the embedded
 `SolutionPacksPanel` and is the only place packs appear on that page; `#/packs`
 remains the standalone route.

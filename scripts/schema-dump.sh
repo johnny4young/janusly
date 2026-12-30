@@ -5,6 +5,7 @@
 # pg_dump's object order; hand edits belong in the baseline migration.
 #
 # Usage: scripts/schema-dump.sh <compose-project> [output]
+#        scripts/schema-dump.sh container:<id> [output]   (a CI service container)
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -15,9 +16,15 @@ docker_bin=${JANUSLY_VERIFY_DOCKER_BIN:-docker}
 tmp=$(mktemp "${TMPDIR:-/tmp}/janusly-schema.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
-# pg_dump 18 brackets the file with \restrict/\unrestrict psql guards that
-# mean nothing to sqlc; everything else is kept verbatim.
-"$docker_bin" compose -f "$root/docker-compose.yml" -p "$project" exec -T postgres \
+if [[ $project == container:* ]]; then
+  target=(exec "${project#container:}")
+else
+  target=(compose -f "$root/docker-compose.yml" -p "$project" exec -T postgres)
+fi
+
+# pg_dump 18 brackets the file with \restrict/\unrestrict psql guards;
+# strip those directives and keep the rest verbatim.
+"$docker_bin" "${target[@]}" \
   pg_dump -U janusly -d janusly --schema-only --no-owner --no-privileges \
   | grep -Ev '^\\(un)?restrict ' >"$tmp"
 

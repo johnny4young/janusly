@@ -72,9 +72,7 @@ has ever been closed with a version or release date.
 | Gate | Command | What it proves |
 |---|---|---|
 | CI gate | `CI` workflow on the PR and on the push to `main` | Every lane selected by the changed paths passed. `main` has no branch protection, so the check is not required by GitHub. |
-| Full local verification | `make verify` | Fresh PostgreSQL 18, generated-file drift, lint, dead code, `govulncheck`, frontend audit, unit, integration, HA, frontend build, bundle budgets, single-runtime E2E |
-| Local qualification | `make qualify-local CONFIRM=reset` | Profiles `clean identity security tenant recovery`; evidence under `output/qualification/` |
-| Load qualification | `make qualify-local PROFILE=load CONFIRM=reset` | About 73 minutes; needs a clean tree and `make frontend-install` |
+| Full local verification | `make verify` | Fresh PostgreSQL 18, generated-file drift, Clippy + web lint/typecheck, frontend audit, Rust & web unit/browser tests, PG 18 integration, frontend build, bundle budgets, single-runtime E2E |
 | OCI qualification | `make qualify-oci-local CONFIRM=reset IMAGE=janusly:qualification` | Production-mode image: non-root user, labels, size budget, provenance, migrate, health, React shell, no-Anthropic fallback in Chromium |
 | Supply-chain evidence | `make supply-chain IMAGE=janusly:qualification` | Provenance materials and a non-empty SBOM for that image |
 | Website checks | `website-check.yml` (called from CI) | `npm audit`, site tests, Astro check, build |
@@ -100,13 +98,11 @@ has not been made.
    ```bash
    make frontend-install
    make verify
-   make qualify-local CONFIRM=reset
    make qualify-oci-local CONFIRM=reset IMAGE=janusly:qualification
    make supply-chain IMAGE=janusly:qualification
    ```
 
-   Run `make qualify-local PROFILE=load CONFIRM=reset` too if the release
-   claims capacity. Confirm that the CI run for the same commit is green.
+   Confirm that the CI run for the same commit is green.
    Its **Artifact** job runs only when that push changed product paths, so a
    docs-only prep merge has no CI artifact; the local gates are the evidence.
 4. **Prerequisites.** The target environment, registry, browser build values

@@ -60,3 +60,6 @@ web/.design-sync/node_modules
 web/.design-sync/compiled.css
 web/index.d.ts
 web/types/
+
+# Rust Strangler workspace build output
+rust/target/
