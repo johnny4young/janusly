@@ -15,7 +15,6 @@ use janusly_core::ai::{CallContext, GenerateTextInput, parse_json_value, redact_
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, RouterPlan, redact_values, render_template_with_redactions,
 };
-use janusly_core::grammar::is_sensitive_key;
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
 use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
@@ -71,6 +70,29 @@ pub struct AgentAuthority {
     pub http_requests: Vec<AgentHttpRequests>,
 }
 
+/// The request an agent may declare outside `input`.
+const AGENT_REQUEST_KEYS: [&str; 9] = [
+    "url",
+    "method",
+    "headers",
+    "body",
+    "timeoutMs",
+    "maxResponseBytes",
+    "maxRedirects",
+    "bodyMode",
+    "streamPreviewBytes",
+];
+
+/// Whether `literal_agent_http_requests` takes this agent's request from its
+/// own keys instead of `input`.
+fn reads_top_level_request(raw: &Map<String, Value>) -> bool {
+    raw.get("tool").and_then(Value::as_str) != Some("http.request")
+        && raw
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| !url.contains("{{") && !url.trim().is_empty())
+}
+
 /// Binds agent egress to requests whose target the author wrote literally. A
 /// templated URL is left out: its value may come from input, output or memory.
 pub fn literal_agent_http_requests(
@@ -100,20 +122,10 @@ pub fn literal_agent_http_requests(
         .and_then(Value::as_object)
         .zip(rendered.get("input").and_then(Value::as_object));
     if raw.get("tool").and_then(Value::as_str) != Some("http.request") {
-        let request: Map<String, Value> = [
-            "url",
-            "method",
-            "headers",
-            "body",
-            "timeoutMs",
-            "maxResponseBytes",
-            "maxRedirects",
-            "bodyMode",
-            "streamPreviewBytes",
-        ]
-        .into_iter()
-        .filter_map(|key| Some((key.to_owned(), rendered.get(key)?.clone())))
-        .collect();
+        let request: Map<String, Value> = AGENT_REQUEST_KEYS
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), rendered.get(key)?.clone())))
+            .collect();
         if add(raw, rendered, request) {
             return allowed;
         }
@@ -124,43 +136,118 @@ pub fn literal_agent_http_requests(
     allowed
 }
 
+fn crew_agent(config: &Map<String, Value>, index: usize) -> Option<&Map<String, Value>> {
+    config.get("agents")?.get(index)?.as_object()
+}
+
+/// Headers an earlier agent may fill: they describe the wanted answer or tag the
+/// call, and none of them picks an identity, a method, a route or how the body
+/// is read.
+const LATE_BOUND_HEADERS: [&str; 4] = [
+    "accept",
+    "accept-language",
+    "idempotency-key",
+    "x-request-id",
+];
+
+/// Refuses a crew in which what an agent produces would steer a later request.
+/// Checked before the first agent starts, so nothing was sent yet.
+fn check_crew_requests(
+    authored: &Map<String, Value>,
+    rendered: &Map<String, Value>,
+    deferred_spans: &HashSet<String>,
+) -> Result<(), ExecError> {
+    let count = rendered
+        .get("agents")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    for index in 0..count {
+        let (Some(raw), Some(config)) = (crew_agent(authored, index), crew_agent(rendered, index))
+        else {
+            continue;
+        };
+        if literal_agent_http_requests(raw, config).is_empty() {
+            continue;
+        }
+        let top_level = reads_top_level_request(raw);
+        let base = if top_level {
+            format!("/\"agents\"/{index}/")
+        } else {
+            format!("/\"agents\"/{index}/\"input\"/")
+        };
+        let late_paths = deferred_spans
+            .iter()
+            .filter_map(|span| span.rsplit_once('@')?.0.strip_prefix(&base));
+        for path in late_paths {
+            let mut parts = path.splitn(3, '/').map(|part| part.trim_matches('"'));
+            let key = parts.next().unwrap_or("");
+            let steered = match (key, parts.next()) {
+                ("body" | "headers", None) | ("body", Some(_)) => continue,
+                ("headers", Some(name)) => {
+                    if LATE_BOUND_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+                        continue;
+                    }
+                    format!("header {name}")
+                }
+                (key, _) if top_level && !AGENT_REQUEST_KEYS.contains(&key) => continue,
+                (key, _) => key.to_owned(),
+            };
+            return Err(ExecError::coded(
+                "AGENT_HTTP_REQUEST_NOT_FIXED",
+                format!(
+                    "multi_agent agent at index {index}: the HTTP request {steered} cannot come from previousAgents"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The requests of one crew agent after its bind. What earlier agents produced
-/// may fill the body and ordinary headers, never the method or the credentials.
+/// fills the body and the values of a few authored headers, nothing else.
 fn crew_http_requests(
     authored: &Map<String, Value>,
     rendered: &Map<String, Value>,
     bound: &Map<String, Value>,
     index: usize,
-) -> AgentHttpRequests {
-    fn agent(config: &Map<String, Value>, index: usize) -> Option<&Map<String, Value>> {
-        config.get("agents")?.get(index)?.as_object()
-    }
-    let (Some(authored), Some(rendered)) = (agent(authored, index), agent(rendered, index)) else {
-        return AgentHttpRequests::new();
+) -> Result<AgentHttpRequests, ExecError> {
+    let (Some(authored), Some(rendered)) =
+        (crew_agent(authored, index), crew_agent(rendered, index))
+    else {
+        return Ok(AgentHttpRequests::new());
     };
-    let guarded = |name: &str| is_sensitive_key(name) || name.eq_ignore_ascii_case("host");
-    let before = literal_agent_http_requests(authored, rendered);
-    let mut requests = literal_agent_http_requests(authored, bound);
-    requests.retain(|url, request| {
-        let Some(before) = before.get(url) else {
-            return false;
-        };
-        for key in ["method", "auth"] {
-            match before.get(key) {
-                Some(value) => request.insert(key.to_owned(), value.clone()),
-                None => request.remove(key),
+    let late = literal_agent_http_requests(authored, bound);
+    let mut requests = literal_agent_http_requests(authored, rendered);
+    for (url, request) in &mut requests {
+        let late = late.get(url);
+        if let Some(body) = late.and_then(|late| late.get("body")) {
+            request.insert("body".to_owned(), body.clone());
+        }
+        // One reference as the whole object would also pick the header names.
+        if !request.get("headers").is_some_and(Value::is_object) {
+            request.remove("headers");
+        }
+        let late_headers = late.and_then(|late| late.get("headers")?.as_object());
+        let headers = request.get_mut("headers").and_then(Value::as_object_mut);
+        for (name, value) in headers.into_iter().flatten() {
+            let Some(late) = late_headers.and_then(|late| late.get(name)) else {
+                continue;
             };
-        }
-        if let Some(headers) = request.get_mut("headers").and_then(Value::as_object_mut) {
-            headers.retain(|name, _| !guarded(name));
-            if let Some(kept) = before.get("headers").and_then(Value::as_object) {
-                let kept = kept.iter().filter(|(name, _)| guarded(name));
-                headers.extend(kept.map(|(name, value)| (name.clone(), value.clone())));
+            if late == value || !LATE_BOUND_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+                continue;
             }
+            if late
+                .as_str()
+                .is_some_and(|text| text.contains(['\r', '\n']))
+            {
+                return Err(ExecError::plain(format!(
+                    "multi_agent agent at index {index}: the value of header {name} contains a line break"
+                )));
+            }
+            *value = late.clone();
         }
-        true
-    });
-    requests
+    }
+    Ok(requests)
 }
 
 async fn audit_refused_agent_write(
@@ -1314,6 +1401,8 @@ pub async fn execute_multi_agent_node<'a>(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    check_crew_requests(authored, config, deferred_spans)?;
+
     let _ = emit_event_best_effort(
         pool,
         claim,
@@ -1347,11 +1436,12 @@ pub async fn execute_multi_agent_node<'a>(
                 &results,
             )
             .await?;
-            prepared.push((idx, cfg));
+            let requests = requests_of(idx, &cfg)?;
+            prepared.push((idx, cfg, requests));
         }
         let ctx_snapshot = Value::Object(shared_ctx.clone());
         let mut outcomes = Vec::with_capacity(prepared.len());
-        for (idx, cfg) in &prepared {
+        for (idx, cfg, requests) in &prepared {
             let prefix = format!("multi_agent.agent.{idx}");
             let name = cfg.get("name").and_then(Value::as_str).unwrap_or("agent");
             let _ = emit_event_best_effort(
@@ -1371,14 +1461,14 @@ pub async fn execute_multi_agent_node<'a>(
                 dry_run,
                 redacted_values,
                 authority.write_refused_by.as_ref(),
-                &requests_of(*idx, cfg),
+                requests,
                 write_budget.clone(),
                 dispatch_tool,
             )
             .await;
             outcomes.push(res);
         }
-        for ((idx, cfg), outcome) in prepared.into_iter().zip(outcomes) {
+        for ((idx, cfg, _), outcome) in prepared.into_iter().zip(outcomes) {
             let name = cfg
                 .get("name")
                 .and_then(Value::as_str)
@@ -1444,6 +1534,7 @@ pub async fn execute_multi_agent_node<'a>(
                 &results,
             )
             .await?;
+            let requests = requests_of(idx, &cfg)?;
             let name = cfg
                 .get("name")
                 .and_then(Value::as_str)
@@ -1468,7 +1559,7 @@ pub async fn execute_multi_agent_node<'a>(
                 dry_run,
                 redacted_values,
                 authority.write_refused_by.as_ref(),
-                &requests_of(idx, &cfg),
+                &requests,
                 write_budget.clone(),
                 dispatch_tool,
             )

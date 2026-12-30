@@ -2225,7 +2225,7 @@ async fn templates_inside_run_data_stay_text() {
 }
 
 #[tokio::test]
-async fn a_crew_request_carries_earlier_results_but_not_its_destination() {
+async fn earlier_agents_fill_a_crew_request_but_do_not_steer_it() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
         return;
@@ -2236,35 +2236,118 @@ async fn a_crew_request_carries_earlier_results_but_not_its_destination() {
     let (url, seen) = http_stub(200, "{}").await;
     let _server = EnvSwitch::on(AGENT_WRITE_GATE.setting);
     set_org_config(&pool, &org_id, AGENT_WRITE_GATE.consent, json!(true)).await;
-    let request = |name: &str, input: Value| json!({ "name": name, "planner": "rules", "goal": "send", "tool": "http.request", "input": input });
-    let nodes = json!([
-        { "id": "ok", "type": "approval", "config": {} },
-        { "id": "crew", "type": "multi_agent", "config": { "allowWriteTools": true, "agents": [
-            { "name": "first", "planner": "rules", "goal": "shout", "tool": "text.uppercase", "input": { "value": "x" } },
-            request("second", json!({
-                "url": url, "method": "POST",
-                "headers": { "X-Note": "{{previousAgents.0.name}}", "Authorization": "{{previousAgents.0.name}}" },
-                "body": { "from": "{{previousAgents.0.name}}" }
-            })),
-            request("third", json!({ "url": format!("{url}/{{{{previousAgents.0.name}}}}") })),
-            request("fourth", json!({ "url": format!("{url}/4"), "method": "{{previousAgents.0.name}}" }))
-        ]}}
-    ]);
-    let edges = json!([{ "from": "ok", "to": "crew" }]);
-    let run_id = start(&pool, &org_id, nodes, edges, "").await;
-    // Only the position of the approval matters here.
-    sqlx::query("UPDATE run_nodes SET status = CASE node_id WHEN 'ok' THEN 'succeeded' ELSE 'queued' END, enqueued_at = now() WHERE run_id = $1")
-        .bind(&run_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    run_until_settled(&engine, 5).await;
-    let requests = seen.lock().await.clone();
-    assert_eq!(requests.len(), 1, "{requests:?}");
-    let sent = requests[0].to_lowercase();
-    assert!(sent.contains(r#"{"from":"first"}"#), "{sent}");
-    assert!(sent.contains("x-note: first"), "{sent}");
-    assert!(!sent.contains("authorization: first"), "{sent}");
+    let late = "{{previousAgents.0.name}}";
+    let text = r#"{"note":"first"}"#;
+    let request = |input: Value| {
+        let mut request = json!({ "url": url, "method": "POST", "body": { "from": late } });
+        let fields = request.as_object_mut().unwrap();
+        fields.extend(input.as_object().unwrap().clone());
+        request
+    };
+    // An agent whose request goes out, and what the request must and must not hold.
+    let sent = [
+        (
+            "first",
+            request(json!({ "headers": {
+                "X-Request-Id": late, "X-HTTP-Method-Override": "PATCH", "X-Api-Key": "authored-key"
+            }})),
+            vec![
+                r#"{"from":"first"}"#,
+                "x-request-id: first",
+                "x-http-method-override: patch",
+                "x-api-key: authored-key",
+            ],
+        ),
+        (
+            text,
+            request(json!({ "headers": late })),
+            vec![r#"{\"note\":\"first\"}"#],
+        ),
+    ];
+    let refused = [
+        (
+            "first",
+            json!({ "headers": { "X-HTTP-Method-Override": late } }),
+            "header X-HTTP-Method-Override",
+        ),
+        (
+            "first",
+            json!({ "headers": { "X-Api-Key": format!("k {late}") } }),
+            "header X-Api-Key",
+        ),
+        (
+            "first",
+            json!({ "headers": { "Content-Type": late } }),
+            "header Content-Type",
+        ),
+        ("first", json!({ "method": late }), "request method"),
+        (
+            "first",
+            json!({ "auth": { "type": "bearer", "credential": late } }),
+            "request auth",
+        ),
+        (
+            "first",
+            json!({ "auth": { "type": "bearer", "credential": "api", "allowedHosts": [late] } }),
+            "request auth",
+        ),
+        (
+            "a\r\nb",
+            json!({ "headers": { "X-Request-Id": late } }),
+            "contains a line break",
+        ),
+    ];
+    let run = async |first: &str, input: Value, top_level: bool| {
+        let mut second = json!({ "name": "second", "planner": "rules", "goal": "send" });
+        let fields = second.as_object_mut().unwrap();
+        if top_level {
+            // A tool without an `input` url reads the request from the agent itself.
+            fields.extend(input.as_object().unwrap().clone());
+        } else {
+            fields.insert("tool".to_owned(), json!("http.request"));
+            fields.insert("input".to_owned(), input);
+        }
+        let shout = json!({ "name": first, "planner": "rules", "goal": "shout", "tool": "text.uppercase", "input": { "value": "x" } });
+        let nodes = json!([
+            { "id": "ok", "type": "approval", "config": {} },
+            { "id": "crew", "type": "multi_agent", "config": { "allowWriteTools": true, "agents": [shout, second] } }
+        ]);
+        let edges = json!([{ "from": "ok", "to": "crew" }]);
+        let run_id = start(&pool, &org_id, nodes, edges, "").await;
+        // Only the position of the approval matters here.
+        sqlx::query("UPDATE run_nodes SET status = CASE node_id WHEN 'ok' THEN 'succeeded' ELSE 'queued' END, enqueued_at = now() WHERE run_id = $1")
+            .bind(&run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_until_settled(&engine, 5).await;
+        step(&pool, &run_id, "crew").await
+    };
+    for (first, input, expected) in sent {
+        seen.lock().await.clear();
+        let (status, _, error) = run(first, input, false).await;
+        assert_eq!(status, "succeeded", "{error}");
+        let requests = seen.lock().await.clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let request = requests[0].to_lowercase();
+        for part in expected {
+            assert!(request.contains(part), "{part}: {request}");
+        }
+        assert!(!request.contains("note: first"), "{request}");
+    }
+    seen.lock().await.clear();
+    for (first, input, reason) in refused {
+        let (status, _, error) = run(first, request(input), false).await;
+        assert_eq!(status, "failed", "{reason}");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    let (status, _, error) = run("first", request(json!({ "method": late })), true).await;
+    assert_eq!(status, "failed");
+    assert!(error.to_string().contains("request method"), "{error}");
+    // A url that depends on run data is never authorized.
+    let elsewhere = json!({ "url": format!("{url}/?to={late}"), "method": "GET" });
+    run("first", elsewhere, false).await;
+    assert!(seen.lock().await.is_empty());
 }
 
 #[tokio::test]
