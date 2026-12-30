@@ -20,9 +20,11 @@ export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' 
   const [request, setRequest] = useState<OperatorRequest | null>(null)
 
   const close = () => {
+    const focused = document.activeElement
     setOpen(false)
     setRequest(null)
-    openRef.current?.focus()
+    // Escape also closes the panel while someone types elsewhere on Home; their field keeps focus.
+    if (!focused || focused === document.body || focused.closest('.we-home-operator-panel')) openRef.current?.focus()
   }
 
   const ask = (next: OperatorRequest) => {

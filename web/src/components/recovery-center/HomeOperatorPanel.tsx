@@ -117,7 +117,7 @@ export function HomeOperatorPanel({
     // Home stays usable behind the panel, so focus may be elsewhere; a menu or modal on top closes first.
     // The closed mobile drawer stays mounted as an inert modal, so it does not count.
     const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
       if (document.querySelector('[aria-modal="true"]:not([inert])')) return
       onClose()
     }

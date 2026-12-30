@@ -75,6 +75,20 @@ describe('<HomeOperatorField />', () => {
     expect(screen.queryByTestId('home-operator-panel')).toBeNull()
   })
 
+  it('leaves focus and IME composition alone when Escape comes from another field', async () => {
+    await setup()
+    render(<textarea aria-label="Handoff answer" />)
+    const field = screen.getByLabelText('Handoff answer')
+    field.focus()
+
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true })
+    expect(screen.getByTestId('home-operator-panel')).toBeInTheDocument()
+
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+    expect(field).toHaveFocus()
+  })
+
   it('answers about the failed run without AI, says so, and cites the returned run', async () => {
     vi.mocked(api).mockResolvedValue({ mode: 'fallback', explanation: '# Run Explain Report', report })
     const { onOpenRun, onOpenRecoveryQueue } = await setup()

@@ -25,6 +25,6 @@ the Rust workspace.
 
 `rust/deny.toml` ignores two informational "unmaintained" notices, neither of
 which reports a vulnerability: RUSTSEC-2026-0543 (`chrono`, used directly and
-through `sqlx`) and RUSTSEC-2026-0555 (`chrono-tz`, used directly). Any other
+through `sqlx`) and RUSTSEC-2026-0555 (`chrono-tz`, used directly). Any
 temporary exception must be documented here with the dependency chain,
 applicability analysis, removal condition, and review date.
