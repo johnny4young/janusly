@@ -188,6 +188,19 @@ pub async fn step(pool: &PgPool, run_id: &str, node_id: &str) -> (String, Value,
 
 /// Answers every request with one status and keeps the raw request text.
 pub async fn http_stub(status: u16, body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    http_stub_with(status, String::new(), body).await
+}
+
+/// Answers every request with a redirect that keeps the method.
+pub async fn redirect_stub(location: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    http_stub_with(307, format!("location: {location}\r\n"), "").await
+}
+
+async fn http_stub_with(
+    status: u16,
+    headers: String,
+    body: &'static str,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stub");
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -200,7 +213,7 @@ pub async fn http_stub(status: u16, body: &'static str) -> (String, Arc<Mutex<Ve
                 .await
                 .push(String::from_utf8_lossy(&buf[..read]).into_owned());
             let answer = format!(
-                "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = socket.write_all(answer.as_bytes()).await;

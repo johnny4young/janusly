@@ -1970,3 +1970,83 @@ async fn an_approved_call_refuses_a_credential_that_changed_since() {
         assert!(error.to_string().contains(&reason), "{error}");
     }
 }
+
+#[tokio::test]
+async fn a_crew_that_already_wrote_is_not_restarted() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("crew-write");
+    let (url, seen) = http_stub(200, "{}").await;
+    let _server = EnvSwitch::on(AGENT_WRITE_GATE.setting);
+    set_org_config(&pool, &org_id, AGENT_WRITE_GATE.consent, json!(true)).await;
+    let nodes = json!([
+        { "id": "ok", "type": "approval", "config": {} },
+        { "id": "crew", "type": "multi_agent", "config": {
+            "allowWriteTools": true,
+            "retry": { "maxAttempts": 3, "delayMs": 0 },
+            "agents": [
+                { "name": "writer", "planner": "rules", "goal": "send it", "tool": "http.request", "input": { "url": url, "method": "POST" } },
+                { "name": "broken", "planner": "rules", "goal": "{{previousAgents.0.nothing}}" }
+            ]
+        }}
+    ]);
+    let edges = json!([{ "from": "ok", "to": "crew" }]);
+    let run_id = start(&pool, &org_id, nodes, edges, "").await;
+    // Only the position of the approval matters here.
+    sqlx::query("UPDATE run_nodes SET status = CASE node_id WHEN 'ok' THEN 'succeeded' ELSE 'queued' END, enqueued_at = now() WHERE run_id = $1")
+        .bind(&run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        sqlx::query("UPDATE run_wakeups SET wake_at = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_until_settled(&engine, 5).await;
+    }
+    let (status, _, error) = step(&pool, &run_id, "crew").await;
+    assert_eq!(status, "failed");
+    assert!(error.to_string().contains("empty goal"), "{error}");
+    assert_eq!(seen.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_connection_is_retried_unless_a_redirect_led_to_it() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("refused");
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let (redirecting, _) = redirect_stub(&closed).await;
+    for (url, attempts) in [(&closed, 2), (&redirecting, 1)] {
+        let node = json!([{ "id": "send", "type": "http", "config": {
+            "url": url, "method": "POST", "retry": { "maxAttempts": 2, "delayMs": 0 }
+        }}]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        for _ in 0..3 {
+            sqlx::query("UPDATE run_wakeups SET wake_at = now()")
+                .execute(&pool)
+                .await
+                .unwrap();
+            run_until_settled(&engine, 5).await;
+        }
+        let made: i32 = sqlx::query_scalar("SELECT attempts FROM run_nodes WHERE run_id = $1")
+            .bind(&run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(step(&pool, &run_id, "send").await.0, "failed");
+        assert_eq!(made, attempts, "{url}");
+    }
+}

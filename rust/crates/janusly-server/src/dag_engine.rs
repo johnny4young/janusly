@@ -592,7 +592,11 @@ impl DagEngine {
                 }
                 after_run_settled(&self.pool, &claim.run_id).await;
             }
-            ExecRace::Finished(Err(err)) => {
+            ExecRace::Finished(Err(mut err)) => {
+                // The error of one agent turn hides the write of an earlier one.
+                if matches!(node.node_type.as_str(), "agent" | "multi_agent") {
+                    err.write_side |= scope.write_started.load(Ordering::Acquire);
+                }
                 if err.code == janusly_core::dag_exec::LOOP_SUPERSEDED_CODE {
                     return;
                 }
@@ -1312,9 +1316,7 @@ impl DagEngine {
 
         // Once sent, a mutating request may have been applied whatever comes back.
         let dispatched = Arc::new(AtomicBool::new(false));
-        if write_side {
-            scope.write_started.store(true, Ordering::Release);
-        }
+        let wrote_before = write_side && scope.write_started.swap(true, Ordering::AcqRel);
         let resp = fetch_http_target(
             url,
             FetchOptions {
@@ -1334,6 +1336,9 @@ impl DagEngine {
         .map_err(|e| {
             let mut err = ExecError::plain(e.to_string());
             err.write_side = write_side && dispatched.load(Ordering::Acquire);
+            if write_side && !err.write_side {
+                scope.write_started.store(wrote_before, Ordering::Release);
+            }
             err
         })?;
 

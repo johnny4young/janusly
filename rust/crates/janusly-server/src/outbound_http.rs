@@ -176,12 +176,19 @@ pub async fn fetch_http_target_with_policy(
             req = req.body(payload.clone());
         }
 
-        if let Some(flag) = &opts.dispatched {
-            flag.store(true, Ordering::Release);
-        }
+        let sent_before = opts
+            .dispatched
+            .as_ref()
+            .is_some_and(|flag| flag.swap(true, Ordering::AcqRel));
         let mut res = match tokio::time::timeout(remaining, req.send()).await {
             Ok(Ok(r)) => r,
             Ok(Err(err)) => {
+                // Without a connection this hop sent nothing.
+                if err.is_connect()
+                    && let Some(flag) = &opts.dispatched
+                {
+                    flag.store(sent_before, Ordering::Release);
+                }
                 if err.is_timeout() {
                     return Err(OutboundHttpError::Timeout(timeout_ms));
                 }
