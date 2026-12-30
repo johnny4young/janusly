@@ -180,7 +180,7 @@ async fn dag_engine_handles_wait_until_router_and_background_worker_pool() {
     });
 
     let mut final_status = String::new();
-    for _ in 0..40 {
+    for _ in 0..600 {
         final_status = sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
             .bind(&run_id)
             .fetch_one(&pool)

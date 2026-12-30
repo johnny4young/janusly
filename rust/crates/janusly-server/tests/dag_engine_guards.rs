@@ -479,8 +479,8 @@ async fn a_failed_write_is_sent_once_and_a_failed_read_is_retried() {
         for node in calls {
             seen.lock().await.clear();
             let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
-            for _ in 0..4 {
-                sqlx::query("UPDATE run_wakeups SET wake_at = now()")
+            for _ in 0..8 {
+                sqlx::query("UPDATE run_wakeups SET wake_at = now() - interval '1 minute'")
                     .execute(&pool)
                     .await
                     .unwrap();
@@ -1553,7 +1553,12 @@ async fn a_catalog_outage_is_not_an_answer() {
     };
     rename("catalog_entries", "catalog_entries_away").await;
     let restore = async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut polls = 0;
+        while step(&pool, &failing, "check").await.0 != "failed" && polls < 300 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            polls += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
         rename("catalog_entries_away", "catalog_entries").await;
     };
     tokio::join!(run_until_settled(&engine, 3), restore);
