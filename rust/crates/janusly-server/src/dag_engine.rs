@@ -71,7 +71,7 @@ use crate::routes::credentials::{
 };
 use crate::routes::org_catalog::{LookupError, lookup_coalesce};
 use crate::run_engine::{
-    deliver_parent_notifications, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
+    after_run_settled, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
 };
 use crate::semantic_recovery_engine::record_recovery_impact_tx;
 
@@ -465,7 +465,7 @@ impl DagEngine {
             Ok(v) => v,
             Err(err) => {
                 self.fail_claim(&claim, None, &ExecError::plain(err)).await;
-                deliver_parent_notifications(&self.pool, &claim.run_id).await;
+                after_run_settled(&self.pool, &claim.run_id).await;
                 return;
             }
         };
@@ -479,7 +479,7 @@ impl DagEngine {
                 )),
             )
             .await;
-            deliver_parent_notifications(&self.pool, &claim.run_id).await;
+            after_run_settled(&self.pool, &claim.run_id).await;
             return;
         };
 
@@ -500,7 +500,7 @@ impl DagEngine {
             {
                 tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete stand-in node failed");
             }
-            deliver_parent_notifications(&self.pool, &claim.run_id).await;
+            after_run_settled(&self.pool, &claim.run_id).await;
             return;
         }
 
@@ -581,7 +581,7 @@ impl DagEngine {
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail on timeout failed");
                 }
-                deliver_parent_notifications(&self.pool, &claim.run_id).await;
+                after_run_settled(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Err(err)) => {
                 if err.code == janusly_core::dag_exec::LOOP_SUPERSEDED_CODE {
@@ -595,7 +595,7 @@ impl DagEngine {
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %retry_err, "retry_or_fail failed");
                 }
-                deliver_parent_notifications(&self.pool, &claim.run_id).await;
+                after_run_settled(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Ok(NodeOutcome::AlreadyCheckpointed)) => {}
             ExecRace::Finished(Ok(NodeOutcome::Waiting(signal))) => {
@@ -623,7 +623,7 @@ impl DagEngine {
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete router failed");
                 }
-                deliver_parent_notifications(&self.pool, &claim.run_id).await;
+                after_run_settled(&self.pool, &claim.run_id).await;
             }
             ExecRace::Finished(Ok(NodeOutcome::Succeeded(output))) => {
                 if let Err(err) = self
@@ -634,7 +634,7 @@ impl DagEngine {
                 {
                     tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete node failed");
                 }
-                deliver_parent_notifications(&self.pool, &claim.run_id).await;
+                after_run_settled(&self.pool, &claim.run_id).await;
             }
         }
     }
@@ -4316,7 +4316,7 @@ impl DagEngine {
                         .await
                     {
                         processed += 1;
-                        deliver_parent_notifications(&self.pool, &row.run_id).await;
+                        after_run_settled(&self.pool, &row.run_id).await;
                     }
                 }
                 "approval_nudge" => {
@@ -4333,7 +4333,7 @@ impl DagEngine {
                         .await
                     {
                         processed += 1;
-                        deliver_parent_notifications(&self.pool, &row.run_id).await;
+                        after_run_settled(&self.pool, &row.run_id).await;
                     }
                 }
                 "tool_approval_timeout" => {

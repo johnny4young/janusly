@@ -1681,7 +1681,7 @@ pub async fn resume_run_as(
         .map_err(|_| ResumeRunError::Internal)?;
     tx.commit().await.map_err(|_| ResumeRunError::Internal)?;
 
-    deliver_parent_notifications(pool, run_id).await;
+    after_run_settled(pool, run_id).await;
     Ok(())
 }
 
@@ -2063,13 +2063,25 @@ pub(crate) async fn flip_run_terminal_tx(
     Ok(())
 }
 
-pub async fn deliver_parent_notifications(pool: &PgPool, run_id: &str) {
+/// Everything a run that may have ended owes afterwards: its rollout receipt,
+/// and the news for a parent run. Both check the run themselves and are safe to
+/// repeat; a repair pass covers a crash in between.
+pub async fn after_run_settled(pool: &PgPool, run_id: &str) {
     let mut current = run_id.to_owned();
     for _ in 0..SUBWORKFLOW_DEPTH_WALKER_MAX {
         let Ok(Some(row)) = db_rl::get_run_parent_link(pool, &current).await else {
             return;
         };
-        if row.parent_notification_after.is_none() || !is_terminal_run_status(&row.status) {
+        if !is_terminal_run_status(&row.status) {
+            return;
+        }
+        let new_id = || Uuid::new_v4().to_string();
+        if let Err(error) =
+            janusly_db::ops_rollout::record_workflow_rollout_outcome(pool, &current, new_id).await
+        {
+            tracing::warn!(run_id = current, %error, "rollout outcome not recorded");
+        }
+        if row.parent_notification_after.is_none() {
             return;
         }
         let (settled, parent_run_id) = notify_parent_on_terminal(pool, &current, &row.status).await;

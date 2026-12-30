@@ -39,8 +39,8 @@ use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::auth::AuthContext;
 use crate::ratelimit::RateLimitOptions;
 use crate::run_engine::{
-    load_approvals_require_second_person_tx, run_context_from_rows, run_snapshot_from_input_json,
-    safe_persist_value, schedule_downstream_tx,
+    after_run_settled, load_approvals_require_second_person_tx, run_context_from_rows,
+    run_snapshot_from_input_json, safe_persist_value, schedule_downstream_tx,
 };
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
@@ -1595,6 +1595,7 @@ pub async fn resolve_semantic_outcome_case(
         .bind(&snapshot.run_id)
         .execute(pool)
         .await;
+    after_run_settled(pool, &snapshot.run_id).await;
 
     Ok(ResolveSemanticOutcomeResult {
         run_id: snapshot.run_id,

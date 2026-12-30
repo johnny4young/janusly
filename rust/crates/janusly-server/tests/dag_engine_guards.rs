@@ -1484,3 +1484,44 @@ async fn template_secrets_and_variables_resolve_as_documented() {
         assert!(error.to_string().contains(&expected), "{error}");
     }
 }
+
+#[tokio::test]
+async fn a_failing_canary_is_counted_and_rolled_back() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("rollout");
+    sqlx::query("INSERT INTO workflow_rollouts (id, org_id, workflow_id, baseline_version_id, canary_version_id, traffic_percent, minimum_sample_size, minimum_success_rate_percent, created_by) VALUES ($1, $1, 'wf', 'v1', 'v2', 50, 2, 90, 'ana')")
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let run = async |variant: &str, version: &str, node: Value| {
+        let run_id = start(&pool, &org_id, json!([node]), json!([]), "").await;
+        sqlx::query("UPDATE runs SET workflow_rollout_id = $2, workflow_rollout_variant = $3, workflow_version_id = $4 WHERE id = $1")
+            .bind(&run_id)
+            .bind(&org_id)
+            .bind(variant)
+            .bind(version)
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_until_settled(&engine, 3).await;
+    };
+    let rollout = async || -> (String, i32, i32, i32) {
+        sqlx::query_as("SELECT status, baseline_succeeded, canary_succeeded, canary_failed FROM workflow_rollouts WHERE id = $1")
+            .bind(&org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let ok = json!({ "id": "n", "type": "noop", "config": {} });
+    let broken = json!({ "id": "n", "type": "condition", "config": {} });
+    run("baseline", "v1", ok.clone()).await;
+    run("canary", "v2", ok).await;
+    assert_eq!(rollout().await, ("active".to_owned(), 1, 1, 0));
+    run("canary", "v2", broken).await;
+    assert_eq!(rollout().await, ("rolled_back".to_owned(), 1, 1, 1));
+}

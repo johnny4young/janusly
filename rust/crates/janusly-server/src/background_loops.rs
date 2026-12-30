@@ -32,8 +32,7 @@ use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::run_engine::{
-    RawStartInput, RedriveOptions, deliver_parent_notifications, redrive_dead_letter_with_options,
-    start_run,
+    RawStartInput, RedriveOptions, after_run_settled, redrive_dead_letter_with_options, start_run,
 };
 
 const GATE_NOTIFY_CHANNEL: &str = "janusly_agent_gate";
@@ -812,7 +811,7 @@ pub async fn reap_stalled_nodes_once(
         };
         if row.run_status == "cancelled" {
             engine.cancel_claim(&claim).await;
-            deliver_parent_notifications(engine.pool(), &row.run_id).await;
+            after_run_settled(engine.pool(), &row.run_id).await;
             reaped += 1;
             continue;
         }
@@ -829,7 +828,7 @@ pub async fn reap_stalled_nodes_once(
         );
         err.name = "WorkerStalledError".to_owned();
         if engine.fail_node(&claim, None, &err).await.is_ok() {
-            deliver_parent_notifications(engine.pool(), &row.run_id).await;
+            after_run_settled(engine.pool(), &row.run_id).await;
             reaped += 1;
         }
     }
@@ -846,7 +845,7 @@ pub async fn reconcile_subworkflow_terminals_once(pool: &PgPool) -> Result<usize
         .map_err(|e| format!("claim due parent notifications: {e}"))?;
     let count = due.len();
     for row in due {
-        deliver_parent_notifications(pool, &row.id).await;
+        after_run_settled(pool, &row.id).await;
     }
     Ok(count)
 }
