@@ -2708,6 +2708,70 @@ async fn an_approval_says_how_many_members_can_decide_it() {
 }
 
 #[tokio::test]
+async fn the_weekly_digest_is_not_a_setting() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let ring = SigningKeyRing::load(|_| None).expect("dev ring");
+    let mut state = app_state(&pool);
+    state.auth = Some(AuthResolver::new(
+        pool.clone(),
+        AuthConfig::load(|_| None),
+        ring,
+    ));
+    let app = janusly_server::build_router(state);
+    let org_id = org("digest");
+    set_org_config(&pool, &org_id, "digest.weeklyEnabled", json!(true)).await;
+    sqlx::query(
+        "INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $1, 'ana', 'admin')",
+    )
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let call = async |method: &str, body: Value| -> (u16, Value) {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri("/org/config")
+            .header("x-org-id", &org_id)
+            .header("x-user-id", "ana")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let answer = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    };
+
+    let digest = json!({ "key": "digest.weeklyEnabled", "value": true });
+    let (status, refused) = call("POST", digest).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], json!("org_config_invalid"));
+    assert_eq!(
+        refused["error"],
+        json!("Unknown org config key: digest.weeklyEnabled")
+    );
+    let other = json!({ "key": "email.rateLimitPerMin", "value": 7 });
+    let (status, saved) = call("POST", other).await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, read) = call("GET", json!({})).await;
+    assert_eq!(status, 200, "{read}");
+    let entries = read["config"].as_array().unwrap();
+    let value = |key: &str| {
+        let entry = entries.iter().find(|entry| entry["key"] == json!(key));
+        entry.map(|entry| entry["value"].clone())
+    };
+    assert_eq!(value("digest.weeklyEnabled"), None);
+    assert_eq!(value("email.rateLimitPerMin"), Some(json!(7)));
+}
+
+#[tokio::test]
 async fn writers_waiting_for_a_sheet_leave_the_pool_free() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {

@@ -96,11 +96,8 @@ matches the tool name rendered for the call (an `http` step is
 override cannot move a listed call out of the gate. A listed tool runs only as
 an approved `tool` or `http` step. A `for_each` loop or an agent that reaches
 it, including an agent's `http.request`, gets a `TOOL_APPROVAL_REQUIRED`
-refusal. Report and digest deliveries go through
-`Engine.ExecuteIntegrationTool`, which refuses a listed tool because nobody
-approves them: report delivery answers 409 `tool_approval_required`, and
-listing `email.send` stops the weekly digest, whose `last_error` names
-`TOOL_APPROVAL_REQUIRED`. A policy that cannot be read refuses as
+refusal. Report delivery refuses a listed tool because nobody approves it, and
+answers 409 `tool_approval_required`. A policy that cannot be read refuses as
 `TOOL_APPROVAL_POLICY_UNAVAILABLE` (report delivery answers 503), which a later
 attempt may clear. Alert notifications are sent through the HTTP executor
 directly, so listing `http.request` does not hold them back.
