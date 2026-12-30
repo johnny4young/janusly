@@ -40,10 +40,23 @@ pub struct SupabaseVerifier {
 struct InflightEntry {
     verifier: SupabaseVerifier,
     key: [u8; 32],
+    /// The key is free again and may already belong to a newer lookup.
+    released: bool,
 }
 
 impl InflightEntry {
-    fn take(&self) -> Option<broadcast::Sender<Option<SupabaseUser>>> {
+    fn new(verifier: SupabaseVerifier, key: [u8; 32]) -> Self {
+        Self {
+            verifier,
+            key,
+            released: false,
+        }
+    }
+
+    fn take(&mut self) -> Option<broadcast::Sender<Option<SupabaseUser>>> {
+        if std::mem::replace(&mut self.released, true) {
+            return None;
+        }
         self.verifier
             .inflight
             .lock()
@@ -51,7 +64,7 @@ impl InflightEntry {
             .remove(&self.key)
     }
 
-    fn finish(self, result: Option<SupabaseUser>) {
+    fn finish(mut self, result: Option<SupabaseUser>) {
         if let Some(tx) = self.take() {
             let _ = tx.send(result);
         }
@@ -112,10 +125,7 @@ impl SupabaseVerifier {
             } else {
                 let (tx, rx) = broadcast::channel(1);
                 inflight.insert(key, tx);
-                let entry = InflightEntry {
-                    verifier: self.clone(),
-                    key,
-                };
+                let entry = InflightEntry::new(self.clone(), key);
                 let (base_url, api_key, token) =
                     (base_url.to_owned(), api_key.to_owned(), token.to_owned());
                 tokio::spawn(async move {
@@ -234,5 +244,25 @@ fn evict_cache_locked(cache: &mut HashMap<[u8; 32], CacheEntry>, now: Instant) {
     items.sort_by_key(|(_, exp)| *exp);
     for (k, _) in items.into_iter().take(cache.len() / 2) {
         cache.remove(&k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_lookup_leaves_the_next_one_alone() {
+        let verifier = SupabaseVerifier::new();
+        let key = [7u8; 32];
+        let (first, _) = broadcast::channel(1);
+        let register = |tx| verifier.inflight.lock().unwrap().insert(key, tx);
+        register(first);
+        let mut entry = InflightEntry::new(verifier.clone(), key);
+        assert!(entry.take().is_some());
+        let (second, _) = broadcast::channel(1);
+        register(second);
+        drop(entry);
+        assert!(verifier.inflight.lock().unwrap().contains_key(&key));
     }
 }
